@@ -19,6 +19,7 @@ vi.mock("@/lib/weixin-client", () => ({
   weixinStatus: backend.status,
   weixinQrStart: backend.qrStart,
   weixinQrPoll: backend.qrPoll,
+  weixinQrCancel: vi.fn(async () => {}),
   weixinSetWorkspaces: backend.setWorkspaces,
   weixinRevokeSession: backend.revokeSession,
   weixinDisconnect: backend.disconnect,
@@ -166,9 +167,17 @@ describe("WeixinChannelPanel", () => {
     backend.qrImage.mockResolvedValue("data:image/png;base64,cXI=");
   });
 
+  it("从 Echo 发起绑定时直接生成扫码卡片", async () => {
+    backend.status.mockResolvedValue({
+      connected: false, allowedWorkspaces: [], sharedSessions: [], pendingReplies: 0, online: false,
+    });
+    render(<WeixinChannelPanel initialMode="bind" />);
+    expect(await screen.findByRole("img", { name: "微信绑定二维码" })).toBeVisible();
+    expect(backend.qrStart).toHaveBeenCalledTimes(1);
+  });
+
   it("在消息通道中加载微信状态并保存工作区授权", async () => {
-    const onToast = vi.fn();
-    render(<WeixinChannelPanel onToast={onToast} />);
+    render(<WeixinChannelPanel />);
 
     expect(await screen.findByRole("heading", { name: "授权工作区" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "已连接" })).toBeInTheDocument();
@@ -179,7 +188,6 @@ describe("WeixinChannelPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存访问范围" }));
 
     await waitFor(() => expect(backend.setWorkspaces).toHaveBeenCalledWith(["/repo/A", "/repo/B"], "/repo/A"));
-    expect(onToast).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "保存访问范围" })).toBeDisabled();
   });
 

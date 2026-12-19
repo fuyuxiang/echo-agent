@@ -223,6 +223,7 @@ page.setDefaultNavigationTimeout(60000);
         continue;
       }
       if (surface === "capabilities") await page.getByRole("region", { name: "我的专家" }).waitFor();
+      else if (surface.startsWith("weixin-")) await page.getByRole("dialog", { name: "在微信继续 Echo 对话" }).waitFor();
       else await page.getByRole("dialog", { name: "设置" }).waitFor();
       await page.locator("select.form-control:disabled:visible").first().waitFor({ state: "hidden" });
       const controls = await page.locator("select.form-control:visible").evaluateAll(elements => elements.map(element => ({ appearance: getComputedStyle(element).appearance, height: element.getBoundingClientRect().height })));

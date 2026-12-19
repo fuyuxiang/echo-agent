@@ -1,3 +1,4 @@
+import { AssistantWeixinDialog } from "../../src/components/AssistantWelcome";
 import { defaultAssistantPreferences } from "../../src/lib/assistant-client";
 import { appendReplyQuotes } from "../../src/lib/user-message";
 import { BrowserPreview } from "../../src/components/BrowserPreview";
@@ -85,7 +86,6 @@ let memory = { enabled: true, initialInjectionEnabled: true, saveOnEnd: true, wa
 let channels: import("../../src/lib/notify-channels").NotifyChannel[] = [];
 let notificationTitlePreview = false;
 let closeToTray = query.get("background") !== "off";
-let assistantPrefs = { ...defaultAssistantPreferences, configured: true };
 let notificationChannelReadFailed = false;
 let notificationDesktopReadFailed = false;
 if (query.get("notificationState") === "configured") channels = [
@@ -688,10 +688,7 @@ Object.assign(window, {
         }
         case "agents_defaults_get": return { defaultModel: "", defaultPermission: "ask", rememberToolApprovals: true };
         case "agent_auth_status": return { ready: false, providers: [], runtimeReady: false, synchronized: true, runtimeModels: [], reason: "尚未配置可用模型" };
-        case "assistant_preferences": return { ...assistantPrefs };
-        case "assistant_save_preferences":
-          assistantPrefs = { ...args.preferences, configured: true };
-          return { ...assistantPrefs };
+        case "assistant_preferences": return defaultAssistantPreferences;
         case "desktop_preferences_get": return { closeToTray, showNotificationTaskTitle: notificationTitlePreview };
         case "echo_agent_data_dir": return "/Users/review/.echo-agent";
         case "open_echo_agent_data_dir": return;
@@ -1361,9 +1358,12 @@ function Fixture() {
   if (surface === "permission-picker") return <div style={{ position: "relative", height: "100%", background: "var(--echo-bg-secondary)" }}>
     <div style={{ position: "absolute", left: "46%", top: "63%" }}><PermissionPicker /></div>
   </div>;
+  if (["weixin-connected", "weixin-offline", "weixin-unconnected"].includes(surface)) {
+    return <AssistantWeixinDialog mode="manage" onClose={() => {}} />;
+  }
   return <SettingsPanel open onOpenOrganization={modelSettingsReview ? () => { modelSettingsReview.calls.logins++; } : undefined}
     initialModelId={query.get("initialModelId") ?? undefined}
-    initialSection={(surface === "weixin-connected" || surface === "weixin-offline" || surface === "weixin-unconnected" ? "weixin-channel" : surface) as SettingsSectionId}
+    initialSection={surface as SettingsSectionId}
     cwd={surface === "personal-memory" ? "/Users/fuyuxiang/Documents/EchoAgent" : undefined}
     onOpenSession={query.get("notificationState") === "records" ? () => {} : undefined}
     onClose={() => {}} />;

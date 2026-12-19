@@ -586,6 +586,7 @@ function MoreDropdown({
 export function Sidebar({
   onNewSession,
   onOpenAssistant,
+  assistantUnread = 0,
   onSelect,
   onNavigate,
   onOpenUnreadAutomations,
@@ -610,6 +611,7 @@ export function Sidebar({
 }: {
   onNewSession: () => void;
   onOpenAssistant?: () => void;
+  assistantUnread?: number;
   onSelect: (sessionId: string, cwd?: string) => void;
   onNavigate: (label: string) => void;
   onOpenUnreadAutomations?: () => void;
@@ -1381,9 +1383,11 @@ export function Sidebar({
         </button>
         {onOpenAssistant && <button id="sidebar-assistant-entry" type="button"
           className={"sidebar__nav-item" + (activeNav === "我的助理" ? " sidebar__nav-item--active" : "")}
-          aria-label="Echo" aria-current={activeNav === "我的助理" ? "page" : undefined}
+          aria-label="Echo" aria-description={assistantUnread > 0 ? `${assistantUnread} 条未读消息` : undefined}
+          aria-current={activeNav === "我的助理" ? "page" : undefined}
           data-tip={sidebarLayout?.collapsed ? "Echo" : undefined} onClick={onOpenAssistant}>
           <AssistantNavIcon size={18} aria-hidden="true" /><span>Echo</span>
+          {assistantUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{assistantUnread > 99 ? "99+" : assistantUnread}</span>}
         </button>}
         {menuLayout.primary.map(id => {
           const { label, route, icon: Icon } = SIDEBAR_MENU_ITEMS[id];

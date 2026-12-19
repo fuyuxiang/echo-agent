@@ -1,3 +1,4 @@
+import type { AssistantChatUpdate } from "@/lib/assistant-client";
 import { documentEditFromPrompt, documentEditPrompt, documentSession, type DocumentEditContext } from "@/lib/document-workspace";
 import { useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
@@ -154,6 +155,9 @@ export function ChatView({
   onRename,
   navigation,
   headerLeading,
+  introduction,
+  assistantUpdates,
+  onOpenAssistantTask,
   projectBreadcrumb,
   notice,
   taskRefreshSignal,
@@ -225,6 +229,9 @@ export function ChatView({
   onRename?: (title: string) => Promise<void>;
   navigation?: SessionNavigationProps;
   headerLeading?: ReactNode;
+  introduction?: ReactNode;
+  assistantUpdates?: AssistantChatUpdate[];
+  onOpenAssistantTask?: (sessionId: string) => void;
   projectBreadcrumb?: ProjectSessionBreadcrumb;
   notice?: ReactNode;
   taskRefreshSignal?: number;
@@ -856,6 +863,7 @@ export function ChatView({
   const inlineRuntimeError = errorBelongsToTurn && terminalMessage
     && ["runtime", "environment"].includes(getExecutionNotice(terminalMessage, streaming, error ?? undefined)?.kind ?? "") ? error ?? undefined : undefined;
 
+  const scrollContent = useMemo(() => ({ messages, assistantUpdates }), [messages, assistantUpdates]);
   const {
     scrollRef,
     contentRef,
@@ -863,7 +871,7 @@ export function ChatView({
     pauseFollowing,
     scrollToBottom,
   } = useStickToBottom({
-    contentVersion: messages,
+    contentVersion: scrollContent,
     streaming,
     sessionId,
   });
@@ -1486,6 +1494,36 @@ export function ChatView({
 
   };
 
+  const renderAssistantUpdate = ({ sourceSession, ...entry }: AssistantChatUpdate) => (
+    <article key={entry.id} className="assistant-update" aria-label="Echo 主动消息">
+      <time dateTime={entry.at}>{new Date(entry.at).toLocaleString("zh-CN", {
+        month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+      })}</time>
+      <p>{entry.body}</p>
+      {sourceSession && onOpenAssistantTask && <button type="button" className="btn btn--ghost"
+        onClick={() => onOpenAssistantTask(sourceSession)}>查看相关任务</button>}
+      {entry.delivery === "waiting" && <small>等待送达微信{entry.deliveryError ? ` · ${entry.deliveryError}` : ""}</small>}
+      {entry.delivery === "queued" && <small>{entry.deliveryError ? `微信发送将在恢复后重试 · ${entry.deliveryError}` : "已加入微信发送队列"}</small>}
+      {entry.delivery === "sent" && <small>已发送到微信</small>}
+    </article>
+  );
+  const renderConversation = () => {
+    const updates = assistantUpdates ?? [];
+    if (!updates.length) return timeline.map(renderTimelineNode);
+    let next = 0;
+    const nodes = timeline.flatMap(node => {
+      const time = node.kind === "message"
+        ? node.message.sentAt ?? node.message.startedAt ?? node.message.endedAt
+        : undefined;
+      const before = [];
+      while (time !== undefined && updates[next] && Date.parse(updates[next].at) < time) {
+        before.push(renderAssistantUpdate(updates[next++]));
+      }
+      return [...before, renderTimelineNode(node)];
+    });
+    return [...nodes, ...updates.slice(next).map(renderAssistantUpdate)];
+  };
+
   return (
     <>
     <div className={"chatview" + (panelOpen ? " chatview--with-panel" : "")}>
@@ -1582,6 +1620,7 @@ export function ChatView({
             onSelect={jumpToQuestion} />
           <div className="chatview__scroll" ref={scrollRef}>
             <div className="chatview__inner" ref={contentRef}>
+              {messages.length === 0 && introduction}
               {sessionSummary && <ConversationOrigin session={sessionSummary} catalog={catalog} deleted={deletedSessions}
                 expanded={historyExpanded} onToggle={() => { pauseFollowing(); if (historyExpanded) closeFind(); expandHistory(!historyExpanded); }} onOpen={onOpenContinuationSession} />}
               {origin ? <>
@@ -1590,7 +1629,7 @@ export function ChatView({
                 </div>
                 <div className="conversation-continuation-boundary">从这里开始新对话</div>
                 {buildTimeline(messages.filter(message => !inheritedIds.has(message.id))).map(renderTimelineNode)}
-              </> : timeline.map(renderTimelineNode)}
+              </> : renderConversation()}
               {!feedbackTarget && taskFeedback}
               {!streaming && sessionId && activeBackgroundOwner === sessionId && hasExecutionProgress && taskView !== "subagents" &&
                 <button type="button" className="btn btn--ghost" onClick={() => openTaskProgress("subagents")}>
@@ -1605,7 +1644,7 @@ export function ChatView({
           {sessionId && <AnswerSelectionActions key={`answer-selection:${sessionId}`} scrollRef={scrollRef} contentRef={contentRef}
             onAddToChat={addReplyQuote}
             onAskInSideChat={askAboutAnswer} />}
-          {!following && messages.length > 0 && (
+          {!following && (messages.length > 0 || !!assistantUpdates?.length) && (
             <button
               type="button"
               className="chatview__jump-latest"

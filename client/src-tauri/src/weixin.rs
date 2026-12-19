@@ -164,6 +164,8 @@ struct OutboundText {
     request_code: Option<String>,
     #[serde(default)]
     request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    echo_update_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -253,11 +255,7 @@ impl PromptAuthorization {
             if workspace != current_workspace {
                 return Err("会话工作区已变化，请重新选择任务".into());
             }
-            let state = app.state::<WeixinState>();
-            let mut progress = state.progress_at.lock().unwrap();
-            let reply = enqueue()?;
-            progress.insert(session_id.to_string(), Instant::now());
-            Ok(reply)
+            enqueue()
         })
     }
 }
@@ -342,7 +340,6 @@ pub(crate) struct WeixinState {
     outbox_alive: AtomicBool,
     output: Mutex<HashMap<(String, String), ReplyOutput>>,
     pending: Mutex<InteractionCodes>,
-    progress_at: Mutex<HashMap<String, Instant>>,
     assistant_turns: Mutex<HashMap<String, AssistantTurn>>,
     prompt_gates: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     last_success: Mutex<Option<SystemTime>>,
@@ -1539,6 +1536,13 @@ pub(crate) async fn weixin_qr_start(state: State<'_, WeixinState>) -> Result<QrS
 }
 
 #[tauri::command]
+pub(crate) fn weixin_qr_cancel(state: State<'_, WeixinState>) {
+    let mut login = state.login.lock().unwrap();
+    *login = None;
+    state.login_generation.fetch_add(1, Ordering::SeqCst);
+}
+
+#[tauri::command]
 pub(crate) async fn weixin_qr_poll(
     app: AppHandle,
     state: State<'_, WeixinState>,
@@ -1580,7 +1584,7 @@ pub(crate) async fn weixin_qr_poll(
             return Ok(QrPoll {
                 status: "wait".into(),
                 connected: false,
-            })
+            });
         }
         Err(error) => return Err(error),
     };
@@ -1600,9 +1604,17 @@ pub(crate) async fn weixin_qr_poll(
         }
     }
     if status == "binded_redirect" {
+        let mut active = state.login.lock().unwrap();
+        if active
+            .as_ref()
+            .is_none_or(|value| value.qrcode != login.qrcode)
+        {
+            return Err("扫码已结束，请重新获取二维码".into());
+        }
         let connected = load_binding()?.is_some() && token().is_ok();
         if connected {
-            *state.login.lock().unwrap() = None;
+            *active = None;
+            drop(active);
             start_worker(&app);
             let _ = app.emit("assistant://binding-changed", ());
         }
@@ -1657,6 +1669,7 @@ pub(crate) async fn weixin_qr_poll(
             binding.outbound_routes.clear();
             binding.outbound_pending.clear();
             binding.outbox.clear();
+            binding.assistant_notice_ids.clear();
             binding.file_outbox.clear();
             binding.assistant_requests.clear();
             save_binding(&binding)
@@ -1768,11 +1781,6 @@ pub(crate) async fn weixin_revoke_session(
             .unwrap()
             .active
             .retain(|_, pending| pending.session_id != session_id);
-        app.state::<WeixinState>()
-            .progress_at
-            .lock()
-            .unwrap()
-            .remove(&session_id);
         let _ = app.emit("assistant://binding-changed", ());
     }
     weixin_status(app.state::<WeixinState>())
@@ -1915,7 +1923,7 @@ fn format_task_page(
     }
     if sessions.is_empty() {
         return Ok(
-            "尚无可通过微信访问的会话。请在桌面任务中选择“在微信继续”，或前往“设置 → 消息通道”授权工作区。"
+            "尚无可通过微信访问的会话。请在桌面任务中选择“在微信继续”，或在 Echo 的微信连接面板授权工作区。"
                 .into(),
         );
     }
@@ -1977,7 +1985,7 @@ fn reviewable_permission_details(raw_input: Option<&Value>) -> Option<String> {
 
 #[tauri::command]
 pub(crate) async fn weixin_handoff(app: AppHandle, session_id: String) -> Result<String, String> {
-    let binding = load_binding()?.ok_or("请先前往“设置 → 消息通道”绑定微信")?;
+    let binding = load_binding()?.ok_or("请先在 Echo 对话中发送“绑定微信”")?;
     token()?;
     let session = crate::sessions::list_all_sessions(true)?
         .into_iter()
@@ -1997,7 +2005,7 @@ pub(crate) async fn weixin_handoff(app: AppHandle, session_id: String) -> Result
         if !current.shared_sessions.contains(&session_id) {
             if current.shared_sessions.len() >= 128 {
                 return Err(
-                    "单独交接任务已达 128 个，请在“设置 → 消息通道”撤销不再需要的任务".into(),
+                    "单独交接任务已达 128 个，请在 Echo 的微信连接面板撤销不再需要的任务".into(),
                 );
             }
             current.shared_sessions.push(session_id.clone());
@@ -2005,13 +2013,6 @@ pub(crate) async fn weixin_handoff(app: AppHandle, session_id: String) -> Result
         current.active_session = Some(session_id.clone());
         Ok(())
     })?;
-    if matches!(session.status.as_deref(), Some("working" | "planning")) {
-        app.state::<WeixinState>()
-            .progress_at
-            .lock()
-            .unwrap()
-            .insert(session_id.clone(), Instant::now());
-    }
     let text = format!(
         "已切换至 #{}《{}》\n项目：{}\n在微信直接发送消息即可继续。",
         short_id(&session.session_id),
@@ -2087,11 +2088,6 @@ pub(crate) async fn weixin_disconnect(app: AppHandle) -> Result<(), String> {
     *app.state::<WeixinState>().outbox_error.lock().unwrap() = None;
     *app.state::<WeixinState>().paused_until.lock().unwrap() = None;
     app.state::<WeixinState>()
-        .progress_at
-        .lock()
-        .unwrap()
-        .clear();
-    app.state::<WeixinState>()
         .pending
         .lock()
         .unwrap()
@@ -2119,6 +2115,27 @@ pub(crate) async fn weixin_disconnect(app: AppHandle) -> Result<(), String> {
     }?;
     let _ = app.emit("assistant://binding-changed", ());
     Ok(())
+}
+
+pub(crate) fn completed_reply_excerpt(
+    app: &AppHandle,
+    session: &str,
+    prompt: &str,
+) -> Option<String> {
+    let state = app.try_state::<WeixinState>()?;
+    let outputs = state.output.lock().unwrap();
+    let output = outputs
+        .get(&(session.to_owned(), prompt.to_owned()))
+        .filter(|output| !output.private)?;
+    let excerpt = output.text.trim();
+    if excerpt.is_empty() {
+        return None;
+    }
+    let mut bounded: String = excerpt.chars().take(450).collect();
+    if bounded.len() < excerpt.len() {
+        bounded.push('…');
+    }
+    Some(bounded)
 }
 
 pub(crate) fn init(app: &AppHandle) {
@@ -2152,41 +2169,6 @@ pub(crate) fn init(app: &AppHandle) {
                     .close(id);
             }
             return;
-        }
-        if matches!(
-            kind,
-            Some("agent_message_chunk" | "tool_call" | "tool_call_update")
-        ) {
-            let state = update_app.state::<WeixinState>();
-            let should_notify = {
-                let mut progress = state.progress_at.lock().unwrap();
-                if let Some(last) = progress.get_mut(session_id) {
-                    if last.elapsed() >= Duration::from_secs(90) {
-                        *last = Instant::now();
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            };
-            if should_notify {
-                if let Some(binding) = load_binding().ok().flatten().filter(|binding| {
-                    accessible_sessions(&update_app, binding)
-                        .iter()
-                        .any(|session| session.session_id == session_id)
-                }) {
-                    let text = format!(
-                        "#{} 任务仍在运行，可随时发送“状态”查看当前会话。",
-                        short_id(session_id)
-                    );
-                    let session_id = session_id.to_string();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = send_text(&binding, &text, Some(&session_id)).await;
-                    });
-                }
-            }
         }
         if kind != Some("agent_message_chunk") {
             return;
@@ -2238,12 +2220,18 @@ pub(crate) fn init(app: &AppHandle) {
             .unwrap()
             .remove(&(complete.session_id.clone(), complete.prompt_id.clone()))
             .and_then(ReplyOutput::finish);
-        complete_app
-            .state::<WeixinState>()
-            .progress_at
-            .lock()
-            .unwrap()
-            .remove(&complete.session_id);
+        if complete.stop_reason == "end_turn" && complete.cancellation_category.is_none() {
+            if let Some(text) = output.clone() {
+                let app = complete_app.clone();
+                let session = complete.session_id.clone();
+                let prompt = complete.prompt_id.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = crate::assistant::observe_project_result(&app, &session, &prompt, &text).await {
+                        tracing::debug!(%error, "Echo could not evaluate project result");
+                    }
+                });
+            }
+        }
         let turn = {
             let state = complete_app.state::<WeixinState>();
             let mut turns = state.assistant_turns.lock().unwrap();
@@ -2326,6 +2314,27 @@ pub(crate) fn init(app: &AppHandle) {
         let Some(binding) = load_binding().ok().flatten() else {
             return;
         };
+        if crate::assistant::chat_foreground(&complete_app) {
+            return;
+        }
+        let authorization = PromptAuthorization::from_binding(&binding);
+        if crate::assistant::audience_allows_session(&complete.session_id, &authorization.assistant_audience()) {
+            if complete.stop_reason == "end_turn" && complete.cancellation_category.is_none() {
+                let Some(body) = output else { return; };
+                let app = complete_app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if crate::assistant::check_conversation_access(&app, &complete.session_id).await.is_ok() {
+                        if let Err(error) = notify_assistant(
+                            &authorization.assistant_audience(), &complete.prompt_id,
+                            Some(&complete.session_id), &body,
+                        ).await {
+                            tracing::warn!(%error, "could not queue Echo reply for Weixin");
+                        }
+                    }
+                });
+            }
+            return;
+        }
         let Some(session) = accessible_sessions(&complete_app, &binding)
             .into_iter()
             .find(|s| s.session_id == complete.session_id)
@@ -2667,7 +2676,12 @@ async fn outbox_loop(app: AppHandle) {
             notified.await;
             continue;
         }
-        if binding.outbox.is_empty() && binding.context_token.is_none() {
+        if binding.context_token.is_none()
+            && binding
+                .outbox
+                .front()
+                .is_none_or(|message| message.context_token.is_none())
+        {
             notified.await;
             continue;
         }
@@ -2677,6 +2691,10 @@ async fn outbox_loop(app: AppHandle) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
+        let echo_update = binding
+            .outbox
+            .front()
+            .and_then(|message| message.echo_update_id.as_deref());
         let result = if binding.outbox.is_empty() {
             deliver_file_head(
                 &app,
@@ -2707,6 +2725,9 @@ async fn outbox_loop(app: AppHandle) {
                 } else {
                     format!("微信回复发送失败，正在重试：{error}")
                 });
+                if let Some(id) = echo_update {
+                    crate::assistant::report_weixin_delivery(&app, id, Err(&error));
+                }
                 failures = (failures + 1).min(5);
                 tokio::time::sleep(Duration::from_secs((5_u64 << (failures - 1)).min(80))).await;
             }
@@ -2824,7 +2845,7 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
             .map(str::to_string)
             .or_else(|| value.as_u64().map(|number| number.to_string()))
     });
-    mutate_binding(|current| {
+    let saved = mutate_binding(|current| {
         if current.bot_id != binding.bot_id || current.user_id != binding.user_id {
             return Ok(());
         }
@@ -2842,6 +2863,18 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
         }
         Ok(())
     })?;
+    if let Some(id) = message.echo_update_id.as_deref() {
+        if saved.user_id == binding.user_id
+            && saved.bot_id == binding.bot_id
+            && saved.access_revision == binding.access_revision
+            && !saved
+                .outbox
+                .iter()
+                .any(|part| part.echo_update_id.as_deref() == Some(id))
+        {
+            crate::assistant::report_weixin_delivery(app, id, Ok(()));
+        }
+    }
     Ok(())
 }
 
@@ -2876,6 +2909,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 context_token: current.context_token.clone(),
                 request_code: None,
                 request_id: None,
+                echo_update_id: None,
             });
             current
                 .assistant_requests
@@ -2916,7 +2950,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 ),
                 session_id: None,
                 context_token: current.context_token.clone(),
-                request_code: None, request_id: None,
+                request_code: None, request_id: None, echo_update_id: None,
             });
             current.inflight.pop_front();
             Ok(())
@@ -3392,7 +3426,7 @@ async fn route_message(
             current.active_session = None;
             Ok(())
         })?;
-        return send_text(binding, "已返回「我的助理」。", None).await;
+        return send_text(binding, "已返回 Echo。", None).await;
     }
     if attachments.is_empty() {
         if let Some((verb, code)) = input.split_once(' ') {
@@ -3454,12 +3488,7 @@ async fn route_message(
     }
     if attachments.is_empty() && (input == "状态" || input == "/status") {
         if binding.active_session.is_none() {
-            return send_text(
-                binding,
-                "当前对话是「我的助理」。可以直接问某个任务的进展。",
-                None,
-            )
-            .await;
+            return send_text(binding, "当前对话是 Echo。可以直接问某个任务的进展。", None).await;
         }
         let current = sessions
             .iter()
@@ -3480,7 +3509,7 @@ async fn route_message(
     }
     if attachments.is_empty() && (input == "工作区" || input == "/workspaces") {
         let text = if binding.allowed_workspaces.is_empty() {
-            "尚未授权工作区，请在桌面“设置 → 消息通道”中勾选。".into()
+            "尚未授权工作区，请在 Echo 的微信连接面板中勾选。".into()
         } else {
             format!(
                 "可用于新任务的工作区：\n{}",
@@ -3923,6 +3952,22 @@ pub(crate) fn admit_assistant_turn(app: &AppHandle, session_id: &str, prompt_id:
     }
 }
 
+pub(crate) fn cancel_assistant_updates(ids: &[String]) -> Result<(), String> {
+    if ids.is_empty() || load_binding()?.is_none() {
+        return Ok(());
+    }
+    mutate_binding(|binding| {
+        binding.outbox.retain(|message| {
+            message
+                .echo_update_id
+                .as_ref()
+                .is_none_or(|id| !ids.contains(id))
+        });
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub(crate) async fn notify_assistant(
     audience: &str,
     id: &str,
@@ -3935,9 +3980,6 @@ pub(crate) async fn notify_assistant(
     let texts = outbound_segments(text, Some(target));
     mutate_binding(|binding| {
         auth.require_current(binding)?;
-        if binding.context_token.is_none() {
-            return Err("等待微信建立聊天".into());
-        }
         if binding.assistant_notice_ids.iter().any(|item| item == id) {
             return Ok(());
         }
@@ -3956,6 +3998,7 @@ pub(crate) async fn notify_assistant(
                 context_token: binding.context_token.clone(),
                 request_code: None,
                 request_id: None,
+                echo_update_id: Some(id.into()),
             });
         }
         Ok(())
@@ -4204,6 +4247,7 @@ fn queue_text(
                 context_token: current.context_token.clone(),
                 request_code: interaction.map(|(code, _)| code.to_owned()),
                 request_id: interaction.map(|(_, id)| id.to_owned()),
+                echo_update_id: None,
             });
         }
         Ok(())
@@ -4427,6 +4471,7 @@ mod tests {
             context_token: Some("context".into()),
             request_code: None,
             request_id: None,
+            echo_update_id: None,
         });
         binding.inflight.push_back(InboundAttempt {
             message_id: "inbound-id".into(),
@@ -4467,6 +4512,7 @@ mod tests {
             context_token: Some("original".into()),
             request_code: None,
             request_id: None,
+            echo_update_id: None,
         };
         assert_eq!(
             reply_context(&queued, &binding).map(String::as_str),
@@ -4595,6 +4641,7 @@ mod tests {
                 context_token: None,
                 request_code: None,
                 request_id: None,
+                echo_update_id: None,
             });
         }
         assert!(!reconcile_bot_echo(
@@ -4630,6 +4677,7 @@ mod tests {
             context_token: None,
             request_code: None,
             request_id: None,
+            echo_update_id: None,
         });
         let admitted_message = super::PromptAuthorization::from_binding(&binding);
         revoke_session_access(&mut binding, "session", false).unwrap();
@@ -4659,6 +4707,7 @@ mod tests {
             context_token: None,
             request_code: None,
             request_id: None,
+            echo_update_id: None,
         });
         let admitted_message = super::PromptAuthorization::from_binding(&binding);
         revoke_session_access(&mut binding, "session", true).unwrap();

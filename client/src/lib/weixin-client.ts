@@ -21,6 +21,7 @@ export interface WeixinQrPoll {
 
 export const weixinStatus = () => invoke<WeixinStatus>("weixin_status");
 export const weixinQrStart = () => invoke<{ qrUrl: string }>("weixin_qr_start");
+export const weixinQrCancel = () => invoke<void>("weixin_qr_cancel");
 export const weixinQrPoll = (verifyCode?: string) => invoke<WeixinQrPoll>("weixin_qr_poll", { verifyCode });
 export const weixinSetWorkspaces = (workspaces: string[], defaultWorkspace?: string) => invoke<WeixinStatus>("weixin_set_workspaces", { workspaces, defaultWorkspace });
 export const weixinRevokeSession = (sessionId: string) => invoke<WeixinStatus>("weixin_revoke_session", { sessionId });

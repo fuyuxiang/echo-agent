@@ -3,7 +3,10 @@
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
 };
 
 use serde::{Deserialize, Serialize};
@@ -28,34 +31,14 @@ static SEND_LOCKS: OnceLock<
 > = OnceLock::new();
 static OPEN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Preferences {
     pub name: String,
     pub nickname: String,
     pub style: ReplyStyle,
     pub instructions: String,
-    pub configured: bool,
-    pub desktop_reminders: bool,
-    pub weixin_reminders: bool,
-    pub quiet_start: String,
-    pub quiet_end: String,
-}
-
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            nickname: String::new(),
-            style: ReplyStyle::Default,
-            instructions: String::new(),
-            configured: false,
-            desktop_reminders: true,
-            weixin_reminders: true,
-            quiet_start: String::new(),
-            quiet_end: String::new(),
-        }
-    }
+    pub proactive: ProactiveMode,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
@@ -65,6 +48,115 @@ pub(crate) enum ReplyStyle {
     Default,
     Concise,
     Detailed,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ProactiveMode {
+    #[default]
+    On,
+    Followed,
+    Off,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
+enum PreferenceRequest {
+    Read,
+    Update {
+        name: Option<String>,
+        nickname: Option<String>,
+        style: Option<ReplyStyle>,
+        instructions: Option<String>,
+        proactive: Option<ProactiveMode>,
+    },
+    AppendInstruction {
+        instruction: String,
+    },
+    RemoveInstruction {
+        instruction: String,
+    },
+    Reset,
+}
+
+impl PreferenceRequest {
+    fn apply(self, mut current: Preferences) -> Result<Preferences, String> {
+        match self {
+            Self::Read => return Ok(current),
+            Self::Reset => return Ok(Preferences::default()),
+            Self::AppendInstruction { instruction } => {
+                let instruction = preference_text(&instruction, 4000, false)?;
+                if instruction.is_empty() {
+                    return Err("请输入要保存的长期指令".into());
+                }
+                if !current
+                    .instructions
+                    .lines()
+                    .any(|line| line.trim() == instruction)
+                {
+                    let combined = if current.instructions.is_empty() {
+                        instruction
+                    } else {
+                        format!("{}\n{instruction}", current.instructions)
+                    };
+                    current.instructions = preference_text(&combined, 4000, true)?;
+                }
+            }
+            Self::RemoveInstruction { instruction } => {
+                let instruction = preference_text(&instruction, 4000, false)?;
+                if instruction.is_empty()
+                    || !current
+                        .instructions
+                        .lines()
+                        .any(|line| line.trim() == instruction)
+                {
+                    return Err("未找到这条长期指令，请先查看当前指令".into());
+                }
+                current.instructions = current
+                    .instructions
+                    .lines()
+                    .filter(|line| line.trim() != instruction)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            Self::Update {
+                name,
+                nickname,
+                style,
+                instructions,
+                proactive,
+            } => {
+                if let Some(name) = name {
+                    current.name = preference_text(&name, 40, false)?;
+                }
+                if let Some(nickname) = nickname {
+                    current.nickname = preference_text(&nickname, 40, false)?;
+                }
+                if let Some(style) = style {
+                    current.style = style;
+                }
+                if let Some(instructions) = instructions {
+                    current.instructions = preference_text(&instructions, 4000, true)?;
+                }
+                if let Some(proactive) = proactive {
+                    current.proactive = proactive;
+                }
+            }
+        }
+        Ok(current)
+    }
+}
+
+fn preference_text(text: &str, limit: usize, multiline: bool) -> Result<String, String> {
+    let text = text.trim();
+    if text.chars().count() > limit
+        || text.chars().any(|character| {
+            character.is_control() && !(multiline && matches!(character, '\n' | '\r' | '\t'))
+        })
+    {
+        return Err(format!("偏好内容无效或超过 {limit} 个字符"));
+    }
+    Ok(text.into())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -96,6 +188,17 @@ struct Watch {
     last_prompt_id: Option<String>,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileWatch {
+    id: String,
+    audience: String,
+    session_id: String,
+    relative_path: String,
+    digest: String,
+    text_excerpt: String,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Store {
@@ -103,11 +206,15 @@ struct Store {
     conversations: Vec<Conversation>,
     activity: Vec<Activity>,
     watches: Vec<Watch>,
+    file_watches: Vec<FileWatch>,
     files: Vec<OwnedFile>,
     actions: Vec<Proposal>,
     // The persisted queue is bounded by MAX_STATE_BYTES together with the
     // watch cursors. Limit delivery per tick, never discard at admission.
     notices: Vec<Notice>,
+    chat_updates: Vec<ChatUpdate>,
+    ignored_discoveries: Vec<(String, String)>,
+    discovery_receipts: Vec<DiscoveryReceipt>,
     schedules: Vec<DigestSchedule>,
     memories: Vec<Memory>,
 }
@@ -219,29 +326,26 @@ pub(crate) fn assistant_preferences() -> Result<Preferences, String> {
     Ok(read_store()?.preferences)
 }
 
-#[tauri::command]
-pub(crate) fn assistant_save_preferences(
-    mut preferences: Preferences,
-) -> Result<Preferences, String> {
-    preferences.name = preferences.name.trim().to_owned();
-    preferences.nickname = preferences.nickname.trim().to_owned();
-    preferences.instructions = preferences.instructions.trim().to_owned();
-    if preferences.name.chars().count() > 40
-        || preferences.nickname.chars().count() > 40
-        || preferences.instructions.chars().count() > 4000
-        || preferences.name.chars().any(char::is_control)
-        || preferences.nickname.chars().any(char::is_control)
-        || !check_clock(&preferences.quiet_start)
-        || !check_clock(&preferences.quiet_end)
-        || preferences.quiet_start.is_empty() != preferences.quiet_end.is_empty()
-    {
-        return Err("请检查称呼、长期指令或免打扰时间".into());
+fn update_preferences(app: &AppHandle, request: PreferenceRequest) -> Result<Preferences, String> {
+    if matches!(&request, PreferenceRequest::Read) {
+        return assistant_preferences();
     }
-    preferences.configured = true;
-    update(|store| {
-        store.preferences = preferences.clone();
-        Ok(preferences)
-    })
+    let (preferences, cancelled) = update(|store| {
+        store.preferences = request.apply(store.preferences.clone())?;
+        let mode = store.preferences.proactive;
+        let cancelled = cancel_updates(store, |entry| {
+            mode == ProactiveMode::Off
+                || (mode == ProactiveMode::Followed && entry.related_session.is_some())
+        });
+        store.notices.retain(|entry| {
+            mode != ProactiveMode::Off
+                && (mode != ProactiveMode::Followed || entry.related_session.is_none())
+        });
+        Ok((store.preferences.clone(), cancelled))
+    })?;
+    settle_cancelled_updates(app, &cancelled);
+    let _ = app.emit("assistant://preferences", &preferences);
+    Ok(preferences)
 }
 
 #[tauri::command]
@@ -340,7 +444,7 @@ pub(crate) async fn assistant_open(
 ) -> Result<AssistantSessionView, String> {
     let prefer_shared = local_only != Some(true);
     let connected = if local_only == Some(false) {
-        Some(crate::weixin::assistant_audience()?.ok_or("请先在设置中绑定微信")?)
+        Some(crate::weixin::assistant_audience()?.ok_or("请先在 Echo 对话中绑定微信")?)
     } else {
         crate::weixin::assistant_audience().ok().flatten()
     };
@@ -445,7 +549,7 @@ pub(crate) async fn open(app: &AppHandle, audience: &str) -> Result<SessionSumma
     commands::agent_rename_session(
         app.state::<HarnessState>(),
         id.clone(),
-        "我的助理".into(),
+        "Echo".into(),
         Some(cwd),
     )
     .await?;
@@ -460,11 +564,18 @@ pub(crate) fn prompt_context(session_id: &str) -> Result<Value, String> {
         ReplyStyle::Concise => "简洁，先给结论",
         ReplyStyle::Detailed => "详细，提供必要背景",
     };
+    let recent_updates: Vec<_> = read_store()?.chat_updates.into_iter().rev()
+        .filter(|entry| entry.session_id == session_id)
+        .take(6)
+        .map(|entry| json!({"message": entry.body, "sourceTask": entry.source_session, "relatedTask": entry.related_session, "at": entry.at}))
+        .collect();
     Ok(json!({
-        "name": if preferences.name.is_empty() { "我的助理" } else { &preferences.name },
+        "recentProactiveMessages": recent_updates,
+        "name": if preferences.name.is_empty() { "Echo" } else { &preferences.name },
         "nickname": if preferences.nickname.is_empty() { "你" } else { &preferences.nickname },
         "style": style,
         "instructions": preferences.instructions,
+        "proactive": preferences.proactive,
         "rememberedPreferences": memory_values(&scope.audience)?,
     }))
 }
@@ -765,6 +876,13 @@ enum Action {
     },
     Unwatch {
         target: String,
+    },
+    WatchFile {
+        target: String,
+        path: String,
+    },
+    UnwatchFile {
+        watch_id: String,
     },
     File {
         target: String,
@@ -1115,28 +1233,64 @@ fn finish_action(proposal: &Proposal, status: &str, target: Option<&str>) -> Res
                 return Ok(());
             }
         }
-        store.actions.remove(index);
-        if store.activity.len() >= MAX_ACTIVITY {
-            store.activity.remove(0);
-        }
-        store.activity.push(Activity {
-            title: proposal.title.clone(),
-            status: status.chars().take(1024).collect(),
-            session_id: Some(target.unwrap_or(&proposal.session_id).into()),
-            at: chrono::Utc::now().to_rfc3339(),
-        });
+        close_action_at(store, index, status, target);
         Ok(())
     })
 }
 
+fn close_action_at(store: &mut Store, index: usize, status: &str, target: Option<&str>) {
+    let proposal = store.actions.remove(index);
+    if store.activity.len() >= MAX_ACTIVITY {
+        store.activity.remove(0);
+    }
+    store.activity.push(Activity {
+        title: proposal.title,
+        status: status.chars().take(1024).collect(),
+        session_id: Some(target.unwrap_or(&proposal.session_id).into()),
+        at: chrono::Utc::now().to_rfc3339(),
+    });
+}
+
+fn record_dispatched_result(
+    store: &mut Store,
+    target: &str,
+    prompt: &str,
+    body: &str,
+) -> Option<String> {
+    let index = store.actions.iter().position(|item| {
+        matches!(&item.progress, ActionProgress::Sending {dispatch, ..} if dispatch.matches(target, prompt))
+    })?;
+    let proposal = &store.actions[index];
+    let audience = store
+        .conversations
+        .iter()
+        .find(|scope| scope.session_id.as_deref() == Some(&proposal.session_id))
+        .map(|scope| scope.audience.clone());
+    if let Some(audience) = &audience {
+        store.notices.push(Notice {
+            id: format!("dispatch-{}", proposal.id),
+            audience: audience.clone(),
+            source_session: Some(target.into()),
+            body: body.into(),
+            related_session: None,
+        });
+    }
+    close_action_at(store, index, body, Some(target));
+    audience
+}
+
 pub(crate) fn finish_dispatched_action(target: &str, prompt: &str, status: &str) {
-    if let Ok(store) = read_store() {
-        for item in store.actions {
-            if let ActionProgress::Sending { dispatch, .. } = &item.progress {
-                if dispatch.matches(target, prompt) {
-                    let _ = finish_action(&item, status, Some(&dispatch.target));
-                    break;
-                }
+    if let Ok(mut store) = read_store() {
+        let Some(index) = store.actions.iter().position(|item| {
+            matches!(&item.progress, ActionProgress::Sending { dispatch, .. }
+                if dispatch.matches(target, prompt))
+        }) else {
+            return;
+        };
+        close_action_at(&mut store, index, status, Some(target));
+        if let Ok(bytes) = serde_json::to_vec(&store) {
+            if bytes.len() as u64 <= MAX_STATE_BYTES {
+                let _ = crate::paths::write_private_file(&store_path(), &bytes);
             }
         }
     }
@@ -1340,6 +1494,9 @@ async fn execute_action(
                 store.watches.retain(|watch| {
                     !(watch.session_id == target && watch.audience == scope.audience)
                 });
+                store
+                    .ignored_discoveries
+                    .retain(|(audience, id)| audience != &scope.audience || id != &target);
                 store.watches.push(Watch {
                     id: Uuid::now_v7().to_string(),
                     session_id: target,
@@ -1352,13 +1509,86 @@ async fn execute_action(
             Ok(format!("已关注《{}》", task.title))
         }
         Action::Unwatch { target } => {
-            update(|store| {
+            target_task(app, scope, &target).await?;
+            let cancelled = update(|store| {
                 store.watches.retain(|watch| {
                     !(watch.session_id == target && watch.audience == scope.audience)
                 });
+                let cancelled: HashSet<_> = store
+                    .notices
+                    .iter()
+                    .filter(|notice| {
+                        notice.audience == scope.audience
+                            && (notice.source_session.as_ref() == Some(&target)
+                                || notice.related_session.as_ref() == Some(&target))
+                    })
+                    .map(|notice| notice.id.clone())
+                    .collect();
+                store
+                    .notices
+                    .retain(|notice| !cancelled.contains(&notice.id));
+                store
+                    .file_watches
+                    .retain(|watch| watch.audience != scope.audience || watch.session_id != target);
+                let cancelled = cancel_updates(store, |entry| {
+                    entry.session_id == scope.session_id.as_deref().unwrap_or_default()
+                        && (entry.source_session.as_ref() == Some(&target)
+                            || entry.related_session.as_ref() == Some(&target))
+                });
+                let key = (scope.audience.clone(), target);
+                if !store.ignored_discoveries.contains(&key) {
+                    if store.ignored_discoveries.len() >= 200 {
+                        store.ignored_discoveries.remove(0);
+                    }
+                    store.ignored_discoveries.push(key);
+                }
+                Ok(cancelled)
+            })?;
+            settle_cancelled_updates(app, &cancelled);
+            Ok("已取消关注".into())
+        }
+        Action::WatchFile { target, path } => {
+            let task = target_task(app, scope, &target).await?;
+            let (digest, text_excerpt) = file_watch_version(app, &task, &path)?;
+            update(|store| {
+                if store.file_watches.iter().any(|watch| {
+                    watch.audience == scope.audience
+                        && watch.session_id == target
+                        && watch.relative_path == path
+                }) {
+                    return Ok(());
+                }
+                if store.file_watches.len() >= 20 {
+                    return Err("已达到文件关注数量上限".into());
+                }
+                store.file_watches.push(FileWatch {
+                    id: Uuid::now_v7().to_string(),
+                    audience: scope.audience.clone(),
+                    session_id: target,
+                    relative_path: path.clone(),
+                    digest,
+                    text_excerpt,
+                });
                 Ok(())
             })?;
-            Ok("已取消关注".into())
+            Ok(format!("已关注《{}》中的 {path}", task.title))
+        }
+        Action::UnwatchFile { watch_id } => {
+            let cancelled = update(|store| {
+                store
+                    .file_watches
+                    .retain(|watch| watch.id != watch_id || watch.audience != scope.audience);
+                let prefix = format!("file-{watch_id}-");
+                store.notices.retain(|notice| {
+                    notice.audience != scope.audience || !notice.id.starts_with(&prefix)
+                });
+                Ok(cancel_updates(store, |entry| {
+                    Some(entry.session_id.as_str()) == scope.session_id.as_deref()
+                        && entry.id.starts_with(&prefix)
+                }))
+            })?;
+            settle_cancelled_updates(app, &cancelled);
+            Ok("已停止关注文件".into())
         }
         Action::Schedule { time } => {
             let when = chrono::NaiveTime::parse_from_str(&time, "%H:%M")
@@ -1563,22 +1793,57 @@ pub(crate) fn tools() -> Vec<Value> {
         })
     };
     vec![
-        schema("assistant_tasks", "Search authorized tasks by title or conversation content, inspect a task, list status and pending interactions. Use real session IDs from here for actions.", json!({
-            "query": {"type":"string"}, "target": {"type":"string"}, "status": {"type":"string"},
-            "workspaces": {"type":"boolean"}, "watches": {"type":"boolean"}, "schedules":{"type":"boolean"}, "archived":{"type":"boolean"}, "memories":{"type":"boolean"}, "projects":{"type":"boolean"}
-        }), &[]),
-        schema("assistant_task_action", "Perform a user-requested task operation using the session permission mode. Report only the actual tool receipt; do not ask for a second confirmation.", json!({
-            "kind":{"enum":["new","continue","stop","pause","rename","archive","pin","watch","unwatch","schedule","unschedule","restore","linkProject","remember","forget"]},
-            "target":{"type":"string"}, "cwd":{"type":"string"}, "text":{"type":"string"}, "title":{"type":"string"},
-            "pinned":{"type":"boolean"}, "recurring":{"type":"boolean"}, "time":{"type":"string"}, "scheduleId":{"type":"string"}, "projectId":{"type":"string"}, "key":{"type":"string"}, "value":{"type":"string"}
-        }), &["kind"]),
-        schema("assistant_files", "List deliverable files in this conversation or an authorized task. Use returned file IDs for delivery.", json!({"target":{"type":"string"}}), &[]),
-        schema("assistant_file_action", "Send the user-selected deliverable to the bound Weixin chat using the session permission mode. Only send the requested files. Files produced during an incoming Weixin request will already be queued on completion.", json!({
-            "target":{"type":"string"}, "fileId":{"type":"string"}
-        }), &["target","fileId"]),
-        schema("assistant_audio", "Generate a downloadable speech audio file from text using the current desktop's installed voice. Use for an explicit request for an audio file.", json!({
-            "title":{"type":"string"}, "text":{"type":"string"}
-        }), &["title","text"]),
+        schema(
+            "assistant_preferences",
+            "Read, update or reset persistent user preferences shared by desktop and WeChat. Use appendInstruction or removeInstruction with the instruction field for individual standing instructions. Update only when the user explicitly asks for an ongoing change. Use empty text to clear name, nickname or instructions. Apply a one-time style request to the current reply. Set proactive to followed when the user only wants explicitly followed items, or off when the user asks to stop proactive messages.",
+            json!({
+                "kind": {"enum":["read","update","appendInstruction","removeInstruction","reset"]}, "name":{"type":"string"}, "nickname":{"type":"string"}, "instruction":{"type":"string"},
+                "style":{"enum":["default","concise","detailed"]}, "instructions":{"type":"string"},
+                "proactive":{"enum":["on","followed","off"]}
+            }),
+            &["kind"],
+        ),
+        schema(
+            "assistant_tasks",
+            "Search authorized tasks by title or conversation content, inspect a task, list status and pending interactions. Use real session IDs from here for actions.",
+            json!({
+                "query": {"type":"string"}, "target": {"type":"string"}, "status": {"type":"string"},
+                "workspaces": {"type":"boolean"}, "watches": {"type":"boolean"}, "schedules":{"type":"boolean"}, "archived":{"type":"boolean"}, "memories":{"type":"boolean"}, "projects":{"type":"boolean"}
+            }),
+            &[],
+        ),
+        schema(
+            "assistant_task_action",
+            "Perform a user-requested task operation using the session permission mode. Report only the actual tool receipt; do not ask for a second confirmation.",
+            json!({
+                "kind":{"enum":["new","continue","stop","pause","rename","archive","pin","watch","unwatch","watchFile","unwatchFile","schedule","unschedule","restore","linkProject","remember","forget"]},
+                "target":{"type":"string"}, "cwd":{"type":"string"}, "text":{"type":"string"}, "title":{"type":"string"},
+                "pinned":{"type":"boolean"}, "recurring":{"type":"boolean"}, "time":{"type":"string"}, "scheduleId":{"type":"string"}, "projectId":{"type":"string"}, "key":{"type":"string"}, "value":{"type":"string"}, "path":{"type":"string"}, "watchId":{"type":"string"}
+            }),
+            &["kind"],
+        ),
+        schema(
+            "assistant_files",
+            "List deliverable files in this conversation or an authorized task. Use returned file IDs for delivery.",
+            json!({"target":{"type":"string"}}),
+            &[],
+        ),
+        schema(
+            "assistant_file_action",
+            "Send the user-selected deliverable to the bound Weixin chat using the session permission mode. Only send the requested files. Files produced during an incoming Weixin request will already be queued on completion.",
+            json!({
+                "target":{"type":"string"}, "fileId":{"type":"string"}
+            }),
+            &["target", "fileId"],
+        ),
+        schema(
+            "assistant_audio",
+            "Generate a downloadable speech audio file from text using the current desktop's installed voice. Use for an explicit request for an audio file.",
+            json!({
+                "title":{"type":"string"}, "text":{"type":"string"}
+            }),
+            &["title", "text"],
+        ),
     ]
 }
 
@@ -1593,6 +1858,14 @@ pub(crate) async fn call_tool(
         crate::weixin::assistant_authorization(&scope.audience)?;
     }
     match name {
+        "assistant_preferences" => {
+            let request = serde_json::from_value::<PreferenceRequest>(args.clone())
+                .map_err(|error| format!("偏好参数无效：{error}"))?;
+            if !matches!(&request, PreferenceRequest::Read) && !has_live_prompt(session_id) {
+                return Err("当前回合已结束，偏好未修改".into());
+            }
+            Ok(json!(update_preferences(app, request)?))
+        }
         "assistant_tasks" => task_context(app, &scope, args).await,
         "assistant_files" => {
             let target = args
@@ -1710,6 +1983,22 @@ async fn action_details(
             .into(),
         ),
         Action::Unwatch { target } => ("取消关注", target, String::new()),
+        Action::WatchFile { target, path } => {
+            let task = target_task(app, scope, target).await?;
+            file_watch_path(app, &task, path)?;
+            return Ok((
+                "关注文件变化".into(),
+                format!("《{}》中的 {path}", task.title),
+            ));
+        }
+        Action::UnwatchFile { watch_id } => {
+            let file = read_store()?
+                .file_watches
+                .into_iter()
+                .find(|watch| watch.id == *watch_id && watch.audience == scope.audience)
+                .ok_or("未找到这项文件关注")?;
+            return Ok(("停止关注文件".into(), file.relative_path));
+        }
         Action::Schedule { time } => {
             if time.is_empty() || !check_clock(time) {
                 return Err("请指定本机时间 HH:MM".into());
@@ -1800,7 +2089,11 @@ async fn task_context(
             .into_iter()
             .filter(|watch| watch.audience == scope.audience)
             .collect::<Vec<_>>();
-        return Ok(json!({"watches": watches}));
+        let file_watches: Vec<_> = read_store()?.file_watches.into_iter()
+            .filter(|watch| watch.audience == scope.audience)
+            .map(|watch| json!({"watchId": watch.id, "taskId": watch.session_id, "path": watch.relative_path}))
+            .collect();
+        return Ok(json!({"watches": watches, "fileWatches": file_watches}));
     }
     if args.get("schedules").and_then(Value::as_bool) == Some(true) {
         let schedules = read_store()?
@@ -2070,9 +2363,96 @@ struct Notice {
     source_session: Option<String>,
     body: String,
     #[serde(default)]
-    desktop_delivered: bool,
+    related_session: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ChatDelivery {
+    #[default]
+    Desktop,
+    Waiting,
+    Queued,
+    Sent,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatUpdate {
+    id: String,
+    session_id: String,
+    source_session: Option<String>,
     #[serde(default)]
-    weixin_delivered: bool,
+    related_session: Option<String>,
+    body: String,
+    at: String,
+    delivery: ChatDelivery,
+    delivery_error: Option<String>,
+    #[serde(default)]
+    read: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiscoveryReceipt {
+    audience: String,
+    project: String,
+    prompt: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+static CHAT_VISIBLE: AtomicBool = AtomicBool::new(false);
+const MAX_CHAT_UPDATES: usize = 160;
+
+#[tauri::command]
+pub(crate) fn assistant_chat_visible(visible: bool) {
+    CHAT_VISIBLE.store(visible, Ordering::Relaxed);
+}
+
+pub(crate) fn chat_foreground(app: &AppHandle) -> bool {
+    CHAT_VISIBLE.load(Ordering::Relaxed)
+        && app.get_webview_window("main").is_some_and(|window| {
+            window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
+        })
+}
+
+#[tauri::command]
+pub(crate) fn assistant_chat_updates(
+    session_id: String,
+    mark_read: bool,
+) -> Result<Vec<ChatUpdate>, String> {
+    let snapshot = read_store()?;
+    let selected = |entry: &ChatUpdate| entry.session_id == session_id;
+    if mark_read
+        && snapshot
+            .chat_updates
+            .iter()
+            .any(|entry| selected(entry) && !entry.read)
+    {
+        return update(|store| {
+            Ok(store
+                .chat_updates
+                .iter_mut()
+                .filter(|entry| selected(entry))
+                .map(|entry| {
+                    entry.read = true;
+                    entry.clone()
+                })
+                .collect())
+        });
+    }
+    Ok(snapshot.chat_updates.into_iter().filter(selected).collect())
+}
+
+#[tauri::command]
+pub(crate) fn assistant_unread_count() -> Result<usize, String> {
+    let audience = crate::weixin::assistant_audience()?.unwrap_or_else(|| "local".to_owned());
+    let session = current_session(&audience)?;
+    Ok(read_store()?
+        .chat_updates
+        .iter()
+        .filter(|entry| !entry.read && Some(entry.session_id.as_str()) == session.as_deref())
+        .count())
 }
 
 pub(crate) fn turn_lock(session_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
@@ -2227,48 +2607,49 @@ fn persist_task_status(session_id: &str, status: &str) {
 }
 
 pub(crate) fn observe_completion(
+    app: &AppHandle,
     complete: &crate::harness::bridge::CompleteEvent,
     status: &'static str,
 ) {
     settle_posting(&complete.session_id, &complete.prompt_id, None, status);
-    // Completing a dispatched action is independent of the session badge.
-    finish_dispatched_action(
-        &complete.session_id,
-        &complete.prompt_id,
-        match status {
-            "completed" => "任务回合已完成",
-            "stopped" => "任务回合已停止",
-            "paused" => "任务回合已暂停",
-            _ => "任务回合未完成，请打开任务查看",
-        },
-    );
-    if !read_store().is_ok_and(|store| {
+    let tracked = read_store().is_ok_and(|store| {
         store
             .watches
             .iter()
             .any(|watch| watch.session_id == complete.session_id)
-    }) {
+            || store.actions.iter().any(|item| {
+                matches!(&item.progress, ActionProgress::Sending {dispatch, ..}
+                    if dispatch.matches(&complete.session_id, &complete.prompt_id))
+            })
+    });
+    if !tracked {
         return;
     }
+    let body = match status {
+        "completed" => {
+            crate::weixin::completed_reply_excerpt(app, &complete.session_id, &complete.prompt_id)
+                .map(|text| format!("最近一轮已完成。结果摘录：\n{text}"))
+                .unwrap_or_else(|| "最近一轮已完成，可以打开任务查看成果。".into())
+        }
+        "stopped" => "最近一轮已停止。".into(),
+        "paused" => "最近一轮已暂停，可以打开任务继续。".into(),
+        _ => "最近一轮未能完成，可以打开任务查看原因。".into(),
+    };
     let result = update(|store| {
+        let owner =
+            record_dispatched_result(store, &complete.session_id, &complete.prompt_id, &body);
         for watch in store.watches.iter_mut().filter(|watch| {
             watch.session_id == complete.session_id
                 && watch.last_prompt_id.as_deref() != Some(&complete.prompt_id)
         }) {
             watch.last_prompt_id = Some(complete.prompt_id.clone());
-            {
+            if owner.as_ref() != Some(&watch.audience) {
                 store.notices.push(Notice {
                     id: Uuid::now_v7().to_string(),
                     audience: watch.audience.clone(),
                     source_session: Some(complete.session_id.clone()),
-                    body: match status {
-                        "completed" => "最近一轮已结束".into(),
-                        "stopped" => "最近一轮已停止".into(),
-                        "paused" => "最近一轮已暂停".into(),
-                        _ => "最近一轮未能完成".into(),
-                    },
-                    desktop_delivered: false,
-                    weixin_delivered: false,
+                    body: body.clone(),
+                    related_session: None,
                 });
             }
         }
@@ -2282,15 +2663,150 @@ pub(crate) fn observe_completion(
     }
 }
 
-fn in_quiet_time(now: chrono::NaiveTime, prefs: &Preferences) -> bool {
-    match (
-        chrono::NaiveTime::parse_from_str(&prefs.quiet_start, "%H:%M"),
-        chrono::NaiveTime::parse_from_str(&prefs.quiet_end, "%H:%M"),
-    ) {
-        (Ok(start), Ok(end)) if start < end => start <= now && now < end,
-        (Ok(start), Ok(end)) if start > end => now >= start || now < end,
-        _ => false,
+fn task_is_open(task: &SessionSummary) -> bool {
+    matches!(
+        task.status.as_deref(),
+        Some(
+            "working"
+                | "planning"
+                | "paused"
+                | "awaiting_permission"
+                | "awaiting_answer"
+                | "awaiting_approval"
+        )
+    )
+}
+
+fn points_to_task(result: &str, title: &str) -> bool {
+    let key = |text: &str| {
+        text.chars()
+            .filter(|character| character.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let title = key(title);
+    title.chars().count() >= 5 && key(result).contains(&title)
+}
+
+pub(crate) async fn observe_project_result(
+    app: &AppHandle,
+    session_id: &str,
+    prompt: &str,
+    result: &str,
+) -> Result<(), String> {
+    let snapshot = read_store()?;
+    if snapshot.preferences.proactive != ProactiveMode::On {
+        return Ok(());
     }
+    let Some(source) = crate::sessions::find_session_summary(session_id)?
+        .filter(|task| !task.hidden && task.archived != Some(true))
+    else {
+        return Ok(());
+    };
+    let Some(project) = source
+        .project_id
+        .as_deref()
+        .filter(|project| !project.is_empty())
+    else {
+        return Ok(());
+    };
+    let audience = crate::weixin::assistant_audience()?.unwrap_or_else(|| "local".into());
+    if current_session(&audience)?.is_none()
+        || snapshot
+            .watches
+            .iter()
+            .any(|watch| watch.audience == audience && watch.session_id == session_id)
+        || snapshot.notices.iter().any(|notice| {
+            notice.audience == audience && notice.source_session.as_deref() == Some(session_id)
+        })
+    {
+        return Ok(());
+    }
+    let tasks = list_tasks(app, &audience).await?;
+    if !tasks.iter().any(|task| task.session_id == session_id) {
+        return Ok(());
+    }
+    let fresh_since = chrono::Utc::now() - chrono::Duration::days(7);
+    let ignored = |id: &str| {
+        snapshot
+            .ignored_discoveries
+            .iter()
+            .any(|(scope, target)| scope == &audience && target == id)
+    };
+    let Some(target) = tasks
+        .iter()
+        .filter(|task| task.session_id != session_id && task.project_id.as_deref() == Some(project))
+        .filter(|task| {
+            task_is_open(task) && !ignored(&task.session_id) && points_to_task(result, &task.title)
+        })
+        .filter(|task| {
+            task.updated_at
+                .as_deref()
+                .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok())
+                .is_some_and(|stamp| stamp >= fresh_since)
+        })
+        .max_by(|left, right| left.updated_at.cmp(&right.updated_at))
+        .filter(|_| !ignored(session_id))
+    else {
+        return Ok(());
+    };
+    let excerpt: String = result.trim().chars().take(280).collect();
+    if excerpt.chars().count() < 24 {
+        return Ok(());
+    }
+    let now = chrono::Utc::now();
+    update(|store| {
+        if store.preferences.proactive != ProactiveMode::On
+            || store.ignored_discoveries.iter().any(|(scope, id)| {
+                scope == &audience && (id == session_id || id == &target.session_id)
+            })
+            || store.discovery_receipts.iter().any(|item| {
+                item.audience == audience
+                    && (item.prompt == prompt
+                        || (item.project == project
+                            && now - item.created_at < chrono::Duration::hours(12)))
+            })
+        {
+            return Ok(());
+        }
+        if store.discovery_receipts.len() >= 200 {
+            store.discovery_receipts.remove(0);
+        }
+        store.discovery_receipts.push(DiscoveryReceipt {
+            audience: audience.clone(),
+            project: project.into(),
+            prompt: prompt.into(),
+            created_at: now,
+        });
+        store.notices.push(Notice {
+            id: Uuid::now_v7().to_string(), audience,
+            source_session: Some(session_id.into()), related_session: Some(target.session_id.clone()),
+            body: format!("有了新结果。以下是任务输出摘录：\n{excerpt}\n\n同一项目的《{}》还没收尾。需要我看看这份结果是否能帮它推进吗？", target.title),
+        });
+        Ok(())
+    })
+}
+
+fn interaction_audiences(store: &Store, session_id: &str) -> HashSet<String> {
+    let mut audiences: HashSet<_> = store
+        .watches
+        .iter()
+        .filter(|watch| watch.session_id == session_id)
+        .map(|watch| watch.audience.clone())
+        .collect();
+    for action in &store.actions {
+        if matches!(&action.progress, ActionProgress::Sending { dispatch, .. } if dispatch.target == session_id)
+        {
+            if let Some(scope) = store
+                .conversations
+                .iter()
+                .find(|scope| scope.session_id.as_deref() == Some(&action.session_id))
+            {
+                audiences.insert(scope.audience.clone());
+            }
+        }
+    }
+    audiences
 }
 
 pub(crate) fn start(app: &AppHandle) {
@@ -2310,35 +2826,35 @@ pub(crate) fn start(app: &AppHandle) {
                 return;
             };
             persist_task_status(session_id, status);
-            if !read_store().is_ok_and(|store| {
-                store
-                    .watches
-                    .iter()
-                    .any(|watch| watch.session_id == session_id)
-            }) {
+            if !read_store()
+                .is_ok_and(|store| !interaction_audiences(&store, session_id).is_empty())
+            {
                 return;
             }
+            let body = payload
+                .pointer("/questions/0/question")
+                .and_then(Value::as_str)
+                .filter(|question| !question.trim().is_empty())
+                .map(|question| {
+                    format!("{body}：{}", question.chars().take(240).collect::<String>())
+                })
+                .unwrap_or_else(|| format!("{body}。可以打开任务处理。"));
             if let Err(error) = update(|store| {
-                for watch in store
-                    .watches
-                    .iter()
-                    .filter(|watch| watch.session_id == session_id)
-                {
-                    let id = format!("{}:{request_id}", watch.id);
+                for audience in interaction_audiences(store, session_id) {
+                    let id = format!("interaction-{audience}:{request_id}");
                     if !store.notices.iter().any(|notice| notice.id == id) {
                         store.notices.push(Notice {
                             id,
-                            audience: watch.audience.clone(),
+                            audience,
                             source_session: Some(session_id.into()),
-                            body: body.into(),
-                            desktop_delivered: false,
-                            weixin_delivered: false,
+                            body: body.clone(),
+                            related_session: None,
                         });
                     }
                 }
                 Ok(())
             }) {
-                tracing::warn!(%error, %request_id, "assistant interaction reminder was not saved");
+                tracing::warn!(%error, %request_id, "Echo could not save the interaction update");
             }
         });
     }
@@ -2359,8 +2875,7 @@ const NOTICE_BATCH: usize = 200;
 fn notice_batch(store: &mut Store) -> std::vec::IntoIter<Notice> {
     let count = store.notices.len().min(NOTICE_BATCH);
     let batch = store.notices[..count].to_vec();
-    // Keep delivery flags on the same record. A persistently offline
-    // channel must not monopolize the head of the queue after a restart.
+    // Rotate pending records so one unavailable connection cannot block later messages.
     store.notices.rotate_left(count);
     batch.into_iter()
 }
@@ -2373,15 +2888,115 @@ fn next_notices() -> Result<std::vec::IntoIter<Notice>, String> {
     update(|store| Ok(notice_batch(store)))
 }
 
+fn file_watch_path(
+    app: &AppHandle,
+    task: &SessionSummary,
+    relative: &str,
+) -> Result<PathBuf, String> {
+    let access = app.state::<crate::shell_fs::FilesystemAccess>();
+    let root = access.require_workspace(&task.cwd)?;
+    let relative_path = Path::new(relative);
+    if relative.len() > 512
+        || relative_path.components().next().is_none()
+        || !relative_path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("请输入任务工作区内的相对文件路径".into());
+    }
+    let file = access.require_authorized_file(&root.join(relative_path))?;
+    if !file.starts_with(&root) {
+        return Err("只能关注当前任务工作区内的文件".into());
+    }
+    Ok(file)
+}
+
+fn file_watch_version(
+    app: &AppHandle,
+    task: &SessionSummary,
+    relative: &str,
+) -> Result<(String, String), String> {
+    use sha2::{Digest, Sha256};
+    let file = file_watch_path(app, task, relative)?;
+    let bytes = crate::shell_fs::read_regular_file_bounded(&file, 8 * 1024 * 1024)?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let excerpt = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|value| !value.contains('\0'))
+        .map(|value| value.chars().take(1800).collect())
+        .unwrap_or_default();
+    Ok((digest, excerpt))
+}
+
+async fn check_file_watches(app: &AppHandle, watches: Vec<FileWatch>) -> Result<(), String> {
+    for watch in watches {
+        let Some(session) = current_session(&watch.audience)? else {
+            continue;
+        };
+        let Some(scope) = conversation(&session)? else {
+            continue;
+        };
+        let Ok(task) = target_task(app, &scope, &watch.session_id).await else {
+            continue;
+        };
+        let Ok((digest, text_excerpt)) = file_watch_version(app, &task, &watch.relative_path)
+        else {
+            continue;
+        };
+        if digest == watch.digest {
+            continue;
+        }
+        let new_line = text_excerpt.lines().map(str::trim).find(|line| {
+            !line.is_empty() && !watch.text_excerpt.lines().any(|old| old.trim() == *line)
+        });
+        let mut body = format!("你关注的文件 {} 已更新。", watch.relative_path);
+        if let Some(line) = new_line {
+            body.push_str(&format!(
+                "\n新增或修改的内容：{}",
+                line.chars().take(180).collect::<String>()
+            ));
+        }
+        body.push_str("\n需要我核对这次修改对任务的影响吗？");
+        update(|store| {
+            let Some(entry) = store
+                .file_watches
+                .iter_mut()
+                .find(|entry| entry.id == watch.id && entry.digest == watch.digest)
+            else {
+                return Ok(());
+            };
+            entry.digest = digest;
+            entry.text_excerpt = text_excerpt;
+            let prefix = format!("file-{}-", watch.id);
+            store
+                .notices
+                .retain(|notice| !notice.id.starts_with(&prefix));
+            store.notices.push(Notice {
+                id: format!("{prefix}{}", Uuid::now_v7()),
+                audience: watch.audience,
+                source_session: Some(watch.session_id),
+                related_session: None,
+                body,
+            });
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 async fn tick(app: &AppHandle) -> Result<(), String> {
     let snapshot = read_store()?;
-    let now = chrono::Local::now();
-    if in_quiet_time(now.time(), &snapshot.preferences) {
-        return Ok(());
+    if snapshot.preferences.proactive != ProactiveMode::Off && !snapshot.file_watches.is_empty() {
+        check_file_watches(app, snapshot.file_watches).await?;
     }
+    let now = chrono::Local::now();
     let today = now.date_naive().to_string();
     let time = now.format("%H:%M").to_string();
-    for schedule in snapshot.schedules {
+    for schedule in snapshot
+        .schedules
+        .into_iter()
+        .filter(|_| snapshot.preferences.proactive != ProactiveMode::Off)
+    {
         if schedule.last_day.as_ref() == Some(&today) || time < schedule.time {
             continue;
         }
@@ -2396,9 +3011,14 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                 .or_insert(0) += 1;
         }
         let count = |key: &str| counts.get(key).copied().unwrap_or(0);
-        let body = format!("任务汇总：共 {total} 项，运行中 {}，待处理 {}，最近一轮已结束 {}，失败 {}，状态未知 {}。",
-            count("working") + count("planning"), count("awaiting_permission") + count("awaiting_answer")
-                + count("awaiting_approval"), count("completed"), count("failed"), count("unknown"));
+        let body = format!(
+            "任务汇总：共 {total} 项，运行中 {}，待处理 {}，最近一轮已结束 {}，失败 {}，状态未知 {}。",
+            count("working") + count("planning"),
+            count("awaiting_permission") + count("awaiting_answer") + count("awaiting_approval"),
+            count("completed"),
+            count("failed"),
+            count("unknown")
+        );
         update(|store| {
             if let Some(live) = store
                 .schedules
@@ -2412,8 +3032,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                         audience: schedule.audience,
                         source_session: None,
                         body,
-                        desktop_delivered: false,
-                        weixin_delivered: false,
+                        related_session: None,
                     });
                 }
             }
@@ -2421,6 +3040,36 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
         })?;
     }
     for notice in next_notices()? {
+        let prefs = &snapshot.preferences;
+        if prefs.proactive == ProactiveMode::Off
+            || (notice.related_session.is_some() && prefs.proactive != ProactiveMode::On)
+        {
+            delete_notice(&notice.id)?;
+            continue;
+        }
+        if let Some(target) = notice.related_session.as_deref() {
+            let destination = current_session(&notice.audience)?;
+            let Some(scope) = destination
+                .as_deref()
+                .map(conversation)
+                .transpose()?
+                .flatten()
+            else {
+                delete_notice(&notice.id)?;
+                continue;
+            };
+            let target_open = target_task(app, &scope, target)
+                .await
+                .is_ok_and(|task| task_is_open(&task));
+            let source_allowed = match notice.source_session.as_deref() {
+                Some(source) => target_task(app, &scope, source).await.is_ok(),
+                None => false,
+            };
+            if !target_open || !source_allowed {
+                delete_notice(&notice.id)?;
+                continue;
+            }
+        }
         if let (Some(session), Some((_, request))) =
             (notice.source_session.as_deref(), notice.id.split_once(':'))
         {
@@ -2492,57 +3141,166 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
         } else {
             notice.body.clone()
         };
-        let desktop_done = notice.desktop_delivered
-            || !snapshot.preferences.desktop_reminders
-            || crate::notifications::assistant_desktop_reminder(
-                app,
-                &notice.id,
-                notice.source_session.as_deref(),
-                &message,
-            )
-            .await
-            .is_ok();
-        let weixin_done = notice.weixin_delivered
-            || !remote
-            || !snapshot.preferences.weixin_reminders
-            || crate::weixin::notify_assistant(
-                &notice.audience,
-                &notice.id,
-                notice.source_session.as_deref(),
-                &message,
-            )
-            .await
-            .is_ok();
-        record_notice_delivery(notice, &message, desktop_done, weixin_done)?;
+        deliver_notice(app, notice, message).await?;
     }
     Ok(())
 }
 
-fn record_notice_delivery(
-    notice: Notice,
-    message: &str,
-    desktop_done: bool,
-    weixin_done: bool,
-) -> Result<(), String> {
+fn delete_notice(id: &str) -> Result<(), String> {
     update(|store| {
-        if let Some(item) = store.notices.iter_mut().find(|item| item.id == notice.id) {
-            item.desktop_delivered |= desktop_done;
-            item.weixin_delivered |= weixin_done;
-        }
-        if desktop_done && weixin_done {
-            store.notices.retain(|item| item.id != notice.id);
-            if store.activity.len() >= MAX_ACTIVITY {
-                store.activity.remove(0);
+        store.notices.retain(|entry| entry.id != id);
+        if let Some(entry) = store.chat_updates.iter_mut().find(|entry| entry.id == id) {
+            if entry.delivery == ChatDelivery::Waiting {
+                entry.delivery = ChatDelivery::Desktop;
+                entry.delivery_error = None;
             }
-            store.activity.push(Activity {
-                title: message.chars().take(256).collect(),
-                status: "提醒".into(),
-                session_id: notice.source_session,
-                at: chrono::Utc::now().to_rfc3339(),
-            });
         }
         Ok(())
     })
+}
+
+async fn deliver_notice(app: &AppHandle, notice: Notice, message: String) -> Result<(), String> {
+    let Some(session) = current_session(&notice.audience)? else {
+        return Ok(());
+    };
+    if check_conversation_access(app, &session).await.is_err() {
+        return delete_notice(&notice.id);
+    }
+    let foreground = chat_foreground(app);
+    let entry = update(|store| {
+        if !store.notices.iter().any(|pending| pending.id == notice.id) {
+            return Ok(None);
+        }
+        if let Some(existing) = store
+            .chat_updates
+            .iter()
+            .find(|entry| entry.id == notice.id)
+        {
+            return Ok(Some(existing.clone()));
+        }
+        let entry = ChatUpdate {
+            id: notice.id.clone(),
+            session_id: session,
+            source_session: notice.source_session.clone(),
+            related_session: notice.related_session.clone(),
+            body: message,
+            at: chrono::Utc::now().to_rfc3339(),
+            delivery: if notice.audience != "local" && !foreground {
+                ChatDelivery::Waiting
+            } else {
+                ChatDelivery::Desktop
+            },
+            delivery_error: None,
+            read: false,
+        };
+        if store.chat_updates.len() >= MAX_CHAT_UPDATES {
+            if let Some(index) = store.chat_updates.iter().position(|entry| {
+                matches!(entry.delivery, ChatDelivery::Desktop | ChatDelivery::Sent)
+            }) {
+                store.chat_updates.remove(index);
+            } else {
+                return Err("等待投递的 Echo 消息已达上限".into());
+            }
+        }
+        store.chat_updates.push(entry.clone());
+        Ok(Some(entry))
+    })?;
+    let Some(entry) = entry else {
+        return Ok(());
+    };
+    let _ = app.emit("assistant://chat-updated", &entry.session_id);
+    if entry.delivery != ChatDelivery::Waiting {
+        return delete_notice(&notice.id);
+    }
+    let result = crate::weixin::notify_assistant(
+        &notice.audience,
+        &notice.id,
+        Some(&entry.session_id),
+        &entry.body,
+    )
+    .await;
+    update(|store| {
+        if let Some(entry) = store
+            .chat_updates
+            .iter_mut()
+            .find(|entry| entry.id == notice.id)
+        {
+            if entry.delivery == ChatDelivery::Waiting {
+                if result.is_ok() {
+                    entry.delivery = ChatDelivery::Queued;
+                }
+                entry.delivery_error = result
+                    .as_ref()
+                    .err()
+                    .map(|error| error.chars().take(160).collect());
+            }
+        }
+        if result.is_ok() {
+            store.notices.retain(|item| item.id != notice.id);
+        }
+        Ok(())
+    })?;
+    let _ = app.emit("assistant://chat-updated", &entry.session_id);
+    Ok(())
+}
+
+fn cancel_updates(store: &mut Store, should_cancel: impl Fn(&ChatUpdate) -> bool) -> Vec<String> {
+    store
+        .chat_updates
+        .iter_mut()
+        .filter(|entry| {
+            matches!(entry.delivery, ChatDelivery::Waiting | ChatDelivery::Queued)
+                && should_cancel(entry)
+        })
+        .map(|entry| {
+            entry.delivery = ChatDelivery::Desktop;
+            entry.delivery_error = None;
+            entry.id.clone()
+        })
+        .collect()
+}
+
+fn settle_cancelled_updates(app: &AppHandle, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    if let Err(error) = crate::weixin::cancel_assistant_updates(ids) {
+        tracing::warn!(%error, "Echo could not cancel queued Weixin messages");
+    }
+    let _ = app.emit("assistant://chat-updated", ());
+}
+
+pub(crate) fn report_weixin_delivery(app: &AppHandle, id: &str, result: Result<(), &str>) {
+    let error = result
+        .err()
+        .map(|text| text.chars().take(160).collect::<String>());
+    if !read_store().is_ok_and(|store| {
+        store.chat_updates.iter().any(|entry| {
+            entry.id == id
+                && entry.delivery != ChatDelivery::Sent
+                && (entry.delivery_error != error || error.is_none())
+        })
+    }) {
+        return;
+    }
+    let changed = update(|store| {
+        let Some(entry) = store.chat_updates.iter_mut().find(|entry| entry.id == id) else {
+            return Ok(None);
+        };
+        if entry.delivery != ChatDelivery::Desktop && entry.delivery != ChatDelivery::Sent {
+            if error.is_none() {
+                entry.delivery = ChatDelivery::Sent;
+            } else {
+                entry.delivery = ChatDelivery::Queued;
+            }
+            entry.delivery_error = error;
+            return Ok(Some(entry.session_id.clone()));
+        }
+        Ok(None)
+    });
+    if let Ok(Some(session)) = changed {
+        let _ = app.emit("assistant://chat-updated", &session);
+    }
 }
 
 #[derive(Deserialize)]
@@ -2895,125 +3653,83 @@ mod tests {
     }
 
     #[test]
-    fn phase5_watch_completion_survives_full_queue_and_partial_delivery_restart() {
-        let Some(step) = crate::providers::phase5_restart(&["full", "drain", "retry", "verify"])
-        else {
-            return;
-        };
-        let event = crate::harness::bridge::CompleteEvent {
-            session_id: "task".into(),
-            prompt_id: "turn".into(),
-            stop_reason: "end_turn".into(),
-            turn_id: None,
-            cancel_trigger: None,
-            cancellation_category: None,
-            agent_result: None,
-            recovery_summary: false,
-        };
-        if step == "full" {
-            update(|store| {
-                for i in 0..200 {
-                    store.notices.push(Notice {
-                        id: i.to_string(),
-                        audience: "local".into(),
-                        source_session: None,
-                        body: "old".into(),
-                        desktop_delivered: false,
-                        weixin_delivered: false,
-                    });
-                }
-                store.watches.push(Watch {
-                    id: "watch".into(),
-                    session_id: "task".into(),
-                    audience: "fixture".into(),
-                    recurring: false,
-                    last_prompt_id: None,
-                });
-                Ok(())
-            })
-            .unwrap();
-            observe_completion(&event, "completed");
-            return;
-        }
-        observe_completion(&event, "completed");
-        let mut restored = read_store().unwrap();
-        assert!(restored.watches.is_empty());
-        if step == "drain" {
-            assert_eq!(restored.notices.len(), 201);
-            let batch = notice_batch(&mut restored).collect::<Vec<_>>();
-            assert_eq!(batch.len(), 200);
-            for old in batch {
-                assert!(old.source_session.is_none());
-                record_notice_delivery(old, "old", true, true).unwrap();
-            }
-            let next = notice_batch(&mut read_store().unwrap()).next().unwrap();
-            assert_eq!(next.source_session.as_deref(), Some("task"));
-            record_notice_delivery(next, "new", true, false).unwrap();
-        } else if step == "retry" {
-            assert_eq!(restored.notices.len(), 1);
-            let next = notice_batch(&mut restored).next().unwrap();
-            assert!(next.desktop_delivered && !next.weixin_delivered);
-            record_notice_delivery(next, "new", true, true).unwrap();
-        } else {
-            assert!(restored.notices.is_empty());
-            assert_eq!(
-                restored
-                    .activity
-                    .iter()
-                    .filter(|a| a.title == "new")
-                    .count(),
-                1
-            );
-        }
-    }
-
-    #[test]
-    fn overflow_notices_survive_restart_and_drain_in_order() {
+    fn notices_preserve_order_across_bounded_batches() {
         let mut store = Store::default();
         for index in 0..202 {
             store.notices.push(Notice {
                 id: index.to_string(),
                 audience: "local".into(),
                 source_session: None,
-                body: "提醒".into(),
-                desktop_delivered: false,
-                weixin_delivered: false,
+                body: "任务更新".into(),
+                related_session: None,
             });
         }
-        let mut restored: Store =
-            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
-        for item in &mut store.notices[..200] {
-            item.desktop_delivered = true;
-            item.audience = "weixin".into();
-        }
         assert_eq!(notice_batch(&mut store).count(), 200);
-        let mut retried: Store =
-            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
-        let mut second = notice_batch(&mut retried);
-        assert_eq!(second.next().unwrap().id, "200");
-        assert_eq!(second.next().unwrap().id, "201");
-        assert!(second.all(|n| n.desktop_delivered && !n.weixin_delivered));
-        restored.notices.drain(..200);
-        assert_eq!(
-            notice_batch(&mut restored)
-                .map(|item| item.id)
-                .collect::<Vec<_>>(),
-            ["200", "201"]
-        );
+        let restored = serde_json::to_vec(&store).unwrap();
+        let mut restored: Store = serde_json::from_slice(&restored).unwrap();
+        assert_eq!(notice_batch(&mut restored).next().unwrap().id, "200");
     }
 
     #[test]
-    fn quiet_hours_can_cross_midnight() {
-        let prefs = Preferences {
-            quiet_start: "22:30".into(),
-            quiet_end: "07:00".into(),
+    fn conversational_preferences_patch_and_reset() {
+        let request: PreferenceRequest = serde_json::from_value(json!({
+            "kind": "update", "name": " 小回 ", "style": "concise", "proactive": "followed",
+        }))
+        .unwrap();
+        let initial = Preferences {
+            nickname: "小傅".into(),
             ..Default::default()
         };
-        let time = |value| chrono::NaiveTime::parse_from_str(value, "%H:%M").unwrap();
-        assert!(in_quiet_time(time("22:30"), &prefs));
-        assert!(in_quiet_time(time("06:59"), &prefs));
-        assert!(!in_quiet_time(time("07:00"), &prefs));
-        assert!(!in_quiet_time(time("14:00"), &prefs));
+        let next = request.apply(initial).unwrap();
+        assert_eq!(next.name, "小回");
+        assert_eq!(next.nickname, "小傅");
+        assert!(matches!(next.style, ReplyStyle::Concise));
+        assert_eq!(next.proactive, ProactiveMode::Followed);
+        assert!(PreferenceRequest::Reset
+            .apply(next)
+            .unwrap()
+            .nickname
+            .is_empty());
+        assert!(preference_text("坏\0名字", 40, false).is_err());
+    }
+
+    #[test]
+    fn discovery_requires_a_reference_to_the_other_task() {
+        assert!(points_to_task(
+            "新题库适用于 ECHO 与 WorkBuddy 评测。",
+            "Echo 与 WorkBuddy 评测",
+        ));
+        assert!(!points_to_task(
+            "同一个项目完成了财务报表。",
+            "Echo 与 WorkBuddy 评测",
+        ));
+    }
+
+    #[test]
+    fn cancelling_unsent_updates_preserves_conversation_and_sent_receipts() {
+        let pending = ChatUpdate {
+            id: "pending".into(),
+            session_id: "conversation".into(),
+            source_session: Some("task".into()),
+            related_session: None,
+            body: "已经找到新进展".into(),
+            at: "2026-12-19T12:00:00Z".into(),
+            delivery: ChatDelivery::Queued,
+            delivery_error: Some("暂时离线".into()),
+            read: false,
+        };
+        let mut sent = pending.clone();
+        sent.id = "sent".into();
+        sent.delivery = ChatDelivery::Sent;
+        let mut store = Store {
+            chat_updates: vec![pending, sent],
+            ..Store::default()
+        };
+        assert_eq!(cancel_updates(&mut store, |_| true), ["pending"]);
+        assert!(store.chat_updates[0].delivery == ChatDelivery::Desktop);
+        assert!(store.chat_updates[0].delivery_error.is_none());
+        assert!(store.chat_updates[1].delivery == ChatDelivery::Sent);
+        assert_eq!(store.chat_updates[0].body, "已经找到新进展");
     }
 
     #[test]

@@ -65,9 +65,9 @@
   background: var(--echo-bg-input);
   box-shadow: none;
 }
-.settings-modal .weixin-channel__card { border-radius: var(--echo-radius-card); background: var(--echo-bg-primary); }
-.settings-modal .weixin-channel__code { flex-wrap: wrap; }
-.settings-modal .weixin-channel__code .form-control { flex: 1 1 160px; }
+.assistant-weixin-dialog .weixin-channel__card { border-radius: var(--echo-radius-card); background: var(--echo-bg-primary); }
+.assistant-weixin-dialog .weixin-channel__code { flex-wrap: wrap; }
+.assistant-weixin-dialog .weixin-channel__code .form-control { flex: 1 1 160px; }
 .storage-panel__browser { border-top: 1px solid var(--ui-line); }
 .storage-panel__browser-title { padding: 14px 14px 0; }
 

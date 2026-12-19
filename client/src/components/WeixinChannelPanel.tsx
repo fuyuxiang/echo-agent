@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import QRCode from "qrcode";
 import { useAppDialog } from "./AppDialog";
 import {
-  weixinDisconnect, weixinQrPoll, weixinQrStart, weixinRevokeSession, weixinSetWorkspaces, weixinStatus,
+  weixinDisconnect, weixinQrCancel, weixinQrPoll, weixinQrStart, weixinRevokeSession, weixinSetWorkspaces, weixinStatus,
   type WeixinStatus,
 } from "@/lib/weixin-client";
 
@@ -17,7 +17,10 @@ const STATUS: Record<string, string> = {
   scaned_but_redirect: "正在连接微信服务…",
 };
 
-export function WeixinChannelPanel(_props: { onToast?: (message: string) => void }) {
+export function WeixinChannelPanel({ initialMode = "manage" }: {
+  initialMode?: "manage" | "bind" | "rebind" | "disconnect";
+}) {
+  const [replacing, setReplacing] = useState(initialMode === "rebind");
   const [status, setStatus] = useState<WeixinStatus | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -36,6 +39,8 @@ export function WeixinChannelPanel(_props: { onToast?: (message: string) => void
   // launched before or during them, and any response after disconnect/unmount.
   const generation = useRef(0);
   const pollingGeneration = useRef<number | null>(null);
+  const pairing = useRef(false);
+  const startedFromConversation = useRef(false);
   const { requestConfirmation, dialog } = useAppDialog();
 
   useEffect(() => {
@@ -51,7 +56,11 @@ export function WeixinChannelPanel(_props: { onToast?: (message: string) => void
     void invoke<Workspace[]>("agent_list_workspaces")
       .then((spaces) => { if (active) { setWorkspaces(spaces); setWorkspacesError(""); setWorkspacesLoading(false); } })
       .catch((cause) => { if (active) { setWorkspacesError(String(cause)); setWorkspacesLoading(false); } });
-    return () => { active = false; generation.current += 1; };
+    return () => {
+      active = false;
+      generation.current += 1;
+      if (pairing.current) void weixinQrCancel().catch(() => {});
+    };
   }, []);
 
   useEffect(() => {
@@ -115,6 +124,7 @@ export function WeixinChannelPanel(_props: { onToast?: (message: string) => void
     setQrStatus("");
     setVerifyCode("");
     setCheckingCode(false);
+    pairing.current = true;
     try {
       const result = await weixinQrStart();
       if (current !== generation.current) return;
@@ -137,13 +147,22 @@ export function WeixinChannelPanel(_props: { onToast?: (message: string) => void
           setError("");
           setQrStatus(result.status);
           if (result.connected) {
-            const next = await weixinStatus();
-            if (current !== generation.current) return;
-            setStatus(next);
-            setSelected(next.allowedWorkspaces);
-            setDefaultWorkspace(next.defaultWorkspace ?? next.allowedWorkspaces[0] ?? "");
+            pairing.current = false;
             setQrUrl("");
-
+            setReplacing(false);
+            try {
+              const next = await weixinStatus();
+              if (current !== generation.current) return;
+              setStatus(next);
+              setSelected(next.allowedWorkspaces);
+              setDefaultWorkspace(next.defaultWorkspace ?? next.allowedWorkspaces[0] ?? "");
+              setStatusError("");
+            } catch (cause) {
+              if (current === generation.current) {
+                setStatus(null);
+                setStatusError(String(cause));
+              }
+            }
             return;
           }
           if (["expired", "verify_code_blocked", "binded_redirect"].includes(result.status)) return;
@@ -162,6 +181,17 @@ export function WeixinChannelPanel(_props: { onToast?: (message: string) => void
       if (pollingGeneration.current === current) pollingGeneration.current = null;
       if (current === generation.current) setCheckingCode(false);
     }
+  };
+
+  const cancelRebind = () => {
+    generation.current += 1;
+    pairing.current = false;
+    void weixinQrCancel().catch(cause => setError(String(cause)));
+    setReplacing(false);
+    setBusy(false);
+    setQrUrl("");
+    setQrStatus("");
+    setError("");
   };
 
   const submitCode = () => {
@@ -219,26 +249,36 @@ export function WeixinChannelPanel(_props: { onToast?: (message: string) => void
     onError: (cause) => setError(String(cause)),
   });
 
+  useEffect(() => {
+    if (!status || startedFromConversation.current
+      || (initialMode !== "rebind" && (initialMode !== "bind" || status.connected))) return;
+    startedFromConversation.current = true;
+    void start();
+  }, [initialMode, status]);
+
   return <div className="weixin-channel">
 
     {error && <div className="panel-inline-error" role="alert">{error}<button type="button" className="settings-btn" onClick={() => setError("")}>关闭</button></div>}
     {!status && <div className="weixin-channel__card" role="status">{statusError ? <>绑定状态读取失败：{statusError}<div className="weixin-channel__recovery"><button type="button" className="settings-btn" onClick={refreshStatus}>重试</button><button type="button" className="settings-btn settings-btn--danger weixin-channel__secondary" onClick={disconnect}>清除本机绑定</button></div></> : "正在读取绑定状态…"}</div>}
-    {status && !status.connected && <section className="weixin-channel__card">
-      <h3>绑定微信</h3>
+    {status && (!status.connected || replacing) && <section className="weixin-channel__card">
+      <h3>{replacing ? "重新绑定微信" : "绑定微信"}</h3>
       <p>用微信扫码并确认，二维码仅在本机显示。</p>
       {qrImage && <img className="weixin-channel__qr" src={qrImage} alt="微信绑定二维码" />}
       {qrUrl && <p aria-live="polite">{STATUS[qrStatus] ?? qrStatus}</p>}
       {qrStatus === "need_verifycode" && <div className="weixin-channel__code"><input className="form-control" aria-label="微信配对码" inputMode="numeric" value={verifyCode} onChange={(event) => setVerifyCode(event.target.value)} placeholder="微信显示的配对码" disabled={checkingCode} /><button type="button" className="settings-btn settings-btn--primary" onClick={submitCode} disabled={checkingCode}>{checkingCode ? "正在验证…" : "提交配对码"}</button></div>}
       <button type="button" className="settings-btn settings-btn--primary" onClick={() => void start()} disabled={busy}>{busy ? "正在获取…" : qrUrl ? "刷新二维码" : "获取绑定二维码"}</button>
+      {replacing && <button type="button" className="settings-btn" onClick={cancelRebind}>取消换绑</button>}
     </section>}
-    {status?.connected && <>
+    {status?.connected && !replacing && <>
       <section className="weixin-channel__card"><div className="weixin-channel__card-header"><h3>{status.online && !statusError ? "已连接" : "已绑定，连接中"}</h3><button type="button" className="settings-btn weixin-channel__secondary" onClick={refreshStatus}>刷新状态</button></div>
         <p>连接状态：{statusError ? `无法确认 · ${statusError}` : status.online ? "正在接收微信消息" : "暂时无法接收消息，等待自动恢复"}{status.lastError && !statusError ? ` · ${status.lastError}` : ""}</p>
         {status.pendingReplies > 0 && <p role="status">{status.pendingReplies} 条消息或附件等待发送。</p>}
-        {status.contextReady === false && <p>请先在微信给 ClawBot 发一条消息，随后即可接收桌面发出的附件。</p>}
+        {status.contextReady === false && <p>请先在微信给 ClawBot 发一条消息，以启用微信接收。</p>}
 
-        <p>当前会话：{status.activeSession ? `${status.activeSessionTitle ?? "任务"}` : "我的助理"}</p>
-        <p>右键任务并选择「在微信继续」可切换会话。在微信发送「返回助理」可回到我的助理。</p>
+        <p>当前会话：{status.activeSession ? `${status.activeSessionTitle ?? "任务"}` : "Echo"}</p>
+        <p>右键任务并选择「在微信继续」可切换会话。在微信发送「返回助理」可回到 Echo。</p>
+        <button type="button" className="settings-btn" onClick={() => setReplacing(true)}>重新绑定</button>
+        {initialMode === "disconnect" && <button type="button" className="settings-btn settings-btn--danger" onClick={disconnect}>解除绑定</button>}
       </section>
       <section className="weixin-channel__card"><h3>授权工作区</h3>
         <p>微信可访问授权目录中的任务，新任务默认在标记的目录创建。</p>
@@ -272,7 +312,7 @@ export function WeixinChannelPanel(_props: { onToast?: (message: string) => void
         <p>发送「/文件 相对路径」可取回当前工作区内不超过 20 MB 的文件。</p>
         <p>发送文字、语音转写、图片或文档可继续当前会话。任务沿用桌面权限，待确认的请求会带编号。</p>
       </details>
-      <button type="button" className="settings-btn settings-btn--danger weixin-channel__disconnect" onClick={disconnect}>解除绑定</button>
+      {initialMode !== "disconnect" && <button type="button" className="settings-btn settings-btn--danger weixin-channel__disconnect" onClick={disconnect}>解除绑定</button>}
     </>}
     {dialog}
   </div>;

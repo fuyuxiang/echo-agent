@@ -1,7 +1,6 @@
 import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
-import { AssistantWelcome } from "@/components/AssistantWelcome";
-import { assistantOpen, assistantPreferences, assistantSessionScope, type AssistantPreferences, type AssistantSessionScope } from "@/lib/assistant-client";
-import { readDurable, writeDurable } from "@/lib/durable-ui-state";
+import { AssistantWelcome, AssistantWeixinDialog } from "@/components/AssistantWelcome";
+import { assistantChatUpdates, assistantChatVisible, assistantOpen, assistantPreferences, assistantSessionScope, assistantUnreadCount, type AssistantChatUpdate, type AssistantPreferences, type AssistantSessionScope } from "@/lib/assistant-client";
 import { bindTeamProjectSession, canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, teamProjectRequest, type OpenTeamExecution, type TeamProjectSnapshot, type StartTeamWork } from "@/lib/team-project-client";
 import { projectSharingAccount } from "@/lib/project-sharing";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
@@ -197,7 +196,6 @@ import { GroupActionsHost } from "./features/groups/GroupActions";
 const GroupChat = lazy(() => import("./features/groups/GroupChat").then(module => ({ default: module.GroupChat })));
 const SettingsPanel = lazy(() => import("./components/SettingsPanel").then((module) => ({ default: module.SettingsPanel })));
 const WorkBackupDialog = lazy(() => import("./components/WorkBackupDialog").then(module => ({ default: module.WorkBackupDialog })));
-const ASSISTANT_WELCOME_KEY = "echoagent.assistantWelcomeSeen";
 const SearchOverlay = lazy(() => import("./components/SearchOverlay").then((module) => ({ default: module.SearchOverlay })));
 const AboutDialog = lazy(() => import("./components/AboutDialog").then((module) => ({ default: module.AboutDialog })));
 const UpdateDialog = lazy(() => import("./components/UpdateDialog").then((module) => ({ default: module.UpdateDialog })));
@@ -368,25 +366,24 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [assistantSession, setAssistantSession] = useState<{ sessionId: string; scope: AssistantSessionScope | null; name: string }>();
   const [assistantScopeRevision, setAssistantScopeRevision] = useState(0);
   const [assistantScopeError, setAssistantScopeError] = useState<{ sessionId: string; message: string }>();
-  const [assistantFirstUse, setAssistantFirstUse] = useState(false);
-  const [assistantWelcomeSeen, setAssistantWelcomeSeen] = useState(() =>
-    readDurable<boolean>(ASSISTANT_WELCOME_KEY, false, (value): value is boolean => typeof value === "boolean"));
+  const [assistantUpdates, setAssistantUpdates] = useState<{ sessionId: string; entries: AssistantChatUpdate[] }>();
+  const [assistantUnread, setAssistantUnread] = useState(0);
+  const [assistantWeixinMode, setAssistantWeixinMode] = useState<"manage" | "bind" | "rebind" | "disconnect">();
   const openingAssistant = useRef(false);
+  const reopenAssistantAfterBinding = useRef(() => {});
   useEffect(() => {
-    const onPreferences = (event: Event) => {
-      const value = (event as CustomEvent<AssistantPreferences>).detail;
-      setAssistantSession(previous => previous && { ...previous, name: value.name || "我的助理" });
-      setAssistantFirstUse(!value.configured);
-    };
-    window.addEventListener("echo:assistant-preferences", onPreferences);
-    return () => window.removeEventListener("echo:assistant-preferences", onPreferences);
+    let active = true;
+    const subscription = listenDesktopEvent<AssistantPreferences>("assistant://preferences", ({ payload }) => {
+      if (!active || !payload) return;
+      setAssistantSession(previous => previous && { ...previous, name: payload.name || "Echo" });
+    });
+    return () => { active = false; void subscription.then(stop => stop()).catch(() => {}); };
   }, []);
 
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("model");
   const [settingsRequest, setSettingsRequest] = useState(0);
   const [settingsModelId, setSettingsModelId] = useState<string>();
   const [settingsTarget, setSettingsTarget] = useState<SettingsDirectTarget>();
-  const [assistantSetupOpen, setAssistantSetupOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [trayAttention, setTrayAttention] = useState<{ sessionId: string; sequence: number } | null>(null);
   const [trayNewRequest, setTrayNewRequest] = useState(0);
@@ -512,12 +509,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const modalOpen = useModalPresence();
   const { confirm: confirmAutomationExit, dismiss: dismissAutomationExit, dialog: automationExitDialog } = useAppDialog();
 
-  const openSettings = useCallback((section: SettingsSectionId = "general", target?: SettingsDirectTarget, options?: { assistantSetup: boolean }) => {
+  const openSettings = useCallback((section: SettingsSectionId = "general", target?: SettingsDirectTarget) => {
     setSettingsModelId(undefined);
     setSettingsSection(section);
     setSettingsRequest(value => value + 1);
     setSettingsTarget(target);
-    setAssistantSetupOpen(options?.assistantSetup ?? false);
     setSearchOpen(false);
     setAboutOpen(false);
     setSettingsOpen(true);
@@ -1579,8 +1575,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     void assistantSessionScope(currentSessionId).then(async scope => {
       const preferences = scope && await assistantPreferences();
       if (!alive) return;
-      setAssistantSession({ sessionId: currentSessionId, scope, name: preferences?.name || "我的助理" });
-      if (preferences) setAssistantFirstUse(!preferences.configured);
+      setAssistantSession({ sessionId: currentSessionId, scope, name: preferences?.name || "Echo" });
     }).catch(error => {
       if (alive) setAssistantScopeError({ sessionId: currentSessionId, message: friendlyError(error) });
     });
@@ -1959,6 +1954,15 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (!text.trim() && attachments.length === 0 && !draftReplyQuotes?.length && !queueItemId) return false;
     if (!currentSessionId) return handleSendNew(text, attachments);
     const sessionId = currentSessionId;
+    if (assistantScope && !assistantScope.historyOnly && !attachments.length && !queueItemId && !promptTextOverride && !draftReplyQuotes?.length) {
+      const command = text.trim().replace(/[。！？!?]+$/u, "");
+      const action = command.replace(/^(?:请)?(?:帮我|我想|我要|怎么|如何)?/, "");
+      const mode = /^(?:重新绑定|换绑)微信$/.test(action) ? "rebind"
+        : /^(?:绑定|连接)微信$/.test(action) ? "bind"
+        : /^(?:解绑微信|解除微信绑定)$/.test(action) ? "disconnect"
+        : /^(?:查看)?(?:微信连接|微信绑定)(?:状态)?$/.test(action) ? "manage" : undefined;
+      if (mode) { setAssistantWeixinMode(mode); return true; }
+    }
     if (useContinuationStore.getState().pending[sessionId]) {
       showToast("正在创建接续对话，请稍候再发送");
       return false;
@@ -2542,6 +2546,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       setAssistantSession(undefined);
       setAssistantScopeRevision(revision => revision + 1);
       void refreshSessionCatalog();
+      reopenAssistantAfterBinding.current();
     }).then(track).catch(() => {});
     return () => { closed = true; stops.forEach(stop => stop()); };
   }, [refreshSessionCatalog]);
@@ -3645,13 +3650,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     capabilityReturnFocus.current = null;
   }, [placeholderView, currentSessionId]);
   const viewingAssistant = !!assistantScope && !placeholderView;
-  const showAssistantWelcome = viewingAssistant && !assistantScope?.historyOnly && !scopeError
-    && assistantFirstUse && !assistantWelcomeSeen;
-  const continueAssistantSetup = () => {
-    writeDurable(ASSISTANT_WELCOME_KEY, true);
-    setAssistantWelcomeSeen(true);
-    openSettings("assistant", undefined, { assistantSetup: true });
-  };
   const openAssistant = async (localOnly?: boolean) => {
     if (openingAssistant.current) return;
     openingAssistant.current = true;
@@ -3661,8 +3659,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (selection !== selectionGenerationRef.current) return;
       if (!session?.sessionId) throw new Error("助理会话尚未准备好");
       sessionsStore.getState().upsert({ sessionId: session.sessionId, assistantConversation: true });
-      setAssistantSession({ sessionId: session.sessionId, scope: session, name: preferences.name || "我的助理" });
-      setAssistantFirstUse(!preferences.configured);
+      setAssistantSession({ sessionId: session.sessionId, scope: session, name: preferences.name || "Echo" });
       if (viewingAssistant && sessionsStore.getState().currentSessionId === session.sessionId && !sessionNotReady) {
         ++selectionGenerationRef.current;
         setCapabilityVisit(null);
@@ -3676,6 +3673,49 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       openingAssistant.current = false;
     }
   };
+
+  reopenAssistantAfterBinding.current = () => {
+    if (viewingAssistant && !assistantScope?.historyOnly) void openAssistant();
+  };
+  useEffect(() => {
+    if (!assistantWorkspaceCandidate || placeholderView) setAssistantWeixinMode(undefined);
+  }, [assistantWorkspaceCandidate, placeholderView]);
+
+  const chatVisible = Boolean(currentSessionId && !placeholderView && !settingsOpen && !searchOpen && !assistantWeixinMode);
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    void assistantChatVisible(chatVisible).catch(() => {});
+  }, [chatVisible]);
+  useEffect(() => () => {
+    if ("__TAURI_INTERNALS__" in window) void assistantChatVisible(false).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let active = true;
+    let sequence = 0;
+    const refresh = async () => {
+      const version = ++sequence;
+      if (viewingAssistant && currentSessionId) {
+        try {
+          const entries = await assistantChatUpdates(currentSessionId, chatVisible && document.hasFocus());
+          if (active && version === sequence) setAssistantUpdates({ sessionId: currentSessionId, entries });
+        } catch { /* The next focus or message can refresh the conversation. */ }
+      }
+      const unread = await assistantUnreadCount().catch(() => undefined);
+      if (active && version === sequence && typeof unread === "number") setAssistantUnread(unread);
+    };
+    void refresh();
+    const updates = listenDesktopEvent("assistant://chat-updated", () => void refresh());
+    const binding = listenDesktopEvent("assistant://binding-changed", () => void refresh());
+    const focus = () => { void refresh(); };
+    window.addEventListener("focus", focus);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", focus);
+      void updates.then(stop => stop()).catch(() => {});
+      void binding.then(stop => stop()).catch(() => {});
+    };
+  }, [currentSessionId, viewingAssistant, chatVisible]);
 
   const activeNav = capabilityVisit?.destination.route ?? placeholderView ?? (viewingAssistant ? "我的助理" : currentSessionId ? "" : "新建任务");
   const activeSubagentParent = activeSubagentReturnPoint(subagentTrail, currentSessionId);
@@ -3740,6 +3780,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       <div ref={sidebarLayout.bodyRef} style={sidebarLayout.style} className={"app__body" + (sidebarCollapsed ? " app__body--collapsed" : "") + (sidebarLayout.resizing ? " app__body--sidebar-resizing" : "")}>
         <Sidebar
           onOpenAssistant={() => { void openAssistant(); }}
+          assistantUnread={assistantUnread}
           onNewSession={handleNewSession}
           onSelect={handleSelectSession}
           onNavigate={handleNavigate}
@@ -3768,7 +3809,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           <ComposerCapabilityNavigation.Provider value={openComposerCapability}>
           {/* Keep the source composer and its draft controls mounted during management. */}
           <div className="app__composer-source" hidden={Boolean(capabilityVisit)}>
-          {(!currentSessionId || placeholderView || showAssistantWelcome) && !(init?.ok && !initError && ["项目", "组织", "专家·技能·连接器", "项目协作", "技能", "连接器", "插件", "自动化", "知识库", "录音转写"].includes(placeholderView ?? "")) && (
+          {(!currentSessionId || placeholderView) && !(init?.ok && !initError && ["项目", "组织", "专家·技能·连接器", "项目协作", "技能", "连接器", "插件", "自动化", "知识库", "录音转写"].includes(placeholderView ?? "")) && (
             <header className="main-page-controls" data-tauri-drag-region>
               <SessionNavigation sidebarCollapsed={sidebarCollapsed} onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)} onNewTask={handleNewSession} />
             </header>
@@ -3826,12 +3867,18 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   cwd={newSessionTargetCwd}
                   onSelectWorkspace={handleSelectWorkspace}
                 />
-              ) : showAssistantWelcome ? (
-                <AssistantWelcome onContinue={continueAssistantSetup} />
               ) : currentSessionId ? (
                 <ChatView
                   taskRefreshSignal={taskRefreshSignal}
-                  title={viewingAssistant ? currentAssistant?.name || "我的助理" : currentTitle}
+                  introduction={viewingAssistant && !assistantScope?.historyOnly && !scopeError
+                    ? <AssistantWelcome name={currentAssistant?.name || "Echo"} connected={!!assistantScope?.weixinConnected}
+                        onConnect={() => setAssistantWeixinMode("bind")} />
+                    : undefined}
+                  assistantUpdates={assistantUpdates?.sessionId === currentSessionId ? assistantUpdates?.entries : undefined}
+                  onOpenAssistantTask={sessionId => {
+                    void openCatalogSession(sessionId).catch(error => showToast(friendlyError(error)));
+                  }}
+                  title={viewingAssistant ? currentAssistant?.name || "Echo" : currentTitle}
                   projectBreadcrumb={currentProject ? {
                     name: currentProject.name,
                     onOpenProjects: handleOpenProjects,
@@ -3853,12 +3900,18 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                       </div>
                     )}
                   </>}
-                  onRename={handleRenameTitle}
+                  onRename={viewingAssistant ? undefined : handleRenameTitle}
                   navigation={{ sidebarCollapsed, onToggleSidebar: () => setSidebarCollapsed(!sidebarCollapsed), onNewTask: handleNewSession }}
                   headerLeading={activeSubagentParent ? <button type="button" className="main-topbar__return"
                     onClick={handleReturnToParentSession} aria-label={`返回上级任务：${parentSessionTitle}`} title={`返回上级任务：${parentSessionTitle}`}>
                     <ChevronLeftIcon size="sm" /><span>返回上级任务</span>
-                  </button> : undefined}
+                  </button> : viewingAssistant ? <>
+                    <button type="button" className="main-topbar__return" onClick={() => setAssistantWeixinMode("manage")}>微信</button>
+                    {assistantScope?.weixinConnected && !assistantScope.localOnly && <button type="button" className="main-topbar__return"
+                      onClick={() => void openAssistant(true)}>桌面对话</button>}
+                    {assistantScope?.weixinConnected && assistantScope.localOnly && <button type="button" className="main-topbar__return"
+                      onClick={() => void openAssistant(false)}>微信同步对话</button>}
+                  </> : undefined}
                   onSend={handleSendCurrent}
                   onSendNow={handleSendNowCurrent}
                   onCancel={handleCancel}
@@ -3986,6 +4039,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           />
         </Suspense>
       )}
+      {assistantWeixinMode && assistantWorkspaceCandidate && <AssistantWeixinDialog mode={assistantWeixinMode}
+        onClose={() => setAssistantWeixinMode(undefined)} />}
       {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsPanel
@@ -3994,7 +4049,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             requestRevision={settingsRequest}
             initialModelId={settingsModelId}
             initialTarget={settingsTarget}
-            assistantSetup={assistantSetupOpen && settingsSection === "assistant"}
             sessionId={currentSessionId ?? undefined}
             cwd={activeSessionCwd || newSessionTargetCwd}
             onClose={() => setSettingsOpen(false)}

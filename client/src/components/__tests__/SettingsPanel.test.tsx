@@ -69,9 +69,6 @@ vi.mock("@/lib/org-client", () => ({
   listenOrgModelsChanged: vi.fn().mockResolvedValue(() => {}),
 }));
 
-vi.mock("../WeixinChannelPanel", () => ({
-  WeixinChannelPanel: () => <div data-testid="weixin-channel-panel"><h3>微信远程对话</h3></div>,
-}));
 
 vi.mock("@/lib/notify-channels", async (original) => ({
   ...await original<object>(),
@@ -239,7 +236,7 @@ describe("Settings navigation and search", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("通知渠道草稿在通知记录、搜索和微信跳转时保留，确认后才能离开", async () => {
+  it("通知渠道草稿在通知记录和搜索跳转时保留，确认后才能离开", async () => {
     render(<ThemeProvider><SettingsPanel open initialSection="notify-channels" onClose={() => {}} /></ThemeProvider>);
     const add = screen.getByRole("button", { name: "添加渠道" });
     await waitFor(() => expect(add).toBeEnabled());
@@ -251,9 +248,9 @@ describe("Settings navigation and search", () => {
     fireEvent.click(screen.getByRole("option", { name: /备份与恢复/ }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "取消" }));
     expect(screen.getByRole("textbox", { name: "通知渠道显示名" })).toHaveValue("日报");
-    fireEvent.click(screen.getByRole("button", { name: "微信连接" }));
+    fireEvent.click(screen.getByRole("button", { name: "通用" }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃修改" }));
-    await screen.findByRole("heading", { name: "微信连接", level: 2 });
+    await screen.findByRole("heading", { name: "通用", level: 2 });
   });
 
   it("外部直达链接也保护未保存的高级配置，并允许撤销修改", async () => {
@@ -366,8 +363,8 @@ describe("SettingsPanel", () => {
       expect(screen.getByRole("heading", { name: group, level: 2 })).toBeInTheDocument();
     }
 
-    expect(container.querySelectorAll(".settings-navigation__item")).toHaveLength(13);
-    expect(screen.getByRole("button", { name: "我的助理" })).toBeInTheDocument();
+    expect(container.querySelectorAll(".settings-navigation__item")).toHaveLength(10);
+    expect(screen.queryByRole("button", { name: "我的助理" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通知" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
     expect(await screen.findByRole("heading", { name: "通用", level: 2 })).toBeInTheDocument();
@@ -485,7 +482,7 @@ describe("SettingsPanel", () => {
     renderSettings();
 
     const pages = [
-      ["通用", "通用"], ["通知", "通知设置"], ["微信连接", "微信连接"],
+      ["通用", "通用"], ["通知", "通知设置"],
       ["模型", "模型"], ["高级设置", "高级设置"], ["记忆", "记忆"],
       ["模型用量", "模型用量"], ["数据管理", "数据管理"],
       ["安全与权限", "安全与权限"], ["帮助与更新", "帮助与更新"],
@@ -516,25 +513,14 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("button", { name: "数据管理" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("消息通道独立于通知视图，直接打开时也高亮正确入口", async () => {
-    const { rerender } = render(
-      <ThemeProvider><SettingsPanel open initialSection="weixin-channel" onClose={() => {}} /></ThemeProvider>,
-    );
-    expect(screen.getByRole("button", { name: "微信连接" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "通知" })).not.toHaveAttribute("aria-current");
-    expect(screen.getByRole("heading", { name: "微信连接", level: 2 })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "微信远程对话", level: 3 })).toBeInTheDocument();
-    expect(screen.getByTestId("weixin-channel-panel")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "通知" }));
-    fireEvent.click(screen.getByRole("button", { name: "通知记录" }));
-    expect(await screen.findByRole("heading", { name: "通知记录" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "通知" })).toHaveAttribute("aria-current", "page");
-    expect(screen.queryByTestId("weixin-channel-panel")).not.toBeInTheDocument();
-
-    rerender(<ThemeProvider><SettingsPanel open={false} initialSection="weixin-channel" onClose={() => {}} /></ThemeProvider>);
-    rerender(<ThemeProvider><SettingsPanel open initialSection="weixin-channel" onClose={() => {}} /></ThemeProvider>);
-    expect(screen.getByRole("button", { name: "微信连接" })).toHaveAttribute("aria-current", "page");
+  it("设置导航与搜索不提供已移到 Echo 对话的入口", () => {
+    renderSettings();
+    expect(screen.queryByRole("button", { name: "微信连接" })).not.toBeInTheDocument();
+    const search = screen.getByRole("combobox", { name: "搜索设置" });
+    fireEvent.change(search, { target: { value: "微信连接" } });
+    expect(screen.queryByRole("option", { name: /微信连接/ })).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: "助理名称" } });
+    expect(screen.queryByRole("option", { name: /我的助理/ })).not.toBeInTheDocument();
   });
 
   it("安全中心提供操作总开关、设备状态和按任务授权说明", async () => {

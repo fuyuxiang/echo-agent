@@ -4543,7 +4543,7 @@ impl MvpAgent {
             agent_definition.allowed_subagent_types = Some(Vec::new());
             let allowed = [
                 "office_create", "office_verify", "office_document_read", "office_document_update",
-                "assistant_tasks", "assistant_task_action", "assistant_files", "assistant_file_action", "assistant_audio",
+                "assistant_preferences", "assistant_tasks", "assistant_task_action", "assistant_files", "assistant_file_action", "assistant_audio",
             ].into_iter().map(|name| format!("echoagent-office__{name}")).collect::<Vec<_>>();
             agent_definition.session_tools_allowlist = Some(
                 ["search_tool", "use_tool"].into_iter().map(str::to_owned).chain(allowed.iter().cloned()).collect()

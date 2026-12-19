@@ -2253,7 +2253,7 @@ pub(crate) fn handle_prompt_complete(app: &AppHandle, mut complete: CompleteEven
         } else {
             "completed"
         };
-        crate::assistant::observe_completion(&complete, status);
+        crate::assistant::observe_completion(app, &complete, status);
     } else {
         crate::assistant::settle_posting(
             &complete.session_id,
@@ -2325,7 +2325,10 @@ pub(crate) fn handle_prompt_complete(app: &AppHandle, mut complete: CompleteEven
     // `send_now` ends the old turn only so a replacement prompt can
     // take over. Its automation occurrence is closed as manually interrupted,
     // while public settlement must not stop the replacement conversation.
-    if disposition != CompletionDisposition::Superseded && !automation_handled {
+    if disposition != CompletionDisposition::Superseded
+        && !automation_handled
+        && !crate::assistant::is_assistant_session(&session_id)
+    {
         let notify_app = app.clone();
         let notify_session = session_id.clone();
         tokio::spawn(async move {

@@ -42,6 +42,8 @@ vi.mock("@/components/ChatView", async () => {
       activeView={null} onView={() => {}} onCloseView={() => {}} onFind={() => {}} findOpen={false} />
     <div>已进入会话<span data-testid="session-cwd">{props.cwd}</span><button onClick={props.onNewTask}>从任务新建</button></div>
     {props.notice}
+    {props.introduction}
+    <button onClick={() => void props.onSend("微信连接", [])}>发送微信连接指令</button>
     <output data-testid="composer-state">{props.draftOnly ? "只读" : "可编辑"}</output>
   </> };
 });
@@ -69,7 +71,7 @@ vi.mock("@/lib/agent-client", async (original) => ({
 import App from "@/App";
 import { ProjectsPanel } from "@/components/ProjectsPanel";
 import * as client from "@/lib/agent-client";
-import { defaultAssistantPreferences, type AssistantPreferences } from "@/lib/assistant-client";
+import { defaultAssistantPreferences } from "@/lib/assistant-client";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useProjectsStore } from "@/stores/projects-store";
@@ -206,8 +208,8 @@ it("快速连点 Echo 只打开一次，选中时不重放历史，离开后回�
   expect(client.agentNewSession).not.toHaveBeenCalled();
 });
 
-it.each(["返回会话", "保存并进入会话"])("首次使用从欢迎页进入设置，点击「%s」后进入同一会话", async action => {
-  const session = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "我的助理", currentModelId: "model-a" };
+it("首次打开直接进入 Echo 对话，连接微信可跳过，也可在对话中打开", async () => {
+  const session = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "Echo", currentModelId: "model-a" };
   const scope = { localOnly: true, historyOnly: false, weixinConnected: false };
   vi.mocked(sessionCatalog).mockResolvedValue([session] as never);
   const invokeOther = vi.mocked(invoke).getMockImplementation();
@@ -215,40 +217,22 @@ it.each(["返回会话", "保存并进入会话"])("首次使用从欢迎页进�
     if (command === "assistant_session_scope") return scope;
     if (command === "assistant_open") return { ...session, ...scope };
     if (command === "assistant_preferences") return defaultAssistantPreferences;
-    if (command === "assistant_save_preferences") {
-      const { preferences } = args as { preferences: AssistantPreferences };
-      return { ...preferences, configured: true };
-    }
+    if (command === "weixin_status") return { connected: false, allowedWorkspaces: [] };
     return invokeOther?.(command, args) ?? null;
   });
 
   await start();
-  const openAssistant = screen.getByRole("button", { name: "打开我的助理" });
-  fireEvent.click(openAssistant);
-  const welcome = await screen.findByRole("region", { name: "认识你的 EchoPilot 助理" });
-  expect(within(welcome).getByRole("heading")).toHaveFocus();
-  expect(screen.queryByTestId("composer-state")).toBeNull();
-  expect(screen.queryByLabelText("助理怎么称呼你")).toBeNull();
-  fireEvent.click(within(welcome).getByRole("button", { name: "继续" }));
-
-  const settings = await screen.findByRole("dialog", { name: "设置" });
-  const nickname = await within(settings).findByLabelText("助理怎么称呼你");
-  if (action === "保存并进入会话") fireEvent.change(nickname, { target: { value: "小鱼" } });
-  fireEvent.click(within(settings).getByRole("button", { name: action }));
-  await waitFor(() => expect(settings).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: "打开我的助理" }));
+  const welcome = await screen.findByRole("region", { name: "Echo 欢迎消息" });
+  expect(within(welcome).getByText(/想给我取个名字吗/)).toBeVisible();
+  expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑");
+  expect(screen.queryByRole("dialog", { name: "设置" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "发送微信连接指令" }));
+  const binding = await screen.findByRole("dialog", { name: "在微信继续 Echo 对话" });
+  expect(await within(binding).findByRole("button", { name: "获取绑定二维码" })).toBeVisible();
+  fireEvent.click(within(binding).getByRole("button", { name: "关闭微信连接" }));
   expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑");
   expect(useSessionsStore.getState().currentSessionId).toBe(session.sessionId);
-  if (action === "保存并进入会话") {
-    expect(invoke).toHaveBeenCalledWith("assistant_save_preferences", { preferences: { ...defaultAssistantPreferences, nickname: "小鱼" } });
-  } else {
-    expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "assistant_save_preferences")).toBe(false);
-  }
-
-  fireEvent.click(screen.getByRole("button", { name: "返回首页" }));
-  await screen.findByText("首页");
-  fireEvent.click(openAssistant);
-  expect(await screen.findByText("已进入会话")).toBeVisible();
-  expect(screen.queryByRole("region", { name: "认识你的 EchoPilot 助理" })).toBeNull();
 });
 
 it("把项目页面的实际位置传到侧栏，离开页面后清理选中位置", async () => {

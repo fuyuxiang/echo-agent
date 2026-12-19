@@ -13,7 +13,6 @@ import {
   Shield,
   HelpCircle,
   X,
-  MessageCircle,
   Bell,
   type LucideIcon,
 } from "lucide-react";
@@ -28,7 +27,6 @@ import {
 import { UsageQuotaPanel } from "./UsageQuotaPanel";
 import { ModelConnectionsPanel } from "./ModelConnectionsPanel";
 import { NotifyChannelsPanel } from "./NotifyChannelsPanel";
-import { WeixinChannelPanel } from "./WeixinChannelPanel";
 import { DataSettingsPanel } from "./DataSettingsPanel";
 import { ArchivedSessionsSettingsPanel } from "./ArchivedSessionsSettingsPanel";
 import { PersonalMemoryPanel } from "./PersonalMemoryPanel";
@@ -36,7 +34,6 @@ import { useModalFocus } from "@/lib/use-modal-focus";
 import { useAppDialog } from "./AppDialog";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { SettingsDraftContext, type SettingsDraftState } from "@/lib/settings-drafts";
-import { AssistantSettings } from "./AssistantSettings";
 import { SettingsSearch } from "./SettingsSearch";
 import { Button } from "./Button";
 import { KeyboardShortcutsPanel } from "./KeyboardShortcutsPanel";
@@ -45,9 +42,7 @@ import { friendlyError } from "@/lib/error-format";
 export type SettingsSectionId =
   | "agent-mail"
   | "notify-channels"
-  | "weixin-channel"
   | "general"
-  | "assistant"
   | "agent-settings"
   | "shortcuts"
   | "memory"
@@ -76,7 +71,6 @@ interface NavGroup {
 const NAV_GROUPS: NavGroup[] = [
   { label: "偏好", items: [
     { id: "general", label: "通用", icon: SettingsIcon },
-    { id: "assistant", label: "我的助理", icon: MessageCircle },
     { id: "shortcuts", label: "快捷键", icon: Keyboard },
     { id: "notify-channels", label: "通知", icon: Bell },
   ] },
@@ -87,7 +81,6 @@ const NAV_GROUPS: NavGroup[] = [
     { id: "agent-settings", label: "高级设置", icon: SlidersHorizontal },
   ] },
   { label: "连接与数据", items: [
-    { id: "weixin-channel", label: "微信连接", icon: MessageCircle },
     { id: "usage", label: "模型用量", icon: BarChart3 },
     { id: "data", label: "数据管理", icon: Database },
   ] },
@@ -120,7 +113,6 @@ export function SettingsPanel({
   requestRevision,
   initialModelId,
   initialTarget,
-  assistantSetup = false,
   onRestoreSession,
   sessionHistory,
   onDeleteSession,
@@ -144,7 +136,6 @@ export function SettingsPanel({
   requestRevision?: number;
   initialModelId?: string;
   initialTarget?: SettingsDirectTarget;
-  assistantSetup?: boolean;
   sessionHistory?: SessionHistoryControls;
   onRestoreSession?: (sessionId: string, archived: boolean, cwd?: string) => Promise<void>;
   onDeleteSession?: (sessionId: string, cwd?: string) => Promise<void>;
@@ -217,8 +208,6 @@ export function SettingsPanel({
   };
   const requestClose = () => confirmLeave(onClose);
   const modalRef = useModalFocus<HTMLDivElement>(open, requestClose, undefined, () => {
-    if (assistantSetup) return document.querySelector<HTMLElement>(".chatview .echo-composer__input")
-      ?? document.getElementById("sidebar-assistant-entry");
     return initialTarget ? document.querySelector<HTMLElement>(`[data-settings-return-focus="${initialTarget}"]`) : null;
   });
   const archivedCount = useSessionsStore((state) => state.independent
@@ -412,16 +401,6 @@ export function SettingsPanel({
                 <SettingsSection title="通知设置"
                   actions={<Button size="compact" data-settings-page-focus onClick={() => openPage("agent-mail")}>通知记录<ChevronRight size={14} aria-hidden="true" /></Button>}>
                   <NotifyChannelsPanel onToast={onToast} />
-                </SettingsSection>
-              ) : active === "weixin-channel" ? (
-                <SettingsSection title="微信连接" desc="在微信继续任务时，电脑需联网且 EchoAgent 正在运行。"><WeixinChannelPanel onToast={onToast} /></SettingsSection>
-              ) : active === "assistant" ? (
-                <SettingsSection className="settings-section--preferences" title="我的助理" desc="这些偏好同时适用于桌面和微信。" actions={assistantSetup && (
-                  <Button size="compact" variant="ghost" onClick={requestClose}>
-                    <ArrowLeft size={14} aria-hidden="true" />返回会话
-                  </Button>
-                )}>
-                  <AssistantSettings firstUse={assistantSetup} onSaved={assistantSetup ? onClose : undefined} />
                 </SettingsSection>
               ) : active === "general" ? (
                 <GeneralSettingsPanel />
