@@ -199,6 +199,10 @@ export async function validateWorkspacePresentation(browser, base) {
     await chooseFile("说明.md");
     await chooseLauncher();
     await chooseFile("接口.md");
+    await tab("接口.md").waitFor();
+    const tabWidths = await mainTabs.getByRole("tab").evaluateAll(elements =>
+      elements.map(element => element.getBoundingClientRect().width));
+    assert.ok(Math.max(...tabWidths) - Math.min(...tabWidths) < 1, "Workspace tabs keep the same width regardless of title");
     await tab("说明.md").click();
     await workspaceFileAction(page, "引用到主会话");
     await page.waitForFunction(() => document.querySelector(".chatview__main .echo-composer__input")?.value.includes("说明.md"));

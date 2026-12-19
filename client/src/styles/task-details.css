@@ -28,9 +28,11 @@
 }
 .task-details .tool-side-panel__actions { flex:none; gap:6px; margin-left:auto; }
 .task-details .tool-side-panel__actions .tool-side-panel__icon-btn:last-child { background:var(--echo-bg-hover); border-radius:var(--echo-radius-full); }
-.task-details .artifact-tabs { flex:0 1 auto; min-width:min(124px, 100%); max-width:100%; }
+.task-details .artifact-tabs { flex:1 1 0; min-width:min(124px, 100%); max-width:100%; }
 .task-details .artifact-tabs__list { padding:2px; gap:4px; overscroll-behavior-x:contain; }
 .task-details .artifact-tab {
+  flex:1 1 200px;
+  min-width:124px;
   height:32px;
   max-width:240px;
   gap:7px;
@@ -47,8 +49,9 @@
   color:var(--echo-text-strong);
   font-weight:500;
 }
-.task-details .artifact-tab--start { width:240px; max-width:100%; padding-inline:8px 10px; }
-.task-details .artifact-tab--start .artifact-tab__name { flex:1; font-weight:600; }
+.task-details .artifact-tab--start { padding-inline:8px 10px; }
+.task-details .artifact-tab__name { flex:1; min-width:0; }
+.task-details .artifact-tab--start .artifact-tab__name { font-weight:600; }
 .artifact-tab__new { display:inline-flex; align-items:center; justify-content:center; width:20px; height:24px; flex:none; padding:0; border:0; border-radius:var(--echo-radius-sm); color:inherit; background:transparent; cursor:pointer; }
 .artifact-tab__new:hover { background:var(--echo-bg-hover); }
 .artifact-tab__new:focus-visible { outline:var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset:-1px; }
