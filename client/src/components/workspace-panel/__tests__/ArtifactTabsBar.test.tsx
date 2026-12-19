@@ -5,6 +5,7 @@ import { ArtifactTabsBar } from "../ArtifactTabsBar";
 import type { UnifiedTab } from "@/lib/use-unified-tabs";
 
 const tabs: UnifiedTab[] = ["a.md", "b.ts", "c.txt"].map((label, index) => ({ id: `tab-${index}`, kind: "file", label, viewWhenActive: "fileTree" }));
+const start: UnifiedTab = { id: "surface:start", kind: "tool", label: "新标签页", viewWhenActive: "start" };
 
 describe("ArtifactTabsBar keyboard navigation", () => {
   beforeEach(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
@@ -59,35 +60,29 @@ describe("ArtifactTabsBar keyboard navigation", () => {
     expect(screen.getByRole("tab", { name: /b.ts/ })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("新标签页中的加号只执行新建操作，关闭按钮只收起当前面板", () => {
-    const start: UnifiedTab = { id: "surface:start", kind: "tool", label: "新标签页", viewWhenActive: "start" };
+  it("唯一的新标签页保留加号，且无法关闭", () => {
     const onSelect = vi.fn();
     const onClose = vi.fn();
     const onNewTab = vi.fn();
-    const onCloseFixedTab = vi.fn();
-    render(<ArtifactTabsBar tabs={[start, ...tabs]} activeTabId={start.id} fixedTabId={start.id}
-      onSelect={onSelect} onClose={onClose} onNewTab={onNewTab} onCloseFixedTab={onCloseFixedTab} />);
+    render(<ArtifactTabsBar tabs={[start]} activeTabId={start.id} fixedTabId={start.id}
+      onSelect={onSelect} onClose={onClose} onNewTab={onNewTab} />);
     fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
+    fireEvent.keyDown(screen.getByRole("tab", { name: "新标签页" }), { key: "Delete" });
     expect(onNewTab).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "关闭标签 新标签页" })).not.toBeInTheDocument();
     expect(onSelect).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "关闭标签 新标签页" }));
-    expect(onCloseFixedTab).toHaveBeenCalledOnce();
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("tab", { name: "a.md" })).toBeInTheDocument();
   });
 
-  it("Delete 可关闭新标签页，但不关闭没有关闭操作的固定视图", () => {
-    const start: UnifiedTab = { id: "surface:start", kind: "tool", label: "新标签页", viewWhenActive: "start" };
+  it.each(["click", "Delete"])("%s 关闭新标签页后切换到相邻标签", action => {
+    const onSelect = vi.fn();
     const onClose = vi.fn();
-    const onCloseFixedTab = vi.fn();
-    const { rerender } = render(<ArtifactTabsBar tabs={[start]} activeTabId={start.id} fixedTabId={start.id}
-      onSelect={vi.fn()} onClose={onClose} onCloseFixedTab={onCloseFixedTab} />);
-    fireEvent.keyDown(screen.getByRole("tab"), { key: "Delete" });
-    expect(onCloseFixedTab).toHaveBeenCalledOnce();
-    rerender(<ArtifactTabsBar tabs={[start]} activeTabId={start.id} fixedTabId={start.id}
-      onSelect={vi.fn()} onClose={onClose} />);
-    fireEvent.keyDown(screen.getByRole("tab"), { key: "Delete" });
-    expect(onCloseFixedTab).toHaveBeenCalledOnce();
+    render(<ArtifactTabsBar tabs={[start, ...tabs]} activeTabId={start.id} fixedTabId={start.id}
+      onSelect={onSelect} onClose={onClose} />);
+    if (action === "click") fireEvent.click(screen.getByRole("button", { name: "关闭标签 新标签页" }));
+    else fireEvent.keyDown(screen.getByRole("tab", { name: "新标签页" }), { key: "Delete" });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(tabs[0].id);
+    expect(screen.getByRole("tab", { name: "a.md" })).toHaveFocus();
     expect(onClose).not.toHaveBeenCalled();
   });
 });

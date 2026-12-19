@@ -60,6 +60,7 @@ export async function validateWorkspacePresentation(browser, base) {
     await tab("新标签页").waitFor();
     assert.equal(await mainTabs.getByRole("tab").count(), 1);
     assert.equal(await tab("新标签页").getAttribute("aria-selected"), "true");
+    assert.equal(await panel.getByRole("button", { name: "关闭标签 新标签页", exact: true }).count(), 0);
     await chooseLauncher();
     const launcherSearch = panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" });
     assert.ok(await launcherSearch.evaluate(input => input === document.activeElement));
@@ -135,6 +136,12 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.waitFor();
     assert.ok(await panel.evaluate(node => !node.classList.contains("tool-side-panel--maximized")));
     await tab("使用 说明.md").waitFor();
+    await chooseLauncher();
+    const adjacentTabLabel = await mainTabs.getByRole("tab").nth(1).getAttribute("aria-label");
+    await panel.getByRole("button", { name: "关闭标签 新标签页", exact: true }).click();
+    await tab("新标签页").waitFor({ state: "detached" });
+    await mainTabs.getByRole("tab", { name: adjacentTabLabel, exact: true, selected: true }).waitFor();
+    assert.ok(await panel.isVisible());
     await panel.getByRole("button", { name: "关闭标签 使用 说明.md", exact: true }).click();
     await composer.fill("右侧开启时可以输入");
     await composer.press("Enter");
