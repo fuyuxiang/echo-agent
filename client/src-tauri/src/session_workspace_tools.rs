@@ -566,7 +566,7 @@ pub(crate) enum TerminalAction {
 fn terminal_shell() -> String {
     #[cfg(windows)]
     let shell = std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32/cmd.exe"))
+        .map(|root| PathBuf::from(root).join("System32").join("cmd.exe"))
         .unwrap_or_else(|| PathBuf::from("cmd.exe"))
         .to_string_lossy()
         .into_owned();
@@ -575,12 +575,57 @@ fn terminal_shell() -> String {
     shell
 }
 
+/// Render a workspace path for an error message without exposing the internal
+/// `\\?\` verbatim prefix that `canonicalize` produces on Windows.
+#[cfg(windows)]
+fn terminal_display_path(cwd: &Path) -> String {
+    let simplified = dunce::simplified(cwd);
+    let text = simplified.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest.strip_prefix(r"UNC\") {
+            return format!(r"\\{unc}");
+        }
+        if rest.as_bytes().get(1) == Some(&b':') {
+            return rest.to_owned();
+        }
+    }
+    text.into_owned()
+}
+
+/// Convert the canonical workspace path into a working directory the shell can
+/// actually start in. On Windows `canonicalize` returns `\\?\` verbatim paths,
+/// which cmd.exe treats as UNC paths and refuses, falling back to the Windows
+/// directory. Only a plain drive path is safe to hand to cmd.exe.
+fn terminal_spawn_cwd(cwd: &Path) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        let simplified = dunce::simplified(cwd);
+        let bytes = simplified.as_os_str().as_encoded_bytes();
+        let drive_absolute = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\';
+        if !drive_absolute {
+            return Err(format!(
+                "任务终端无法在当前目录启动：{}。Windows 命令提示符不支持该路径（可能过长、包含保留名称，或位于网络/设备位置），请将任务移至本机普通目录后重新选择文件夹",
+                terminal_display_path(cwd)
+            ));
+        }
+        Ok(simplified.to_path_buf())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(cwd.to_path_buf())
+    }
+}
+
 fn start_terminal(
     cwd: PathBuf,
     cols: u16,
     rows: u16,
     shell: String,
 ) -> Result<WorkspaceTerminal, String> {
+    let spawn_cwd = terminal_spawn_cwd(&cwd)?;
     let command = vec![shell];
     #[cfg(windows)]
     let command = {
@@ -594,7 +639,7 @@ fn start_terminal(
         command,
         cols,
         rows,
-        cwd: Some(cwd.clone()),
+        cwd: Some(spawn_cwd),
         env: HashMap::new(),
     };
     let (master, mut child, mut reader, mut writer) = PtyHandle::spawn(&config)
@@ -907,6 +952,82 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_spawn_cwd_uses_a_plain_drive_path_for_cmd() {
+    assert_eq!(
+        terminal_spawn_cwd(Path::new(r"\\?\A:\E\Work\Task")).unwrap(),
+        PathBuf::from(r"A:\E\Work\Task")
+    );
+    assert_eq!(
+        terminal_spawn_cwd(Path::new(r"A:\E\Work\Task")).unwrap(),
+        PathBuf::from(r"A:\E\Work\Task")
+    );
+    for path in [
+        r"\\?\UNC\server\share\Task",
+        r"\\?\C:\Work\CON",
+        r"\\.\C:\Work",
+    ] {
+        assert!(terminal_spawn_cwd(Path::new(path)).is_err(), "{path}");
+    }
+    let unc = terminal_spawn_cwd(Path::new(r"\\?\UNC\server\share\Task")).unwrap_err();
+    assert!(unc.contains(r"\\server\share\Task"), "{unc}");
+    assert!(!unc.contains(r"\\?\"), "{unc}");
+    let reserved = terminal_spawn_cwd(Path::new(r"\\?\C:\Work\CON")).unwrap_err();
+    assert!(reserved.contains(r"C:\Work\CON"), "{reserved}");
+    assert!(!reserved.contains(r"\\?\"), "{reserved}");
+    let long = format!(r"\\?\C:\{}", "a".repeat(270));
+    let message = terminal_spawn_cwd(Path::new(&long)).unwrap_err();
+    assert!(message.contains(r"C:\aaaa"), "{message}");
+    assert!(!message.contains(r"\\?\"), "{message}");
+    assert!(!terminal_shell().contains('/'));
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_opens_in_the_task_directory_with_the_windows_shell() {
+    let fixture = tempfile::tempdir().unwrap();
+    let cwd = fixture.path().canonicalize().unwrap();
+    let spawn_cwd = terminal_spawn_cwd(&cwd).unwrap();
+    let expected = spawn_cwd.to_string_lossy().to_lowercase();
+    let mut terminal = start_terminal(cwd.clone(), 200, 25, terminal_shell()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let snapshot = terminal.snapshot().unwrap();
+        let output = format!(
+            "{}\n{}",
+            snapshot.screen.lines.join("\n"),
+            snapshot.scrollback.join("\n")
+        );
+        let lowered = output.to_lowercase();
+        if lowered.contains(&expected) {
+            for marker in ["unc 路径", "unc paths", "语法不正确", "syntax of the command"] {
+                assert!(!lowered.contains(marker), "terminal startup error: {output}");
+            }
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "terminal prompt missing task directory: {output}"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    terminal.input.send(b"cd > cwd.txt\r".to_vec()).unwrap();
+    let probe = cwd.join("cwd.txt");
+    let command_deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&probe) {
+            if !text.trim().is_empty() {
+                assert!(text.trim().eq_ignore_ascii_case(&spawn_cwd.to_string_lossy()));
+                break;
+            }
+        }
+        assert!(Instant::now() < command_deadline, "terminal did not run in task directory");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    terminal.close().unwrap();
 }
 
 #[test]
