@@ -68,6 +68,23 @@ export function legacyWorkspaceSideChats(): Record<string, { childId?: string; d
   return Object.fromEntries(chats);
 }
 
+export function legacyOpenSideChatTabs(): Map<string, Set<string>> {
+  const byParent = new Map<string, Set<string>>();
+  for (const [owner, record] of Object.entries(read() ?? {})) {
+    try {
+      const key: unknown = JSON.parse(owner);
+      const parent = Array.isArray(key) ? key[0] : undefined;
+      if (typeof parent !== "string" || !Array.isArray(record?.tabs)) continue;
+      const tabs = byParent.get(parent) ?? new Set<string>();
+      for (const tab of record.tabs) {
+        if (tab?.viewWhenActive === "sideChat" && typeof tab.id === "string") tabs.add(tab.id);
+      }
+      byParent.set(parent, tabs);
+    } catch { /* Ignore malformed presentation keys. */ }
+  }
+  return byParent;
+}
+
 export function clearLegacyWorkspaceSideChats(): void {
   const stored = read();
   if (!stored) return;

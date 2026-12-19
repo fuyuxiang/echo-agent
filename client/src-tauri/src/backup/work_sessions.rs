@@ -33,6 +33,7 @@ const MAX_LINE: u64 = 64 * 1024 * 1024;
 const BINDING_DIR: &str = "project-sessions";
 const MAX_BINDING: u64 = 4096;
 
+pub(super) type SideChats = BTreeMap<String, Vec<String>>;
 pub(super) type Bindings = BTreeMap<String, ProjectSessionBinding>;
 
 fn error(e: impl std::fmt::Display) -> String {
@@ -502,32 +503,14 @@ fn fingerprint(
 }
 
 #[cfg(test)]
-pub(super) fn plan(
-    home: &Path,
-    stage: &Path,
-    links: &BTreeMap<String, String>,
-) -> Result<Plan, String> {
+pub(super) fn plan(home: &Path, stage: &Path, links: &SideChats) -> Result<Plan, String> {
     plan_including(home, stage, links, &Bindings::new())
 }
 
-#[cfg(test)]
 pub(super) fn plan_including(
     home: &Path,
     stage: &Path,
-    links: &BTreeMap<String, String>,
-    incoming_bindings: &Bindings,
-) -> Result<Plan, String> {
-    let links: Vec<_> = links
-        .iter()
-        .map(|(parent, child)| (parent.clone(), child.clone()))
-        .collect();
-    plan_including_many(home, stage, &links, incoming_bindings)
-}
-
-pub(super) fn plan_including_many(
-    home: &Path,
-    stage: &Path,
-    links: &[(String, String)],
+    links: &SideChats,
     incoming_bindings: &Bindings,
 ) -> Result<Plan, String> {
     let mut plan = Plan {
@@ -580,15 +563,17 @@ pub(super) fn plan_including_many(
     }
 
     // Never re-parent a pre-existing side conversation to an unrelated task.
-    // If one side has changed, bring both in as a separate, consistent pair.
-    let parent_ids: HashSet<_> = links.iter().map(|(parent, _)| parent.as_str()).collect();
+    // Match the main conversation and all its side conversations as a group.
     let mut children = HashSet::new();
-    for (parent, child) in links {
+    for (parent, side_chats) in links {
         if !incoming.contains_key(parent)
-            || !incoming.contains_key(child)
-            || incoming_bindings.get(parent) != incoming_bindings.get(child)
-            || parent_ids.contains(child.as_str())
-            || !children.insert(child)
+            || side_chats.is_empty()
+            || side_chats.iter().any(|child| {
+                !incoming.contains_key(child)
+                    || incoming_bindings.get(parent) != incoming_bindings.get(child)
+                    || links.contains_key(child)
+                    || !children.insert(child)
+            })
         {
             return Err("备份中的侧边对话关系无效".into());
         }
@@ -633,50 +618,34 @@ pub(super) fn plan_including_many(
         }
     }
     let mut used = HashSet::new();
-    for (parent, child) in links {
-        let mapped_parent = plan.session_map.get(parent).and_then(|id| {
-            candidates
-                .values()
-                .flatten()
-                .find(|session| session.id == *id)
-        });
-        let parent_candidates: Vec<_> = if let Some(mapped) = mapped_parent {
-            vec![mapped]
-        } else {
-            candidates
-                .get(&incoming[parent].2)
-                .into_iter()
-                .flatten()
-                .collect()
-        };
-        let side = candidates.get(&incoming[child].2);
-        let pair = parent_candidates
-            .into_iter()
-            .filter(|p| {
-                mapped_parent.is_some_and(|mapped| mapped.id == p.id) || !used.contains(&p.id)
-            })
-            .find_map(|p| {
-                side?
-                    .iter()
-                    .find(|c| {
-                        !used.contains(&c.id) && c.id != p.id && c.path.parent() == p.path.parent()
+    for (parent, side_chats) in links {
+        let parents = candidates.get(&incoming[parent].2).into_iter().flatten();
+        let group = parents.filter(|p| !used.contains(&p.id)).find_map(|p| {
+            let mut matched = HashSet::from([&p.id]);
+            let sides = side_chats
+                .iter()
+                .map(|child| {
+                    candidates.get(&incoming[child].2)?.iter().find(|c| {
+                        c.path.parent() == p.path.parent()
+                            && !used.contains(&c.id)
+                            && matched.insert(&c.id)
                     })
-                    .map(|c| (p, c))
-            });
-        if let Some((p, c)) = pair {
-            if !plan.session_map.contains_key(parent) {
-                used.insert(p.id.clone());
-                plan.session_map.insert(parent.clone(), p.id.clone());
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(std::iter::once((parent, p)).chain(side_chats.iter().zip(sides)))
+        });
+        if let Some(group) = group {
+            for (source, local) in group {
+                used.insert(local.id.clone());
+                plan.session_map.insert(source.clone(), local.id.clone());
             }
-            used.insert(c.id.clone());
-            plan.session_map.insert(child.clone(), c.id.clone());
         }
     }
     for (source, entry) in incoming {
         if plan.session_map.contains_key(&source) {
             continue;
         }
-        if !parent_ids.contains(source.as_str()) && !children.contains(&source) {
+        if !links.contains_key(&source) && !children.contains(&source) {
             if let Some(s) = candidates
                 .get(&entry.2)
                 .into_iter()
@@ -745,29 +714,13 @@ fn discard(home: &Path, plan: &Plan, dirs: &[(String, PathBuf)]) {
     }
 }
 
-#[cfg(test)]
 pub(super) fn apply(
     home: &Path,
     stage: &Path,
     plan: &Plan,
     base: &Path,
     owners: &HashMap<String, String>,
-    links: &BTreeMap<String, String>,
-) -> Result<(), String> {
-    let links: Vec<_> = links
-        .iter()
-        .map(|(parent, child)| (parent.clone(), child.clone()))
-        .collect();
-    apply_many(home, stage, plan, base, owners, &links)
-}
-
-pub(super) fn apply_many(
-    home: &Path,
-    stage: &Path,
-    plan: &Plan,
-    base: &Path,
-    owners: &HashMap<String, String>,
-    links: &[(String, String)],
+    links: &SideChats,
 ) -> Result<(), String> {
     if plan.added_ids.is_empty() {
         return Ok(());
@@ -775,7 +728,7 @@ pub(super) fn apply_many(
     check_dir(&home.join(BINDING_DIR))?;
     let parents: HashMap<_, _> = links
         .iter()
-        .map(|(parent, child)| (child, parent))
+        .flat_map(|(parent, children)| children.iter().map(move |child| (child, parent)))
         .collect();
     let mut dirs = Vec::new();
     let mut workspaces: HashMap<String, String> = HashMap::new();
@@ -956,7 +909,7 @@ mod tests {
         let parent = seed(source.path(), source.path(), "原始对话").await;
         let child = seed(source.path(), source.path(), "侧边对话").await;
         let ids = [parent.clone(), child.clone()];
-        let links = BTreeMap::from([(parent.clone(), child.clone())]);
+        let links = SideChats::from([(parent.clone(), vec![child.clone()])]);
         let owners: HashMap<_, _> = ids
             .iter()
             .map(|id| (id.clone(), "project-1".to_owned()))

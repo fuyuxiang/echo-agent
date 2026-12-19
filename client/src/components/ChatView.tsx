@@ -10,7 +10,7 @@ import { executionSource, resolveExecutionTurn, turnPresentation, validPromptInd
 import { useSessionStore, type ChatMessage, type ToolCallView } from "@/stores/session-store";
 import { usePromptPrediction } from "@/lib/use-prompt-prediction";
 import { canContinueInterruptedTurn, getExecutionNotice } from "@/lib/execution-notice";
-import { useSessionsStore } from "@/stores/sessions-store";
+import { getOpenSideChatThread, useSessionsStore } from "@/stores/sessions-store";
 import { useContinuationStore } from "@/stores/continuation-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { restoreKnowledgeTraces } from "@/lib/knowledge-traces-client";
@@ -117,6 +117,7 @@ export function ChatView({
   onSend,
   onSendNow,
   onCancel,
+  onDeleteSideChat,
   modelId,
   modelLoading = false,
   models,
@@ -175,6 +176,7 @@ export function ChatView({
     queueItemId?: string,
   ) => boolean | void | Promise<boolean | void>;
   onCancel: (action?: SessionControlAction, expectedPromptId?: string) => boolean | void | Promise<boolean | void>;
+  onDeleteSideChat?: (sessionId: string, cwd?: string) => Promise<void>;
   modelId?: string;
   modelLoading?: boolean;
   models?: ModelOption[];
@@ -1261,21 +1263,14 @@ export function ChatView({
   };
   const askAboutAnswer = (text: string) => {
     if (!sessionId || useSessionStore.getState().sessionId !== sessionId) return;
-    const store = useSessionsStore.getState();
-    const threadId = store.createSideChatThread(sessionId);
-    if (threadId) {
-      store.setActiveSideChatThread(sessionId, threadId);
-      store.updateSideChatThread(sessionId, threadId, { reference: text });
-    }
+    const state = useSessionsStore.getState();
+    const active = getOpenSideChatThread(state.sideChats[sessionId]);
+    if (active) state.updateSideChatThread(sessionId, active.id, { reference: text });
+    else state.createSideChatThread(sessionId, { reference: text });
     handleWorkspaceCategory("sideChat");
     focusComposer(".workspace-side-chat");
   };
   const openWorkspace = (view: WorkspaceTarget) => {
-    if (view === "sideChat" && workspaceViewRef.current !== view && sessionId) {
-      const store = useSessionsStore.getState();
-      const threadId = store.createSideChatThread(sessionId);
-      if (threadId) store.setActiveSideChatThread(sessionId, threadId);
-    }
     setWorkspaceNavigationId(value => value + 1);
     transitionWorkspace(workspaceViewRef.current === view ? null : view);
   };
@@ -1807,6 +1802,7 @@ export function ChatView({
         sessionId={sessionId ?? undefined}
         onToast={onToast}
         onClose={closeWorkspace}
+        onDeleteSideChat={onDeleteSideChat}
         onModeChange={handleWorkspaceCategory}
         onBack={workspaceTrailDepth ? handleWorkspaceBack : undefined}
         onSelectTool={handleOpenTool}

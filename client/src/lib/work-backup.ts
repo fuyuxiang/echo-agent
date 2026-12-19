@@ -97,17 +97,9 @@ async function refreshRecords() {
 export async function importWorkBackup(token: string): Promise<WorkImportResult> {
   await flushProjectPersistence();
   const result = await invoke<WorkImportResult>("work_backup_import", { token });
-  const sessions = useSessionsStore.getState();
-  const previousActive = new Map(Object.entries(sessions.sideChats).map(([parent, chat]) => [parent, chat.activeThreadId]));
+  const { importSideChatThreads } = useSessionsStore.getState();
   for (const [parent, children] of Object.entries(result.sideChats ?? {})) {
-    for (const childId of Array.isArray(children) ? children : [children]) {
-      const current = useSessionsStore.getState().sideChats[parent];
-      if (current?.threads.some(thread => thread.childId === childId)) continue;
-      const threadId = useSessionsStore.getState().createSideChatThread(parent);
-      if (threadId) useSessionsStore.getState().updateSideChatThread(parent, threadId, { childId });
-    }
-    const activeThreadId = previousActive.get(parent);
-    if (activeThreadId) useSessionsStore.getState().setActiveSideChatThread(parent, activeThreadId);
+    importSideChatThreads(parent, Array.isArray(children) ? children : [children]);
   }
   try {
     await refreshRecords();

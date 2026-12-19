@@ -93,7 +93,7 @@ fn catalog_counts_excluded_organization_tasks_once_without_disclosing_them() {
 }
 
 #[test]
-fn migration_preserves_project_chat_side_chat_archive_and_opted_in_file() {
+fn migration_preserves_project_chat_side_chats_archive_and_opted_in_file() {
     let tmp = tempfile::tempdir().unwrap();
     let source = folder(tmp.path(), "source");
     let old_dir = folder(tmp.path(), "old-project");
@@ -102,13 +102,15 @@ fn migration_preserves_project_chat_side_chat_archive_and_opted_in_file() {
     let zip = tmp.path().join("工作记录.zip");
     let parent = uuid::Uuid::now_v7().to_string();
     let side = uuid::Uuid::now_v7().to_string();
+    let another_side = uuid::Uuid::now_v7().to_string();
     let archived = uuid::Uuid::now_v7().to_string();
     write_session(&source, &old_dir, &parent, "首页文案", "请精简首屏");
     write_session(&source, &old_dir, &side, "侧边对话", "如何翻译");
+    write_session(&source, &old_dir, &another_side, "侧边对话 2", "检查术语");
     write_session(&source, &old_dir, &archived, "季度复盘", "归档的工作记录");
     let mut state = crate::meta::EchoAgentState::default();
     state.archived_sessions.push(archived.clone());
-    for id in [&parent, &side, &archived] {
+    for id in [&parent, &side, &another_side, &archived] {
         state
             .session_workspaces
             .insert(id.to_owned(), old_dir.to_string_lossy().into_owned());
@@ -127,7 +129,7 @@ fn migration_preserves_project_chat_side_chat_archive_and_opted_in_file() {
     fs::write(&note, "选中的附件").unwrap();
     fs::write(old_dir.join("unrelated.txt"), "never export this").unwrap();
     fs::write(source.join("config.toml"), "secret-profile").unwrap();
-    let links = SideChats::from([(parent, vec![side])]);
+    let links = SideChats::from([(parent, vec![side, another_side])]);
     export_zip(&source, &zip, links, &[note]);
     let candidate = inspect(&home, &zip).unwrap();
     let preview = &candidate.preview;
@@ -184,13 +186,16 @@ fn migration_preserves_project_chat_side_chat_archive_and_opted_in_file() {
     assert_eq!(restored_links.len(), 1);
     assert!(restored_links.contains_key(&project.sessions[0].id));
     let parent_id = &project.sessions[0].id;
-    let child_id = &restored_links[parent_id][0];
+    let children = &restored_links[parent_id];
+    assert_eq!(children.len(), 2);
     let state = crate::meta::read_state_from(&home.join("echoagent-state.json"), true).unwrap();
-    assert_eq!(
-        state.session_workspaces[parent_id],
-        state.session_workspaces[child_id]
-    );
-    assert!(!state.session_projects.contains_key(child_id));
+    for child_id in children {
+        assert_eq!(
+            state.session_workspaces[parent_id],
+            state.session_workspaces[child_id]
+        );
+        assert!(!state.session_projects.contains_key(child_id));
+    }
     assert_eq!(result.sessions.len(), 1);
     assert!(result.sessions[0].archived);
     let directory = PathBuf::from(imported.files_directory.unwrap());
@@ -207,7 +212,7 @@ fn migration_preserves_project_chat_side_chat_archive_and_opted_in_file() {
     let repeated = apply(&home, &workspace, &duplicate).unwrap();
     assert_eq!(repeated.side_chats, restored_links);
     assert_eq!(projects::list(&home, &HashSet::new()).unwrap().len(), 1);
-    assert_eq!(sessions::list(&home).unwrap().len(), 3);
+    assert_eq!(sessions::list(&home).unwrap().len(), 4);
     assert_eq!(fs::read_to_string(files[0].path()).unwrap(), "选中的附件");
     projects::relink(&home, &project.id, &folder(tmp.path(), "relocated")).unwrap();
     let catalogue = home.join("echoagent-projects.json");

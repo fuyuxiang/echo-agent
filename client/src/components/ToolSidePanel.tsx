@@ -33,6 +33,7 @@ import {
   isUnauthorizedPathError,
 } from "@/lib/artifact-access";
 import { invoke } from "@tauri-apps/api/core";
+import { shallow } from "zustand/shallow";
 import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { ArtifactTabsBar } from "./workspace-panel/ArtifactTabsBar";
 import { FileTreeView } from "./workspace-panel/FileTreeView";
@@ -42,8 +43,9 @@ import { BrowserPreview, type BrowserArtifactEditContext, type BrowserOpenReques
 import { WorkspaceStart } from "./workspace-panel/WorkspaceStart";
 import { WorkspaceGit } from "./workspace-panel/WorkspaceGit";
 import { WorkspaceTerminal, closeWorkspaceTerminal } from "./workspace-panel/WorkspaceTerminal";
-import { WorkspaceSideChat } from "./workspace-panel/WorkspaceSideChat";
-import { getSideChatThread, useSessionsStore } from "@/stores/sessions-store";
+import { closeWorkspaceSideChat, WorkspaceSideChat } from "./workspace-panel/WorkspaceSideChat";
+import { getOpenSideChatThread, useSessionsStore } from "@/stores/sessions-store";
+import { friendlyError } from "@/lib/error-format";
 import type { ModelOption } from "./ModelSelector";
 import { useAppDialog } from "./AppDialog";
 import { normalizeWorkspacePath, relativeToWorkspace } from "@/lib/windows-path";
@@ -64,10 +66,11 @@ interface PanelSelection {
   bodyScroll?: Partial<Record<WorkspaceView, number>>;
   fileTree?: { root?: string; expandedPaths: string[] };
 }
-const toolTabs = { terminal: "终端", sideChat: "侧边聊天" };
+const toolTabs = { terminal: "终端" };
+const toolTabsWithChanges = { ...toolTabs, changes: "变更" };
 const surfaceLabels: Record<WorkspaceView, string> = {
   start: "新标签页", artifacts: "成果", fileTree: "文件", changes: "变更", browser: "网页",
-  plan: "任务", subagents: "任务", git: "变更", ...toolTabs,
+  plan: "任务", subagents: "任务", git: "变更", sideChat: "侧边聊天", ...toolTabs,
 };
 const browserTabsBySession = new Map<string, BrowserTabState>();
 type SavedPage = { label: string; url?: string; path?: string };
@@ -136,6 +139,7 @@ interface ToolSidePanelProps {
   sessionId?: string;
   onToast?: (msg: string) => void;
   onClose: () => void;
+  onDeleteSideChat?: (sessionId: string, cwd?: string) => Promise<void>;
   onBack?: () => void;
   onModeChange?: (mode: ToolSidePanelMode) => void;
   onSelectTool: (tc: ToolCallView) => void;
@@ -183,6 +187,7 @@ export function ToolSidePanel({
   sessionId,
   onToast,
   onClose,
+  onDeleteSideChat,
   onBack,
   onModeChange,
   onSelectTool,
@@ -206,26 +211,29 @@ export function ToolSidePanel({
   const [launcherRevision, setLauncherRevision] = useState(0);
   const view: WorkspaceView = onModeChange && mode !== "tool" ? mode : legacyView;
   const sideChatState = useSessionsStore(state => sessionId ? state.sideChats[sessionId] : undefined);
-  const activeSideChat = getSideChatThread(sideChatState);
-  const sideChatThreadId = activeSideChat?.id;
-  const sideChatIndex = sideChatState?.threads.findIndex(thread => thread.id === sideChatThreadId) ?? -1;
-  const activeToolTabs: Partial<Record<WorkspaceView, string>> = {
-    terminal: toolTabs.terminal,
-    ...(sideChatThreadId ? { sideChat: sideChatIndex > 0 ? `侧边聊天 ${sideChatIndex + 1}` : toolTabs.sideChat } : {}),
-  };
-  const activeToolTabsWithChanges = { ...activeToolTabs, changes: "变更" };
-  const activatingSideChatTab = useRef(false);
-  const createSideChatThread = useCallback(() => {
-    if (!sessionId) return undefined;
-    const store = useSessionsStore.getState();
-    const id = store.createSideChatThread(sessionId);
-    if (id) store.setActiveSideChatThread(sessionId, id);
-    return id || undefined;
-  }, [sessionId]);
+  const sideChatThreadId = getOpenSideChatThread(sideChatState)?.id;
+  const sideChatTitles = useSessionsStore(state => {
+    const threads = sessionId ? state.sideChats[sessionId]?.threads : undefined;
+    return threads?.map(thread => state.independent.find(item => item.sessionId === thread.childId)?.title) ?? [];
+  }, shallow);
+  const sideChatTabs: UnifiedTab[] = sideChatState?.threads.flatMap((thread, index) => {
+    if (thread.open === false) return [];
+    const number = thread.number ?? index + 1;
+    const title = sideChatTitles[index]?.trim();
+    return [{
+      id: `tool:sideChat:${thread.id}`,
+      kind: "tool",
+      label: title && title !== surfaceLabels.sideChat ? title : number > 1 ? `侧边聊天 ${number}` : surfaceLabels.sideChat,
+      viewWhenActive: "sideChat",
+      sideChatThreadId: thread.id,
+    }];
+  }) ?? [];
   useEffect(() => { if (mode !== "tool") setView(mode); }, [mode]);
   useEffect(() => {
-    if (open && view === "sideChat" && sessionId && !sideChatThreadId) createSideChatThread();
-  }, [createSideChatThread, open, sessionId, sideChatThreadId, view]);
+    if (!open || view !== "sideChat" || !sessionId) return;
+    const state = useSessionsStore.getState();
+    if (!getOpenSideChatThread(state.sideChats[sessionId])) state.createSideChatThread(sessionId);
+  }, [open, sessionId, view]);
   const browserVisited = useRef(false);
   if (open && view === "browser") browserVisited.current = true;
   const [treeRevision, refreshTree] = useState(0);
@@ -311,14 +319,15 @@ export function ToolSidePanel({
   );
   // ---- 视图切换 ----
   const handleViewChange = useCallback((v: WorkspaceView) => {
-    if (v === "sideChat" && view !== "sideChat") {
-      if (activatingSideChatTab.current) activatingSideChatTab.current = false;
-      else createSideChatThread();
-    }
     if (onModeChange) onModeChange(v);
     else setView(v);
     setShowList(true);
-  }, [createSideChatThread, onModeChange, view]);
+  }, [onModeChange]);
+  const selectSideChat = (threadId: string) => {
+    if (sessionId) useSessionsStore.getState().setActiveSideChatThread(sessionId, threadId);
+    handleViewChange("sideChat");
+  };
+  const afterSideChatClose = useRef<((id: string, afterClose?: () => void) => void) | undefined>(undefined);
 
   const handleArtifactSelect = useCallback(
     (id?: string) => {
@@ -355,9 +364,7 @@ export function ToolSidePanel({
   const tabsApi = useUnifiedTabs({
     resetKey: owner,
     persist: Boolean(owner),
-    tools: details ? activeToolTabsWithChanges : activeToolTabs,
-    toolIds: sideChatThreadId ? { sideChat: `tool:sideChat:${sideChatThreadId}` } : undefined,
-    sideChatThreadId,
+    tools: details ? toolTabsWithChanges : toolTabs,
     enabled: open,
     currentView: view,
     selectedArtifactId: view === "changes" && details ? undefined : selectedArtifactId,
@@ -365,15 +372,14 @@ export function ToolSidePanel({
     artifacts,
     changes,
     onViewChange: handleViewChange,
-    onSideChatSelect: threadId => {
-      if (!sessionId) return;
-      if (view !== "sideChat") activatingSideChatTab.current = true;
-      useSessionsStore.getState().setActiveSideChatThread(sessionId, threadId);
-    },
     onArtifactSelect: handleArtifactSelect,
     onFileSelect: handleFileSelect,
-    onAllTabsClosed: onModeChange && view !== "fileTree" && (view !== "artifacts" || artifactPreviewOnly) && (view !== "changes" || details)
-      ? () => handleViewChange("start") : undefined,
+    onAllTabsClosed: onModeChange && view !== "sideChat" && view !== "fileTree" && (view !== "artifacts" || artifactPreviewOnly) && (view !== "changes" || details)
+      ? () => {
+        const threadId = sideChatTabs[0]?.sideChatThreadId;
+        if (threadId && view !== "start") selectSideChat(threadId);
+        else handleViewChange("start");
+      } : undefined,
   });
   const [browserState, setBrowserState] = useState<BrowserTabState | undefined>(() => owner ? browserTabsBySession.get(owner) : undefined);
   const publishedPageKeys = useRef(new Set<string>());
@@ -456,7 +462,7 @@ export function ToolSidePanel({
     return page ? savedPageKey(page) : tab.id;
   };
   const tabRank = new Map(tabOrder.map((key, index) => [key, index]));
-  const contentTabs = [...tabsApi.tabs, ...browserTabs, ...dormantTabs].sort((left, right) =>
+  const contentTabs = [...tabsApi.tabs, ...browserTabs, ...dormantTabs, ...sideChatTabs].sort((left, right) =>
     (tabRank.get(tabOrderKey(left)) ?? tabOrder.length) - (tabRank.get(tabOrderKey(right)) ?? tabOrder.length));
   const reorderTabs = (ids: string[]) => {
     const ordered = ids.flatMap(id => {
@@ -468,6 +474,8 @@ export function ToolSidePanel({
     tabsApi.reorderTabs(ids);
   };
   const pickTab = (id: string) => {
+    const sideChat = sideChatTabs.find(tab => tab.id === id);
+    if (sideChat?.sideChatThreadId) return selectSideChat(sideChat.sideChatThreadId);
     if (id.startsWith("saved-page:")) {
       const page = dormantPages.find(item => savedPageKey(item) === id.slice(11));
       if (page) restorePage(page);
@@ -503,6 +511,13 @@ export function ToolSidePanel({
   };
 
   const closeTab = (id: string, afterClose?: () => void): void | false => {
+    const sideChat = sideChatTabs.find(tab => tab.id === id);
+    if (sessionId && sideChat?.sideChatThreadId) {
+      void closeWorkspaceSideChat(sessionId, sideChat.sideChatThreadId, cwd, onDeleteSideChat,
+        () => afterSideChatClose.current?.(id, afterClose))
+        .catch(error => onToast?.(`关闭侧边聊天失败：${friendlyError(error)}`));
+      return false;
+    }
     if (id.startsWith("saved-page:")) {
       const key = id.slice(11);
       setSavedPages(pages => pages.filter(page => savedPageKey(page) !== key));
@@ -700,13 +715,15 @@ export function ToolSidePanel({
   const dormantSelection = dormantPages.find(page => savedPageKey(page) === selectedPageKey);
   const activeId = view === "browser"
     ? browserState?.activeId != null ? `browser:${browserState.activeId}` : dormantSelection ? `saved-page:${savedPageKey(dormantSelection)}` : undefined
-    : tabsApi.activeTabId;
+    : view === "sideChat" ? sideChatTabs.find(tab => tab.sideChatThreadId === sideChatThreadId)?.id : tabsApi.activeTabId;
   const activeContentTab = showingContent || changesView ? contentTabs.find(tab => tab.id === activeId) : undefined;
   const currentSurface: UnifiedTab | undefined = activeContentTab ? undefined : {
     id: showToolDetail ? "surface:detail" : `surface:${view}`, kind: "tool",
     label: showToolDetail ? "操作详情" : surfaceLabels[view], viewWhenActive: view,
   };
-  const visibleTabs = (currentSurface ? [currentSurface, ...contentTabs] : contentTabs).map(tab =>
+  const tabBarTabs = currentSurface?.id === "surface:start" ? [...contentTabs, currentSurface]
+    : currentSurface ? [currentSurface, ...contentTabs] : contentTabs;
+  const visibleTabs = tabBarTabs.map(tab =>
     tab.viewWhenActive === "terminal" && cwd
       ? { ...tab, label: basename(cwd.replace(/[\\/]+$/, "")) || cwd, subtitle: cwd } : tab);
   const returnToChat = () => {
@@ -718,6 +735,27 @@ export function ToolSidePanel({
       if (document.activeElement !== input) document.querySelector<HTMLElement>(".session-header__workspace-toggle")?.focus();
     });
   };
+  useLayoutEffect(() => {
+    afterSideChatClose.current = (id, afterClose) => {
+      const state = useSessionsStore.getState();
+      const chat = sessionId ? state.sideChats[sessionId] : undefined;
+      const openThreads = new Set(chat?.threads.filter(thread => thread.open !== false).map(thread => thread.id));
+      const visible = contentTabs.filter(tab => !tab.sideChatThreadId || openThreads.has(tab.sideChatThreadId));
+      const index = visible.findIndex(tab => tab.id === id);
+      if (index === -1) return;
+      const next = visible[index + 1] ?? visible[index - 1];
+      if (!next && getWorkspacePresentation(owner, "view") === "sideChat") {
+        saveWorkspacePresentation(owner, "view", "start");
+      }
+      if (open && view === "sideChat" && !showToolDetail
+        && getOpenSideChatThread(chat)?.id === visible[index].sideChatThreadId) {
+        if (next) pickTab(next.id);
+        else returnToChat();
+      }
+      afterClose?.();
+    };
+    return () => { afterSideChatClose.current = undefined; };
+  });
   const revealChat = () => {
     if (!fullView) return;
     if (canSplit) setMaximized(false);
@@ -799,12 +837,18 @@ export function ToolSidePanel({
           {view === "start" && !showToolDetail && <WorkspaceStart key={launcherRevision} cwd={workspaceAvailable ? cwd : undefined}
             onView={next => {
               if (next === "fileTree") setSelectedFilePath(undefined);
+              if (next === "sideChat" && sessionId) {
+                useSessionsStore.getState().createSideChatThread(sessionId);
+                requestAnimationFrame(() => panelRef.current?.querySelector<HTMLTextAreaElement>(
+                  ".workspace-side-chat .echo-composer__input:not(:disabled)",
+                )?.focus({ preventScroll: true }));
+              }
               handleViewChange(next);
             }}
             onFile={openWorkspaceFile} onWeb={url => onOpenWeb ? onOpenWeb(url) : handleViewChange("browser")} />}
           {view === "terminal" && !showToolDetail && <WorkspaceTerminal sessionId={workspaceAvailable ? sessionId : undefined} active={open} toolbarTarget={terminalToolbar} />}
-          {(view === "sideChat" || tabsApi.tabs.some(tab => tab.id === "tool:sideChat")) && <div className="task-details__side-chat" hidden={view !== "sideChat" || showToolDetail}>
-            <WorkspaceSideChat parentId={sessionId} threadId={sideChatThreadId} cwd={workspaceAvailable ? cwd : undefined} modelId={modelId} models={models}
+          {view === "sideChat" && !showToolDetail && <div className="task-details__side-chat">
+            <WorkspaceSideChat key={sideChatThreadId} parentId={sessionId} threadId={sideChatThreadId} cwd={workspaceAvailable ? cwd : undefined} modelId={modelId} models={models}
               ready={assistantReady} onOpenSettings={onOpenModelSettings} onToast={onToast}
               active={open && view === "sideChat" && !showToolDetail} onUseContext={useContextInChat} />
           </div>}

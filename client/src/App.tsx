@@ -3862,6 +3862,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   onSend={handleSendCurrent}
                   onSendNow={handleSendNowCurrent}
                   onCancel={handleCancel}
+                  onDeleteSideChat={handleDeleteSession}
                   cancelling={cancellingSessionId === currentSessionId}
                   apiReady={chatReady}
                   setupHint={chatSetupHint}

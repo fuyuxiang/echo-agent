@@ -7,8 +7,8 @@ use super::{
     MAX_PORTABLE_FILE_BYTES, MAX_TOTAL,
 };
 use crate::{paths, shell_fs};
-use serde::{Deserialize, Deserializer, Serialize};
-use sessions::Bindings;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sessions::{Bindings, SideChats};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
@@ -32,7 +32,6 @@ const MAX_MANIFEST: u64 = 16 * 1024 * 1024;
 const VERSION: u32 = 1;
 const MIXED: u32 = 2;
 const ENCRYPTED: &str = "organization.enc";
-type SideChats = BTreeMap<String, Vec<String>>;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -62,11 +61,27 @@ fn side_chat_link_count(links: &SideChats) -> usize {
     links.values().map(Vec::len).sum()
 }
 
-fn flat_side_chat_links(links: &SideChats) -> Vec<(String, String)> {
+fn serialize_side_chats<S>(links: &SideChats, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Children<'a> {
+        One(&'a str),
+        Many(&'a [String]),
+    }
     links
         .iter()
-        .flat_map(|(parent, children)| children.iter().map(|child| (parent.clone(), child.clone())))
-        .collect()
+        .map(|(parent, children)| {
+            let children = match children.as_slice() {
+                [child] => Children::One(child),
+                children => Children::Many(children),
+            };
+            (parent, children)
+        })
+        .collect::<BTreeMap<_, _>>()
+        .serialize(serializer)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -75,7 +90,10 @@ struct WorkArchive {
     version: u32,
     created_at: String,
     files: Vec<Entry>,
-    #[serde(default, deserialize_with = "deserialize_side_chats")]
+    #[serde(
+        serialize_with = "serialize_side_chats",
+        deserialize_with = "deserialize_side_chats"
+    )]
     side_chats: SideChats,
     #[serde(default)]
     organization_count: usize,
@@ -487,21 +505,16 @@ fn import_plan(
     stage: &Path,
     m: &WorkArchive,
 ) -> Result<(sessions::Plan, projects::Plan), String> {
-    let links = flat_side_chat_links(&m.side_chats);
-    let s = sessions::plan_including_many(home, stage, &links, &m.bindings)?;
+    let s = sessions::plan_including(home, stage, &m.side_chats, &m.bindings)?;
     let p = projects::plan_including(home, stage, &s.session_map, &m.bindings)?;
-    let mut children = HashSet::new();
-    for (parent, child) in &links {
-        if !s.session_map.contains_key(parent)
-            || !s.session_map.contains_key(child)
-            || links
-                .iter()
-                .any(|(linked_parent, _)| linked_parent == child)
-            || p.session_projects.contains_key(child)
-            || !children.insert(child)
-        {
-            return Err("备份中的侧边对话关系无效".into());
-        }
+    if m.side_chats.iter().any(|(parent, children)| {
+        !s.session_map.contains_key(parent)
+            || children.is_empty()
+            || children.iter().any(|child| {
+                !s.session_map.contains_key(child) || p.session_projects.contains_key(child)
+            })
+    }) {
+        return Err("备份中的侧边对话关系无效".into());
     }
     if s.session_map.is_empty() && p.project_map.is_empty() && m.organization_count == 0 {
         return Err("备份中没有可导入的工作记录".into());
@@ -638,8 +651,7 @@ fn apply_checked(
     {
         return Err("本机记录已变化，请重新选择备份并核对导入数量".into());
     }
-    let links = flat_side_chat_links(&m.side_chats);
-    let children: HashSet<_> = links.iter().map(|(_, child)| child).collect();
+    let children: HashSet<_> = m.side_chats.values().flatten().collect();
     let first = s.added_ids.iter().find(|id| !children.contains(id));
     let session_id = first
         .or_else(|| s.session_map.keys().find(|id| !children.contains(id)))
@@ -661,14 +673,14 @@ fn apply_checked(
         })
         .collect();
     let mut owners = p.session_projects.clone();
-    for (parent, child) in &links {
+    for (parent, children) in &m.side_chats {
         if let Some(id) = owners.get(parent).cloned() {
-            owners.insert(child.clone(), id);
+            owners.extend(children.iter().map(|child| (child.clone(), id.clone())));
         }
     }
     let files = import_files(base, stage, m)?;
     organization::check_generation(generation)?;
-    sessions::apply_many(home, stage, &s, base, &owners, &links)?;
+    sessions::apply(home, stage, &s, base, &owners, &m.side_chats)?;
     if let Err(e) = organization::check_generation(generation)
         .and_then(|_| projects::apply(home, stage, p, base))
     {

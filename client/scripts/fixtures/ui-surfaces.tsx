@@ -624,6 +624,12 @@ Object.assign(window, {
           }
           return null;
         }
+        case "agent_delete_session": {
+          if (query.has("workspaceAudit") && args.sessionId === "review-workspace-side-chat") {
+            (window as any).workspaceAuditReleaseSideTurn?.();
+          }
+          return { memorySummariesDeleted: 0 };
+        }
         case "agent_list_pending_interactions": {
           const state = query.get("state") ?? "long";
           if (query.get("surface") === "execution" || query.get("surface") === "workbench" && state === "question") return {

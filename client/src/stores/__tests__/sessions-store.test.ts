@@ -4,6 +4,7 @@ vi.mock("@/lib/session-status-persistence", () => ({
   persistSessionStatus: vi.fn(),
 }));
 import {
+  getSideChatThread,
   useSessionsStore,
   HOME_DRAFT_KEY,
 } from "../sessions-store";
@@ -101,12 +102,13 @@ describe("sessions-store drafts", () => {
     store.updateSideChat("parent-a", { draftPermissionMode: "auto", draft: "待发送" });
     store.updateSideChat("parent-b", { draftPermissionMode: "ask" });
     store.updateSideChat("parent-a", { draft: "" });
-    expect(useSessionsStore.getState().sideChats["parent-a"]).toMatchObject({ draftPermissionMode: "auto" });
-    expect(JSON.parse(localStorage.getItem("echoagent.side-chats.v1")!).data["parent-a"].draftPermissionMode).toBe("auto");
-    expect(useSessionsStore.getState().sideChats["parent-b"].draftPermissionMode).toBe("ask");
+    const thread = (parent: string) => getSideChatThread(useSessionsStore.getState().sideChats[parent]);
+    expect(thread("parent-a")).toMatchObject({ draftPermissionMode: "auto" });
+    expect(JSON.parse(localStorage.getItem("echoagent.side-chats.v1")!).data["parent-a"].threads[0].draftPermissionMode).toBe("auto");
+    expect(thread("parent-b")?.draftPermissionMode).toBe("ask");
     store.updateSideChat("parent-a", { childId: "child-a", draftPermissionMode: undefined });
-    expect(useSessionsStore.getState().sideChats["parent-a"].draftPermissionMode).toBeUndefined();
-    expect(useSessionsStore.getState().sideChats["parent-a"].childId).toBe("child-a");
+    expect(thread("parent-a")?.draftPermissionMode).toBeUndefined();
+    expect(thread("parent-a")?.childId).toBe("child-a");
   });
 
   it("setDraft 空字符串等价于删除(不残留空 key)", () => {
