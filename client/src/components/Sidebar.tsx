@@ -1157,8 +1157,8 @@ export function Sidebar({
   const taskSessions = useMemo(() => {
     const sideChats = new Set(Object.values(sideChatLinks ?? {}).map(chat => chat.childId));
     return allSessions.filter(session => !session.assistantConversation && !projectSessionIds.has(session.sessionId)
-      && (!sideChats.has(session.sessionId) || session.sessionId === currentSessionId || isWaitingForUser(session.status)));
-  }, [allSessions, currentSessionId, projectSessionIds, sideChatLinks]);
+      && !sideChats.has(session.sessionId));
+  }, [allSessions, projectSessionIds, sideChatLinks]);
   const sessionSummaryById = useMemo(
     () => new Map(allSessions.map((session) => [session.sessionId, session])),
     [allSessions],
