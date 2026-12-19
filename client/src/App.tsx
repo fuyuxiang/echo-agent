@@ -3905,13 +3905,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   headerLeading={activeSubagentParent ? <button type="button" className="main-topbar__return"
                     onClick={handleReturnToParentSession} aria-label={`返回上级任务：${parentSessionTitle}`} title={`返回上级任务：${parentSessionTitle}`}>
                     <ChevronLeftIcon size="sm" /><span>返回上级任务</span>
-                  </button> : viewingAssistant ? <>
-                    <button type="button" className="main-topbar__return" onClick={() => setAssistantWeixinMode("manage")}>微信</button>
-                    {assistantScope?.weixinConnected && !assistantScope.localOnly && <button type="button" className="main-topbar__return"
-                      onClick={() => void openAssistant(true)}>桌面对话</button>}
-                    {assistantScope?.weixinConnected && assistantScope.localOnly && <button type="button" className="main-topbar__return"
-                      onClick={() => void openAssistant(false)}>微信同步对话</button>}
-                  </> : undefined}
+                  </button> : viewingAssistant && assistantScope?.weixinConnected ? <button type="button" className="main-topbar__return"
+                    onClick={() => void openAssistant(!assistantScope.localOnly)}>
+                    {assistantScope.localOnly ? "微信同步对话" : "桌面对话"}
+                  </button> : undefined}
                   onSend={handleSendCurrent}
                   onSendNow={handleSendNowCurrent}
                   onCancel={handleCancel}
