@@ -712,6 +712,7 @@ export function ToolSidePanel({
         {(onBack || listView && !showList && !split) && <button type="button" className="tool-side-panel__icon-btn" onClick={navigateBack} aria-label={backLabel} title={backLabel}><ArrowLeft size={16} /></button>}
         <ArtifactTabsBar tabs={visibleTabs} activeTabId={activeContentTab?.id ?? currentSurface?.id} fixedTabId={currentSurface?.id}
           onNewTab={openNewTab}
+          onCloseFixedTab={currentSurface?.id === "surface:start" ? () => handleViewChange("artifacts") : undefined}
           onSelect={pickTab} onClose={closeTab} onReorder={contentTabs.length > 1 ? reorderTabs : undefined} />
         {currentSurface?.id !== "surface:start" && <button type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={openNewTab}><Plus size={17} /></button>}
         <div className="tool-side-panel__actions">

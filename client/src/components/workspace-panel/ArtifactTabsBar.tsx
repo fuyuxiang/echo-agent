@@ -119,6 +119,7 @@ export function ArtifactTabsBar({
   onReorder,
   fixedTabId,
   onNewTab,
+  onCloseFixedTab,
 }: {
   tabs: UnifiedTab[];
   activeTabId?: string;
@@ -128,6 +129,7 @@ export function ArtifactTabsBar({
   /** A launcher or list view can label the current surface without becoming a saved tab. */
   fixedTabId?: string;
   onNewTab?: () => void;
+  onCloseFixedTab?: () => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef(new Map<string, HTMLElement>());
@@ -147,7 +149,7 @@ export function ArtifactTabsBar({
     () => orderTabs(tabs, visualOrder),
     [tabs, visualOrder],
   );
-  const canDismissLauncher = fixedTabId === START_TAB_ID && renderedTabs.length > 1;
+  const canCloseLauncher = fixedTabId === START_TAB_ID && Boolean(onCloseFixedTab);
   const draggedTab = dragSnapshot ? tabsById.get(dragSnapshot.id) : undefined;
   const activeTabIdForRender = visualOrder
     ? (dragStateRef.current?.id ?? activeTabId)
@@ -232,20 +234,23 @@ export function ArtifactTabsBar({
     [onSelect],
   );
 
-  const dismissLauncher = useCallback((index: number) => {
-    if (!canDismissLauncher) return;
+  const closeLauncher = useCallback((index: number) => {
+    if (!canCloseLauncher) return;
     const adjacent = renderedTabs[index + 1] ?? renderedTabs[index - 1];
-    if (!adjacent) return;
+    if (!adjacent) {
+      onCloseFixedTab?.();
+      return;
+    }
     onSelect(adjacent.id);
     tabRefs.current.get(adjacent.id)?.focus();
-  }, [canDismissLauncher, onSelect, renderedTabs]);
+  }, [canCloseLauncher, onCloseFixedTab, onSelect, renderedTabs]);
 
   const handleClose = useCallback(
     (e: React.MouseEvent, id: string) => {
       e.stopPropagation();
       const index = renderedTabs.findIndex((tab) => tab.id === id);
       if (id === fixedTabId) {
-        dismissLauncher(index);
+        closeLauncher(index);
         return;
       }
       const restoreKeyboardFocus = e.detail === 0 && document.activeElement === e.currentTarget;
@@ -263,7 +268,7 @@ export function ArtifactTabsBar({
       };
       if (onClose(id, restoreFocus) !== false) restoreFocus();
     },
-    [onClose, dismissLauncher, fixedTabId, onSelect, renderedTabs, activeTabIdForRender],
+    [onClose, closeLauncher, fixedTabId, onSelect, renderedTabs, activeTabIdForRender],
   );
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>, id: string) => {
@@ -282,7 +287,7 @@ export function ArtifactTabsBar({
     } else if (event.key === "Delete") {
       event.preventDefault();
       if (id === fixedTabId) {
-        dismissLauncher(index);
+        closeLauncher(index);
         return;
       }
       const adjacent = renderedTabs[index + 1] ?? renderedTabs[index - 1];
@@ -472,7 +477,7 @@ export function ArtifactTabsBar({
                   onClick={event => { event.stopPropagation(); onNewTab(); }}><Plus size={16} aria-hidden /></button>
               : <span className="artifact-tab__icon">{pickTabIcon(tab)}</span>}
             <span className="artifact-tab__name">{tab.label}</span>
-            {(tab.id !== fixedTabId || canDismissLauncher) && <button
+            {(tab.id !== fixedTabId || canCloseLauncher) && <button
               type="button"
               className="artifact-tab__close"
               onClick={(e) => handleClose(e, tab.id)}

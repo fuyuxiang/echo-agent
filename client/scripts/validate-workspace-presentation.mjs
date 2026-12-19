@@ -60,8 +60,11 @@ export async function validateWorkspacePresentation(browser, base) {
     await tab("新标签页").waitFor();
     assert.equal(await mainTabs.getByRole("tab").count(), 1);
     assert.equal(await tab("新标签页").getAttribute("aria-selected"), "true");
-    assert.equal(await panel.getByRole("button", { name: "关闭标签 新标签页", exact: true }).count(), 0);
+    await panel.getByRole("button", { name: "关闭标签 新标签页", exact: true }).click();
+    await tab("成果").waitFor();
+    assert.ok(await panel.isVisible());
     await chooseLauncher();
+    await tab("新标签页").waitFor();
     const launcherSearch = panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" });
     assert.ok(await launcherSearch.evaluate(input => input === document.activeElement));
     const searchFocus = await launcherSearch.evaluate(input => {

@@ -60,16 +60,19 @@ describe("ArtifactTabsBar keyboard navigation", () => {
     expect(screen.getByRole("tab", { name: /b.ts/ })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("唯一的新标签页保留加号，且无法关闭", () => {
+  it.each(["click", "Delete"])("唯一的新标签页通过关闭操作返回工作区", action => {
     const onSelect = vi.fn();
     const onClose = vi.fn();
     const onNewTab = vi.fn();
+    const onCloseFixedTab = vi.fn();
     render(<ArtifactTabsBar tabs={[start]} activeTabId={start.id} fixedTabId={start.id}
-      onSelect={onSelect} onClose={onClose} onNewTab={onNewTab} />);
+      onSelect={onSelect} onClose={onClose} onNewTab={onNewTab} onCloseFixedTab={onCloseFixedTab} />);
     fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
-    fireEvent.keyDown(screen.getByRole("tab", { name: "新标签页" }), { key: "Delete" });
+    const close = screen.getByRole("button", { name: "关闭标签 新标签页" });
+    if (action === "click") fireEvent.click(close);
+    else fireEvent.keyDown(screen.getByRole("tab", { name: "新标签页" }), { key: "Delete" });
     expect(onNewTab).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("button", { name: "关闭标签 新标签页" })).not.toBeInTheDocument();
+    expect(onCloseFixedTab).toHaveBeenCalledOnce();
     expect(onSelect).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -77,12 +80,14 @@ describe("ArtifactTabsBar keyboard navigation", () => {
   it.each(["click", "Delete"])("%s 关闭新标签页后切换到相邻标签", action => {
     const onSelect = vi.fn();
     const onClose = vi.fn();
+    const onCloseFixedTab = vi.fn();
     render(<ArtifactTabsBar tabs={[start, ...tabs]} activeTabId={start.id} fixedTabId={start.id}
-      onSelect={onSelect} onClose={onClose} />);
+      onSelect={onSelect} onClose={onClose} onCloseFixedTab={onCloseFixedTab} />);
     if (action === "click") fireEvent.click(screen.getByRole("button", { name: "关闭标签 新标签页" }));
     else fireEvent.keyDown(screen.getByRole("tab", { name: "新标签页" }), { key: "Delete" });
     expect(onSelect).toHaveBeenCalledExactlyOnceWith(tabs[0].id);
     expect(screen.getByRole("tab", { name: "a.md" })).toHaveFocus();
+    expect(onCloseFixedTab).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
 });
