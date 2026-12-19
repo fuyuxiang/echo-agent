@@ -1155,7 +1155,7 @@ export function Sidebar({
   }, [projects]);
   const sideChatLinks = useSessionsStore(state => state.sideChats);
   const taskSessions = useMemo(() => {
-    const sideChats = new Set(Object.values(sideChatLinks ?? {}).map(chat => chat.childId));
+    const sideChats = new Set(Object.values(sideChatLinks ?? {}).flatMap(chat => chat.threads.map(thread => thread.childId).filter(Boolean)));
     return allSessions.filter(session => !session.assistantConversation && !projectSessionIds.has(session.sessionId)
       && !sideChats.has(session.sessionId));
   }, [allSessions, projectSessionIds, sideChatLinks]);

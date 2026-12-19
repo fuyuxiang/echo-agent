@@ -11,7 +11,7 @@ import { friendlyError } from "@/lib/error-format";
 import { isConfiguredModelId } from "@/lib/model-selection";
 import { manualSendQuotaError } from "@/lib/usage-quota";
 import { sessionControlReceiptState, useSessionStore } from "@/stores/session-store";
-import { useSessionsStore } from "@/stores/sessions-store";
+import { getSideChatThread, useSessionsStore } from "@/stores/sessions-store";
 import { PermissionInlineCard } from "@/components/PermissionDialog";
 import { QuestionInlineCard } from "@/components/QuestionInlineCard";
 import { selectProjectPermissionMode, usePermissionModeStore } from "@/stores/permission-mode-store";
@@ -37,19 +37,21 @@ async function loadSideChat(sessionId: string, cwd: string) {
   if (modelId) useSessionsStore.getState().upsert({ sessionId, currentModelId: modelId });
 }
 
-export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, active, onOpenSettings, onToast, onUseContext }: {
-  parentId?: string; cwd?: string; modelId?: string; models?: ModelOption[]; ready: boolean; active: boolean;
+export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, ready, active, onOpenSettings, onToast, onUseContext }: {
+  parentId?: string; threadId?: string; cwd?: string; modelId?: string; models?: ModelOption[]; ready: boolean; active: boolean;
   onOpenSettings?: () => void; onToast?: (message: string) => void; onUseContext?: (text: string) => void;
 }) {
   const chat = useSessionsStore(state => parentId ? state.sideChats?.[parentId] : undefined);
-  const { childId: child, draft = "", reference = "", draftModelId } = chat ?? {};
-  const updateChat = useSessionsStore(state => state.updateSideChat);
+  const thread = getSideChatThread(chat, threadId);
+  const { childId: child, draft = "", reference = "", draftModelId } = thread ?? {};
+  const updateChatThread = useSessionsStore(state => state.updateSideChatThread);
   const selectedPermission = usePermissionModeStore(selectProjectPermissionMode);
   const [mainSelection, setMainSelection] = useState("");
   const [error, setError] = useState("");
   const [restoreState, setRestoreState] = useState<{ sessionId: string; status: "loading" | "ready" | "failed"; error?: string }>();
   const [restoreAttempt, setRestoreAttempt] = useState(0);
-  const sending = useSyncExternalStore(subscribe, () => Boolean(parentId && sendingByOwner.has(parentId)));
+  const sendingOwner = parentId && threadId ? `${parentId}:${threadId}` : undefined;
+  const sending = useSyncExternalStore(subscribe, () => Boolean(sendingOwner && sendingByOwner.has(sendingOwner)));
   const resumedId = useRef<string>();
   const transcript = useSessionStore(state => child ? state.transcripts[child] : undefined);
   const deleted = useSessionsStore(state => Boolean(child && state.deletedSessionIds.includes(child)));
@@ -60,8 +62,13 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
   const messages = transcript?.messages;
   const streaming = Boolean(transcript?.streamingMessageId);
   const { scrollRef, contentRef, readingHistory, scrollToBottom } = useStickToBottom({
-    contentVersion: messages, streaming, sessionId: child ?? parentId ?? null,
+    contentVersion: messages, streaming, sessionId: child ?? threadId ?? parentId ?? null,
   });
+
+  useEffect(() => {
+    setError("");
+    setMainSelection("");
+  }, [parentId, threadId]);
 
   useEffect(() => {
     if (!ready) { resumedId.current = undefined; return; }
@@ -94,27 +101,28 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
     resumedId.current = id;
   };
   const changeModel = async (id: string) => {
-    if (!parentId || !cwd || !ready || busy || sendingByOwner.has(parentId) || deleted || pendingPermission || pendingQuestion
+    if (!parentId || !threadId || !cwd || !ready || busy || sendingOwner && sendingByOwner.has(sendingOwner) || deleted || pendingPermission || pendingQuestion
       || !isConfiguredModelId(models ?? [], id)) return;
     setError("");
     if (!child) {
-      updateChat(parentId, { draftModelId: id });
+      updateChatThread(parentId, threadId, { draftModelId: id });
       return;
     }
-    setSending(parentId, true);
+    const owner = `${parentId}:${threadId}`;
+    setSending(owner, true);
     try {
       await ensureLoaded(child, cwd);
-      if (useSessionsStore.getState().sideChats[parentId]?.childId !== child) return;
+      if (getSideChatThread(useSessionsStore.getState().sideChats[parentId], threadId)?.childId !== child) return;
       await agentSetModel(child, id);
       useSessionsStore.getState().upsert({ sessionId: child, currentModelId: id });
     } catch (cause) {
       setError(friendlyError(cause));
     } finally {
-      setSending(parentId, false);
+      setSending(owner, false);
     }
   };
   const send = async (message: string, attachments: string[] = []): Promise<boolean> => {
-    if (!parentId || !cwd || !ready || (!message.trim() && !attachments.length) || sendingByOwner.has(parentId)
+    if (!parentId || !threadId || !cwd || !ready || (!message.trim() && !attachments.length) || sendingOwner && sendingByOwner.has(sendingOwner)
       || busy || deleted || pendingPermission || pendingQuestion) return false;
     if (!child && !selectedPermission) {
       setError("侧边聊天权限尚未就绪，请检查权限设置后重试。");
@@ -126,20 +134,21 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
     }
     const quotaError = manualSendQuotaError();
     if (quotaError) { setError(quotaError); return false; }
-    setSending(parentId, true);
+    const owner = `${parentId}:${threadId}`;
+    setSending(owner, true);
     setError("");
     let id = child;
     try {
       if (!id) {
         id = await agentNewSession(cwd, selectedModel, selectedPermission, selectedPermission);
         resumedId.current = id;
-        updateChat(parentId, { childId: id, draftModelId: undefined });
+        updateChatThread(parentId, threadId, { childId: id, draftModelId: undefined });
         useSessionsStore.getState().upsert({ sessionId: id, cwd, title: "侧边聊天", currentModelId: selectedModel, permissionMode: selectedPermission });
         void agentRenameSession(id, "侧边聊天", cwd).catch(() => {});
       } else await ensureLoaded(id, cwd);
-      const currentChat = useSessionsStore.getState().sideChats[parentId];
+      const currentThread = getSideChatThread(useSessionsStore.getState().sideChats[parentId], threadId);
       const latest = useSessionStore.getState().transcripts[id];
-      if (currentChat?.childId !== id || latest?.streamingMessageId || latest?.pendingSendNowPromptId
+      if (currentThread?.childId !== id || latest?.streamingMessageId || latest?.pendingSendNowPromptId
         || selectPermissionForSession(id)(usePermissionStore.getState()) || selectQuestionForSession(id)(useQuestionStore.getState())) return false;
       const quotaAfterLoad = manualSendQuotaError();
       if (quotaAfterLoad) { setError(quotaAfterLoad); return false; }
@@ -147,13 +156,13 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
       const accepted = beginAgentTurn({ sessionId: id, promptText: appendReplyQuotes(message, replyQuotes), displayText: message,
         attachments, options: { mode: "agent", ...(replyQuotes ? { replyQuotes } : {}) }, allowBackgroundSession: true,
         onRejected: cause => setError(friendlyError(cause)) });
-      if (accepted && reference && currentChat.reference === reference) updateChat(parentId, { reference: undefined });
+      if (accepted && reference && currentThread.reference === reference) updateChatThread(parentId, threadId, { reference: undefined });
       return accepted;
     } catch (cause) {
       setError(friendlyError(cause));
       return false;
     } finally {
-      setSending(parentId, false);
+      setSending(owner, false);
     }
   };
 
@@ -171,7 +180,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
     updateSelection();
     document.addEventListener("selectionchange", updateSelection);
     return () => document.removeEventListener("selectionchange", updateSelection);
-  }, [active]);
+  }, [active, threadId]);
   const busy = sending || streaming || summary?.status === "working" || summary?.status === "awaiting_permission" || summary?.status === "stopping";
   const restoration = restoreState?.sessionId === child ? restoreState : undefined;
   const restoreFailed = !deleted && Boolean(cwd) && ready && restoration?.status === "failed";
@@ -204,7 +213,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
     }
   };
   const quote = () => {
-    if (parentId && mainSelection) updateChat(parentId, { reference: mainSelection });
+    if (parentId && threadId && mainSelection) updateChatThread(parentId, threadId, { reference: mainSelection });
     root.current?.querySelector<HTMLTextAreaElement>(".echo-composer__input")?.focus();
   };
   const showState = deleted || !messages?.length && !streaming && !sending && !pendingPermission && !pendingQuestion;
@@ -222,7 +231,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
             <p>{stateDescription}</p>
             {restoreFailed && <Button variant="ghost" onClick={retryRestore}>重试恢复</Button>}
             {deleted && <Button variant="ghost" onClick={() => {
-              if (parentId) updateChat(parentId, { childId: undefined });
+              if (parentId && threadId) updateChatThread(parentId, threadId, { childId: undefined });
               setRestoreState(undefined); setError("");
             }}>新建侧边聊天</Button>}
           </div> : messages?.map((message, index) => <MessageItem key={message.id} message={message}
@@ -240,7 +249,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
       </div>}
       {error && <p role="alert" className="workspace-surface__note">{error}</p>}
       {child && (pendingPermission ? <PermissionInlineCard sessionId={child} visible={active} /> : <QuestionInlineCard sessionId={child} />)}
-      <Composer active={active} filesOnly compact showMeta showDisclaimer
+      <Composer key={threadId} active={active} filesOnly compact showMeta showDisclaimer
         commandSessionId={child}
         permissionDisabled={deleted || !cwd || !ready || sending || restoring || restoreFailed}
         inputLabel="侧边聊天输入" placeholder="描述你的任务"
@@ -251,9 +260,9 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
         cwd={cwd} modelId={selectedModel} models={models} onModelChange={changeModel}
         modelDisabled={busy || deleted || !cwd || restoring || restoreFailed || Boolean(pendingPermission || pendingQuestion)}
         onOpenSettings={onOpenSettings} onToast={onToast} usageSessionId={child}
-        onSend={send} onCancel={stop} draft={draft} draftKey={`side-chat:${parentId}`}
+        onSend={send} onCancel={stop} draft={draft} draftKey={`side-chat:${parentId}:${threadId}`}
         onDraftChange={value => {
-          if (parentId) updateChat(parentId, { draft: value });
+          if (parentId && threadId) updateChatThread(parentId, threadId, { draft: value });
         }}
         leadingTools={<>
           {mainSelection && <Button variant="ghost" className="echo-composer__tool"
@@ -261,7 +270,7 @@ export function WorkspaceSideChat({ parentId, cwd, modelId, models, ready, activ
         </>}
         draftAttachmentControls={active && reference && <ReplyQuotes quotes={[reference]}
           onRemove={() => {
-            if (parentId) updateChat(parentId, { reference: undefined });
+            if (parentId && threadId) updateChatThread(parentId, threadId, { reference: undefined });
             root.current?.querySelector<HTMLTextAreaElement>(".echo-composer__input")?.focus({ preventScroll: true });
           }} />} />
     </div>

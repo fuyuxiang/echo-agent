@@ -27,9 +27,11 @@ impl Export {
         let selection = resolve_selection(&current, selection, &mut links)?;
         let selected: HashSet<_> = selection.session_ids.iter().collect();
         bindings.retain(|s, _| selected.contains(s));
-        for (parent, child) in &links {
-            if bindings.get(parent) != bindings.get(child) {
-                return Err("侧边对话与主任务的组织归属不一致，请核对记录。".into());
+        for (parent, children) in &links {
+            for child in children {
+                if bindings.get(parent) != bindings.get(child) {
+                    return Err("侧边对话与主任务的组织归属不一致，请核对记录。".into());
+                }
             }
         }
         let available = current
@@ -84,7 +86,7 @@ impl Export {
         let (team_links, local_links): (SideChats, SideChats) = links
             .into_iter()
             .partition(|(s, _)| bindings.contains_key(s));
-        let count = protected.len() - team_links.len();
+        let count = protected.len() - side_chat_link_count(&team_links);
         if count > 0 {
             let private = stage_dir(home)?;
             projects::split_index(public.path(), private.path(), &bindings)?;

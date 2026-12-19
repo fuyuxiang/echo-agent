@@ -7,7 +7,7 @@ use super::{
     MAX_PORTABLE_FILE_BYTES, MAX_TOTAL,
 };
 use crate::{paths, shell_fs};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sessions::Bindings;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -32,7 +32,42 @@ const MAX_MANIFEST: u64 = 16 * 1024 * 1024;
 const VERSION: u32 = 1;
 const MIXED: u32 = 2;
 const ENCRYPTED: &str = "organization.enc";
-type SideChats = BTreeMap<String, String>;
+type SideChats = BTreeMap<String, Vec<String>>;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SideChatChildren {
+    One(String),
+    Many(Vec<String>),
+}
+
+fn deserialize_side_chats<'de, D>(deserializer: D) -> Result<SideChats, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let stored = BTreeMap::<String, SideChatChildren>::deserialize(deserializer)?;
+    Ok(stored
+        .into_iter()
+        .map(|(parent, children)| {
+            let children = match children {
+                SideChatChildren::One(child) => vec![child],
+                SideChatChildren::Many(children) => children,
+            };
+            (parent, children)
+        })
+        .collect())
+}
+
+fn side_chat_link_count(links: &SideChats) -> usize {
+    links.values().map(Vec::len).sum()
+}
+
+fn flat_side_chat_links(links: &SideChats) -> Vec<(String, String)> {
+    links
+        .iter()
+        .flat_map(|(parent, children)| children.iter().map(|child| (parent.clone(), child.clone())))
+        .collect()
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +75,7 @@ struct WorkArchive {
     version: u32,
     created_at: String,
     files: Vec<Entry>,
+    #[serde(default, deserialize_with = "deserialize_side_chats")]
     side_chats: SideChats,
     #[serde(default)]
     organization_count: usize,
@@ -155,17 +191,19 @@ fn catalog_with(
             })
             .collect();
     let mut index: HashMap<_, _> = records.iter().map(|s| (s.id.as_str(), s)).collect();
-    for child in links
-        .iter()
-        .filter(|(p, _)| !index.contains_key(p.as_str()))
-        .map(|(_, c)| c.clone())
-        .collect::<Vec<_>>()
-    {
-        index.remove(child.as_str());
+    for (parent, children) in links.iter() {
+        if !index.contains_key(parent.as_str()) {
+            for child in children {
+                index.remove(child.as_str());
+            }
+        }
     }
-    links.retain(|p, c| index.contains_key(p.as_str()) && index.contains_key(c.as_str()) && p != c);
+    links.iter_mut().for_each(|(parent, children)| {
+        children.retain(|child| index.contains_key(child.as_str()) && child != parent);
+    });
+    links.retain(|parent, children| index.contains_key(parent.as_str()) && !children.is_empty());
     let mut children = HashSet::new();
-    for id in links.values() {
+    for id in links.values().flatten() {
         if !children.insert(id) || links.contains_key(id) {
             return Err("侧边对话关联无效，请检查记录".into());
         }
@@ -238,7 +276,7 @@ fn resolve_selection(
         }
     }
     links.retain(|id, _| selected.contains(id));
-    scope.session_ids.extend(links.values().cloned());
+    scope.session_ids.extend(links.values().flatten().cloned());
     for ids in [
         &mut scope.project_ids,
         &mut scope.discussion_ids,
@@ -302,7 +340,11 @@ fn validate(m: &WorkArchive) -> Result<(), String> {
     if (m.version == MIXED) != (m.organization_count > 0)
         || names.contains(ENCRYPTED) != (m.organization_count > 0 && m.bindings.is_empty())
         || (!m.bindings.is_empty()
-            && (m.bindings.len().checked_sub(m.side_chats.len()) != Some(m.organization_count)
+            && (m
+                .bindings
+                .len()
+                .checked_sub(side_chat_link_count(&m.side_chats))
+                != Some(m.organization_count)
                 || m.files
                     .iter()
                     .any(|e| e.name != "projects.json" && !sessions::allowed(&e.name))))
@@ -445,13 +487,16 @@ fn import_plan(
     stage: &Path,
     m: &WorkArchive,
 ) -> Result<(sessions::Plan, projects::Plan), String> {
-    let s = sessions::plan_including(home, stage, &m.side_chats, &m.bindings)?;
+    let links = flat_side_chat_links(&m.side_chats);
+    let s = sessions::plan_including_many(home, stage, &links, &m.bindings)?;
     let p = projects::plan_including(home, stage, &s.session_map, &m.bindings)?;
     let mut children = HashSet::new();
-    for (parent, child) in &m.side_chats {
+    for (parent, child) in &links {
         if !s.session_map.contains_key(parent)
             || !s.session_map.contains_key(child)
-            || m.side_chats.contains_key(child)
+            || links
+                .iter()
+                .any(|(linked_parent, _)| linked_parent == child)
             || p.session_projects.contains_key(child)
             || !children.insert(child)
         {
@@ -465,7 +510,7 @@ fn import_plan(
 }
 
 fn counts(s: &sessions::Plan, p: &projects::Plan, m: &WorkArchive) -> (usize, usize) {
-    let children: HashSet<_> = m.side_chats.values().collect();
+    let children: HashSet<_> = m.side_chats.values().flatten().collect();
     let added = s
         .added_ids
         .iter()
@@ -593,7 +638,8 @@ fn apply_checked(
     {
         return Err("本机记录已变化，请重新选择备份并核对导入数量".into());
     }
-    let children: HashSet<_> = m.side_chats.values().collect();
+    let links = flat_side_chat_links(&m.side_chats);
+    let children: HashSet<_> = links.iter().map(|(_, child)| child).collect();
     let first = s.added_ids.iter().find(|id| !children.contains(id));
     let session_id = first
         .or_else(|| s.session_map.keys().find(|id| !children.contains(id)))
@@ -604,17 +650,25 @@ fn apply_checked(
     let side_chats = m
         .side_chats
         .iter()
-        .map(|(parent, child)| (s.session_map[parent].clone(), s.session_map[child].clone()))
+        .map(|(parent, children)| {
+            (
+                s.session_map[parent].clone(),
+                children
+                    .iter()
+                    .map(|child| s.session_map[child].clone())
+                    .collect(),
+            )
+        })
         .collect();
     let mut owners = p.session_projects.clone();
-    for (parent, child) in &m.side_chats {
+    for (parent, child) in &links {
         if let Some(id) = owners.get(parent).cloned() {
             owners.insert(child.clone(), id);
         }
     }
     let files = import_files(base, stage, m)?;
     organization::check_generation(generation)?;
-    sessions::apply(home, stage, &s, base, &owners, &m.side_chats)?;
+    sessions::apply_many(home, stage, &s, base, &owners, &links)?;
     if let Err(e) = organization::check_generation(generation)
         .and_then(|_| projects::apply(home, stage, p, base))
     {

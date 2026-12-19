@@ -20,7 +20,25 @@ import { clearLegacyWorkspaceSideChats, legacyWorkspaceSideChats } from "@/lib/w
 export const HOME_DRAFT_KEY = "__home__";
 const SIDE_CHAT_KEY = "echoagent.side-chats.v1";
 const DRAFT_REPLY_QUOTES_KEY = "echoagent.draft-reply-quotes.v1";
-interface SideChat { childId?: string; draft?: string; reference?: string; draftModelId?: string; draftPermissionMode?: PermissionMode }
+export interface SideChatThread {
+  id: string;
+  childId?: string;
+  draft?: string;
+  reference?: string;
+  draftModelId?: string;
+  draftPermissionMode?: PermissionMode;
+}
+export interface SideChat {
+  threads: SideChatThread[];
+  activeThreadId?: string;
+  /** Kept as aliases for older callers and stored data during migration. */
+  childId?: string;
+  draft?: string;
+  reference?: string;
+  draftModelId?: string;
+  draftPermissionMode?: PermissionMode;
+}
+type SideChatFields = Omit<SideChatThread, "id">;
 interface DraftReplyQuote { id: string; text: string }
 
 function isDraftReplyQuoteMap(value: unknown): value is Record<string, DraftReplyQuote[]> {
@@ -28,15 +46,66 @@ function isDraftReplyQuoteMap(value: unknown): value is Record<string, DraftRepl
     Array.isArray(quotes) && quotes.every(quote => quote && typeof quote.id === "string" && typeof quote.text === "string"));
 }
 
+function isSideChatFields(value: unknown): value is SideChatFields {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const fields = value as SideChatFields;
+  return [fields.childId, fields.draft, fields.reference, fields.draftModelId].every(field => field === undefined || typeof field === "string")
+    && (fields.draftPermissionMode === undefined || ["ask", "auto", "always-approve"].includes(fields.draftPermissionMode));
+}
+
 function isSideChatMap(value: unknown): value is Record<string, SideChat> {
-  return !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(chat =>
-    chat && typeof chat === "object" && !Array.isArray(chat)
-    && [chat.childId, chat.draft, chat.reference, chat.draftModelId].every(field => field === undefined || typeof field === "string")
-    && (chat.draftPermissionMode === undefined || ["ask", "auto", "always-approve"].includes(chat.draftPermissionMode)));
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(chat => {
+    if (!chat || typeof chat !== "object" || Array.isArray(chat)) return false;
+    const entry = chat as SideChat;
+    const validThreads = entry.threads === undefined || Array.isArray(entry.threads)
+      && entry.threads.every(thread => !!thread && typeof thread.id === "string" && isSideChatFields(thread));
+    return validThreads && isSideChatFields(entry)
+      && (entry.activeThreadId === undefined || typeof entry.activeThreadId === "string");
+  });
+}
+
+function activeThread(chat: SideChat): SideChatThread | undefined {
+  return chat.threads.find(thread => thread.id === chat.activeThreadId) ?? chat.threads[0];
+}
+
+function withActiveAliases(chat: Omit<SideChat, "childId" | "draft" | "reference" | "draftModelId" | "draftPermissionMode">): SideChat {
+  const active = activeThread(chat as SideChat);
+  return {
+    ...chat,
+    childId: active?.childId,
+    draft: active?.draft,
+    reference: active?.reference,
+    draftModelId: active?.draftModelId,
+    draftPermissionMode: active?.draftPermissionMode,
+  };
+}
+
+function normalizeSideChats(value: Record<string, SideChat> | null): Record<string, SideChat> {
+  if (!value) return normalizeSideChats(legacyWorkspaceSideChats() as Record<string, SideChat>);
+  return Object.fromEntries(Object.entries(value).flatMap(([parentId, stored]) => {
+    if (Array.isArray(stored.threads)) {
+      const threads = stored.threads.map(thread => ({ ...thread }));
+      const activeThreadId = threads.some(thread => thread.id === stored.activeThreadId)
+        ? stored.activeThreadId : threads[0]?.id;
+      return threads.length ? [[parentId, withActiveAliases({ threads, activeThreadId })]] : [];
+    }
+    const { childId, draft, reference, draftModelId, draftPermissionMode } = stored;
+    if (!childId && !draft && !reference && !draftModelId && !draftPermissionMode) return [];
+    const id = `legacy:${childId ?? parentId}`;
+    return [[parentId, withActiveAliases({
+      threads: [{ id, childId, draft, reference, draftModelId, draftPermissionMode }], activeThreadId: id,
+    })]];
+  }));
+}
+
+export function getSideChatThread(chat: SideChat | undefined, threadId?: string): SideChatThread | undefined {
+  if (!chat) return undefined;
+  if (threadId) return chat.threads.find(thread => thread.id === threadId);
+  return activeThread(chat);
 }
 
 const storedSideChats = readDurable<Record<string, SideChat> | null>(SIDE_CHAT_KEY, null, isSideChatMap);
-const initialSideChats = storedSideChats ?? legacyWorkspaceSideChats();
+const initialSideChats = normalizeSideChats(storedSideChats);
 if (!storedSideChats && Object.keys(initialSideChats).length && writeDurable(SIDE_CHAT_KEY, initialSideChats)) clearLegacyWorkspaceSideChats();
 
 export type TaskStatusFilter = "working" | "completed" | "failed" | "attention" | "planning";
@@ -124,7 +193,10 @@ interface SessionsState {
   /** Drop the draft for one session id (no-op if absent). */
   clearDraft: (id: string) => void;
   updateDraftReplyQuotes: (id: string, update: (quotes: DraftReplyQuote[]) => DraftReplyQuote[]) => void;
-  updateSideChat: (parentId: string, patch: SideChat) => void;
+  updateSideChat: (parentId: string, patch: SideChatFields) => void;
+  createSideChatThread: (parentId: string) => string;
+  setActiveSideChatThread: (parentId: string, threadId: string) => void;
+  updateSideChatThread: (parentId: string, threadId: string, patch: SideChatFields) => void;
   /** Insert or merge a session entry. A cwd-less patch updates an existing row
    *  or waits for a later authoritative catalog hydration. */
   upsert: (s: Partial<SessionSummary> & { sessionId: string }) => void;
@@ -246,11 +318,39 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     else delete draftReplyQuotes[id];
     return { draftReplyQuotes };
   }),
-  updateSideChat: (parentId, patch) => set(state => {
+  updateSideChat: (parentId, patch) => {
+    const chat = get().sideChats[parentId];
+    const thread = activeThread(chat ?? { threads: [] });
+    const threadId = thread?.id ?? get().createSideChatThread(parentId);
+    get().updateSideChatThread(parentId, threadId, patch);
+  },
+  createSideChatThread: (parentId) => {
+    if (get().deletedSessionIds.includes(parentId)) return "";
+    const threadId = crypto.randomUUID();
+    set(state => {
+      const chat = state.sideChats[parentId] ?? { threads: [] };
+      const next = withActiveAliases({ threads: [...chat.threads, { id: threadId }], activeThreadId: threadId });
+      return { sideChats: { ...state.sideChats, [parentId]: next } };
+    });
+    return threadId;
+  },
+  setActiveSideChatThread: (parentId, threadId) => set(state => {
+    const chat = state.sideChats[parentId];
+    if (!chat?.threads.some(thread => thread.id === threadId) || chat.activeThreadId === threadId) return state;
+    const sideChats = { ...state.sideChats, [parentId]: withActiveAliases({ threads: chat.threads, activeThreadId: threadId }) };
+    return { sideChats };
+  }),
+  updateSideChatThread: (parentId, threadId, patch) => set(state => {
     if (state.deletedSessionIds.includes(parentId) || (patch.childId && state.deletedSessionIds.includes(patch.childId))) return state;
-    const chat = { ...state.sideChats[parentId], ...patch };
-    const sideChats = { ...state.sideChats, [parentId]: chat };
-    if (!chat.childId && !chat.draft && !chat.reference && !chat.draftModelId && !chat.draftPermissionMode) delete sideChats[parentId];
+    const chat = state.sideChats[parentId] ?? { threads: [] };
+    const index = chat.threads.findIndex(thread => thread.id === threadId);
+    if (index === -1) return state;
+    const threads = [...chat.threads];
+    threads[index] = { ...threads[index], ...patch };
+    const sideChats = {
+      ...state.sideChats,
+      [parentId]: withActiveAliases({ threads, activeThreadId: chat.activeThreadId ?? threadId }),
+    };
     return { sideChats };
   }),
 
@@ -353,8 +453,9 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       const found = !!removed || !!state.pendingSessionPatches[id];
       const sideChats = Object.fromEntries(Object.entries(state.sideChats).flatMap(([parent, chat]) => {
         if (parent === id) return [];
-        if (chat.childId !== id) return [[parent, chat]];
-        return chat.draft || chat.reference || chat.draftModelId ? [[parent, { ...chat, childId: undefined }]] : [];
+        const threads = chat.threads.map(thread => thread.childId === id ? { ...thread, childId: undefined } : thread);
+        if (threads.every((thread, index) => thread === chat.threads[index])) return [[parent, chat]];
+        return [[parent, withActiveAliases({ threads, activeThreadId: chat.activeThreadId })]];
       }));
       if (!found && !explicitCwd) return { drafts, draftReplyQuotes, deletedSessionIds, sideChats };
 

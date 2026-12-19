@@ -127,7 +127,7 @@ fn migration_preserves_project_chat_side_chat_archive_and_opted_in_file() {
     fs::write(&note, "选中的附件").unwrap();
     fs::write(old_dir.join("unrelated.txt"), "never export this").unwrap();
     fs::write(source.join("config.toml"), "secret-profile").unwrap();
-    let links = SideChats::from([(parent, side)]);
+    let links = SideChats::from([(parent, vec![side])]);
     export_zip(&source, &zip, links, &[note]);
     let candidate = inspect(&home, &zip).unwrap();
     let preview = &candidate.preview;
@@ -184,7 +184,7 @@ fn migration_preserves_project_chat_side_chat_archive_and_opted_in_file() {
     assert_eq!(restored_links.len(), 1);
     assert!(restored_links.contains_key(&project.sessions[0].id));
     let parent_id = &project.sessions[0].id;
-    let child_id = &restored_links[parent_id];
+    let child_id = &restored_links[parent_id][0];
     let state = crate::meta::read_state_from(&home.join("echoagent-state.json"), true).unwrap();
     assert_eq!(
         state.session_workspaces[parent_id],

@@ -39,7 +39,7 @@ export type WorkImportResult = {
   filesDirectory?: string;
   pendingFolders?: { id: string; name: string }[];
   refreshWarning?: string;
-  sideChats?: Record<string, string>;
+  sideChats?: Record<string, string | string[]>;
 };
 
 export const useWorkBackup = create<{ request: WorkBackupRequest | null; revision: number }>(() => ({
@@ -52,7 +52,10 @@ export function openWorkBackup(request: WorkBackupRequest) {
 // Draft text, model configuration and pending actions do not travel with a conversation.
 function sideChatIds() {
   return Object.fromEntries(Object.entries(useSessionsStore.getState().sideChats)
-    .flatMap(([parent, chat]) => chat.childId ? [[parent, chat.childId]] : []));
+    .flatMap(([parent, chat]) => {
+      const childIds = chat.threads.flatMap(thread => thread.childId ? [thread.childId] : []);
+      return childIds.length ? [[parent, childIds]] : [];
+    }));
 }
 
 export async function listWorkRecords(): Promise<WorkCatalog> {
@@ -95,8 +98,16 @@ export async function importWorkBackup(token: string): Promise<WorkImportResult>
   await flushProjectPersistence();
   const result = await invoke<WorkImportResult>("work_backup_import", { token });
   const sessions = useSessionsStore.getState();
-  for (const [parent, childId] of Object.entries(result.sideChats ?? {})) {
-    if (!sessions.sideChats[parent]?.childId) sessions.updateSideChat(parent, { childId });
+  const previousActive = new Map(Object.entries(sessions.sideChats).map(([parent, chat]) => [parent, chat.activeThreadId]));
+  for (const [parent, children] of Object.entries(result.sideChats ?? {})) {
+    for (const childId of Array.isArray(children) ? children : [children]) {
+      const current = useSessionsStore.getState().sideChats[parent];
+      if (current?.threads.some(thread => thread.childId === childId)) continue;
+      const threadId = useSessionsStore.getState().createSideChatThread(parent);
+      if (threadId) useSessionsStore.getState().updateSideChatThread(parent, threadId, { childId });
+    }
+    const activeThreadId = previousActive.get(parent);
+    if (activeThreadId) useSessionsStore.getState().setActiveSideChatThread(parent, activeThreadId);
   }
   try {
     await refreshRecords();

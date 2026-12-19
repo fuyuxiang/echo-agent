@@ -510,10 +510,24 @@ pub(super) fn plan(
     plan_including(home, stage, links, &Bindings::new())
 }
 
+#[cfg(test)]
 pub(super) fn plan_including(
     home: &Path,
     stage: &Path,
     links: &BTreeMap<String, String>,
+    incoming_bindings: &Bindings,
+) -> Result<Plan, String> {
+    let links: Vec<_> = links
+        .iter()
+        .map(|(parent, child)| (parent.clone(), child.clone()))
+        .collect();
+    plan_including_many(home, stage, &links, incoming_bindings)
+}
+
+pub(super) fn plan_including_many(
+    home: &Path,
+    stage: &Path,
+    links: &[(String, String)],
     incoming_bindings: &Bindings,
 ) -> Result<Plan, String> {
     let mut plan = Plan {
@@ -567,12 +581,13 @@ pub(super) fn plan_including(
 
     // Never re-parent a pre-existing side conversation to an unrelated task.
     // If one side has changed, bring both in as a separate, consistent pair.
+    let parent_ids: HashSet<_> = links.iter().map(|(parent, _)| parent.as_str()).collect();
     let mut children = HashSet::new();
     for (parent, child) in links {
         if !incoming.contains_key(parent)
             || !incoming.contains_key(child)
             || incoming_bindings.get(parent) != incoming_bindings.get(child)
-            || links.contains_key(child)
+            || parent_ids.contains(child.as_str())
             || !children.insert(child)
         {
             return Err("备份中的侧边对话关系无效".into());
@@ -619,28 +634,49 @@ pub(super) fn plan_including(
     }
     let mut used = HashSet::new();
     for (parent, child) in links {
-        let parents = candidates.get(&incoming[parent].2).into_iter().flatten();
-        let side = candidates.get(&incoming[child].2);
-        let pair = parents.filter(|p| !used.contains(&p.id)).find_map(|p| {
-            side?
-                .iter()
-                .find(|c| {
-                    !used.contains(&c.id) && c.id != p.id && c.path.parent() == p.path.parent()
-                })
-                .map(|c| (p, c))
+        let mapped_parent = plan.session_map.get(parent).and_then(|id| {
+            candidates
+                .values()
+                .flatten()
+                .find(|session| session.id == *id)
         });
+        let parent_candidates: Vec<_> = if let Some(mapped) = mapped_parent {
+            vec![mapped]
+        } else {
+            candidates
+                .get(&incoming[parent].2)
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let side = candidates.get(&incoming[child].2);
+        let pair = parent_candidates
+            .into_iter()
+            .filter(|p| {
+                mapped_parent.is_some_and(|mapped| mapped.id == p.id) || !used.contains(&p.id)
+            })
+            .find_map(|p| {
+                side?
+                    .iter()
+                    .find(|c| {
+                        !used.contains(&c.id) && c.id != p.id && c.path.parent() == p.path.parent()
+                    })
+                    .map(|c| (p, c))
+            });
         if let Some((p, c)) = pair {
-            for (source, local) in [(parent, p), (child, c)] {
-                used.insert(local.id.clone());
-                plan.session_map.insert(source.clone(), local.id.clone());
+            if !plan.session_map.contains_key(parent) {
+                used.insert(p.id.clone());
+                plan.session_map.insert(parent.clone(), p.id.clone());
             }
+            used.insert(c.id.clone());
+            plan.session_map.insert(child.clone(), c.id.clone());
         }
     }
     for (source, entry) in incoming {
         if plan.session_map.contains_key(&source) {
             continue;
         }
-        if !links.contains_key(&source) && !children.contains(&source) {
+        if !parent_ids.contains(source.as_str()) && !children.contains(&source) {
             if let Some(s) = candidates
                 .get(&entry.2)
                 .into_iter()
@@ -709,6 +745,7 @@ fn discard(home: &Path, plan: &Plan, dirs: &[(String, PathBuf)]) {
     }
 }
 
+#[cfg(test)]
 pub(super) fn apply(
     home: &Path,
     stage: &Path,
@@ -716,6 +753,21 @@ pub(super) fn apply(
     base: &Path,
     owners: &HashMap<String, String>,
     links: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let links: Vec<_> = links
+        .iter()
+        .map(|(parent, child)| (parent.clone(), child.clone()))
+        .collect();
+    apply_many(home, stage, plan, base, owners, &links)
+}
+
+pub(super) fn apply_many(
+    home: &Path,
+    stage: &Path,
+    plan: &Plan,
+    base: &Path,
+    owners: &HashMap<String, String>,
+    links: &[(String, String)],
 ) -> Result<(), String> {
     if plan.added_ids.is_empty() {
         return Ok(());

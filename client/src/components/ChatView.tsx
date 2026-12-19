@@ -1261,11 +1261,21 @@ export function ChatView({
   };
   const askAboutAnswer = (text: string) => {
     if (!sessionId || useSessionStore.getState().sessionId !== sessionId) return;
-    useSessionsStore.getState().updateSideChat(sessionId, { reference: text });
+    const store = useSessionsStore.getState();
+    const threadId = store.createSideChatThread(sessionId);
+    if (threadId) {
+      store.setActiveSideChatThread(sessionId, threadId);
+      store.updateSideChatThread(sessionId, threadId, { reference: text });
+    }
     handleWorkspaceCategory("sideChat");
     focusComposer(".workspace-side-chat");
   };
   const openWorkspace = (view: WorkspaceTarget) => {
+    if (view === "sideChat" && workspaceViewRef.current !== view && sessionId) {
+      const store = useSessionsStore.getState();
+      const threadId = store.createSideChatThread(sessionId);
+      if (threadId) store.setActiveSideChatThread(sessionId, threadId);
+    }
     setWorkspaceNavigationId(value => value + 1);
     transitionWorkspace(workspaceViewRef.current === view ? null : view);
   };
