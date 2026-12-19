@@ -7,8 +7,14 @@ import { ActionMenu } from "@/components/ActionMenu";
 import { useAppDialog } from "@/components/AppDialog";
 import { friendlyError } from "@/lib/error-format";
 
-type Snapshot = { cwd: string; screen: { lines: string[]; cursor: { row: number; col: number } }; scrollback?: string[]; exitCode?: number | null };
-type Action = { kind: "view" | "close" } | { kind: "start" | "resize"; cols: number; rows: number } | { kind: "input"; text: string };
+export type WorkspaceTerminalSnapshot = {
+  cwd: string;
+  screen: { lines: string[]; cursor: { row: number; col: number } };
+  scrollback?: string[];
+  exitCode?: number | null;
+};
+type Snapshot = WorkspaceTerminalSnapshot;
+type Action = { kind: "view" | "close" | "closeIfIdle" } | { kind: "start" | "resize"; cols: number; rows: number } | { kind: "input"; text: string };
 type Phase = "connecting" | "starting" | "ready" | "exited" | "closed" | "error";
 type State = { owner?: string; snapshot?: Snapshot | null; phase: Phase; error: string };
 const keys: Record<string, string> = {
@@ -26,8 +32,8 @@ function terminalRequest(sessionId: string, action: Action): Promise<Snapshot | 
   });
 }
 
-export function closeWorkspaceTerminal(sessionId: string) {
-  return terminalRequest(sessionId, { kind: "close" });
+export function closeWorkspaceTerminal(sessionId: string, whenIdle = false) {
+  return terminalRequest(sessionId, { kind: whenIdle ? "closeIfIdle" : "close" });
 }
 
 export function WorkspaceTerminal({ sessionId, active, toolbarTarget }: {

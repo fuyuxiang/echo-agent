@@ -216,6 +216,10 @@ mod windows_job {
         }
 
         pub(super) fn has_processes(&self) -> io::Result<bool> {
+            Ok(self.active_process_count()? != 0)
+        }
+
+        pub(super) fn active_process_count(&self) -> io::Result<u32> {
             let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
             let ok = unsafe {
                 QueryInformationJobObject(
@@ -229,7 +233,7 @@ mod windows_job {
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(info.ActiveProcesses != 0)
+            Ok(info.ActiveProcesses)
         }
     }
 

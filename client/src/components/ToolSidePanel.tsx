@@ -450,6 +450,27 @@ export function ToolSidePanel({
       setBrowserTabActions(actions => actions.some(pending => pending.kind === action.kind && pending.id === action.id) ? actions : [...actions, action]);
     }
   };
+  const closeTerminalTab = (id: string, afterClose?: () => void) => {
+    if (!sessionId) return;
+    const close = async () => {
+      await closeWorkspaceTerminal(sessionId);
+      tabsApi.closeTab(id);
+      afterClose?.();
+    };
+    const confirmClose = () => requestConfirmation({
+      title: "关闭终端标签", description: "当前终端会话将结束。", confirmLabel: "关闭终端", danger: true,
+      action: close,
+    });
+    void closeWorkspaceTerminal(sessionId, true).then(snapshot => {
+      if (snapshot) {
+        confirmClose();
+        return;
+      }
+      tabsApi.closeTab(id);
+      afterClose?.();
+    }).catch(confirmClose);
+  };
+
   const closeTab = (id: string, afterClose?: () => void): void | false => {
     if (id.startsWith("saved-page:")) {
       const key = id.slice(11);
@@ -464,10 +485,7 @@ export function ToolSidePanel({
       return false;
     }
     if (id === "tool:terminal" && sessionId) {
-      requestConfirmation({
-        title: "关闭终端标签", description: "当前终端会话将结束。", confirmLabel: "关闭终端", danger: true,
-        action: async () => { await closeWorkspaceTerminal(sessionId); tabsApi.closeTab(id); afterClose?.(); },
-      });
+      closeTerminalTab(id, afterClose);
       return false;
     }
     tabsApi.closeTab(id);

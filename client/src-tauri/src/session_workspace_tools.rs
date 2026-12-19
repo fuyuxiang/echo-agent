@@ -501,6 +501,32 @@ fn close_terminal(session: &str, ticket: &Arc<()>) -> Result<(), String> {
     Ok(())
 }
 
+fn close_terminal_if_idle(
+    session: &str,
+    ticket: &Arc<()>,
+) -> Result<Option<TerminalSnapshot>, String> {
+    let mut registry = TERMINALS.lock().unwrap();
+    registry.check(session, ticket)?;
+    let Some(terminal) = registry.active.get_mut(session) else {
+        return Ok(None);
+    };
+    if terminal.exit_code.is_none()
+        && !terminal
+            .tree
+            .leader_exited(|| terminal.child.is_alive())
+            .map_err(|error| error.to_string())?
+        && terminal
+            .tree
+            .has_running_commands()
+            .map_err(|error| error.to_string())?
+    {
+        return terminal.snapshot().map(Some);
+    }
+    terminal.close()?;
+    registry.active.remove(session);
+    Ok(None)
+}
+
 pub(crate) fn forget_workspace_tools(session: &str) {
     for ((owner, _), cancellation) in &GIT_QUERIES.lock().unwrap().active {
         if owner == session {
@@ -533,6 +559,7 @@ pub(crate) enum TerminalAction {
     Start { cols: u16, rows: u16 },
     Resize { cols: u16, rows: u16 },
     Input { text: String },
+    CloseIfIdle,
     Close,
 }
 
@@ -655,9 +682,14 @@ pub(crate) async fn workspace_terminal(
         return Err("无效的工作区会话".into());
     }
     let ticket = TERMINALS.lock().unwrap().ticket(&session_id);
-    if matches!(&action, TerminalAction::Close) {
+    if matches!(&action, TerminalAction::CloseIfIdle | TerminalAction::Close) {
+        let close_if_idle = matches!(&action, TerminalAction::CloseIfIdle);
         return tauri::async_runtime::spawn_blocking(move || {
-            close_terminal(&session_id, &ticket).map(|()| None)
+            if close_if_idle {
+                close_terminal_if_idle(&session_id, &ticket)
+            } else {
+                close_terminal(&session_id, &ticket).map(|()| None)
+            }
         })
         .await
         .map_err(|error| error.to_string())?;

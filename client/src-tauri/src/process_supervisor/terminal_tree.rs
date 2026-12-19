@@ -72,6 +72,17 @@ impl TerminalTree {
         }
     }
 
+    pub(crate) fn has_running_commands(&self) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            Ok(self.members()?.into_iter().any(|pid| pid != self.leader))
+        }
+        #[cfg(windows)]
+        {
+            Ok(self.job.active_process_count()? > 1)
+        }
+    }
+
     pub(crate) fn stop(&self) -> io::Result<()> {
         let deadline = Instant::now() + REAP_TIMEOUT;
         #[cfg(unix)]
