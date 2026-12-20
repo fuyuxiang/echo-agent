@@ -26,6 +26,7 @@ const PROTOCOL_VERSION: &str = "2.4.9";
 const CREDENTIAL_ACCOUNT: &str = "echoagent-weixin-personal";
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_REPLY_CHARS: usize = 3_600;
+pub(crate) const MAX_REPLY_BYTES: usize = 32_000;
 const MAX_INPUT_CHARS: usize = 32_000;
 const TASKS_PER_PAGE: usize = 5;
 const MAX_SEEN: usize = 256;
@@ -166,6 +167,22 @@ struct OutboundText {
     request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     echo_update_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_access: Option<ProjectReplyAccess>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectReplySource {
+    pub(crate) session_id: String,
+    pub(crate) binding: crate::org::ProjectSessionBinding,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectReplyAccess {
+    revision: String,
+    sources: Vec<ProjectReplySource>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -370,9 +387,10 @@ impl ReplyOutput {
         self.private |= private;
         if self.private {
             self.text.clear();
-        } else if self.text.len() < 32_000 {
+        } else if self.text.len() < MAX_REPLY_BYTES {
             let public = self.filter.push(text);
-            let end = public.floor_char_boundary((32_000 - self.text.len()).min(public.len()));
+            let end =
+                public.floor_char_boundary((MAX_REPLY_BYTES - self.text.len()).min(public.len()));
             self.text.push_str(&public[..end]);
         }
     }
@@ -391,7 +409,31 @@ struct AssistantTurn {
     authorization: PromptAuthorization,
     admitted: bool,
     files: Vec<crate::assistant::DeliveryFile>,
+    project_access: Option<ProjectReplyAccess>,
     _completion: tokio::sync::oneshot::Sender<()>,
+}
+
+pub(crate) fn scope_project_reply(
+    app: &AppHandle,
+    session_id: &str,
+    prompt_id: &str,
+    audience: &str,
+    sources: Vec<ProjectReplySource>,
+) -> Result<(), String> {
+    let authorization = assistant_authorization(audience)?;
+    let state = app.state::<WeixinState>();
+    let mut turns = state.assistant_turns.lock().unwrap();
+    let turn = turns
+        .get_mut(session_id)
+        .filter(|turn| {
+            turn.prompt_id == prompt_id && turn.authorization.assistant_audience() == audience
+        })
+        .ok_or("微信项目查询回合已结束")?;
+    turn.project_access = Some(ProjectReplyAccess {
+        revision: authorization.access_revision,
+        sources,
+    });
+    Ok(())
 }
 
 pub(crate) fn assistant_audience() -> Result<Option<String>, String> {
@@ -1901,7 +1943,7 @@ fn task_page_command(input: &str) -> Result<Option<usize>, String> {
     Ok(Some(page))
 }
 
-fn weixin_list_label(value: &str, max_chars: usize) -> String {
+pub(crate) fn weixin_list_label(value: &str, max_chars: usize) -> String {
     let clean: String = value
         .chars()
         .map(|character| {
@@ -2209,10 +2251,14 @@ pub(crate) fn init(app: &AppHandle) {
             return;
         }
         let state = update_app.state::<WeixinState>();
-        let private = meta
-            .and_then(|value| value.get(echo_agent_runtime::session::PRIVATE_MEMORY_LOOKUP_META))
-            .and_then(Value::as_bool)
-            == Some(true);
+        use echo_agent_runtime::session::{
+            helpers::host_prompt_admission::DESKTOP_ONLY_REPLY_META, PRIVATE_MEMORY_LOOKUP_META,
+        };
+        let private = meta.is_some_and(|value| {
+            [PRIVATE_MEMORY_LOOKUP_META, DESKTOP_ONLY_REPLY_META]
+                .into_iter()
+                .any(|key| value.get(key).and_then(Value::as_bool) == Some(true))
+        });
         let mut outputs = state.output.lock().unwrap();
         let key = (session_id.to_string(), prompt_id.to_string());
         if outputs.len() < MAX_ROUTES || outputs.contains_key(&key) {
@@ -2317,7 +2363,9 @@ pub(crate) fn init(app: &AppHandle) {
                         )),
                     }
                 }
-                if let Err(error) = send_text(&binding, &body, Some(&complete.session_id)).await {
+                if let Err(error) = queue_scoped_text(
+                    &binding, &body, Some(&complete.session_id), None, turn.project_access,
+                ) {
                     tracing::warn!(%error, "Weixin assistant reply was not queued");
                 }
                 let _ = finish_assistant_request(&turn.authorization, &complete.prompt_id);
@@ -2748,6 +2796,51 @@ async fn outbox_loop(app: AppHandle) {
     }
 }
 
+async fn project_reply_access_current(
+    app: &AppHandle,
+    binding: &Binding,
+    scope: &ProjectReplyAccess,
+) -> bool {
+    if scope.revision != binding.access_revision {
+        return false;
+    }
+    if scope.sources.is_empty() {
+        return true;
+    }
+    let Some(reader) = crate::org::AssistantProjectReader::current(app).await else {
+        return false;
+    };
+    let visible = accessible_sessions(app, binding);
+    let mut projects = HashMap::<&str, Value>::new();
+    for source in &scope.sources {
+        let expected = &source.binding;
+        if expected.account_id != reader.account_id()
+            || !visible
+                .iter()
+                .any(|session| session.session_id == source.session_id)
+            || !crate::org::project_binding(&source.session_id)
+                .is_ok_and(|current| current.as_ref() == Some(expected))
+        {
+            return false;
+        }
+        if !projects.contains_key(expected.project_id.as_str()) {
+            let Ok(snapshot) = reader.snapshot(&expected.project_id).await else {
+                return false;
+            };
+            projects.insert(&expected.project_id, snapshot);
+        }
+        if let Some(task_id) = &expected.task_id {
+            if !projects[expected.project_id.as_str()]["tasks"]
+                .as_array()
+                .is_some_and(|tasks| tasks.iter().any(|task| task["id"] == *task_id))
+            {
+                return false;
+            }
+        }
+    }
+    reader.check_current().await.is_ok()
+}
+
 async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
     let _guard = OUTBOX_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
@@ -2757,7 +2850,13 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
     let Some(message) = binding.outbox.front().cloned() else {
         return Ok(());
     };
-    let still_authorized = if let Some(id) = &message.session_id {
+    let project_authorized = match &message.project_access {
+        Some(scope) => project_reply_access_current(app, &binding, scope).await,
+        None => true,
+    };
+    let still_authorized = if !project_authorized {
+        false
+    } else if let Some(id) = &message.session_id {
         let sessions = crate::sessions::list_all_sessions(false)?;
         let access = app.state::<crate::shell_fs::FilesystemAccess>();
         sessions.iter().any(|session| {
@@ -2923,6 +3022,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 request_code: None,
                 request_id: None,
                 echo_update_id: None,
+                project_access: None,
             });
             current
                 .assistant_requests
@@ -2963,7 +3063,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 ),
                 session_id: None,
                 context_token: current.context_token.clone(),
-                request_code: None, request_id: None, echo_update_id: None,
+                request_code: None, request_id: None, echo_update_id: None, project_access: None,
             });
             current.inflight.pop_front();
             Ok(())
@@ -3419,6 +3519,12 @@ async fn route_message(
     reference: Option<&Value>,
     attachments: Vec<String>,
 ) -> Result<(), String> {
+    if reference.is_none()
+        && attachments.is_empty()
+        && crate::assistant::ReadQuery::parse(input).is_some()
+    {
+        return send_assistant_prompt(app, authorization, input, attachments).await;
+    }
     // Keep hidden and unauthorized ids for ambiguity detection, but never
     // make them candidates for dispatch. A truncated id cannot distinguish
     // a revoked task from a different accessible task with the same suffix.
@@ -3863,6 +3969,7 @@ pub(crate) fn submit_assistant_prompt(
                     authorization: authorization.clone(),
                     admitted: false,
                     files: Vec::new(),
+                    project_access: None,
                     _completion: completion,
                 },
             );
@@ -4012,6 +4119,7 @@ pub(crate) async fn notify_assistant(
                 request_code: None,
                 request_id: None,
                 echo_update_id: Some(id.into()),
+                project_access: None,
             });
         }
         Ok(())
@@ -4235,6 +4343,16 @@ fn queue_text(
     session_id: Option<&str>,
     interaction: Option<(&str, &str)>,
 ) -> Result<(), String> {
+    queue_scoped_text(binding, text, session_id, interaction, None)
+}
+
+fn queue_scoped_text(
+    binding: &Binding,
+    text: &str,
+    session_id: Option<&str>,
+    interaction: Option<(&str, &str)>,
+    project_access: Option<ProjectReplyAccess>,
+) -> Result<(), String> {
     // The Echo conversation still needs its full routing ID in the outbox.
     let label_session_id = session_id.filter(|id| {
         interaction.is_some() || !crate::assistant::is_assistant_session(id)
@@ -4246,6 +4364,12 @@ fn queue_text(
     mutate_binding(|current| {
         if current.bot_id != binding.bot_id || current.user_id != binding.user_id {
             return Err("微信绑定已变化".into());
+        }
+        if project_access
+            .as_ref()
+            .is_some_and(|scope| scope.revision != current.access_revision)
+        {
+            return Err("微信项目访问授权已变化".into());
         }
         if current.outbox.len() + segments.len() > MAX_OUTBOX {
             return Err("微信待发送消息过多，请恢复网络后重试".into());
@@ -4265,6 +4389,7 @@ fn queue_text(
                 request_code: interaction.map(|(code, _)| code.to_owned()),
                 request_id: interaction.map(|(_, id)| id.to_owned()),
                 echo_update_id: None,
+                project_access: project_access.clone(),
             });
         }
         Ok(())
@@ -4517,6 +4642,7 @@ mod tests {
             request_code: None,
             request_id: None,
             echo_update_id: None,
+            project_access: None,
         });
         binding.inflight.push_back(InboundAttempt {
             message_id: "inbound-id".into(),
@@ -4558,6 +4684,7 @@ mod tests {
             request_code: None,
             request_id: None,
             echo_update_id: None,
+            project_access: None,
         };
         assert_eq!(
             reply_context(&queued, &binding).map(String::as_str),
@@ -4687,6 +4814,7 @@ mod tests {
                 request_code: None,
                 request_id: None,
                 echo_update_id: None,
+                project_access: None,
             });
         }
         assert!(!reconcile_bot_echo(
@@ -4723,6 +4851,7 @@ mod tests {
             request_code: None,
             request_id: None,
             echo_update_id: None,
+            project_access: None,
         });
         let admitted_message = super::PromptAuthorization::from_binding(&binding);
         revoke_session_access(&mut binding, "session", false).unwrap();
@@ -4753,6 +4882,7 @@ mod tests {
             request_code: None,
             request_id: None,
             echo_update_id: None,
+            project_access: None,
         });
         let admitted_message = super::PromptAuthorization::from_binding(&binding);
         revoke_session_access(&mut binding, "session", true).unwrap();

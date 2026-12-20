@@ -3513,6 +3513,66 @@ minimum_version = "invalid-private-version"
             }
         }
 
+        // Verify host task and project replies finish and persist in both conversation modes
+        // with the fixture's unreachable model and no permission responder.
+        let mut read_replies = Vec::new();
+        for (question, mode, desktop_only, answer) in [
+            (
+                "帮我看看有哪些任务",
+                "agent",
+                true,
+                "可查看的任务共 1 个。\n\n- 桌面任务（执行中）",
+            ),
+            (
+                "帮我看看有哪些任务",
+                "ask",
+                false,
+                "可查看的任务共 1 个。\n\n- 微信已授权任务（已完成）",
+            ),
+            (
+                "帮我看看有哪些项目",
+                "agent",
+                true,
+                "可查看的项目共 1 个。\n\n**月报整理**（个人项目）\n已验收 1/3 项 · 进行中 0 项 · 待办 1 项 · 阻塞或等待处理 1 项",
+            ),
+            (
+                "帮我看看有哪些项目",
+                "ask",
+                false,
+                "可查看的项目共 1 个。\n\n**发布准备**（团队项目，仅已授权任务）\n已验收 0/1 项 · 进行中 0 项 · 待办 0 项 · 阻塞或等待处理 1 项",
+            ),
+        ] {
+            assert!(crate::assistant::ReadQuery::parse(question).is_some());
+            let id = uuid::Uuid::now_v7().to_string();
+            let admission = HostPromptAdmission::begin(&session_id, &id).unwrap();
+            let mut request = prepare_mode_prompt(
+                &session_id,
+                question,
+                &[],
+                None,
+                Some(&id),
+                false,
+                Some(mode),
+            )
+            .unwrap();
+            admission.attach(&mut request);
+            admission.respond_with(
+                question.into(),
+                async move { Ok(answer.into()) },
+                desktop_only,
+            );
+            let response = enqueue_prepared_prompt(&handle.tx, request).unwrap();
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(10), response)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .stop_reason,
+                acp::StopReason::EndTurn,
+            );
+            read_replies.push((id, desktop_only, answer));
+        }
+
         // 6. Clean shutdown: cancel the agent thread and join it.
         handle.cancel.cancel();
         if let Some(thread) = handle.thread {
@@ -3536,6 +3596,20 @@ minimum_version = "invalid-private-version"
             .map(|entry| entry.path().join(&session_id).join("summary.json"))
             .find(|path| path.is_file())
             .expect("persisted smoke summary");
+        let updates =
+            std::fs::read_to_string(summary_path.with_file_name("updates.jsonl")).unwrap();
+        for (id, desktop_only, answer) in read_replies {
+            let reply = updates
+                .lines()
+                .find(|line| {
+                    line.contains(&id)
+                        && line.contains("agent_message_chunk")
+                        && line.contains(answer.lines().next().unwrap())
+                })
+                .expect("host reply should persist for its own prompt");
+            assert!(reply.contains(answer.lines().last().unwrap()), "{reply}");
+            assert_eq!(reply.contains("\"desktopOnlyReply\":true"), desktop_only);
+        }
         let mut summary: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&summary_path).unwrap()).unwrap();
         summary["current_model_id"] = serde_json::json!("echoagent-ojlab/chat-qwen");

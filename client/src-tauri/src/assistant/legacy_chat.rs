@@ -4,6 +4,7 @@ use std::path::Path;
 use agent_client_protocol::{ContentBlock, SessionUpdate};
 use echo_agent_runtime::{
     extensions::notification::SessionUpdate as EchoUpdate,
+    session::helpers::host_prompt_admission::DESKTOP_ONLY_REPLY_META,
     session::storage::{stream_replay_updates_at_hinted, ReplayPathHint, ReplayedUpdate},
 };
 use serde::Serialize;
@@ -162,7 +163,13 @@ impl Reader {
         }
         let private = field(echo_agent_runtime::session::PRIVATE_MEMORY_LOOKUP_META)
             .and_then(Value::as_bool)
-            == Some(true);
+            == Some(true)
+            || chunk
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get(DESKTOP_ONLY_REPLY_META))
+                .and_then(Value::as_bool)
+                == Some(true);
         let stream = field("streamStartMs").cloned();
         let new_paragraph = role == "assistant"
             && stream.is_some()

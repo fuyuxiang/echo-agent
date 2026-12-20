@@ -1422,11 +1422,20 @@ impl SessionActor {
         self.send_slash_command_output_with_meta(text, None).await;
     }
     async fn send_host_turn_slash_command_output(&self, text: &str) {
+        self.send_host_turn_output(text, false).await;
+    }
+    async fn send_host_turn_output(&self, text: &str, desktop_only: bool) {
         let mut chunk_meta = serde_json::Map::new();
         chunk_meta.insert(
             crate::session::storage::HOST_TURN_META_KEY.into(),
             serde_json::json!(true),
         );
+        if desktop_only {
+            chunk_meta.insert(
+                crate::session::helpers::host_prompt_admission::DESKTOP_ONLY_REPLY_META.into(),
+                serde_json::json!(true),
+            );
+        }
         self.send_slash_command_output_with_meta(text, Some(chunk_meta))
             .await;
     }

@@ -560,11 +560,21 @@ pub(crate) fn write_to(path: &std::path::Path, projects: &[Value]) -> Result<(),
 
 #[tauri::command]
 pub fn projects_load() -> Result<Vec<Value>, String> {
+    load_project_catalog(true)
+}
+
+pub(crate) fn read_project_catalog() -> Result<Vec<Value>, String> {
+    load_project_catalog(false)
+}
+
+fn load_project_catalog(reconcile_removals: bool) -> Result<Vec<Value>, String> {
     let _guard = access()
         .lock()
         .map_err(|_| "项目存储锁已损坏".to_string())?;
     let mut projects = read_from(&store_path())?;
-    finish_project_removals(&crate::paths::echo_agent_home_dir(), &projects);
+    if reconcile_removals {
+        finish_project_removals(&crate::paths::echo_agent_home_dir(), &projects);
+    }
     let metadata = crate::meta::read_state();
     add_unlisted_conversations(&mut projects, &metadata);
     Ok(projects)

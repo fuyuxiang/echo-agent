@@ -519,9 +519,19 @@ impl SessionActor {
         user_images
     }
     pub(super) fn persist_host_turn_user_echo(&self, text: &str, prompt_id: &str) {
+        if let Some(notification) = self.host_turn_user_echo(text, prompt_id) {
+            let _ = self
+                .notifications
+                .persistence_tx
+                .send(PersistenceMsg::Update(
+                    crate::session::storage::SessionUpdate::Acp(Box::new(notification)),
+                ));
+        }
+    }
+    fn host_turn_user_echo(&self, text: &str, prompt_id: &str) -> Option<acp::SessionNotification> {
         let text = text.trim();
         if text.is_empty() {
-            return;
+            return None;
         }
         let mut chunk_meta = serde_json::Map::new();
         chunk_meta.insert(
@@ -539,14 +549,10 @@ impl SessionActor {
         );
         let notification_meta =
             user_echo_notification_meta(self.build_notification_meta(), prompt_id);
-        let notification = acp::SessionNotification::new(self.session_info.id.clone(), update)
-            .meta(notification_meta.as_object().cloned());
-        let _ = self
-            .notifications
-            .persistence_tx
-            .send(PersistenceMsg::Update(
-                crate::session::storage::SessionUpdate::Acp(Box::new(notification)),
-            ));
+        Some(
+            acp::SessionNotification::new(self.session_info.id.clone(), update)
+                .meta(notification_meta.as_object().cloned()),
+        )
     }
     fn record_rewind_submission(&self, prompt_blocks: &[acp::ContentBlock]) {
         if let Ok(mut pending) = self.rewind_pending_prompt.lock()
@@ -816,6 +822,31 @@ impl SessionActor {
         }
         self.ensure_session_disk_writable().await?;
         self.signals_handle().increment_turn();
+        if self.client_identifier.as_deref() == Some("echo-agent-desktop")
+            && matches!(
+                input_origin.as_prompt_origin(),
+                crate::session::PromptOrigin::User
+            )
+            && let [acp::ContentBlock::Text(text)] = prompt_blocks.as_slice()
+            && let Some((reply, desktop_only)) =
+                crate::session::helpers::host_prompt_admission::take_reply(
+                    &self.session_info.id.0,
+                    prompt_id,
+                    &text.text,
+                )
+        {
+            let reply = reply
+                .await
+                .map_err(|error| acp::Error::internal_error().data(error))?;
+            if user_echo_mode(prompt_id, &input_origin) == UserEchoMode::PersistOnly {
+                self.persist_host_turn_user_echo(&text.text, prompt_id);
+            } else if let Some(notification) = self.host_turn_user_echo(&text.text, prompt_id) {
+                self.emit_notification_direct(notification).await;
+            }
+            self.mark_front_message_committed().await;
+            self.send_host_turn_output(&reply, desktop_only).await;
+            return ok_end_turn(self.chat_state_handle.get_total_tokens().await, None);
+        }
         let declared_mode = self
             .startup_hints
             .inherited_turn_authority

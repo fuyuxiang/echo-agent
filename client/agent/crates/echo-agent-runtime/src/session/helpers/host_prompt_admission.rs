@@ -4,6 +4,8 @@
 use agent_client_protocol as acp;
 use std::{
     collections::HashMap,
+    future::Future,
+    pin::Pin,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -11,6 +13,7 @@ use uuid::Uuid;
 
 const TICKET_KEY: &str = "echo.agent/desktopPromptAdmission";
 pub const EDIT_PROMPT_KEY: &str = "echo.agent/desktopPromptEdit";
+pub const DESKTOP_ONLY_REPLY_META: &str = "desktopOnlyReply";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,12 +24,20 @@ pub struct HostPromptEdit {
 // Valid only for an IPC submission the desktop renderer has already posted.
 const IPC_RACE_WINDOW: Duration = Duration::from_secs(300);
 type PromptKey = (String, String);
+type HostReply = Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
+
+struct PendingReply {
+    text: String,
+    reply: HostReply,
+    desktop_only: bool,
+}
 
 #[derive(Default)]
 struct Admissions {
     active: HashMap<PromptKey, (Uuid, Phase)>,
     early_withdrawals: HashMap<PromptKey, Instant>,
     on_promote: HashMap<Uuid, Box<dyn FnOnce() + Send>>,
+    replies: HashMap<Uuid, PendingReply>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +97,23 @@ impl HostPromptAdmission {
             .insert(self.ticket, Box::new(commit));
     }
 
+    /// An in-process reply is evaluated only when this admitted turn starts.
+    pub fn respond_with(
+        &self,
+        text: String,
+        reply: impl Future<Output = Result<String, String>> + Send + 'static,
+        desktop_only: bool,
+    ) {
+        admissions().lock().unwrap().replies.insert(
+            self.ticket,
+            PendingReply {
+                text,
+                reply: Box::pin(reply),
+                desktop_only,
+            },
+        );
+    }
+
     pub fn attach(&self, request: &mut acp::PromptRequest) {
         request.meta.get_or_insert_with(Default::default).insert(
             TICKET_KEY.into(),
@@ -99,7 +127,17 @@ impl Drop for HostPromptAdmission {
         let mut state = admissions().lock().unwrap();
         state.active.remove(&self.key);
         state.on_promote.remove(&self.ticket);
+        state.replies.remove(&self.ticket);
     }
+}
+
+pub(crate) fn take_reply(session: &str, prompt: &str, text: &str) -> Option<(HostReply, bool)> {
+    let mut state = admissions().lock().unwrap();
+    let (ticket, Phase::Dispatched) = *state.active.get(&(session.into(), prompt.into()))? else {
+        return None;
+    };
+    let pending = state.replies.remove(&ticket)?;
+    (pending.text == text).then_some((pending.reply, pending.desktop_only))
 }
 
 /// Only an outstanding desktop submission may extend the host automation

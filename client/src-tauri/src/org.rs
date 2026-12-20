@@ -2646,6 +2646,54 @@ pub async fn org_project_request(
 
 const PROJECT_DELETED_MESSAGE: &str = "共享项目已删除";
 
+/// Project reads for Echo use the current account and never reconcile pending writes.
+pub(crate) struct AssistantProjectReader {
+    inner: Arc<OrgInner>,
+    context: AccountContext,
+}
+
+impl AssistantProjectReader {
+    pub(crate) async fn current(app: &AppHandle) -> Option<Self> {
+        let inner = app.state::<OrgState>().inner.clone();
+        let context = active_account_context(&inner).await.ok()?;
+        Some(Self { inner, context })
+    }
+
+    pub(crate) fn account_id(&self) -> &str {
+        &self.context.account_id
+    }
+
+    pub(crate) async fn check_current(&self) -> Result<(), String> {
+        require_account_context(&self.inner, &self.context).await
+    }
+
+    pub(crate) async fn list(&self) -> Result<Vec<Value>, String> {
+        let value = self.read("list", None).await?;
+        serde_json::from_value(value).map_err(|_| "组织服务返回的项目列表无效".into())
+    }
+
+    pub(crate) async fn snapshot(&self, id: &str) -> Result<Value, String> {
+        let project = self.read("snapshot", Some(id)).await?;
+        if project["id"] != id
+            || !project["tasks"].is_array()
+            || !matches!(
+                project["role"].as_str(),
+                Some("admin" | "collaborator" | "viewer")
+            )
+        {
+            return Err("无法确认团队项目的访问权限".into());
+        }
+        Ok(project)
+    }
+
+    async fn read(&self, action: &str, id: Option<&str>) -> Result<Value, String> {
+        let (method, path) = project_request_route(action, id, None)?;
+        project_response(&self.inner, method, &path, None, &self.context)
+            .await?
+            .ok_or_else(|| PROJECT_DELETED_MESSAGE.into())
+    }
+}
+
 /// A verified Gone response is terminal for this project and account.
 async fn project_response(
     inner: &Arc<OrgInner>,
