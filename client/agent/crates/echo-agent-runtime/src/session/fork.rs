@@ -222,6 +222,9 @@ pub async fn fork_session(
         copy_signals: !request.fresh_continuation,
         copy_tool_state: !request.fresh_continuation,
         copy_announcement_state: !request.fresh_continuation,
+        // A fresh continuation inherits conversation context. Old file paths
+        // in that context still identify the source workspace and its artifacts.
+        skip_cwd_transform: request.fresh_continuation,
         session_kind: request.session_kind.clone(),
         source_workspace_dir: request.source_workspace_dir.clone(),
         // Carry the parent's compaction segment archive into the fork so the

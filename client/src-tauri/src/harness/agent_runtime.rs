@@ -626,6 +626,8 @@ pub struct SessionAttachment {
     pub active_prompt_id: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cursor_rejected: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub history_only: bool,
 }
 
 pub async fn load_session_attachment(
@@ -700,6 +702,7 @@ async fn load_session_with_servers(
             .map(|models| models.current_model_id.0.to_string()),
         active_prompt_id,
         cursor_rejected,
+        history_only: false,
     })
 }
 

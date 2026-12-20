@@ -215,6 +215,7 @@ export interface SessionWorkspaceStatus {
   loaded?: boolean;
   status: "ready" | "missing" | "unavailable";
   message?: string | null;
+  recoverable?: boolean;
 }
 
 export async function agentSessionWorkspaceStatus(sessionId: string, cwd: string): Promise<SessionWorkspaceStatus> {
@@ -227,6 +228,7 @@ interface SessionAttachment {
   modelId: string | null;
   activePromptId?: string | null;
   cursorRejected?: boolean;
+  historyOnly?: boolean;
 }
 
 interface SessionLoad {
@@ -245,11 +247,16 @@ export function agentLoadSession(sessionId: string, cwd: string): Promise<string
   catch (error) { return Promise.reject(error); }
 }
 
-export async function agentRecoverSession(sessionId: string, cwd: string): Promise<SessionAttachment> {
-  return attachSession(sessionId, cwd).attachment;
+export async function agentRecoverSession(sessionId: string, cwd: string, forSend = false): Promise<SessionAttachment> {
+  const attachment = await attachSession(sessionId, cwd, forSend).attachment;
+  // Sending can join a read-only replay started by navigation. Its replay
+  // must finish before the Runtime is attached for the outgoing message.
+  return forSend && attachment.historyOnly
+    ? attachSession(sessionId, cwd, true).attachment
+    : attachment;
 }
 
-function attachSession(sessionId: string, cwd: string): SessionLoad {
+function attachSession(sessionId: string, cwd: string, forSend = false): SessionLoad {
   const pending = sessionLoads.get(sessionId);
   if (pending) {
     if (pending.cwd !== cwd) throw new Error("会话正在加载，请使用该会话绑定的工作目录重试");
@@ -261,7 +268,7 @@ function attachSession(sessionId: string, cwd: string): SessionLoad {
   const generation = runtimeGeneration;
   const attachment = Promise.resolve().then(async () => {
     requireRuntimeGeneration(generation);
-    const result = await loadSessionHistory(sessionId, cwd, generation);
+    const result = await loadSessionHistory(sessionId, cwd, generation, forSend);
     requireRuntimeGeneration(generation);
     successful = true;
     return result;
@@ -276,7 +283,12 @@ function attachSession(sessionId: string, cwd: string): SessionLoad {
   let model: Promise<string | null> | undefined;
   const load: SessionLoad = {
     cwd, attachment,
-    get promise() { return model ??= attachment.then(result => result.modelId); },
+    get promise() {
+      return model ??= attachment.then(result => {
+        if (result.historyOnly) throw new Error("请先恢复本会话的工作目录");
+        return result.modelId;
+      });
+    },
   };
   sessionLoads.set(sessionId, load);
   return load;
@@ -300,7 +312,7 @@ export async function agentReloadSession(sessionId: string, cwd: string): Promis
   return agentLoadSession(sessionId, cwd);
 }
 
-async function loadSessionHistory(sessionId: string, cwd: string, generation: number): Promise<SessionAttachment> {
+async function loadSessionHistory(sessionId: string, cwd: string, generation: number, forSend: boolean): Promise<SessionAttachment> {
   useSessionStore.getState().beginHistoryReplay(sessionId);
   const transcript = useSessionStore.getState().transcripts[sessionId];
   const cursor = transcript?.incompleteReplay || transcript?.pendingSendNowPromptId ? undefined : transcript?.completionCursor;
@@ -314,7 +326,9 @@ async function loadSessionHistory(sessionId: string, cwd: string, generation: nu
   // load after IPC dispatch and still needs the resident turn identity.
   const recover = async (replayCursor?: string) => {
     requireRuntimeGeneration(generation);
-    const result = await invoke<SessionAttachment>("agent_recover_session", { sessionId, cwd, ...(replayCursor ? { cursor: replayCursor } : {}) });
+    const result = await invoke<SessionAttachment>("agent_recover_session", {
+      sessionId, cwd, ...(replayCursor ? { cursor: replayCursor } : {}), ...(forSend ? { forSend } : {}),
+    });
     requireRuntimeGeneration(generation);
     return result;
   };
@@ -1671,6 +1685,9 @@ export interface ContinuationRequest {
   beforePrompt?: boolean;
 }
 export interface ContinuationResult { session: SessionSummary; warnings: string[]; }
+export function sessionContinueInWorkspace(sessionId: string, cwd: string, destination: string, requestId: string): Promise<SessionSummary> {
+  return invoke("session_continue_in_workspace", { sessionId, cwd, destination, requestId });
+}
 const pendingContinuations = new Map<string, Promise<ContinuationResult>>();
 /** The same request id is reused on retry; only one copy may run per source. */
 export function sessionContinue(sessionId: string, cwd: string, request: ContinuationRequest): Promise<ContinuationResult> {

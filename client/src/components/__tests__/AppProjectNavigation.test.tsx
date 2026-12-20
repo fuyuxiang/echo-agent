@@ -154,7 +154,7 @@ it.each([false, true])("Echo 连接微信=%s 时沿用会话界面，不轮询�
   fireEvent.click(screen.getByRole("button", { name: "打开我的助理" }));
   await screen.findByText("已进入会话");
   expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑");
-  expect(screen.queryByRole("button", { name: "微信", exact: true })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^微信$/ })).toBeNull();
   if (connected) expect(screen.getByRole("button", { name: "桌面对话" })).toBeVisible();
   expect(screen.queryByText(/仅桌面|微信共用|文件与交付物|活动记录|助理设置|重组微信文件分卷/)).toBeNull();
   expect(screen.queryByRole("region", { name: "待确认的助理操作" })).toBeNull();

@@ -13,7 +13,7 @@ use echo_agent_runtime::session::{
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use tauri::State;
+use tauri::{Manager, State};
 
 /// Snapshot creation excludes sends, rewinds and deletion for this session.
 /// Ordinary sends share the read side so send-now can still replace a live turn.
@@ -105,6 +105,101 @@ fn target_occupied(root: &std::path::Path, request_id: &str) -> std::io::Result<
         }
     }
     Ok(false)
+}
+
+/// Open a new local task from a saved conversation when its old folder is gone.
+#[tauri::command]
+pub async fn session_continue_in_workspace(
+    app: tauri::AppHandle,
+    state: State<'_, HarnessState>,
+    session_id: String,
+    cwd: String,
+    destination: String,
+    request_id: String,
+) -> Result<SessionSummary, String> {
+    crate::harness::policy::require_feature("sessions")?;
+    if !uuid::Uuid::parse_str(&request_id).is_ok_and(|id| id.to_string() == request_id)
+        || request_id == session_id
+    {
+        return Err("接续请求标识无效".into());
+    }
+    let source =
+        crate::harness::commands::trusted_session_history_cwd(&state, &session_id, Some(&cwd))?;
+    if crate::assistant::is_workspace(&source)
+        || crate::org::project_session_scope(&app, &session_id)
+            .await?
+            .is_some()
+    {
+        return Err("请恢复此会话的原工作目录后继续".into());
+    }
+    let target = app
+        .state::<crate::shell_fs::FilesystemAccess>()
+        .require_workspace(&destination)?;
+    if target == source || !crate::session_workspace::is_missing_directory(&source) {
+        return Err("请检查原工作目录，或选择另一个文件夹".into());
+    }
+    let _history = history_exclusive_guard(&session_id)?;
+    let _turn = crate::automations::session_turn_lock(&session_id)
+        .try_lock_owned()
+        .map_err(|_| "请等待原任务结束后再继续")?;
+    let _permission = crate::harness::permission_config::permission_transition_lock()
+        .lock()
+        .await;
+    let target_cwd = target.to_string_lossy().into_owned();
+    let matches_request = |entry: &SessionSummary| {
+        entry.cwd == target_cwd && entry.parent_session_id.as_deref() == Some(session_id.as_str())
+    };
+    if let Some(existing) = crate::sessions::find_session_summary(&request_id)? {
+        if !matches_request(&existing) {
+            return Err("接续目标已被其他会话占用".into());
+        }
+        crate::meta::bind_session_workspace(&request_id, &target)?;
+        return Ok(existing);
+    }
+    let Some(summary) = crate::sessions::find_session_summary(&session_id)? else {
+        return Err("原会话不存在，无法接续".into());
+    };
+    if summary.hidden
+        || target_occupied(&crate::sessions::agent_sessions_root(), &request_id)
+            .map_err(|error| error.to_string())?
+    {
+        return Err("无法从此会话创建接续任务".into());
+    }
+    let current_runtime = state
+        .tx
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("agent not initialized")?;
+    let request = ForkSessionRequest {
+        source_session_id: session_id.clone(),
+        source_cwd: source.to_string_lossy().into_owned(),
+        new_cwd: target_cwd.clone(),
+        new_session_id: Some(request_id.clone()),
+        fresh_continuation: true,
+        ..Default::default()
+    };
+    // The Runtime flushes any resident source before copying. Fresh forks
+    // initialize execution state and the destination gets its own permission mode.
+    let value = call_ext(
+        &current_runtime,
+        "echo.agent/session/fork",
+        raw_params(&request),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let response: echo_agent_runtime::session::fork::ForkSessionResponse =
+        serde_json::from_value(value).map_err(|error| error.to_string())?;
+    if response.new_session_id != request_id
+        || response.new_cwd != target_cwd
+        || response.parent_session_id != session_id
+    {
+        return Err("接续返回的目标与所选目录不一致".into());
+    }
+    crate::meta::bind_session_workspace(&request_id, &target)?;
+    crate::sessions::find_session_summary(&request_id)?
+        .filter(matches_request)
+        .ok_or_else(|| "接续已创建，请刷新会话列表重新打开".into())
 }
 
 #[tauri::command]

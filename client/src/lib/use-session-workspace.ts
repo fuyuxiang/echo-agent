@@ -69,7 +69,7 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
     }
   };
   const value = result?.key === key ? result.value : undefined;
-  const notice = !value || value.status === "ready" ? undefined
+  const notice = !value || value.status === "ready" || value.recoverable ? undefined
     : value.status === "missing" ? "此对话的工作目录可能已被重命名或删除"
     : value.loaded === false ? "此对话尚未连接，请重新连接工作目录"
     : "此对话的工作目录暂时无法访问";
@@ -86,5 +86,6 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
   const checking = Boolean(sessionId && cwd && isTauriAvailable() && !value);
   return { cwd: value?.cwd ?? cwd, value, checking, busy: recovering.has(key),
     available: !checking && (!value || value.status === "ready"),
+    canSend: !checking && (!value || value.status === "ready" || value.recoverable === true),
     retry: () => recover(), authorize: () => recover(true) };
 }

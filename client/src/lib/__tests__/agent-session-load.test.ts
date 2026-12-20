@@ -58,6 +58,30 @@ it("恢复加入正在进行的普通加载时仍能接收本轮活动身份", a
   expect(nativeLoads()).toHaveLength(1);
 });
 
+it("发送在只读历史加载结束后共用一次原会话恢复", async () => {
+  const id = "missing-workspace";
+  const cwd = "/workspace/Tasks/task";
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command !== "agent_recover_session") return null;
+    if ((args as { forSend?: boolean }).forSend) return attachment("model-a");
+    return new Promise(resolve => {
+      finish = () => resolve({ ...attachment("model-a"), historyOnly: true });
+    });
+  });
+  const history = agentRecoverSession(id, cwd);
+  const first = agentRecoverSession(id, cwd, true);
+  const second = agentRecoverSession(id, cwd, true);
+  await vi.waitFor(() => expect(nativeLoads()).toHaveLength(1));
+  finish();
+  await expect(history).resolves.toMatchObject({ historyOnly: true });
+  await expect(Promise.all([first, second])).resolves.toEqual([attachment("model-a"), attachment("model-a")]);
+  expect(nativeLoads()).toEqual([
+    ["agent_recover_session", { sessionId: id, cwd }],
+    ["agent_recover_session", { sessionId: id, cwd, forSend: true }],
+  ]);
+});
+
 it("引擎重启后重新加载同一会话，旧回执无法返回旧模型或活动回合", async () => {
   const sessionId = "restart-during-replay";
   const cwd = "/workspace";

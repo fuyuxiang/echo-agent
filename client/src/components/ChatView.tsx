@@ -131,6 +131,7 @@ export function ChatView({
   onRetrySend,
   onRewound,
   onForked,
+  onContinueInWorkspace,
   onOpenContinuationSession,
   conversationNavigation,
   onToast,
@@ -198,6 +199,7 @@ export function ChatView({
   onRewound?: (sessionId: string) => void | Promise<void>;
   /** Fork created a new session id — navigate to it. */
   onForked?: (newSessionId: string, sourceSessionId: string, sourceCwd?: string, summary?:SessionSummary) => void | Promise<void>;
+  onContinueInWorkspace?: (sessionId: string, cwd: string) => Promise<void>;
   onOpenContinuationSession?: (sessionId:string, target?:ContinuationTarget) => void;
   conversationNavigation?: ConversationNavigationRequest | null;
   /** Surface transient feedback from the rewind/fork toolbar. */
@@ -1684,7 +1686,7 @@ export function ChatView({
               collapsible
               streaming={streaming}
               sendNowPending={sendNowPending}
-              awaitingQuestion={draftOnly || !workspace.available || workspace.busy || awaitingQuestion || awaitingDecision || awaitingPlan || replacingTurn || cancellationPending || continuationPending}
+              awaitingQuestion={draftOnly || !workspace.canSend || workspace.busy || awaitingQuestion || awaitingDecision || awaitingPlan || replacingTurn || cancellationPending || continuationPending}
               onSendNow={sendQueuedMessage && ((...args) => sendAndFollow(sendQueuedMessage, ...args))}
               onSendConversationEdit={!inlineSendDisabled && onPrepareRetry && onRetrySend ? resumeEditedMessage : undefined}
             />
@@ -1717,7 +1719,7 @@ export function ChatView({
           </div>}
           <Composer
             streaming={taskRunning}
-            sendDisabled={draftOnly || !workspace.available || workspace.busy || replacingTurn || continuationPending}
+            sendDisabled={draftOnly || !workspace.canSend || workspace.busy || replacingTurn || continuationPending}
             disabled={control?.phase === "pausing" || control?.phase === "stopping"}
             apiReady={apiReady}
             draftOnly={draftOnly}
@@ -1832,7 +1834,10 @@ export function ChatView({
           appendWorkspaceContext(`请修改 HTML 产物 ${JSON.stringify(path)} 中的元素 ${target}。\n具体修改要求：`);
         }}
         navigationRequestId={workspaceNavigationId}
-        workspaceInfo={<SessionWorkspaceDirectory workspace={workspace} managedTaskWorkspace={managedTaskWorkspace} onOpen={openWorkspaceDirectory} />}
+        workspaceInfo={<SessionWorkspaceDirectory workspace={workspace} managedTaskWorkspace={managedTaskWorkspace}
+          onOpen={openWorkspaceDirectory}
+          onContinueInWorkspace={onContinueInWorkspace && sessionId && cwd && hasContent && !continuationPending && !taskRunning
+            ? () => { void onContinueInWorkspace(sessionId, cwd); } : undefined} />}
         workspaceAvailable={workspace.available}
         cwd={cwd}
         messages={messages}

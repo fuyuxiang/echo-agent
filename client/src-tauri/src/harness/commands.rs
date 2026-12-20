@@ -1178,6 +1178,8 @@ pub struct SessionWorkspaceStatus {
     loaded: bool,
     status: &'static str,
     message: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    recoverable: bool,
 }
 
 #[tauri::command]
@@ -1197,6 +1199,11 @@ pub fn agent_session_workspace_status(
         .unwrap_or_else(|| PathBuf::from(&cwd));
     let filesystem = app.state::<crate::shell_fs::FilesystemAccess>();
     let checked = trusted_existing_session_cwd(&state, &filesystem, &session_id, Some(&cwd));
+    let recoverable = checked.is_err()
+        && crate::session_workspace::is_missing_directory(&original)
+        && trusted_session_history_cwd(&state, &session_id, Some(&cwd)).is_ok()
+        && crate::session_workspace::ManagedWorkspace::for_session(&session_id, &original)
+            .is_some();
     let (status, message) = match checked {
         Ok(_) => ("ready", None),
         Err(error) => {
@@ -1211,6 +1218,7 @@ pub fn agent_session_workspace_status(
         loaded: state.session_workspace(&session_id).is_ok(),
         status,
         message,
+        recoverable,
     })
 }
 
@@ -1616,9 +1624,11 @@ pub async fn agent_load_session(
     session_id: String,
     cwd: String,
 ) -> Result<Option<String>, String> {
-    agent_recover_session(app, state, session_id, cwd, None)
-        .await
-        .map(|attachment| attachment.model_id)
+    let attachment = agent_recover_session(app, state, session_id, cwd, None, None).await?;
+    if attachment.history_only {
+        return Err("请先恢复本会话的工作目录".into());
+    }
+    Ok(attachment.model_id)
 }
 
 #[tauri::command]
@@ -1628,6 +1638,7 @@ pub async fn agent_recover_session(
     session_id: String,
     cwd: String,
     cursor: Option<String>,
+    for_send: Option<bool>,
 ) -> Result<agent_runtime::SessionAttachment, String> {
     if !valid_session_id(&session_id) {
         return Err("会话 ID 无效或过长".into());
@@ -1643,7 +1654,49 @@ pub async fn agent_recover_session(
     let _load = state.session_creations.lock_load(&session_id).await;
     let cwd = {
         let filesystem = app.state::<crate::shell_fs::FilesystemAccess>();
-        let bound = trusted_existing_session_cwd(&state, &filesystem, &session_id, Some(&cwd))?;
+        let bound = match trusted_existing_session_cwd(&state, &filesystem, &session_id, Some(&cwd))
+        {
+            Ok(bound) => bound,
+            Err(error) => {
+                let original = trusted_session_history_cwd(&state, &session_id, Some(&cwd))?;
+                if for_send == Some(true) {
+                    if !crate::session_workspace::is_missing_directory(&original) {
+                        return Err(error);
+                    }
+                    let managed = crate::session_workspace::ManagedWorkspace::for_session(
+                        &session_id,
+                        &original,
+                    )
+                    .ok_or(error)?;
+                    managed.recreate(&filesystem)?;
+                    trusted_existing_session_cwd(&state, &filesystem, &session_id, Some(&cwd))?
+                } else {
+                    let summary = sessions::find_session_summary(&session_id)?
+                        .ok_or("会话不存在或已被删除")?;
+                    let cursor_rejected = cursor.is_some();
+                    if !cursor_rejected {
+                        let history_app = app.clone();
+                        let history_id = session_id.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            super::bridge::replay_local_history(
+                                &history_app,
+                                &history_id,
+                                &original,
+                            )
+                        })
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .map_err(|error| format!("无法读取会话历史：{error}"))?;
+                    }
+                    return Ok(agent_runtime::SessionAttachment {
+                        model_id: summary.current_model_id,
+                        active_prompt_id: None,
+                        cursor_rejected,
+                        history_only: true,
+                    });
+                }
+            }
+        };
         crate::meta::bind_session_workspace(&session_id, &bound)?;
         bound.to_string_lossy().into_owned()
     };
@@ -2050,13 +2103,23 @@ async fn agent_send_impl(
         }
     }
     ensure_runtime_ready(&app, &state, None).await?;
-    state.session_workspace(&session_id)?;
-    let workspace = trusted_existing_session_cwd(
-        &state,
-        &app.state::<crate::shell_fs::FilesystemAccess>(),
-        &session_id,
-        None,
-    )?;
+    let bound = state.session_workspace(&session_id)?;
+    let filesystem = app.state::<crate::shell_fs::FilesystemAccess>();
+    // The folder can disappear after the renderer checked its status. A
+    // resident desktop task still owns the same native workspace binding.
+    if weixin.is_none()
+        && send_now != Some(true)
+        && edit_target.is_none()
+        && crate::session_workspace::is_missing_directory(&bound)
+    {
+        if let Some(managed) =
+            crate::session_workspace::ManagedWorkspace::for_session(&session_id, &bound)
+        {
+            crate::org::project_session_scope(&app, &session_id).await?;
+            managed.recreate(&filesystem)?;
+        }
+    }
+    let workspace = trusted_existing_session_cwd(&state, &filesystem, &session_id, None)?;
     let assistant_workspace = crate::assistant::is_workspace(&workspace);
     let assistant_lock = assistant_workspace.then(|| crate::assistant::turn_lock(&session_id));
     let _assistant_turn = assistant_lock

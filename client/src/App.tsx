@@ -75,6 +75,8 @@ import {
   agentCancel,
   agentLoadSession,
   agentRecoverSession,
+  agentSessionWorkspaceStatus,
+  filesystemPickDirectory,
   agentReloadSession,
   agentSessionLoadInFlight,
   agentListSessionHistory,
@@ -87,6 +89,7 @@ import {
   agentSetSessionExpert,
   agentAuthStatus,
   sessionContinue,
+  sessionContinueInWorkspace,
   type ContinuationRequest,
   setPlanMode,
   providersList,
@@ -105,6 +108,7 @@ import {
   type AgentEventHandlers,
   type InitResult,
 } from "./lib/agent-client";
+import { isTauriAvailable } from "./lib/tauri-kb-reader";
 import type { AgentEntry, SessionSummary, ContinuationTarget, ConversationNavigationRequest } from "./lib/types";
 import { flushProjectPersistence, hydrateProjectsFromBackend, projectOwnsSession, useProjectsStore, type ProjectMeta, type ProjectTab } from "./stores/projects-store";
 import type { ProjectViewSelection } from "./lib/project-view";
@@ -458,6 +462,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [modelCatalogError, setModelCatalogError] = useState<string | null>(null);
   const [modelSwitching, setModelSwitching] = useState(false);
   const [sessionRestore, setSessionRestore] = useState<SessionRestore | null>(null);
+  const historyOnlySession = useRef<string | null>(null);
+  const pendingHistoryModels = useRef(new Map<string, string>());
+  const workspaceContinuations = useRef(new Map<string, { destination: string; requestId: string }>());
   const [subagentTrail, setSubagentTrail] = useState<SubagentReturnPoint[]>([]);
   const [projectWorkItemSource, setProjectWorkItemSource] = useState<{ projectId: string; sessionId: string } | null>(null);
   const [subagentScrollRestore, setSubagentScrollRestore] = useState<SubagentScrollRestore | null>(null);
@@ -1470,8 +1477,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             let activePromptId: string | null | undefined;
             try {
               const attachment = await agentRecoverSession(entry.sessionId, entry.cwd);
+              if (!signal.aborted && sessionsStore.getState().currentSessionId === entry.sessionId) {
+                historyOnlySession.current = attachment.historyOnly ? entry.sessionId : null;
+              }
               loadedModel = attachment.modelId;
-              activePromptId = attachment.activePromptId;
+              activePromptId = attachment.historyOnly ? undefined : attachment.activePromptId;
               historyLoaded = true;
             } catch (error) {
               // History replay precedes the Runtime's authentication check.
@@ -2014,6 +2024,35 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (queuePromptId) useMessageQueueStore.getState().settleSending(sessionId, "retry", queuePromptId);
     };
     try {
+      const cwd = findSessionSummary(sessionId)?.cwd;
+      if (cwd && (isTauriAvailable() || historyOnlySession.current === sessionId)) {
+        const workspace = await agentSessionWorkspaceStatus(sessionId, cwd);
+        if (!isCurrentRuntime() || sessionStore.getState().sessionId !== sessionId) {
+          retry();
+          return false;
+        }
+        if (workspace?.recoverable || (workspace?.status === "ready" && workspace.loaded === false)) {
+          const attachment = await agentRecoverSession(sessionId, cwd, true);
+          if (!isCurrentRuntime() || sessionStore.getState().sessionId !== sessionId) {
+            retry();
+            return false;
+          }
+          historyOnlySession.current = null;
+          if (attachment.activePromptId && sessionStore.getState().adoptRecoveredTurn(sessionId, attachment.activePromptId)) {
+            sessionsStore.getState().upsert({ sessionId, status: "working" });
+          }
+          setTaskRefreshSignal(value => value + 1);
+        } else if (workspace && workspace.status !== "ready") {
+          throw new Error(workspace.message || "请先恢复本会话的工作目录");
+        }
+      }
+      const pendingModel = pendingHistoryModels.current.get(sessionId);
+      if (pendingModel) {
+        await agentSetModel(sessionId, pendingModel);
+        if (pendingHistoryModels.current.get(sessionId) === pendingModel) {
+          pendingHistoryModels.current.delete(sessionId);
+        }
+      }
       const bodyOrPromise = queueItemId
         ? queuedUserPrompt(sendText, replyQuotes, queuedDocument)
         : promptTextOverride ?? appendReplyQuotes(sendText, replyQuotes);
@@ -2410,6 +2449,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         sessionStore.getState().setError(null);
       }
     };
+    if (historyOnlySession.current === sessionId) {
+      pendingHistoryModels.current.set(sessionId, modelId);
+      commit();
+      return;
+    }
     setModelSwitching(true);
     // EchoAgent only knows about sessions it has *loaded* into memory. A session
     // picked from the sidebar isn't loaded until
@@ -2420,6 +2464,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     const trySet = () => agentSetModel(sessionId, modelId);
     try {
       await trySet();
+      pendingHistoryModels.current.delete(sessionId);
       commit();
     } catch (e) {
       const msg = String(e);
@@ -2442,6 +2487,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             setTaskRefreshSignal((value) => value + 1);
           }
           await trySet();
+          pendingHistoryModels.current.delete(sessionId);
           commit();
           return;
         } catch (e2) {
@@ -2804,8 +2850,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         if (strict) throw new SessionNavigationSupersededError();
         return;
       }
+      historyOnlySession.current = attachment.historyOnly ? sessionId : null;
       // The load response is authoritative; older runtimes may omit models.
-      const actualModelId = attachment.modelId || findSessionSummary(sessionId)?.currentModelId;
+      const actualModelId = pendingHistoryModels.current.get(sessionId)
+        || attachment.modelId || findSessionSummary(sessionId)?.currentModelId;
       sessionsStore.getState().upsert({ sessionId, currentModelId: actualModelId });
       if (sessionsStore.getState().currentSessionId === sessionId) {
         setCurrentModelId(resolveSessionModelId(modelsRef.current, actualModelId));
@@ -3002,6 +3050,30 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       throw error;
     } finally {
       if (!agentSessionLoadInFlight(rewoundSessionId)) sessionStore.getState().clearReplaySuppression(rewoundSessionId);
+    }
+  };
+
+  const handleContinueInWorkspace = async (sessionId: string, cwd: string) => {
+    if (useContinuationStore.getState().pending[sessionId]) return;
+    const generation = selectionGenerationRef.current;
+    const current = () => generation === selectionGenerationRef.current
+      && sessionsStore.getState().currentSessionId === sessionId;
+    useContinuationStore.getState().setPending(sessionId, true);
+    try {
+      const destination = await filesystemPickDirectory();
+      if (!destination || !current()) return;
+      const previous = workspaceContinuations.current.get(sessionId);
+      const requestId = previous?.destination === destination
+        ? previous.requestId : crypto.randomUUID();
+      workspaceContinuations.current.set(sessionId, { destination, requestId });
+      const fork = await sessionContinueInWorkspace(sessionId, cwd, destination, requestId);
+      workspaceContinuations.current.delete(sessionId);
+      sessionsStore.getState().upsert(fork);
+      if (current()) await handleSelectSession(fork.sessionId, fork.cwd);
+    } catch (error) {
+      if (current()) showToast(friendlyError(error), 6000);
+    } finally {
+      useContinuationStore.getState().setPending(sessionId, false);
     }
   };
 
@@ -3941,6 +4013,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   onRetrySend={handleRetrySend}
                   onRewound={handleRewound}
                   onForked={handleForked}
+                  onContinueInWorkspace={viewingAssistant ? undefined : handleContinueInWorkspace}
                   onOpenContinuationSession={(id, target) => { void handleOpenContinuationSession(id, target); }}
                   conversationNavigation={conversationNavigation}
                   onToast={showToast}

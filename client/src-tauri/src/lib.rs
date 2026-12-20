@@ -1304,6 +1304,7 @@ pub fn run() {
             agent_admin::rewind_execute,
             agent_admin::session_fork,
             session_continuation::session_continue,
+            session_continuation::session_continue_in_workspace,
             agent_admin::commands_list,
             agent_admin::prompt_history,
             agent_admin::tasks_list,

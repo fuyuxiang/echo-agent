@@ -178,6 +178,27 @@ pub(crate) fn default_workspace_dir() -> Result<PathBuf, String> {
     Err(last_error.unwrap_or_else(|| "无法创建默认工作区".into()))
 }
 
+/// Historical task recovery may inspect both native defaults without choosing a
+/// new location or creating directories while the user reads a conversation.
+pub(crate) fn managed_workspace_roots() -> Vec<PathBuf> {
+    let user_home = dirs::home_dir();
+    let data_home = echo_agent_home_dir();
+    if redirected_default_workspace(&data_home, user_home.as_deref()).is_some() {
+        return data_home
+            .canonicalize()
+            .into_iter()
+            .map(|home| home.join("workspaces").join("default"))
+            .collect();
+    }
+    let mut roots = Vec::new();
+    for base in [dirs::document_dir(), user_home].into_iter().flatten() {
+        if let Ok(base) = base.canonicalize() {
+            push_unique_path(&mut roots, default_workspace_path(&base));
+        }
+    }
+    roots
+}
+
 fn redirected_default_workspace(data_home: &Path, user_home: Option<&Path>) -> Option<PathBuf> {
     // initialize_runtime_home also sets ECHO_AGENT_HOME for ordinary launches.
     // Compare the resolved root rather than treating mere env presence as an

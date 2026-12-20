@@ -321,6 +321,11 @@ impl JsonlStorageAdapter {
 
         let source_summary = self.read_summary_sync(source_info)?;
         let chat_format_version = source_summary.chat_format_version;
+        if options.fresh_title && source_info.cwd != target_info.cwd {
+            // An offline source has not gone through session/load to rebuild
+            // its model context from the durable update log.
+            self.ensure_chat_history(source_info, chat_format_version)?;
+        }
 
         let mut chat_to_copy: Vec<ConversationItem> =
             self.read_chat_history_sync(self.chat_file(source_info), chat_format_version)?;

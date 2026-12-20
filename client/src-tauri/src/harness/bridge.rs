@@ -2560,6 +2560,70 @@ fn durable_completion_update_event(
     }
 }
 
+/// Replay the persisted display events without admitting a live Runtime session.
+pub(crate) fn replay_local_history(
+    app: &AppHandle,
+    session_id: &str,
+    cwd: &std::path::Path,
+) -> std::io::Result<()> {
+    use echo_agent_runtime::session::storage::{
+        stream_replay_updates_at_hinted, ReplayPathHint, ReplayedUpdate,
+    };
+
+    let _ = stream_replay_updates_at_hinted(
+        session_id,
+        &crate::paths::echo_agent_home_dir(),
+        ReplayPathHint {
+            parent_cwd: Some(cwd),
+            ..Default::default()
+        },
+        |record| {
+            let (update, mut meta, durable) = match record {
+                ReplayedUpdate::Acp(update, meta) => (
+                    serde_json::to_value(update),
+                    meta.and_then(|meta| serde_json::to_value(meta).ok())
+                        .and_then(|value| value.as_object().cloned())
+                        .unwrap_or_default(),
+                    false,
+                ),
+                ReplayedUpdate::EchoAgent(update) => {
+                    (serde_json::to_value(update), serde_json::Map::new(), true)
+                }
+            };
+            let Ok(update) = update else { return };
+            meta.insert("isReplay".into(), Value::Bool(true));
+            if durable {
+                let kind = update.get("sessionUpdate").and_then(Value::as_str);
+                match kind {
+                    Some(
+                        kind @ ("subagent_spawned" | "subagent_progress" | "subagent_finished"),
+                    ) => {
+                        emit_subagent_event(
+                            app,
+                            session_id,
+                            kind,
+                            &update,
+                            &serde_json::json!({ "_meta": meta }),
+                        );
+                        return;
+                    }
+                    Some("turn_completed" | "memory_context_used" | "goal_updated") => {}
+                    _ => return,
+                }
+            }
+            let _ = app.emit(
+                "agent://update",
+                UpdateEvent {
+                    session_id: Some(session_id.to_owned()),
+                    meta: Some(Value::Object(meta)),
+                    update,
+                },
+            );
+        },
+    )?;
+    Ok(())
+}
+
 fn parse_turn_usage_event(
     session_id: &str,
     params: &Value,

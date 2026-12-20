@@ -10,10 +10,11 @@ vi.mock("@/lib/agent-client", () => ({ agentSessionWorkspaceStatus: vi.fn(), fil
 const reload = vi.fn(async () => {});
 const toast = vi.fn();
 const openDirectory = vi.fn();
+const continueInWorkspace = vi.fn();
 function Fixture({ id = "s1", cwd = "/original" }: { id?: string; cwd?: string }) {
   const workspace = useSessionWorkspace(id, cwd, null, reload, toast);
-  return <><SessionWorkspaceDirectory workspace={workspace} onOpen={openDirectory} />
-    <button disabled={!workspace.available || workspace.busy}>发送任务</button></>;
+  return <><SessionWorkspaceDirectory workspace={workspace} onOpen={openDirectory} onContinueInWorkspace={continueInWorkspace} />
+    <button disabled={!workspace.canSend || workspace.busy}>发送任务</button></>;
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -31,6 +32,17 @@ describe("fixed session workspace", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
+  it("keeps sending available for a missing managed folder without a recovery notice", async () => {
+    vi.mocked(agentSessionWorkspaceStatus).mockResolvedValue({ cwd: "/original", status: "missing", recoverable: true });
+    render(<Fixture />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送任务" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "打开文件夹" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "恢复连接" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "在新目录继续" })).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it("preserves a missing directory, blocks send, and reloads the same session on recovery", async () => {
     vi.mocked(agentSessionWorkspaceStatus).mockResolvedValueOnce({ cwd: "/original", status: "missing", message: "not found" });
     render(<Fixture />);
@@ -38,6 +50,8 @@ describe("fixed session workspace", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "发送任务" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "打开文件夹" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "在新目录继续" }));
+    expect(continueInWorkspace).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "恢复连接" }));
     await waitFor(() => expect(reload).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.getByRole("button", { name: "发送任务" })).toBeEnabled());
