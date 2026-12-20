@@ -221,6 +221,7 @@ function InlineMessageEditor({ initialText, initialAttachments, replyQuotes, cwd
  */
 export const MessageItem = memo(function MessageItem({
   message,
+  assistantChat = false,
   messageDay,
   automationStatus,
   executionLabel,
@@ -262,6 +263,7 @@ export const MessageItem = memo(function MessageItem({
   turnFeedback,
 }: {
   message: ChatMessage;
+  assistantChat?: boolean;
   messageDay?: number;
   executionLabel?: string;
   executionDescription?: string;
@@ -330,6 +332,7 @@ export const MessageItem = memo(function MessageItem({
   const notice = desktopWaiting || (outcome?.kind === "stopped" && suppressStoppedNotice)
     || outcome?.kind === "empty" && automationStatus?.task?.scope ? null : outcome;
   const detailTool = notice?.pendingTool ?? notice?.tools[0];
+  const canOpenToolDetails = Boolean(detailTool && onOpenTool);
   const executionResult = [...new Set([message.agentResult, runtimeError].filter(Boolean))].join("\n") || undefined;
   const NoticeIcon = notice?.tone === "neutral" ? Info : CircleAlert;
   const hasToolWork = message.parts.some((part) => part.kind === "tool_call");
@@ -387,7 +390,9 @@ export const MessageItem = memo(function MessageItem({
   const messageExecution = useMemo(() => executionToolStates(message.parts.flatMap(part =>
     part.kind === "tool_call" ? [part.toolCall] : []), !messageActive, automationStatus), [message.parts, messageActive, automationStatus]);
   const assistantGroups = message.role === "assistant"
-    ? partitionAssistantParts(message.parts, { organizeProgress: true, active: messageActive, execution: messageExecution })
+    ? partitionAssistantParts(message.parts, {
+      organizeProgress: true, includePublicProgress: assistantChat, active: messageActive, execution: messageExecution,
+    })
     : null;
   const allTextParts = message.parts.filter(
     (part): part is Extract<typeof part, { kind: "text" }> => part.kind === "text",
@@ -401,7 +406,7 @@ export const MessageItem = memo(function MessageItem({
 
   /** Export the visible answer with its Markdown block boundaries. */
   const markdownText = answerParts.map((part) => part.text).join("\n\n");
-  const hasAnswerText = plainText.trim().length > 0;
+  const hasAnswerText = answerParts.some(part => part.phase !== "commentary" && part.text.trim());
   // A preserved partial response can be commentary before later reasoning or
   // tools. Only trailing answer text signals that the model has moved on to
   // the final response; do not treat that compatibility fallback as completion.
@@ -416,8 +421,9 @@ export const MessageItem = memo(function MessageItem({
     knowledgeTrace?.personal && knowledgeTrace.personal.state !== "idle"
       || knowledgeTrace?.organization?.state === "unavailable",
   );
-  const hasExecutionProcess = Boolean(assistantGroups && (
-    assistantGroups.processParts.length > 0 || hasTerminalProcessStatus || hasKnowledgeTrace || notice || automationStatus
+  const hasExecutionProcess = Boolean((!assistantChat || messageActive || automationStatus) && assistantGroups && (
+    assistantGroups.processParts.length > 0
+    || hasTerminalProcessStatus || hasKnowledgeTrace || notice || automationStatus
       || streaming && (waitingReason || currentStageTitle)
   ));
   const generatingAnswer = streaming && waitingForModel && !message.complete && hasFinalAnswer
@@ -511,7 +517,7 @@ export const MessageItem = memo(function MessageItem({
               );
             })}
           </div>}
-          <div className="msg__footer">
+          {!assistantChat && <div className="msg__footer">
             <MessageTime time={formatMessageTime(message.sentAt, messageDay)} label="发送于" />
             <div className="msg__actions">
               <button
@@ -537,15 +543,20 @@ export const MessageItem = memo(function MessageItem({
                 </button>
               )}
             </div>
-          </div>
+          </div>}
         </div>
       </div>
     );
   }
 
-  const endTime = message.complete ? formatMessageTime(message.endedAt, messageDay) : undefined;
+  const endTime = message.complete && !assistantChat ? formatMessageTime(message.endedAt, messageDay) : undefined;
   const showReplyRetry = onRetry && !outcome && !message.cancellationCategory && message.stopReason !== "cancelled" && canReexecuteTurn(message);
-  const showReplyActions = message.complete && (hasAnswerText || showReplyRetry || onExtractSkill);
+  const showReplyActions = !assistantChat && message.complete && (hasAnswerText || showReplyRetry || onExtractSkill);
+  const response = assistantGroups?.responseParts.map((part, index) => (
+    <Markdown key={index} complete={message.complete} markdownTheme="loose" theme={theme} config={markdownConfig} findQuery={findQuery}>
+      {part.text}
+    </Markdown>
+  ));
 
   return (
     <div className={"msg msg--assistant" + (compactIdentity ? " msg--continuation" : "")}>
@@ -560,7 +571,7 @@ export const MessageItem = memo(function MessageItem({
         </div> : <span className="sr-only">EchoPilot</span>)}
         <div className="msg__body">
           {streaming && waitingForModel && !runtimeError && !message.complete && message.parts.length === 0 && !hasExecutionProcess && (
-            <LoadingRow key={`${sessionId}:${message.id}`} startedAt={message.startedAt} />
+            <LoadingRow key={`${sessionId}:${message.id}`} startedAt={message.startedAt} showElapsed={!assistantChat} />
           )}
           {assistantGroups && hasExecutionProcess
             && (
@@ -575,6 +586,8 @@ export const MessageItem = memo(function MessageItem({
                 onReview={onReviewProcess}
                 currentStageTitle={currentStageTitle}
                 startedAt={message.startedAt}
+                showElapsed={!assistantChat}
+                showRecords={!assistantChat}
                 completedAt={message.completedAt}
                 lastActivityAt={message.lastActivityAt}
                 agentResult={executionResult}
@@ -597,22 +610,11 @@ export const MessageItem = memo(function MessageItem({
                 }}
               />
             )}
-          {assistantGroups?.responseParts.map((part, index) => (
-            <Markdown
-              key={index}
-              complete={message.complete}
-              markdownTheme="loose"
-              theme={theme}
-              config={markdownConfig}
-              findQuery={findQuery}
-            >
-              {part.text}
-            </Markdown>
-          ))}
+          {assistantChat && response?.length ? <div className="assistant-chat__bubble">{response}</div> : response}
           {deliveryFiles && onOpenArtifact &&
             <DeliveryCards files={deliveryFiles} cwd={cwd} onOpen={onOpenArtifact} onToast={onToast} />}
           {generatingAnswer && !generatingInProcess && (
-            <LoadingRow startedAt={message.startedAt} writing />
+            <LoadingRow startedAt={message.startedAt} writing showElapsed={!assistantChat} />
           )}
           {notice && <div className={`execution-notice execution-notice--${notice.tone}`} role={notice.tone === "neutral" ? "status" : "alert"}>
             <NoticeIcon className="execution-notice__icon" size={14} strokeWidth={1.75} aria-hidden="true" />
@@ -622,10 +624,14 @@ export const MessageItem = memo(function MessageItem({
                 {notice.description && <p>{notice.description}</p>}
               </div>
               <div className="execution-notice__actions">
-                {(detailTool || executionResult) && <Button size="compact" variant="ghost" aria-label="查看详情" data-chat-reading="true" onClick={() => {
+                {(canOpenToolDetails || !assistantChat && (detailTool || executionResult)) && <Button size="compact" variant="ghost" aria-label="查看详情" data-chat-reading="true" onClick={() => {
                   if (detailTool && onOpenTool) onOpenTool(detailTool);
                   else setProcessReveal((value) => value + 1);
                 }}>详情</Button>}
+                {assistantChat && !canOpenToolDetails && executionResult && <details className="assistant-chat__failure-detail">
+                  <summary>详情</summary>
+                  <p>{executionResult}</p>
+                </details>}
                 {notice.modelSettings && onOpenModelSettings && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={onOpenModelSettings}>模型设置</Button>}
                 {notice.securitySettings && onOpenSecuritySettings && <Button size="compact" variant="ghost" className="execution-notice__recovery" onClick={onOpenSecuritySettings}>打开权限设置</Button>}
                 {onContinueInterruptedTurn && !notice.modelSettings && !notice.securitySettings && <Button size="compact"

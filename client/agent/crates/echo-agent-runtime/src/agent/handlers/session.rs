@@ -137,6 +137,7 @@ async fn handle_session_info(
     let response = SessionInfoResponse {
         session_id,
         cwd: session.info.cwd.clone(),
+        model_unavailable: agent.session_has_unavailable_model(&sid),
         data,
     };
 

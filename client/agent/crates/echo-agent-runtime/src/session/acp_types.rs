@@ -594,6 +594,10 @@ pub fn model_display_name(
 pub struct SessionInfoResponse {
     pub session_id: String,
     pub cwd: String,
+    /// A restored session may have an internal fallback model while prompts
+    /// are still blocked pending an explicit model selection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_unavailable: bool,
     #[serde(flatten)]
     pub data: SessionInfoData,
 }

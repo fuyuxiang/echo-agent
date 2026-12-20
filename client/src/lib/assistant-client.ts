@@ -14,7 +14,6 @@ export const defaultAssistantPreferences: AssistantPreferences = {
 };
 
 export interface AssistantSessionScope {
-  localOnly: boolean;
   historyOnly: boolean;
   weixinConnected: boolean;
 }
@@ -35,8 +34,20 @@ export const assistantUnreadCount = () => invoke<number>("assistant_unread_count
 export const assistantChatVisible = (visible: boolean) =>
   invoke<void>("assistant_chat_visible", { visible });
 
-export const assistantOpen = (localOnly?: boolean) =>
-  invoke<SessionSummary & AssistantSessionScope>("assistant_open", { localOnly });
+export interface AssistantLegacyMessage {
+  id: string;
+  role: "user" | "assistant";
+  at: number;
+  text: string;
+  attachments: string[];
+  stopReason?: string | null;
+  agentResult?: string | null;
+}
+
+export const assistantLegacyMessages = (sessionId: string) =>
+  invoke<AssistantLegacyMessage[]>("assistant_legacy_messages", { sessionId });
+export const assistantOpen = () =>
+  invoke<SessionSummary & AssistantSessionScope>("assistant_open");
 export const assistantSessionScope = (sessionId: string) =>
   invoke<AssistantSessionScope | null>("assistant_session_scope", { sessionId });
 export const assistantSendArtifact = (sessionId: string, path: string) => invoke<number>("assistant_send_artifact", { sessionId, path });

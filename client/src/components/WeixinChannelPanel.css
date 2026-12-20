@@ -1,6 +1,6 @@
 .weixin-channel { display: grid; gap: 16px; max-width: 680px; }
 .weixin-channel__intro h3 { margin: 0; color: var(--echo-text-strong); font-size: var(--echo-content-title-size); font-weight: 650; }
-.weixin-channel__intro p, .weixin-channel__card p { color: var(--echo-text-medium); line-height: 1.55; margin: 7px 0 12px; }
+.weixin-channel__intro p, .weixin-channel__card p, .weixin-channel__pairing p { color: var(--echo-text-medium); line-height: 1.55; margin: 7px 0 12px; }
 .weixin-channel__intro p { margin-bottom: 0; }
 .weixin-channel__card { border: 1px solid var(--echo-border-default); border-radius: 12px; padding: 18px; }
 .weixin-channel__card h3 { font-size: var(--echo-content-title-size); margin: 0 0 8px; }

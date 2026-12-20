@@ -1097,7 +1097,7 @@ pub struct CompleteEvent {
     pub cancellation_category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_result: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovery_summary: bool,
 }
 
@@ -3410,6 +3410,28 @@ mod tests {
             .is_none(),
             "replayed history must not finalize or notify an active run"
         );
+    }
+
+    #[test]
+    fn native_completion_listener_accepts_the_emitted_payload() {
+        let update = serde_json::json!({
+            "sessionUpdate": "turn_completed",
+            "prompt_id": "weixin-prompt",
+            "stop_reason": "end_turn"
+        });
+        let mut complete = parse_live_durable_completion("echo-session", &Value::Null, &update)
+            .expect("completed Echo turn");
+        for recovery_summary in [false, true] {
+            complete.recovery_summary = recovery_summary;
+            let payload = serde_json::to_string(&complete).expect("serialized agent://complete");
+            let decoded: CompleteEvent =
+                serde_json::from_str(&payload).expect("native listener accepts agent://complete");
+            assert_eq!(decoded.session_id, complete.session_id);
+            assert_eq!(decoded.prompt_id, complete.prompt_id);
+            assert_eq!(decoded.stop_reason, "end_turn");
+            assert_eq!(decoded.recovery_summary, recovery_summary);
+            assert_eq!(payload.contains("recoverySummary"), recovery_summary);
+        }
     }
 
     #[test]

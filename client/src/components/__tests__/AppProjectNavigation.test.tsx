@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("qrcode", () => ({ default: { toDataURL: vi.fn(async () => "data:image/png;base64,cXI=") } }));
 vi.mock("@/lib/kb-source-storage", () => ({ hydrateKnowledgeSources: vi.fn(async () => {}) }));
 vi.mock("@/lib/artifact-catalog", async original => ({ ...await original<object>(), indexTaskArtifacts: vi.fn() }));
 vi.mock("@/stores/projects-store", async (original) => ({
@@ -43,6 +44,7 @@ vi.mock("@/components/ChatView", async () => {
     <div>已进入会话<span data-testid="session-cwd">{props.cwd}</span><button onClick={props.onNewTask}>从任务新建</button></div>
     {props.notice}
     {props.introduction}
+    <output data-testid="chat-model">{props.apiReady ? props.modelId : props.setupHint}</output>
     <button onClick={() => void props.onSend("微信连接", [])}>发送微信连接指令</button>
     <output data-testid="composer-state">{props.draftOnly ? "只读" : "可编辑"}</output>
   </> };
@@ -114,7 +116,7 @@ async function sendProjectDraft() {
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
 }
 
-it("从任务历史还原助理范围，失效的共享会话保留浏览入口", async () => {
+it("从旧微信会话跳转到同一条 Echo 对话", async () => {
   const history = { sessionId: "work-session", cwd: "/workspace/Assistant/previous", title: "历史助理", currentModelId: "model-a" };
   const local = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "我的助理", currentModelId: "model-a" };
   vi.mocked(sessionCatalog).mockResolvedValue([history, local] as never);
@@ -131,18 +133,16 @@ it("从任务历史还原助理范围，失效的共享会话保留浏览入口"
   });
   await start();
   fireEvent.click(screen.getByRole("button", { name: "从侧栏打开项目会话" }));
-  await screen.findByText("已进入会话");
-  expect(screen.getByTestId("composer-state")).toHaveTextContent("只读");
-  fireEvent.click(screen.getByRole("button", { name: "打开我的助理" }));
   await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe(local.sessionId));
-  expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑");
-  expect(invoke).toHaveBeenCalledWith("assistant_open", { localOnly: undefined });
+  await waitFor(() => expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑"));
+  expect(invoke).toHaveBeenCalledWith("assistant_open");
 });
 
 it.each([false, true])("Echo 连接微信=%s 时沿用会话界面，不轮询专属操作和成果", async connected => {
-  const session = { sessionId: "assistant-chat", cwd: "/workspace/Assistant/current", title: "我的助理", currentModelId: "model-a" };
+  const session = { sessionId: "assistant-chat", cwd: "/workspace/Assistant/current", title: "我的助理", currentModelId: "unavailable-model" };
   const scope = { localOnly: !connected, historyOnly: false, weixinConnected: connected };
   vi.mocked(sessionCatalog).mockResolvedValue([session] as never);
+  vi.mocked(client.agentRecoverSession).mockResolvedValueOnce({ modelId: session.currentModelId });
   const invokeOther = vi.mocked(invoke).getMockImplementation();
   vi.mocked(invoke).mockImplementation(async (command, args) => {
     if (command === "assistant_session_scope") return scope;
@@ -155,7 +155,9 @@ it.each([false, true])("Echo 连接微信=%s 时沿用会话界面，不轮询�
   await screen.findByText("已进入会话");
   expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑");
   expect(screen.queryByRole("button", { name: /^微信$/ })).toBeNull();
-  if (connected) expect(screen.getByRole("button", { name: "桌面对话" })).toBeVisible();
+  if (connected) expect(screen.getByText("微信已连接")).toBeVisible();
+  expect(screen.getByTestId("chat-model")).toHaveTextContent("model-a");
+  expect(screen.queryByRole("button", { name: /桌面对话|微信同步对话/ })).toBeNull();
   expect(screen.queryByText(/仅桌面|微信共用|文件与交付物|活动记录|助理设置|重组微信文件分卷/)).toBeNull();
   expect(screen.queryByRole("region", { name: "待确认的助理操作" })).toBeNull();
   expect(vi.mocked(invoke).mock.calls.some(([command]) =>
@@ -220,6 +222,8 @@ it("首次打开直接进入 Echo 对话，连接微信可跳过，也可在对�
     if (command === "assistant_open") return { ...session, ...scope };
     if (command === "assistant_preferences") return defaultAssistantPreferences;
     if (command === "weixin_status") return { connected: false, allowedWorkspaces: [] };
+    if (command === "weixin_qr_start") return { qrUrl: "https://example.test/echo-pairing" };
+    if (command === "weixin_qr_poll") return { status: "expired", connected: false };
     return invokeOther?.(command, args) ?? null;
   });
 
@@ -231,10 +235,44 @@ it("首次打开直接进入 Echo 对话，连接微信可跳过，也可在对�
   expect(screen.queryByRole("dialog", { name: "设置" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "发送微信连接指令" }));
   const binding = await screen.findByRole("dialog", { name: "在微信继续 Echo 对话" });
-  expect(await within(binding).findByRole("button", { name: "获取绑定二维码" })).toBeVisible();
+  expect(await within(binding).findByRole("img", { name: "微信绑定二维码" })).toBeVisible();
   fireEvent.click(within(binding).getByRole("button", { name: "关闭微信连接" }));
   expect(screen.getByTestId("composer-state")).toHaveTextContent("可编辑");
   expect(useSessionsStore.getState().currentSessionId).toBe(session.sessionId);
+});
+
+it("扫码确认后直接回到原 Echo 会话，显示微信已连接", async () => {
+  const session = { sessionId: "assistant-local", cwd: "/workspace/Assistant/local", title: "Echo", currentModelId: "model-a" };
+  const scope = { historyOnly: false, weixinConnected: false };
+  vi.mocked(sessionCatalog).mockResolvedValue([session] as never);
+  const fallback = vi.mocked(invoke).getMockImplementation();
+  let confirmPairing!: (result: { connected: boolean; status: string }) => void;
+  const pairing = new Promise(resolve => { confirmPairing = resolve; });
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "assistant_session_scope") return scope;
+    if (command === "assistant_open") return { ...session, ...scope };
+    if (command === "assistant_preferences") return defaultAssistantPreferences;
+    if (command === "weixin_status") return { connected: false, online: false, allowedWorkspaces: [] };
+    if (command === "weixin_qr_start") return { qrUrl: "https://example.test/echo-pairing" };
+    if (command === "weixin_qr_poll") return pairing;
+    return fallback?.(command, args) ?? null;
+  });
+
+  await start();
+  fireEvent.click(screen.getByRole("button", { name: "打开我的助理" }));
+  fireEvent.click(await screen.findByRole("button", { name: "连接微信，离开电脑也能接着聊" }));
+  const dialog = await screen.findByRole("dialog", { name: "在微信继续 Echo 对话" });
+  expect(await within(dialog).findByRole("img", { name: "微信绑定二维码" })).toBeVisible();
+  await act(async () => { confirmPairing({ connected: true, status: "confirmed" }); });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Echo 欢迎消息" })).getByText("微信已连接")).toBeVisible();
+  expect(screen.queryByText(/授权工作区|连接详情|微信指令与使用说明/)).not.toBeInTheDocument();
+  expect(useSessionsStore.getState().currentSessionId).toBe(session.sessionId);
+  expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "weixin_status")).toHaveLength(1);
+  expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "agent_list_workspaces")).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: "发送微信连接指令" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
 it("把项目页面的实际位置传到侧栏，离开页面后清理选中位置", async () => {

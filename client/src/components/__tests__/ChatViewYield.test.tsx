@@ -172,6 +172,7 @@ vi.mock("@/lib/automation-client", async (importOriginal) => ({
 }));
 import { automationResume, automationPause } from "@/lib/automation-client";
 import { ChatView } from "../ChatView";
+import { AssistantWelcome } from "../AssistantWelcome";
 import { ThemeProvider } from "../ThemeProvider";
 import { rewindExecute, rewindPoints, sessionFork, sessionContinue, setAgentMode, commandsList } from "@/lib/agent-client";
 import { useSubagentStore } from "@/stores/subagent-store";
@@ -570,6 +571,78 @@ describe("ChatView pause/yield/resume 闭环", () => {
         usePermissionStore.getState().clearAll();
       });
     }
+  });
+
+  it("Echo 保留公开进展和回复，隐藏工具记录并保留审批及失败提示", () => {
+    setStore({ messages: [{
+      id: "answer", role: "assistant", complete: true, startedAt: Date.now(),
+      parts: [{ kind: "text", text: "我先查看报告。", phase: "commentary" },
+        { kind: "thought", text: "内部过程" },
+        { kind: "tool_call", toolCall: { toolCallId: "read-report", kind: "read", title: "读取报告", status: "completed", content: [] } },
+        { kind: "text", text: "这是 Echo 的回复" }],
+    }, {
+      id: "failed", role: "assistant", complete: true, stopReason: "error", agentResult: "网络超时",
+      parts: [],
+    }] });
+    usePermissionStore.getState().request({
+      requestId: "echo-permission", sessionId: "s1", toolCallId: "edit-report", toolKind: "edit", title: "写入报告",
+      rawInput: { path: "/project/report.md" }, options: [{ optionId: "allow", kind: "allow", title: "允许一次" }],
+    });
+    try {
+      render(<ThemeProvider><ChatView {...baseProps} assistantChat /></ThemeProvider>);
+      expect(screen.getByText("这是 Echo 的回复").closest(".assistant-chat__bubble")).toBeVisible();
+      expect(screen.getByText("我先查看报告。").closest(".assistant-chat__bubble")).toBeVisible();
+      expect(screen.getByText("今天")).toBeVisible();
+      expect(screen.queryByRole("group", { name: "回复操作" })).toBeNull();
+      expect(screen.queryByText(/用时|执行记录|内部过程/)).toBeNull();
+      expect(screen.getByText("连接中断，本轮未能继续")).toBeVisible();
+      expect(screen.queryByRole("group", { name: "任务执行设置" })).toBeNull();
+      expect(screen.getByRole("button", { name: "语音输入" })).toBeVisible();
+      expect(screen.getByRole("region", { name: "操作授权" })).toBeVisible();
+    } finally {
+      act(() => usePermissionStore.getState().clearAll());
+    }
+  });
+
+  it("Echo 开场在重新载入的对话最前面，并显示绑定状态", () => {
+    const updates = [{ id: "notice", body: "这是一条主动消息", at: "2026-12-20T02:00:00Z", delivery: "desktop" as const }];
+    const earlier = [{ id: "earlier", role: "assistant" as const, text: "微信里的旧回复",
+      at: Date.parse("2026-12-20T01:00:00Z"), attachments: [] }];
+    const view = (connected: boolean) => <ThemeProvider>
+      <ChatView {...baseProps} assistantChat assistantUpdates={updates}
+        assistantHistory={earlier}
+        introduction={<AssistantWelcome name="玉祥" connected={connected} onConnect={() => {}} />} />
+    </ThemeProvider>;
+    const empty = render(view(false));
+    expect(screen.getByRole("button", { name: "连接微信，离开电脑也能接着聊" })).toBeVisible();
+    empty.unmount();
+    setStore({ messages: [{ id: "saved", role: "user", complete: true, sentAt: Date.parse("2026-12-20T03:00:00Z"),
+      parts: [{ kind: "text", text: "重启前发出的内容" }] }] });
+    render(view(true));
+    const greeting = screen.getByRole("region", { name: "Echo 欢迎消息" });
+    const historical = screen.getByText("微信里的旧回复");
+    const proactive = screen.getByText("这是一条主动消息");
+    const saved = screen.getByText("重启前发出的内容");
+    expect(greeting).toHaveTextContent("嗨，我是玉祥。今天想做什么？");
+    expect(greeting).toHaveTextContent("微信已连接");
+    expect(greeting.compareDocumentPosition(historical) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(historical.compareDocumentPosition(proactive) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(proactive.compareDocumentPosition(saved) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("Echo 只保留一层页头，绑定更新时不显示切换会话的入口", () => {
+    const view = (connected: boolean) => <ThemeProvider>
+      <ChatView {...baseProps} assistantChat title="玉祥"
+        introduction={<AssistantWelcome name="玉祥" connected={connected} onConnect={() => {}} />} />
+    </ThemeProvider>;
+    const { container, rerender } = render(view(false));
+    const header = container.querySelector(".chatview__main > header");
+    expect(header).toHaveTextContent("玉祥");
+    rerender(view(true));
+    expect([...container.querySelectorAll(".chatview__main > header")]).toEqual([header]);
+    expect(screen.queryByRole("button", { name: /微信同步对话|桌面对话/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "历史会话" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "新对话" })).toBeNull();
   });
 
   it("目录不可用时保留原回复，并禁用全部消息级重试", () => {

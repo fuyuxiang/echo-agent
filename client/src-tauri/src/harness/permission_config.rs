@@ -455,6 +455,7 @@ pub const PERMISSION_MODES: [&str; 3] = ["ask", "auto", "always-approve"];
 const AUTO_MODE_UNAVAILABLE_REASON: &str = "自动模式已被本机配置、环境设置或组织策略关闭";
 const ALWAYS_APPROVE_UNAVAILABLE_REASON: &str = "始终允许已被本机要求或组织策略禁用";
 const DESKTOP_MODE_KEY: &str = "desktop_permission_mode";
+const ECHO_DESKTOP_MODE: &str = "auto";
 
 fn desktop_mode_from_config(config: &Value) -> &str {
     config
@@ -475,8 +476,17 @@ pub(crate) fn desktop_turn_permission_mode(session_id: &str) -> Option<(bool, bo
     {
         return None;
     }
+    let configured = crate::harness::policy::locked_permission_mode().unwrap_or_else(|| {
+        if crate::assistant::is_current_conversation(session_id)
+            && crate::assistant::prompt_audience(session_id).is_none()
+        {
+            ECHO_DESKTOP_MODE.into()
+        } else {
+            desktop_preference()
+        }
+    });
     Some(permission_mode_flags(&effective_permission_mode(
-        &crate::harness::policy::locked_permission_mode().unwrap_or_else(desktop_preference),
+        &configured,
         auto_mode_available(),
         always_approve_policy_block().is_none(),
     )))
@@ -636,6 +646,9 @@ pub(crate) fn require_new_session_permission_preview(
 
 fn configured_session_permission_mode(session_id: Option<&str>) -> String {
     match session_id {
+        Some(session_id) if crate::assistant::is_current_conversation(session_id) => {
+            ECHO_DESKTOP_MODE.into()
+        }
         Some(session_id) => crate::groups::configured_permission_mode_for_session(session_id)
             .unwrap_or_else(|| crate::meta::permission_mode(session_id)),
         None => desktop_preference(),

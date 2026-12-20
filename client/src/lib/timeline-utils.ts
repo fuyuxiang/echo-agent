@@ -29,14 +29,18 @@ export type TimelineNode =
  *  - 模型分隔:相邻消息的 modelId 变化时插入(显示「已切换到 X」)。
  *  - 无 createdAt/modelId 时不插入对应分隔符。
  */
-export function buildTimeline(messages: TimelineMessage[]): TimelineNode[] {
+export function buildTimeline(
+  messages: TimelineMessage[],
+  timestamp: (message: TimelineMessage) => string | number | undefined = message => message.createdAt,
+): TimelineNode[] {
   const nodes: TimelineNode[] = [];
   let prevDay: string | null = null;
   let prevModel: string | undefined;
   messages.forEach((m, i) => {
     // 日期分隔。
-    if (m.createdAt != null) {
-      const day = dayLabel(m.createdAt);
+    const date = timestamp(m);
+    if (date != null) {
+      const day = dayLabel(date);
       if (day && day !== prevDay) {
         nodes.push({ kind: "date-divider", label: day, key: `date-${day}-${i}` });
         prevDay = day;

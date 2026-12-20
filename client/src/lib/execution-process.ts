@@ -34,7 +34,7 @@ export interface AssistantPartGroups {
  */
 export function partitionAssistantParts(
   parts: MessagePart[],
-  options: { organizeProgress?: boolean; active?: boolean; execution?: ReadonlyMap<string, ToolExecutionState> } = {},
+  options: { organizeProgress?: boolean; includePublicProgress?: boolean; active?: boolean; execution?: ReadonlyMap<string, ToolExecutionState> } = {},
 ): AssistantPartGroups {
   const normalizedParts = expandTaggedThinking(parts);
   const lastMeaningfulPart = [...normalizedParts].reverse().find(part =>
@@ -61,9 +61,11 @@ export function partitionAssistantParts(
     responseParts = normalizedParts.filter((part): part is TextMessagePart => isTextPart(part) && part.phase !== "commentary");
   }
   const responseSet = new Set<MessagePart>(responseParts);
+  // Echo shows public progress in its conversation even though it hides tool records.
+  const visibleParts = options.includePublicProgress ? normalizedParts.filter(isTextPart) : responseParts;
   return {
-    processParts: normalizedParts.filter(part => !responseSet.has(part)),
-    responseParts,
+    processParts: normalizedParts.filter(part => options.includePublicProgress ? !isTextPart(part) : !responseSet.has(part)),
+    responseParts: visibleParts,
     answerStarted: lastMeaningfulPart?.kind === "text"
       && lastMeaningfulPart.phase !== "partial_answer" && responseSet.has(lastMeaningfulPart)
       && (lastMeaningfulPart.phase === "final_answer"

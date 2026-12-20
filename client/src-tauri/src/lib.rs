@@ -1025,6 +1025,7 @@ pub fn run() {
             assistant::assistant_session_scope,
             assistant::assistant_preferences,
             assistant::assistant_chat_updates,
+            assistant::assistant_legacy_messages,
             assistant::assistant_chat_visible,
             assistant::assistant_unread_count,
             assistant::assistant_activity,

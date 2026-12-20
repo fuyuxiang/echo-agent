@@ -17,9 +17,11 @@ const STATUS: Record<string, string> = {
   scaned_but_redirect: "正在连接微信服务…",
 };
 
-export function WeixinChannelPanel({ initialMode = "manage" }: {
+export function WeixinChannelPanel({ initialMode = "manage", onConnected }: {
   initialMode?: "manage" | "bind" | "rebind" | "disconnect";
+  onConnected?: () => void;
 }) {
+  const pairingOnly = !!onConnected;
   const [replacing, setReplacing] = useState(initialMode === "rebind");
   const [status, setStatus] = useState<WeixinStatus | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -53,18 +55,20 @@ export function WeixinChannelPanel({ initialMode = "manage" }: {
       setDefaultWorkspace(next.defaultWorkspace ?? next.allowedWorkspaces[0] ?? "");
       setStatusError("");
     }).catch((cause) => { if (active && current === generation.current) setStatusError(String(cause)); });
-    void invoke<Workspace[]>("agent_list_workspaces")
-      .then((spaces) => { if (active) { setWorkspaces(spaces); setWorkspacesError(""); setWorkspacesLoading(false); } })
-      .catch((cause) => { if (active) { setWorkspacesError(String(cause)); setWorkspacesLoading(false); } });
+    if (!pairingOnly) {
+      void invoke<Workspace[]>("agent_list_workspaces")
+        .then((spaces) => { if (active) { setWorkspaces(spaces); setWorkspacesError(""); setWorkspacesLoading(false); } })
+        .catch((cause) => { if (active) { setWorkspacesError(String(cause)); setWorkspacesLoading(false); } });
+    }
     return () => {
       active = false;
       generation.current += 1;
       if (pairing.current) void weixinQrCancel().catch(() => {});
     };
-  }, []);
+  }, [pairingOnly]);
 
   useEffect(() => {
-    if (!status?.connected) return;
+    if (pairingOnly || !status?.connected) return;
     let active = true;
     let inFlight = false;
     const timer = window.setInterval(() => {
@@ -78,7 +82,7 @@ export function WeixinChannelPanel({ initialMode = "manage" }: {
       }).finally(() => { inFlight = false; });
     }, 10_000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [status?.connected]);
+  }, [pairingOnly, status?.connected]);
 
   const refreshStatus = () => {
     const current = generation.current;
@@ -148,6 +152,10 @@ export function WeixinChannelPanel({ initialMode = "manage" }: {
           setQrStatus(result.status);
           if (result.connected) {
             pairing.current = false;
+            if (onConnected) {
+              onConnected();
+              return;
+            }
             setQrUrl("");
             setReplacing(false);
             try {
@@ -251,25 +259,27 @@ export function WeixinChannelPanel({ initialMode = "manage" }: {
 
   useEffect(() => {
     if (!status || startedFromConversation.current
-      || (initialMode !== "rebind" && (initialMode !== "bind" || status.connected))) return;
+      || (initialMode !== "rebind" && initialMode !== "bind")) return;
+    if (initialMode === "bind" && status.connected && !onConnected) return;
     startedFromConversation.current = true;
-    void start();
-  }, [initialMode, status]);
+    if (initialMode === "bind" && status.connected) onConnected?.();
+    else void start();
+  }, [initialMode, onConnected, status]);
 
   return <div className="weixin-channel">
 
     {error && <div className="panel-inline-error" role="alert">{error}<button type="button" className="settings-btn" onClick={() => setError("")}>关闭</button></div>}
-    {!status && <div className="weixin-channel__card" role="status">{statusError ? <>绑定状态读取失败：{statusError}<div className="weixin-channel__recovery"><button type="button" className="settings-btn" onClick={refreshStatus}>重试</button><button type="button" className="settings-btn settings-btn--danger weixin-channel__secondary" onClick={disconnect}>清除本机绑定</button></div></> : "正在读取绑定状态…"}</div>}
-    {status && (!status.connected || replacing) && <section className="weixin-channel__card">
-      <h3>{replacing ? "重新绑定微信" : "绑定微信"}</h3>
+    {!status && <div className={pairingOnly ? undefined : "weixin-channel__card"} role="status">{statusError ? <>绑定状态读取失败：{statusError}<div className="weixin-channel__recovery"><button type="button" className="settings-btn" onClick={refreshStatus}>重试</button>{!pairingOnly && <button type="button" className="settings-btn settings-btn--danger weixin-channel__secondary" onClick={disconnect}>清除本机绑定</button>}</div></> : "正在读取绑定状态…"}</div>}
+    {status && (!status.connected || replacing) && <section className={pairingOnly ? "weixin-channel__pairing" : "weixin-channel__card"}>
+      {!pairingOnly && <h3>{replacing ? "重新绑定微信" : "绑定微信"}</h3>}
       <p>用微信扫码并确认，二维码仅在本机显示。</p>
       {qrImage && <img className="weixin-channel__qr" src={qrImage} alt="微信绑定二维码" />}
       {qrUrl && <p aria-live="polite">{STATUS[qrStatus] ?? qrStatus}</p>}
       {qrStatus === "need_verifycode" && <div className="weixin-channel__code"><input className="form-control" aria-label="微信配对码" inputMode="numeric" value={verifyCode} onChange={(event) => setVerifyCode(event.target.value)} placeholder="微信显示的配对码" disabled={checkingCode} /><button type="button" className="settings-btn settings-btn--primary" onClick={submitCode} disabled={checkingCode}>{checkingCode ? "正在验证…" : "提交配对码"}</button></div>}
       <button type="button" className="settings-btn settings-btn--primary" onClick={() => void start()} disabled={busy}>{busy ? "正在获取…" : qrUrl ? "刷新二维码" : "获取绑定二维码"}</button>
-      {replacing && <button type="button" className="settings-btn" onClick={cancelRebind}>取消换绑</button>}
+      {replacing && !pairingOnly && <button type="button" className="settings-btn" onClick={cancelRebind}>取消换绑</button>}
     </section>}
-    {status?.connected && !replacing && <>
+    {!pairingOnly && status?.connected && !replacing && <>
       <section className="weixin-channel__card"><div className="weixin-channel__card-header"><h3>{status.online && !statusError ? "已连接" : "已绑定，连接中"}</h3><button type="button" className="settings-btn weixin-channel__secondary" onClick={refreshStatus}>刷新状态</button></div>
         <p>连接状态：{statusError ? `无法确认 · ${statusError}` : status.online ? "正在接收微信消息" : "暂时无法接收消息，等待自动恢复"}{status.lastError && !statusError ? ` · ${status.lastError}` : ""}</p>
         {status.pendingReplies > 0 && <p role="status">{status.pendingReplies} 条消息或附件等待发送。</p>}

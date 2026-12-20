@@ -1,4 +1,4 @@
-import type { AssistantChatUpdate } from "@/lib/assistant-client";
+import type { AssistantChatUpdate, AssistantLegacyMessage } from "@/lib/assistant-client";
 import { documentEditFromPrompt, documentEditPrompt, documentSession, type DocumentEditContext } from "@/lib/document-workspace";
 import { useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
@@ -46,12 +46,12 @@ import { FileChangesPanel } from "./FileChangesPanel";
 import { SubagentPanel } from "./SubagentPanel";
 import { deriveSubagents } from "@/lib/subagents";
 import { ViewSelector } from "./workspace-panel/ViewSelector";
-import { SessionHeader, type ProjectSessionBreadcrumb, type SessionNavigationProps, type WorkspaceTarget } from "./SessionHeader";
+import { SessionHeader, SessionNavigation, type ProjectSessionBreadcrumb, type SessionNavigationProps, type WorkspaceTarget } from "./SessionHeader";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { QueuePanel } from "./QueuePanel";
 import { useMessageQueueStore } from "@/stores/message-queue-store";
 import { selectQuestionForSession, useQuestionStore } from "@/stores/question-store";
-import { buildTimeline } from "@/lib/timeline-utils";
+import { buildTimeline, dayLabel } from "@/lib/timeline-utils";
 import { useMessageDay } from "@/lib/message-time";
 import { formatAgentError, friendlyError } from "@/lib/error-format";
 import { useSubagentStore } from "@/stores/subagent-store";
@@ -86,6 +86,10 @@ function restoredWorkspace(owner: string | undefined) {
   if (value === "git") return "changes";
   if (value === "artifacts" && !getWorkspacePresentation<{ artifact?: string }>(owner, "selection")?.artifact) return "start";
   return value && restorableViews.includes(value) ? value : undefined;
+}
+
+function assistantMessageTime(message: ChatMessage) {
+  return message.sentAt ?? message.startedAt ?? message.endedAt;
 }
 
 type TaskProgressView = "plan" | "subagents";
@@ -156,8 +160,10 @@ export function ChatView({
   onRename,
   navigation,
   headerLeading,
+  assistantChat = false,
   introduction,
   assistantUpdates,
+  assistantHistory,
   onOpenAssistantTask,
   projectBreadcrumb,
   notice,
@@ -231,8 +237,10 @@ export function ChatView({
   onRename?: (title: string) => Promise<void>;
   navigation?: SessionNavigationProps;
   headerLeading?: ReactNode;
+  assistantChat?: boolean;
   introduction?: ReactNode;
   assistantUpdates?: AssistantChatUpdate[];
+  assistantHistory?: AssistantLegacyMessage[];
   onOpenAssistantTask?: (sessionId: string) => void;
   projectBreadcrumb?: ProjectSessionBreadcrumb;
   notice?: ReactNode;
@@ -288,7 +296,18 @@ export function ChatView({
   }, [priorityPermissionId, promotedPermission, sessionId]);
   const awaitingDecision = Boolean(pendingPermission || automation.approvals.length);
   // 会话内查找(对齐 EchoAgent chat-search)。
-  const timeline = useMemo(() => buildTimeline(messages), [messages]);
+  const displayMessages = useMemo(() => {
+    if (!assistantChat || !assistantHistory?.length) return messages;
+    const history = assistantHistory.map((entry): ChatMessage => ({
+      id: entry.id, role: entry.role, sentAt: entry.at || undefined,
+      parts: entry.text ? [{ kind: "text", text: entry.text }] : [],
+      attachments: entry.attachments, complete: true, replayed: true,
+      stopReason: entry.stopReason ?? undefined, agentResult: entry.agentResult ?? undefined,
+    }));
+    return [...history, ...messages].sort((a, b) =>
+      (assistantMessageTime(a) ?? Infinity) - (assistantMessageTime(b) ?? Infinity));
+  }, [assistantChat, assistantHistory, messages]);
+  const timeline = useMemo(() => buildTimeline(displayMessages, assistantChat ? assistantMessageTime : undefined), [displayMessages, assistantChat]);
   const messageDay = useMessageDay();
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -865,7 +884,7 @@ export function ChatView({
   const inlineRuntimeError = errorBelongsToTurn && terminalMessage
     && ["runtime", "environment"].includes(getExecutionNotice(terminalMessage, streaming, error ?? undefined)?.kind ?? "") ? error ?? undefined : undefined;
 
-  const scrollContent = useMemo(() => ({ messages, assistantUpdates }), [messages, assistantUpdates]);
+  const scrollContent = useMemo(() => ({ messages: displayMessages, assistantUpdates }), [displayMessages, assistantUpdates]);
   const {
     scrollRef,
     contentRef,
@@ -1387,16 +1406,15 @@ export function ChatView({
   }, [attentionRequest, modelLoading, selectedAttention, planOpen, promotedPermission, sessionId]);
 
   const renderTimelineNode = (node: (typeof timeline)[number]) => {
-                // 时间线分隔符(对齐 EchoAgent message-timeline):日期/模型切换分隔。
-                // 当前 ChatMessage 无 modelId/createdAt,无分隔符时仅渲染消息节点。
                 if (node.kind === "date-divider") {
                   return (
                     <div key={node.key} className="timeline-divider timeline-divider--date">
-                      {node.label}
+                      {assistantChat && node.label === dayLabel(messageDay) ? "今天" : node.label}
                     </div>
                   );
                 }
                 if (node.kind === "model-divider") {
+                  if (assistantChat) return null;
                   return (
                     <div key={node.key} className="timeline-divider timeline-divider--model">
                       {node.label}
@@ -1420,7 +1438,7 @@ export function ChatView({
                 const idx = messageIndices.get(m.id) ?? node.index;
                 // 重试只对最后一条 assistant 消息开放（重试中间消息没有语义）。
                 const isLastAssistant =
-                  m.role === "assistant" && idx === messages.length - 1;
+                  m.role === "assistant" && messages[messages.length - 1]?.id === m.id;
                 // 会话内查找:命中容器高亮(当前命中更深一层)。
                 const findCls = findOpen && isFindHit(findHitIds, m.id)
                   ? m.id === findActive?.messageId
@@ -1431,6 +1449,8 @@ export function ChatView({
                   <div key={`${sessionId}:${m.id}`} className={"msg-wrap" + findCls + (m.id === jumpTargetId ? " msg-wrap--jump-target" : "")} data-msg-id={m.id} tabIndex={-1}>
                     <MessageItem
                       message={m}
+                      assistantChat={assistantChat}
+                      hideIdentity={assistantChat}
                       deliveryFiles={sessionId && !inheritedIds.has(m.id) ? deliveryCards.get(m.id) : undefined}
                       messageDay={messageDay}
                       executionLabel={execution?.label}
@@ -1450,7 +1470,7 @@ export function ChatView({
                       onOpenTool={handleOpenTool}
                       onOpenArtifact={handleSelectArtifact}
                       findQuery={findOpen ? findQuery : undefined}
-                      edit={sessionId && onPrepareRetry && onRetrySend && m.role === "user"
+                      edit={!assistantChat && sessionId && onPrepareRetry && onRetrySend && m.role === "user"
                         && !m.continuationOf && m.complete && !inheritedIds.has(m.id)
                         && (editedDocument || m.promptId && validPromptIndex(m.promptIndex)) ? {
                         active: editingMessage?.sessionId === sessionId && editingMessage.messageId === m.id,
@@ -1514,9 +1534,7 @@ export function ChatView({
     if (!updates.length) return timeline.map(renderTimelineNode);
     let next = 0;
     const nodes = timeline.flatMap(node => {
-      const time = node.kind === "message"
-        ? node.message.sentAt ?? node.message.startedAt ?? node.message.endedAt
-        : undefined;
+      const time = node.kind === "message" ? assistantMessageTime(node.message) : undefined;
       const before = [];
       while (time !== undefined && updates[next] && Date.parse(updates[next].at) < time) {
         before.push(renderAssistantUpdate(updates[next++]));
@@ -1528,9 +1546,14 @@ export function ChatView({
 
   return (
     <>
-    <div className={"chatview" + (panelOpen ? " chatview--with-panel" : "")}>
+    <div className={"chatview" + (panelOpen ? " chatview--with-panel" : "") + (assistantChat ? " assistant-chat" : "")}>
       <div className="chatview__main" data-composer-pane>
-        {sessionId && <SessionHeader key={`header:${sessionId}`} sessionId={sessionId} title={title || "新任务"}
+        {assistantChat ? <header className="main-topbar assistant-chat__header" data-tauri-drag-region>
+          <div className="assistant-chat__identity">
+            <SessionNavigation sidebarCollapsed={navigation?.sidebarCollapsed} onToggleSidebar={navigation?.onToggleSidebar} />
+            <span className="main-topbar__title" title={title}>{title || "Echo"}</span>
+          </div>
+        </header> : sessionId && <SessionHeader key={`header:${sessionId}`} sessionId={sessionId} title={title || "新任务"}
           onRename={onRename} navigation={navigation ?? { onNewTask }} leading={headerLeading}
           projectBreadcrumb={projectBreadcrumb}
           artifacts={deliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
@@ -1546,7 +1569,7 @@ export function ChatView({
           onFind={() => findOpen ? closeFind() : openFind()} findOpen={findOpen}
         />}
         <section id="session-task-progress" className="session-task-progress" aria-label="任务进度"
-          key={sessionId} hidden={!taskView}>
+          key={`task-progress:${sessionId}`} hidden={!taskView}>
           <div className="session-task-progress__header">
             <strong>任务进度</strong>
             {taskView && <ViewSelector view={taskView} showPlan={hasVisiblePlan} showExecution={hasExecutionProgress} onChange={view => {
@@ -1618,11 +1641,11 @@ export function ChatView({
         />
 
         <div className="chatview__scroll-shell">
-          <ConversationNavigator key={sessionId} turns={historyExpanded ? conversationTurns : conversationTurns.filter(turn => !inheritedIds.has(turn.id))} scrollRef={scrollRef} contentRef={contentRef}
-            onSelect={jumpToQuestion} />
+          {!assistantChat && <ConversationNavigator key={sessionId} turns={historyExpanded ? conversationTurns : conversationTurns.filter(turn => !inheritedIds.has(turn.id))} scrollRef={scrollRef} contentRef={contentRef}
+            onSelect={jumpToQuestion} />}
           <div className="chatview__scroll" ref={scrollRef}>
             <div className="chatview__inner" ref={contentRef}>
-              {messages.length === 0 && introduction}
+              {introduction}
               {sessionSummary && <ConversationOrigin session={sessionSummary} catalog={catalog} deleted={deletedSessions}
                 expanded={historyExpanded} onToggle={() => { pauseFollowing(); if (historyExpanded) closeFind(); expandHistory(!historyExpanded); }} onOpen={onOpenContinuationSession} />}
               {origin ? <>
@@ -1646,7 +1669,7 @@ export function ChatView({
           {sessionId && <AnswerSelectionActions key={`answer-selection:${sessionId}`} scrollRef={scrollRef} contentRef={contentRef}
             onAddToChat={addReplyQuote}
             onAskInSideChat={askAboutAnswer} />}
-          {!following && (messages.length > 0 || !!assistantUpdates?.length) && (
+          {!following && (displayMessages.length > 0 || !!assistantUpdates?.length) && (
             <button
               type="button"
               className="chatview__jump-latest"
@@ -1719,6 +1742,9 @@ export function ChatView({
           </div>}
           <Composer
             streaming={taskRunning}
+            assistantChat={assistantChat}
+            placeholder={assistantChat ? "发送消息" : undefined}
+            inputLabel={assistantChat ? "发送消息" : undefined}
             sendDisabled={draftOnly || !workspace.canSend || workspace.busy || replacingTurn || continuationPending}
             disabled={control?.phase === "pausing" || control?.phase === "stopping"}
             apiReady={apiReady}
@@ -1761,8 +1787,8 @@ export function ChatView({
             models={models}
             onModelChange={onModelChange}
             cwd={workspace.cwd}
-            showDisclaimer
-            showMeta
+            showDisclaimer={!assistantChat}
+            showMeta={!assistantChat}
             compact
             onToast={onToast}
             draft={draft}
@@ -1770,7 +1796,7 @@ export function ChatView({
             draftAttachmentControls={draftReplyQuotes?.length ? <ReplyQuotes key={`reply-quotes:${sessionId}`}
               quotes={draftReplyQuotes} onRemove={removeReplyQuote} /> : undefined}
             allowContextOnly={hasReplyQuotes}
-            prediction={prediction}
+            prediction={assistantChat ? undefined : prediction}
             onDismissPrediction={dismissPrediction}
             onDraftChange={
               sessionId ? (t) => setDraft(sessionId, t) : undefined

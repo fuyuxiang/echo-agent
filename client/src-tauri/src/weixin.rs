@@ -204,6 +204,16 @@ impl PromptAuthorization {
         self.with_session(app, id, |_, _| Ok(()))
     }
 
+    fn check_interaction(&self, app: &AppHandle, session_id: &str) -> Result<(), String> {
+        let audience = self.assistant_audience();
+        if crate::assistant::is_assistant_session(session_id)
+            && crate::assistant::prompt_audience(session_id).as_deref() != Some(audience.as_str())
+        {
+            return Err("此操作须在桌面对话中确认".into());
+        }
+        self.check_session(app, session_id)
+    }
+
     fn require_current(&self, binding: &Binding) -> Result<(), String> {
         if self.bot_id != binding.bot_id || self.user_id != binding.user_id {
             return Err("微信绑定已变化".into());
@@ -1163,7 +1173,7 @@ async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), St
         if !file.session_id.is_empty() {
             crate::org::require_assistant_task_access(app, &file.session_id).await?;
             if !file.desktop_grant {
-                crate::assistant::check_conversation_access(app, &file.session_id).await?;
+                crate::assistant::check_weixin_delivery(app, &file.session_id, &auth.assistant_audience()).await?;
             }
         }
         if file.desktop_grant {
@@ -1829,7 +1839,8 @@ fn session_accessible_workspace(
     let cwd = access.require_workspace(&session.cwd).ok()?;
     if crate::assistant::is_workspace(&cwd) {
         let audience = PromptAuthorization::from_binding(binding).assistant_audience();
-        return crate::assistant::audience_allows_session(&session.session_id, &audience)
+        return (crate::assistant::audience_allows_session(&session.session_id, &audience)
+            || crate::assistant::owns_previous_weixin_session(&session.session_id, &audience))
             .then_some(cwd);
     }
     let allowed = binding
@@ -2247,9 +2258,11 @@ pub(crate) fn init(app: &AppHandle) {
         if let Some(turn) = turn {
             let app = complete_app.clone();
             tauri::async_runtime::spawn(async move {
-                if crate::assistant::check_conversation_access(&app, &complete.session_id)
+                let audience = turn.authorization.assistant_audience();
+                if (crate::assistant::is_assistant_session(&complete.session_id)
+                    && crate::assistant::check_send_access(&app, &complete.session_id, Some(&audience))
                     .await
-                    .is_err()
+                    .is_err())
                     || crate::org::require_assistant_task_access(&app, &complete.session_id)
                         .await
                         .is_err()
@@ -2323,7 +2336,7 @@ pub(crate) fn init(app: &AppHandle) {
                 let Some(body) = output else { return; };
                 let app = complete_app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if crate::assistant::check_conversation_access(&app, &complete.session_id).await.is_ok() {
+                    if crate::assistant::check_send_access(&app, &complete.session_id, Some(&authorization.assistant_audience())).await.is_ok() {
                         if let Err(error) = notify_assistant(
                             &authorization.assistant_audience(), &complete.prompt_id,
                             Some(&complete.session_id), &body,
@@ -2377,7 +2390,7 @@ pub(crate) fn init(app: &AppHandle) {
             return;
         };
         if PromptAuthorization::from_binding(&binding)
-            .check_session(&permission_app, &permission.session_id)
+            .check_interaction(&permission_app, &permission.session_id)
             .is_err()
         {
             return;
@@ -2466,7 +2479,7 @@ pub(crate) fn init(app: &AppHandle) {
             return;
         };
         if PromptAuthorization::from_binding(&binding)
-            .check_session(&question_app, &question.session_id)
+            .check_interaction(&question_app, &question.session_id)
             .is_err()
         {
             return;
@@ -2533,7 +2546,7 @@ pub(crate) fn init(app: &AppHandle) {
             return;
         };
         if PromptAuthorization::from_binding(&binding)
-            .check_session(&plan_app, &plan.session_id)
+            .check_interaction(&plan_app, &plan.session_id)
             .is_err()
         {
             return;
@@ -2752,9 +2765,9 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
         }) && crate::org::require_assistant_task_access(app, id)
             .await
             .is_ok()
-            && crate::assistant::check_conversation_access(app, id)
-                .await
-                .is_ok()
+            && crate::assistant::check_weixin_delivery(
+                app, id, &PromptAuthorization::from_binding(&binding).assistant_audience(),
+            ).await.is_ok()
     } else {
         true
     };
@@ -3741,8 +3754,8 @@ async fn send_assistant_prompt(
     input: &str,
     attachments: Vec<String>,
 ) -> Result<(), String> {
-    let audience = authorization.assistant_audience();
-    let session = crate::assistant::open(app, &audience).await?;
+    authorization.with_binding(|_| Ok(()))?;
+    let session = crate::assistant::open(app).await?;
     let state = app.state::<HarnessState>();
     ensure_runtime(app).await?;
     if state.session_workspace(&session.session_id).is_err() {
@@ -3977,7 +3990,7 @@ pub(crate) async fn notify_assistant(
     let auth = assistant_authorization(audience)?;
     let current = crate::assistant::current_session(audience)?;
     let target = session_id.or(current.as_deref()).ok_or("助理会话已变化")?;
-    let texts = outbound_segments(text, Some(target));
+    let texts = outbound_segments(text, None);
     mutate_binding(|binding| {
         auth.require_current(binding)?;
         if binding.assistant_notice_ids.iter().any(|item| item == id) {
@@ -4185,8 +4198,8 @@ async fn resolve_interaction(
     .await
 }
 
-fn outbound_segments(text: &str, session_id: Option<&str>) -> Vec<String> {
-    let label = session_id.map(|id| format!("#{}", short_id(id)));
+fn outbound_segments(text: &str, label_session_id: Option<&str>) -> Vec<String> {
+    let label = label_session_id.map(|id| format!("#{}", short_id(id)));
     let chars: Vec<char> = text.chars().collect();
     let chunks: Vec<String> = chars
         .chunks(MAX_REPLY_CHARS - 80)
@@ -4222,7 +4235,11 @@ fn queue_text(
     session_id: Option<&str>,
     interaction: Option<(&str, &str)>,
 ) -> Result<(), String> {
-    let segments = outbound_segments(text, session_id);
+    // The Echo conversation still needs its full routing ID in the outbox.
+    let label_session_id = session_id.filter(|id| {
+        interaction.is_some() || !crate::assistant::is_assistant_session(id)
+    });
+    let segments = outbound_segments(text, label_session_id);
     if segments.is_empty() {
         return Ok(());
     }
@@ -4387,6 +4404,34 @@ mod tests {
         assert_eq!(
             quoted_session_marker(&json!({"title": "#12345678《任务》"})).unwrap(),
             Some("12345678")
+        );
+    }
+
+    #[test]
+    fn echo_reply_can_be_quoted_without_a_visible_session_number() {
+        let session_id = "echo-session-12345678";
+        let session: SessionSummary = serde_json::from_value(json!({
+            "sessionId": session_id,
+            "title": "Echo",
+            "cwd": "/echo",
+            "permissionMode": "ask"
+        }))
+        .unwrap();
+        let sessions = [session];
+        let binding = Binding {
+            outbound_routes: [("server-message-id".into(), session_id.into())].into(),
+            ..Binding::default()
+        };
+        let segments = outbound_segments("你好！", None);
+        assert_eq!(segments, ["你好！"]);
+        let reference = json!({
+            "svr_id": "server-message-id",
+            "message_item": { "text_item": { "text": segments[0] } }
+        });
+        assert_eq!(quoted_session_marker(&reference).unwrap(), None);
+        assert_eq!(
+            quoted_session_target(&binding, &sessions, &sessions, &reference).unwrap(),
+            Some(session_id)
         );
     }
 

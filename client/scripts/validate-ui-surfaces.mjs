@@ -223,7 +223,8 @@ page.setDefaultNavigationTimeout(60000);
         continue;
       }
       if (surface === "capabilities") await page.getByRole("region", { name: "我的专家" }).waitFor();
-      else if (surface.startsWith("weixin-")) await page.getByRole("dialog", { name: "在微信继续 Echo 对话" }).waitFor();
+      else if (surface === "weixin-unconnected") await page.getByRole("dialog", { name: "在微信继续 Echo 对话" }).waitFor();
+      else if (surface.startsWith("weixin-")) await page.getByRole("region", { name: "Echo 欢迎消息" }).waitFor();
       else await page.getByRole("dialog", { name: "设置" }).waitFor();
       await page.locator("select.form-control:disabled:visible").first().waitFor({ state: "hidden" });
       const controls = await page.locator("select.form-control:visible").evaluateAll(elements => elements.map(element => ({ appearance: getComputedStyle(element).appearance, height: element.getBoundingClientRect().height })));
@@ -238,16 +239,11 @@ page.setDefaultNavigationTimeout(60000);
         const fields = await page.locator(".permission-rule-builder .form-control").evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height));
         assert.ok(Math.max(...fields) - Math.min(...fields) < 1, "permission controls have inconsistent heights");
       }
-      if (surface === "weixin-connected") {
-        await page.getByText("正在接收微信消息").waitFor();
-        assert.equal(await page.getByRole("checkbox").count(), 2);
-      }
-      if (surface === "weixin-offline") {
-        await page.getByText("连接状态：暂时无法接收消息，等待自动恢复 · 微信连接超时", { exact: true }).waitFor();
-        await page.getByRole("status").filter({ hasText: "3 条消息或附件等待发送。" }).waitFor();
+      if (surface === "weixin-connected" || surface === "weixin-offline") {
+        await page.getByText("微信已连接", { exact: true }).waitFor();
+        assert.equal(await page.getByRole("dialog").count(), 0);
       }
       if (surface === "weixin-unconnected") {
-        await page.getByRole("button", { name: "获取绑定二维码" }).click();
         await page.getByRole("img", { name: "微信绑定二维码" }).waitFor();
       }
       if (surface === "capabilities") {
@@ -267,16 +263,6 @@ page.setDefaultNavigationTimeout(60000);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${surface}: horizontal page overflow`);
       await page.screenshot({ path: join(output, `${surface}-${width}-${theme}.png`) });
       layouts += 1;
-      if (surface === "weixin-connected" || surface === "weixin-offline") {
-        const sharedRow = page.locator(".weixin-channel__shared").last();
-        if (await sharedRow.count()) await sharedRow.scrollIntoViewIfNeeded();
-        await page.screenshot({ path: join(output, `${surface}-shared-${width}-${theme}.png`) });
-        layouts += 1;
-      }
-      if (surface === "weixin-connected") {
-        await page.getByRole("button", { name: "撤销 准备发布说明 的单独交接授权" }).click();
-        await page.getByRole("heading", { name: "单独交接的任务" }).waitFor({ state: "hidden" });
-      }
     }
   }
   await page.setViewportSize({ width: 1440, height: 900 });

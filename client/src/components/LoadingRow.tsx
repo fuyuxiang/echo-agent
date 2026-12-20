@@ -8,7 +8,11 @@ const REQUEST_DURATION_MS = 1_500;
  * The same compact status is used before output arrives and for replies
  * that stream text without a separate execution record.
  */
-export function LoadingRow({ startedAt, writing = false }: { startedAt?: number; writing?: boolean }) {
+export function LoadingRow({ startedAt, writing = false, showElapsed = true }: {
+  startedAt?: number;
+  writing?: boolean;
+  showElapsed?: boolean;
+}) {
   const origin = useRef(Date.now());
   const [now, setNow] = useState(() => Date.now());
 
@@ -34,7 +38,7 @@ export function LoadingRow({ startedAt, writing = false }: { startedAt?: number;
     <div className={`msg-progress-row ${writing ? "msg__writing" : "msg__loading"}`}>
       <WaitingIndicator />
       <span className="msg__loading-main" role="status">{phase}</span>
-      <span className="execution-process__meta">已用时 {formatProcessDuration(elapsed, { spaced: true })}</span>
+      {showElapsed && <span className="execution-process__meta">已用时 {formatProcessDuration(elapsed, { spaced: true })}</span>}
     </div>
   );
 }

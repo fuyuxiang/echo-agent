@@ -37,6 +37,8 @@ interface ExecutionProcessProps {
   onReview?: () => void;
   currentStageTitle?: string | null;
   startedAt?: number;
+  showElapsed?: boolean;
+  showRecords?: boolean;
   completedAt?: number;
   lastActivityAt?: number;
   agentResult?: string;
@@ -197,7 +199,7 @@ function hasRecordSelection(body: HTMLDivElement): boolean {
 /** A live action and its elapsed time; execution records expand in the conversation. */
 export function ExecutionProcess({
   sessionId, messageId, cwd, automationStatus, parts, active: messageActive, autoExpand = false, onReview, currentStageTitle,
-  startedAt, completedAt, lastActivityAt, agentResult,
+  startedAt, completedAt, lastActivityAt, agentResult, showElapsed = true, showRecords = true,
   hasResultFeedback = false, hasFinalAnswer = false, generatingAnswer = false,
   waitingReason: requestedWaitingReason, markdownConfig, findQuery, onOpenTool, onOpenToolPath,
   knowledgeTrace, onOpenKnowledgePath, revealRequest = 0,
@@ -327,7 +329,7 @@ export function ExecutionProcess({
     } else if (plannedAction) title = `正在${plannedAction.replace(/^正在/, "")}`;
     else title = tools.length && lastPart?.kind !== "thought" ? "正在整理内容" : "正在思考";
   }
-  const duration = startedAt != null && (active || completedAt != null)
+  const duration = showElapsed && startedAt != null && (active || completedAt != null)
     ? formatProcessDuration((active ? now : completedAt!) - startedAt, { spaced: true }) : null;
   const timeLabel = duration && `${active ? "已用时" : "用时"} ${duration}`;
   const showMotion = active && !waitingReason;
@@ -341,7 +343,7 @@ export function ExecutionProcess({
   const hasKnowledgeRecords = Boolean(knowledgeTrace && (knowledgeTrace.personal?.state === "used"
     || knowledgeTrace.personal?.state === "no-match" || knowledgeTrace.personal?.state === "blocked"
     || knowledgeTrace.personal?.state === "error" || knowledgeTrace.organization?.state === "unavailable"));
-  const hasRecords = Boolean(records.length || hasKnowledgeRecords || nativeTask?.scope || !active && agentResult);
+  const hasRecords = showRecords && Boolean(records.length || hasKnowledgeRecords || nativeTask?.scope || !active && agentResult);
 
   const changeOpen = () => {
     onReview?.();

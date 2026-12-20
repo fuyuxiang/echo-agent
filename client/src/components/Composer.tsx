@@ -159,6 +159,7 @@ export function Composer({
   showMeta = false,
   focusRequest = 0,
   compact = false,
+  assistantChat = false,
   active = true,
   filesOnly = false,
   inputLabel = "输入问题或任务",
@@ -265,6 +266,7 @@ export function Composer({
   focusRequest?: number;
   /** Keep the card compact when showing the task settings row. */
   compact?: boolean;
+  assistantChat?: boolean;
   /** Whether the containing conversation is visible and can receive voice and file input. */
   active?: boolean;
   /** Keep attachment controls in a conversation that does not expose task capabilities. */
@@ -1399,6 +1401,7 @@ export function Composer({
     !apiReady && !draftOnly && !openSetup && "echo-composer--waiting",
     homeLayout && "echo-composer--home",
     compact && "echo-composer--compact",
+    assistantChat && "echo-composer--assistant",
   ].filter(Boolean).join(" ");
   const hasDraft = Boolean(text.trim() || attachments.length || allowContextOnly);
   let voiceTitle = shortcutHint("语音输入", voiceBinding);
@@ -1760,7 +1763,7 @@ export function Composer({
         />}
         {(showMeta || permissionInline) && <AutomationBoundaryNotice role={boundaryRole} automationMode={automationMode} />}
         <div className="echo-composer__footer">
-          <div className="echo-composer__context">
+          {!assistantChat && <div className="echo-composer__context">
             <InputAddMenu
               filesOnly={filesOnly}
               knowledge={filesOnly ? undefined : {
@@ -1833,34 +1836,36 @@ export function Composer({
               </div>
             )}
             {permissionInline && (permissionControl ?? <PermissionPicker onToast={onToast} sessionId={commandSessionId} />)}
-          </div>
+          </div>}
           <div className="composer-primary-tools">
             {voiceActive && <span className="echo-composer__voice-status" role="status">
               <AudioLines size={14} aria-hidden="true" />{voiceStatus === "listening" ? "正在聆听" : "正在结束"}
             </span>}
-            <ContextUsagePill key={usageSessionId ?? "new-task"} sessionId={usageSessionId} active={streaming} onRefreshSignal={contextRefreshSignal} showPlaceholder={compact}
-              estimate={text.trim() ? cost : undefined} />
-            {showModelPicker ? (
-              <ModelSelector
-                modelId={modelId}
-                modelLoading={modelLoading}
-                showCurrentWhileLoading={draftOnly}
-                disabled={draftOnly || modelDisabled}
-                models={models!}
-                onModelChange={onModelChange!}
-              />
-            ) : onOpenSettings && (apiReady || !openSetup) ? (
-              <button
-                type="button"
-                className="echo-composer__model"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenSettings?.();
-                }}
-              >
-                {modelSummary ?? "模型设置"} <ChevronDownIcon size="sm" />
-              </button>
-            ) : (apiReady || !openSetup) && <span className="echo-composer__model-summary">{modelSummary ?? "自动选择"}</span>}
+            {!assistantChat && <>
+              <ContextUsagePill key={usageSessionId ?? "new-task"} sessionId={usageSessionId} active={streaming}
+                onRefreshSignal={contextRefreshSignal} showPlaceholder={compact} estimate={text.trim() ? cost : undefined} />
+              {showModelPicker ? (
+                <ModelSelector
+                  modelId={modelId}
+                  modelLoading={modelLoading}
+                  showCurrentWhileLoading={draftOnly}
+                  disabled={draftOnly || modelDisabled}
+                  models={models!}
+                  onModelChange={onModelChange!}
+                />
+              ) : onOpenSettings && (apiReady || !openSetup) ? (
+                <button
+                  type="button"
+                  className="echo-composer__model"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenSettings?.();
+                  }}
+                >
+                  {modelSummary ?? "模型设置"} <ChevronDownIcon size="sm" />
+                </button>
+              ) : (apiReady || !openSetup) && <span className="echo-composer__model-summary">{modelSummary ?? "自动选择"}</span>}
+            </>}
             <button
               className={
                 "echo-composer__tool" + (voiceActive ? " echo-composer__tool--active" : "")

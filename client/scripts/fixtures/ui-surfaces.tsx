@@ -1,4 +1,4 @@
-import { AssistantWeixinDialog } from "../../src/components/AssistantWelcome";
+import { AssistantWelcome, AssistantWeixinDialog } from "../../src/components/AssistantWelcome";
 import { defaultAssistantPreferences } from "../../src/lib/assistant-client";
 import { appendReplyQuotes } from "../../src/lib/user-message";
 import { BrowserPreview } from "../../src/components/BrowserPreview";
@@ -1359,7 +1359,9 @@ function Fixture() {
     <div style={{ position: "absolute", left: "46%", top: "63%" }}><PermissionPicker /></div>
   </div>;
   if (["weixin-connected", "weixin-offline", "weixin-unconnected"].includes(surface)) {
-    return <AssistantWeixinDialog mode="manage" onClose={() => {}} />;
+    return surface === "weixin-unconnected"
+      ? <AssistantWeixinDialog mode="bind" onClose={() => {}} onConnected={() => {}} />
+      : <div className="assistant-chat"><AssistantWelcome name="Echo" connected /></div>;
   }
   return <SettingsPanel open onOpenOrganization={modelSettingsReview ? () => { modelSettingsReview.calls.logins++; } : undefined}
     initialModelId={query.get("initialModelId") ?? undefined}

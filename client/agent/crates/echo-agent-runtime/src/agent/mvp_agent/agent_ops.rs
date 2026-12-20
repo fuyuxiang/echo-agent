@@ -3407,6 +3407,10 @@ impl MvpAgent {
                 origin
             })
     }
+    pub(crate) fn session_has_unavailable_model(&self, id: &acp::SessionId) -> bool {
+        self.session_registry.unavailable_model(id).is_some()
+    }
+
     /// Returns the model state for a given session (or the agent default).
     ///
     /// When `session_id` is `Some`, looks up the session's per-session model.
