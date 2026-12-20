@@ -1003,8 +1003,16 @@ fn terminal_opens_in_the_task_directory_with_the_windows_shell() {
         );
         let lowered = output.to_lowercase();
         if lowered.contains(&expected) {
-            for marker in ["unc 路径", "unc paths", "语法不正确", "syntax of the command"] {
-                assert!(!lowered.contains(marker), "terminal startup error: {output}");
+            for marker in [
+                "unc 路径",
+                "unc paths",
+                "语法不正确",
+                "syntax of the command",
+            ] {
+                assert!(
+                    !lowered.contains(marker),
+                    "terminal startup error: {output}"
+                );
             }
             break;
         }
@@ -1020,11 +1028,16 @@ fn terminal_opens_in_the_task_directory_with_the_windows_shell() {
     loop {
         if let Ok(text) = std::fs::read_to_string(&probe) {
             if !text.trim().is_empty() {
-                assert!(text.trim().eq_ignore_ascii_case(&spawn_cwd.to_string_lossy()));
+                assert!(text
+                    .trim()
+                    .eq_ignore_ascii_case(&spawn_cwd.to_string_lossy()));
                 break;
             }
         }
-        assert!(Instant::now() < command_deadline, "terminal did not run in task directory");
+        assert!(
+            Instant::now() < command_deadline,
+            "terminal did not run in task directory"
+        );
         std::thread::sleep(Duration::from_millis(30));
     }
     terminal.close().unwrap();

@@ -376,12 +376,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const openingAssistant = useRef(false);
   const reopenAssistantAfterBinding = useRef(() => {});
   useEffect(() => {
+    if (!isTauriAvailable()) return;
     let active = true;
     const subscription = listenDesktopEvent<AssistantPreferences>("assistant://preferences", ({ payload }) => {
       if (!active || !payload) return;
       setAssistantSession(previous => previous && { ...previous, name: payload.name || "Echo" });
-    });
-    return () => { active = false; void subscription.then(stop => stop()).catch(() => {}); };
+    }).catch(() => undefined);
+    return () => { active = false; void subscription.then(stop => stop?.()).catch(() => {}); };
   }, []);
 
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("model");

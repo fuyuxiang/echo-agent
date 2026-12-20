@@ -83,10 +83,12 @@ vi.mock("@/stores/session-store", () => {
   );
   return { useSessionStore };
 });
-vi.mock("@/stores/sessions-store", () => {
+vi.mock("@/stores/sessions-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/stores/sessions-store")>();
   const value = {
     drafts: {} as Record<string, string>,
     draftReplyQuotes: {} as Record<string, { id: string; text: string }[]>,
+    sideChats: {},
     setDraft: () => {},
     independent: [] as unknown[],
     upsert: vi.fn(),
@@ -95,7 +97,7 @@ vi.mock("@/stores/sessions-store", () => {
     (sel: (s: typeof value) => unknown) => sel(value),
     { getState: () => value },
   );
-  return { useSessionsStore, HOME_DRAFT_KEY: "home" };
+  return { ...actual, useSessionsStore };
 });
 vi.mock("@/lib/agent-client", async () => {
   // 用空实现铺满所有被引用的导出,避免「No export defined」。
