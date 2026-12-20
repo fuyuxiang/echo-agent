@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use crate::{
     harness::{commands, state::HarnessState},
+    session_workspace::{is_missing_directory, ManagedWorkspace},
     sessions::SessionSummary,
+    shell_fs::FilesystemAccess,
 };
 
 pub(crate) const BACKUP_ENTRY: &str = "assistant.json";
@@ -463,6 +465,19 @@ pub(crate) async fn assistant_open(
     })
 }
 
+fn recover_pending_workspace(
+    entry: &Conversation,
+    access: &FilesystemAccess,
+) -> Result<(), String> {
+    let cwd = Path::new(&entry.cwd);
+    if entry.session_id.is_none() && is_missing_directory(cwd) {
+        if let Some(workspace) = ManagedWorkspace::for_pending_assistant(cwd) {
+            workspace.recreate(access)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn open(app: &AppHandle, audience: &str) -> Result<SessionSummary, String> {
     let _open = OPEN_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
@@ -494,6 +509,7 @@ pub(crate) async fn open(app: &AppHandle, audience: &str) -> Result<SessionSumma
         entry = None;
     }
     let cwd = if let Some(entry) = entry {
+        recover_pending_workspace(&entry, &app.state::<FilesystemAccess>())?;
         entry.cwd
     } else {
         let base = crate::paths::default_workspace_dir()?
@@ -3577,6 +3593,68 @@ fn remember_project_source(scope: &Conversation, source: &str) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_assistant_workspace_recovery() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "assistant::tests::isolated_pending_assistant_workspace",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("ECHO_PENDING_ASSISTANT_TEST", "1")
+            .env("ECHO_AGENT_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn isolated_pending_assistant_workspace() {
+        if std::env::var("ECHO_PENDING_ASSISTANT_TEST").as_deref() != Ok("1") {
+            return;
+        }
+        let base = crate::paths::default_workspace_dir().unwrap();
+        let assistant = base.join("Assistant");
+        let directory_id = Uuid::now_v7().to_string();
+        let cwd = assistant.join(&directory_id);
+        let pending = json!({
+            "conversations": [{ "audience": "local", "cwd": cwd, "sessionId": null }]
+        });
+        std::fs::write(store_path(), pending.to_string()).unwrap();
+        let entry = read_store().unwrap().conversations.pop().unwrap();
+        assert!(!assistant.exists());
+        let access = FilesystemAccess::default();
+        assert!(access.require_workspace(&entry.cwd).is_err());
+
+        recover_pending_workspace(&entry, &access).unwrap();
+        assert_eq!(access.require_workspace(&entry.cwd).unwrap(), cwd);
+        let existing_file = cwd.join("keep.txt");
+        std::fs::write(&existing_file, "keep").unwrap();
+        recover_pending_workspace(&entry, &access).unwrap();
+        assert_eq!(std::fs::read_to_string(existing_file).unwrap(), "keep");
+        assert_eq!(
+            std::fs::read_to_string(store_path()).unwrap(),
+            pending.to_string()
+        );
+
+        let unrelated = crate::paths::echo_agent_home_dir()
+            .join("elsewhere")
+            .join("Assistant")
+            .join(directory_id);
+        let other_entry = Conversation {
+            cwd: unrelated.to_string_lossy().into_owned(),
+            ..entry
+        };
+        recover_pending_workspace(&other_entry, &access).unwrap();
+        assert!(!unrelated.exists());
+    }
 
     #[test]
     fn posted_followup_never_replaces_an_active_turn_or_its_terminal_status() {

@@ -1,13 +1,22 @@
-//! Native allocation and recovery of project and independent task directories.
+//! Native allocation and recovery of managed session directories.
 use std::path::{Path, PathBuf};
 
 pub(crate) fn is_task_directory(base: &Path, path: &Path) -> bool {
-    path.parent()
-        .is_some_and(|parent| parent == base.join("Tasks"))
-        && path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| uuid::Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name))
+    path.parent() == Some(base.join("Tasks").as_path()) && workspace_uuid(path).is_some()
+}
+
+fn workspace_uuid(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    uuid::Uuid::parse_str(name)
+        .is_ok_and(|id| id.to_string() == name)
+        .then_some(name)
+}
+
+fn managed_base(path: &Path) -> Option<PathBuf> {
+    let base = path.parent()?.parent()?;
+    crate::paths::managed_workspace_roots()
+        .into_iter()
+        .find(|root| root == base)
 }
 
 pub(crate) fn prepare_task_directory(base: &Path, request_id: &str) -> Result<PathBuf, String> {
@@ -37,16 +46,25 @@ pub(crate) fn is_missing_directory(path: &Path) -> bool {
 pub(crate) enum ManagedWorkspace {
     Task { base: PathBuf, id: String },
     Project { base: PathBuf, id: String },
+    Assistant { base: PathBuf, id: String },
 }
 
 impl ManagedWorkspace {
+    /// The caller supplies a workspace saved by the native assistant before it
+    /// created a session. Only its managed Assistant directory can be restored.
+    pub(crate) fn for_pending_assistant(cwd: &Path) -> Option<Self> {
+        let base = managed_base(cwd)?;
+        if cwd.parent()? != base.join("Assistant") {
+            return None;
+        }
+        let id = workspace_uuid(cwd)?.to_owned();
+        Some(Self::Assistant { base, id })
+    }
+
     pub(crate) fn for_session(session_id: &str, cwd: &Path) -> Option<Self> {
         let category = cwd.parent()?;
-        let base = category.parent()?;
+        let base = managed_base(cwd)?;
         let id = cwd.file_name()?.to_str()?.to_owned();
-        let base = crate::paths::managed_workspace_roots()
-            .into_iter()
-            .find(|root| root == base)?;
         if is_task_directory(&base, cwd) {
             return Some(Self::Task { base, id });
         }
@@ -73,7 +91,9 @@ impl ManagedWorkspace {
         access: &crate::shell_fs::FilesystemAccess,
     ) -> Result<PathBuf, String> {
         let base = match &self {
-            Self::Task { base, .. } | Self::Project { base, .. } => base,
+            Self::Task { base, .. } | Self::Project { base, .. } | Self::Assistant { base, .. } => {
+                base
+            }
         };
         let parent = base.parent().ok_or("默认工作区缺少上层目录")?;
         if base.ends_with("workspaces/default") {
@@ -92,6 +112,9 @@ impl ManagedWorkspace {
         match self {
             Self::Task { base, id } => prepare_task_directory(&base, &id),
             Self::Project { base, id } => prepare_project_directory(&base, &id),
+            Self::Assistant { base, id } => {
+                prepare_workspace_directory(&base, "Assistant", &id, "助理")
+            }
         }
     }
 }
