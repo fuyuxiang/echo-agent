@@ -225,7 +225,7 @@ async fn handle_post(
     rpc_result(id, result)
 }
 
-fn tools_list() -> Value {
+pub(crate) fn tools_list() -> Value {
     json!({ "tools": [
         {
             "name": "weather_forecast",

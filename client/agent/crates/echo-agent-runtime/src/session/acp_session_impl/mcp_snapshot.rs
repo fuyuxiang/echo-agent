@@ -49,11 +49,19 @@ pub(super) async fn refresh_mcp_snapshot_and_schedule_reminder_with(
         ServerMetadata, ToolMetadata, extract_parameter_names, split_qualified_name,
     };
 
+    use echo_agent_tools::{implementations::use_tool::UseToolParams, types::resources::Params};
+
+    let allowed = tool_bridge
+        .read_resource::<Params<UseToolParams>>()
+        .await
+        .and_then(|params| params.0.allowed_tool_names);
+    let permits = |name: &String| allowed.as_ref().is_none_or(|names| names.contains(name));
     let all_defs = tool_bridge.tool_definitions().await;
     let mut seen_tools = std::collections::HashSet::new();
     let mut mcp_tools: Vec<ToolMetadata> = all_defs
         .iter()
         .filter(|d| d.function.name.contains("__"))
+        .filter(|d| permits(&d.function.name))
         .filter(|d| seen_tools.insert(d.function.name.clone()))
         .map(|d| {
             let (server, tool) = split_qualified_name(&d.function.name);
@@ -93,7 +101,7 @@ pub(super) async fn refresh_mcp_snapshot_and_schedule_reminder_with(
     if let Some(catalog) = gateway_catalog.as_ref() {
         for tool in &catalog.tools {
             let qualified_name = tool.qualified_name();
-            if gateway_tool_is_disabled(tool, disabled_gateway_tools) {
+            if !permits(&qualified_name) || gateway_tool_is_disabled(tool, disabled_gateway_tools) {
                 continue;
             }
             if !seen_tools.insert(qualified_name.clone()) {

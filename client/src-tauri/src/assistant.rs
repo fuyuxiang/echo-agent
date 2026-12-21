@@ -680,6 +680,193 @@ fn collect_files(app: &AppHandle, session_id: &str) -> Result<Vec<OwnedFile>, St
     Ok(owned)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WeixinFileRequest<'a> {
+    Any,
+    Formats(&'static [&'static str]),
+    Name(&'a str),
+    Code(&'a str),
+}
+
+const FILE_CHOICE_CODE_LEN: usize = 12;
+
+impl<'a> WeixinFileRequest<'a> {
+    pub(crate) fn parse(text: &'a str) -> Option<Self> {
+        let text = text.trim().trim_end_matches(['。', '！', '!', '？', '?']);
+        let text = text.strip_prefix("请").unwrap_or(text).trim_start();
+        let text = text.strip_prefix("帮我").unwrap_or(text).trim_start();
+        let text = text.strip_prefix("把").unwrap_or(text).trim_start();
+        let target = ["发给我一下", "发我一下", "发给我", "发我"]
+            .into_iter()
+            .find_map(|verb| text.strip_suffix(verb))
+            .or_else(|| {
+                ["发给我", "发我", "给我发一下", "给我发"]
+                    .into_iter()
+                    .find_map(|verb| text.strip_prefix(verb))
+            })?
+            .trim();
+        if let Some(code) = target.strip_prefix('#') {
+            return (code.len() == FILE_CHOICE_CODE_LEN
+                && code.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then_some(Self::Code(code));
+        }
+        let target = [
+            "刚刚做的",
+            "刚才做的",
+            "刚做的",
+            "刚生成的",
+            "刚导出的",
+            "刚才的",
+            "刚刚的",
+            "刚才那个",
+            "这个",
+            "那个",
+            "这份",
+            "那份",
+        ]
+        .into_iter()
+        .find_map(|prefix| target.strip_prefix(prefix))
+        .unwrap_or(target)
+        .trim();
+        let quoted = target
+            .strip_prefix('《')
+            .and_then(|name| name.strip_suffix('》'));
+        if let Some(name) = quoted {
+            return Self::is_filename(name).then_some(Self::Name(name));
+        }
+        match target.to_ascii_lowercase().as_str() {
+            "" | "文件" | "附件" | "成果" => Some(Self::Any),
+            "ppt" | "演示文稿" | "幻灯片" => Some(Self::Formats(&["pptx", "ppt"])),
+            "word" | "word文档" | "word 文档" => Some(Self::Formats(&["docx", "doc"])),
+            "excel" | "excel表格" | "excel 表格" => Some(Self::Formats(&["xlsx", "xls"])),
+            "表格" => Some(Self::Formats(&["xlsx", "xls", "csv", "ods"])),
+            "pdf" | "pdf文档" | "pdf 文档" | "pdf文件" | "pdf 文件" => {
+                Some(Self::Formats(&["pdf"]))
+            }
+            "文档" => Some(Self::Formats(&[
+                "docx", "doc", "pdf", "odt", "rtf", "txt", "md",
+            ])),
+            "图片" => Some(Self::Formats(&[
+                "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tiff",
+            ])),
+            "音频" => Some(Self::Formats(&["wav", "mp3", "m4a", "ogg", "flac", "aac"])),
+            "pptx" => Some(Self::Formats(&["pptx"])),
+            "docx" => Some(Self::Formats(&["docx"])),
+            "doc" => Some(Self::Formats(&["doc"])),
+            "xlsx" => Some(Self::Formats(&["xlsx"])),
+            "xls" => Some(Self::Formats(&["xls"])),
+            "csv" => Some(Self::Formats(&["csv"])),
+            "markdown" | "md" | "markdown文件" | "markdown 文件" => Some(Self::Formats(&["md"])),
+            "txt" | "纯文本" | "文本文件" => Some(Self::Formats(&["txt"])),
+            "json" | "json文件" | "json 文件" => Some(Self::Formats(&["json"])),
+            _ if Self::is_filename(target)
+                && Path::new(target)
+                    .extension()
+                    .is_some_and(|ext| !ext.is_empty()) =>
+            {
+                Some(Self::Name(target))
+            }
+            _ => None,
+        }
+    }
+
+    fn is_filename(name: &str) -> bool {
+        !name.trim().is_empty()
+            && name.len() <= 255
+            && !matches!(name, "." | "..")
+            && !name.contains(['/', '\\'])
+            && !name.chars().any(char::is_control)
+    }
+
+    fn matches(&self, file: &DeliveryFile) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Formats(extensions) => Path::new(&file.name)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    extensions
+                        .iter()
+                        .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+                }),
+            Self::Name(name) => file.name.eq_ignore_ascii_case(name),
+            Self::Code(code) => file_id(file)[..FILE_CHOICE_CODE_LEN].eq_ignore_ascii_case(code),
+        }
+    }
+}
+
+fn select_weixin_file<'a>(
+    files: &'a [OwnedFile],
+    request: &WeixinFileRequest<'_>,
+    workspace: &Path,
+) -> Result<&'a DeliveryFile, String> {
+    let matches = files
+        .iter()
+        .map(|file| &file.delivery)
+        .filter(|file| request.matches(file))
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [] => Err("当前会话里没有找到可发送的对应文件。".into()),
+        [only] => Ok(only),
+        multiple => {
+            const DISPLAY_LIMIT: usize = 8;
+            let mut reply = String::from("你要发哪一份？");
+            for file in multiple.iter().take(DISPLAY_LIMIT) {
+                let name = &file.name;
+                let duplicate = multiple
+                    .iter()
+                    .filter(|other| name.eq_ignore_ascii_case(&other.name))
+                    .nth(1)
+                    .is_some();
+                let label = if duplicate {
+                    Path::new(&file.path)
+                        .strip_prefix(workspace)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .unwrap_or(name)
+                } else {
+                    name
+                };
+                let label = crate::weixin::weixin_list_label(label, 110);
+                if duplicate || label != *name || !WeixinFileRequest::is_filename(name) {
+                    let id = file_id(file);
+                    reply.push_str(&format!(
+                        "\n《{label}》 回复“发给我 #{}”",
+                        &id[..FILE_CHOICE_CODE_LEN]
+                    ));
+                } else {
+                    reply.push_str(&format!("\n回复“发给我《{name}》”"));
+                }
+            }
+            if multiple.len() > DISPLAY_LIMIT {
+                reply.push_str("\n也可以回复其他文件的完整文件名。");
+            }
+            Err(reply)
+        }
+    }
+}
+
+pub(crate) async fn return_weixin_file(
+    app: &AppHandle,
+    session_id: &str,
+    audience: &str,
+    request: &WeixinFileRequest<'_>,
+) -> Result<Option<String>, String> {
+    crate::org::require_assistant_task_access(app, session_id).await?;
+    check_weixin_delivery(app, session_id, audience).await?;
+    let workspace = commands::trusted_session_history_cwd(&app.state(), session_id, None)?;
+    let mut files = collect_files(app, session_id)?;
+    files.retain(|file| {
+        crate::document_verification::workspace_path(&workspace, &file.delivery.path).is_ok()
+    });
+    let file = match select_weixin_file(&files, request, dunce::simplified(&workspace)) {
+        Ok(file) => file,
+        Err(reply) => return Ok(Some(reply)),
+    };
+    crate::weixin::queue_authorized_file(app, session_id, file, audience).await?;
+    Ok(None)
+}
+
 #[tauri::command]
 pub(crate) fn assistant_files(app: AppHandle, session_id: String) -> Result<Vec<FileView>, String> {
     Ok(collect_files(&app, &session_id)?
@@ -785,7 +972,7 @@ pub(crate) async fn assistant_pick_and_send(
     Ok(receipt)
 }
 
-fn find_file(app: &AppHandle, session_id: &str, id: &str) -> Result<DeliveryFile, String> {
+pub(crate) fn find_file(app: &AppHandle, session_id: &str, id: &str) -> Result<DeliveryFile, String> {
     collect_files(app, session_id)?
         .into_iter()
         .find(|entry| file_id(&entry.delivery) == id)
@@ -810,6 +997,7 @@ pub(crate) fn office_result(
                 name: name.into(),
                 sha256: Some(receipt.sha256.clone()),
             },
+            crate::document_export::is_text_export_format(&receipt.format),
         );
     }
 }
@@ -2472,7 +2660,7 @@ async fn make_audio(
         delivery: file.clone(),
         size: bytes.len() as u64,
     })?;
-    crate::weixin::attach_assistant_file(app, session_id, file.clone());
+    crate::weixin::attach_assistant_file(app, session_id, file.clone(), false);
     Ok(
         json!({"id":file_id(&file),"path":file.path,"name":file.name,"format":"wav","size":bytes.len()}),
     )
@@ -2742,6 +2930,7 @@ pub(crate) fn turn_lock(session_id: &str) -> std::sync::Arc<tokio::sync::Mutex<(
 #[derive(Default)]
 struct LivePrompts {
     posted: std::collections::HashMap<String, Uuid>,
+    file_creations: std::collections::HashMap<String, Vec<&'static str>>,
     weixin_audience: Option<String>,
     active: Option<String>,
     last_terminal: Option<&'static str>,
@@ -2759,6 +2948,7 @@ impl LivePrompts {
 
     fn settle(&mut self, prompt: &str, status: &'static str) -> Option<&'static str> {
         self.posted.remove(prompt)?;
+        self.file_creations.remove(prompt);
         if self.active.as_deref() == Some(prompt) {
             self.active = None;
             self.last_terminal = Some(status);
@@ -2786,6 +2976,42 @@ pub(crate) fn prompt_audience(session_id: &str) -> Option<String> {
         .and_then(|live| live.weixin_audience.clone())
 }
 
+fn requested_creation_formats(text: &str) -> Vec<&'static str> {
+    let text = text.trim().to_ascii_lowercase();
+    let text = text.strip_prefix("请").unwrap_or(&text).trim_start();
+    let text = ["帮我", "给我"].into_iter().find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text).trim_start();
+    let starts_creation = ["做", "制作", "生成", "新建", "创建", "写"]
+        .iter().any(|verb| text.starts_with(verb));
+    let veto = ["不要", "不用", "无需", "先别", "禁止", "覆盖", "替换", "删除", "先确认"];
+    if !starts_creation || text.contains(['\n', '；', ';']) || veto.iter().any(|word| text.contains(word)) {
+        return Vec::new();
+    }
+    let words = text.split(|ch: char| !ch.is_ascii_alphanumeric()).collect::<Vec<_>>();
+    [
+        ("pptx", words.contains(&"ppt") || words.contains(&"pptx") || text.contains("演示文稿") || text.contains("幻灯片")),
+        ("md", words.contains(&"markdown") || words.contains(&"md")),
+        ("txt", words.contains(&"txt") || text.contains("纯文本") || text.contains("文本文件")),
+        ("csv", words.contains(&"csv")),
+        ("json", words.contains(&"json")),
+    ]
+    .into_iter().filter_map(|(format, requested)| requested.then_some(format)).collect()
+}
+
+pub(crate) fn permits_requested_creation(app: &AppHandle, session_id: &str, format: &str) -> bool {
+    let audience = {
+        let running = RUNNING.get_or_init(Default::default).lock().unwrap();
+        running.get(session_id).and_then(|live| {
+            let formats = live.file_creations.get(live.active.as_deref()?)?;
+            formats.contains(&format).then(|| live.weixin_audience.clone())
+        })
+    };
+    audience.is_some_and(|audience| audience.is_none_or(|audience| {
+        crate::weixin::assistant_authorization(&audience)
+            .is_ok_and(|authorization| authorization.check_session(app, session_id).is_ok())
+    }))
+}
+
 fn live_prompt(session_id: &str) -> Option<String> {
     RUNNING
         .get_or_init(Default::default)
@@ -2809,6 +3035,7 @@ pub(crate) fn post_prompt<T>(
     prompt: &str,
     token: Uuid,
     weixin_audience: Option<String>,
+    assistant_request: Option<&str>,
     enqueue: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     let mut running = RUNNING.get_or_init(Default::default).lock().unwrap();
@@ -2821,12 +3048,19 @@ pub(crate) fn post_prompt<T>(
     }
     live.weixin_audience = weixin_audience;
     live.posted.insert(prompt.into(), token);
+    if let Some(request) = assistant_request {
+        let formats = requested_creation_formats(request);
+        if !formats.is_empty() {
+            live.file_creations.insert(prompt.into(), formats);
+        }
+    }
     // Only the synchronous, unbounded ACP send runs inside this critical
     // section. No completion or promotion can slip past registration.
     match enqueue() {
         Ok(response) => Ok(response),
         Err(error) => {
             live.posted.remove(prompt);
+            live.file_creations.remove(prompt);
             if live.posted.is_empty() {
                 running.remove(session_id);
             }
@@ -3912,6 +4146,100 @@ fn remember_project_source(scope: &Conversation, source: &str) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_creation_is_scoped_to_the_formats_in_the_active_request() {
+        use super::{LivePrompts, requested_creation_formats};
+        use uuid::Uuid;
+
+        let screenshot = "帮我写一份关于agent介绍的markdown文件";
+        assert_eq!(requested_creation_formats(screenshot), ["md"]);
+        assert_eq!(requested_creation_formats("请生成 TXT、CSV 和 JSON 文件"), ["txt", "csv", "json"]);
+        assert_eq!(requested_creation_formats("帮我做一份 PPT 发给我"), ["pptx"]);
+        assert!(requested_creation_formats("把 Markdown 发给我").is_empty());
+        assert!(requested_creation_formats("生成 JSON 并覆盖已有文件").is_empty());
+        assert!(requested_creation_formats("解释 md5 和 jsonl").is_empty());
+
+        let mut prompts = LivePrompts::default();
+        let token = Uuid::now_v7();
+        prompts.posted.insert("next".into(), token);
+        prompts.file_creations.insert("next".into(), requested_creation_formats(screenshot));
+        assert!(prompts.active.is_none());
+        assert!(prompts.promote("next", token));
+        assert_eq!(prompts.file_creations[prompts.active.as_deref().unwrap()], ["md"]);
+        prompts.settle("next", "completed");
+        assert!(prompts.file_creations.is_empty());
+    }
+
+    #[test]
+    fn weixin_file_delivery_matches_formats_and_resolves_ambiguity() {
+        use super::{DeliveryFile, OwnedFile, WeixinFileRequest, file_id, select_weixin_file};
+        use std::path::Path;
+
+        let file = |path: &str, name: &str| OwnedFile {
+            session_id: "example".into(),
+            delivery: DeliveryFile {
+                path: path.into(),
+                name: name.into(),
+                sha256: None,
+            },
+            size: 1,
+        };
+        let files = [
+            file("/work/brief.docx", "brief.docx"),
+            file("/work/report.xlsx", "report.xlsx"),
+            file("/work/invoice.pdf", "invoice.pdf"),
+            file("/work/slide.pptx", "slide.pptx"),
+            file("/work/archive.zip", "archive.zip"),
+            file("/work/other/invoice.pdf", "invoice.pdf"),
+        ];
+        let workspace = Path::new("/work");
+
+        for (message, expected) in [
+            ("把刚做的 Word 发给我", "brief.docx"),
+            ("发给我Excel表格", "report.xlsx"),
+            ("PPT发给我", "slide.pptx"),
+            ("请把《archive.zip》发给我。", "archive.zip"),
+        ] {
+            let request = WeixinFileRequest::parse(message).unwrap();
+            assert_eq!(
+                select_weixin_file(&files, &request, workspace).unwrap().name,
+                expected
+            );
+        }
+
+        let request = WeixinFileRequest::parse("发给我").unwrap();
+        assert_eq!(
+            select_weixin_file(&files[..1], &request, workspace).unwrap().name,
+            "brief.docx"
+        );
+        assert!(select_weixin_file(&[], &request, workspace).is_err());
+        let choices = select_weixin_file(&files, &request, workspace).unwrap_err();
+        assert!(choices.contains("brief.docx") && choices.contains("report.xlsx"));
+
+        let request = WeixinFileRequest::parse("把 PDF 发给我").unwrap();
+        let choices = select_weixin_file(&files, &request, workspace).unwrap_err();
+        assert!(choices.contains("other/invoice.pdf"));
+        let id = file_id(&files[5].delivery);
+        let reply = format!("发给我 #{}", &id[..super::FILE_CHOICE_CODE_LEN]);
+        assert!(choices.contains(&reply));
+        let request = WeixinFileRequest::parse(&reply).unwrap();
+        assert_eq!(
+            select_weixin_file(&files, &request, workspace).unwrap().path,
+            files[5].delivery.path
+        );
+
+        for message in [
+            "把Word发给同事",
+            "不要把PDF发给我",
+            "发给我《../brief.docx》",
+            "发给我《/tmp/brief.docx》",
+            "如何把PDF发给我",
+        ] {
+            assert!(WeixinFileRequest::parse(message).is_none(), "{message}");
+        }
+    }
+
+
     use super::*;
 
     #[test]
@@ -4133,7 +4461,7 @@ mod tests {
             .to_string();
         let (client, actor) = echo_agent_acp::acp_channels();
         drop(actor);
-        let result = post_prompt(sid, &id, Uuid::now_v7(), None, || {
+        let result = post_prompt(sid, &id, Uuid::now_v7(), None, None, || {
             crate::harness::agent_runtime::enqueue_prepared_prompt(&client.tx, req)
                 .map_err(|err| err.to_string())
         });

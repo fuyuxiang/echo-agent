@@ -115,7 +115,7 @@ impl OfficeCall {
                     }
                     args["format"].as_str()?
                 };
-                if !matches!(format, "docx" | "xlsx" | "pdf" | "pptx") {
+                if !matches!(format, "docx" | "xlsx" | "pdf" | "pptx") && !is_text_export_format(format) {
                     return None;
                 }
                 // Resolve the actual destination before policy evaluation, including
@@ -211,6 +211,10 @@ impl OfficeCall {
     pub async fn execute(self) -> Result<Value, String> {
         HOST.get().ok_or("本地办公服务未启动")?(self).await
     }
+}
+
+pub fn is_text_export_format(format: &str) -> bool {
+    matches!(format, "md" | "txt" | "csv" | "json")
 }
 
 pub fn safe_file_title(title: &str) -> String {

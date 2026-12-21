@@ -502,9 +502,7 @@ pub(crate) async fn new_desktop_session(
     );
     let meta = req.meta.get_or_insert_with(Default::default);
     meta.insert("sessionId".into(), session_id.into());
-    if crate::assistant::is_workspace(cwd) {
-        meta.insert("echoagent.assistant".into(), true.into());
-    }
+    add_assistant_tool_metadata(cwd, meta);
     if let Some(profile) = profile {
         meta.insert("agentProfile".into(), profile.clone());
     }
@@ -547,6 +545,40 @@ fn current_desktop_mcp_servers() -> Vec<acp::McpServer> {
         crate::office_mcp::server_config(),
         crate::live_info_mcp::server_config(),
     ])
+}
+
+fn add_assistant_tool_metadata(cwd: &Path, meta: &mut acp::Meta) {
+    if crate::assistant::is_workspace(cwd) {
+        meta.insert(
+            "echoagent.assistant".into(),
+            serde_json::json!({"tools": assistant_integration_tools()}),
+        );
+    }
+}
+
+fn assistant_integration_tools() -> Vec<String> {
+    let catalogs = [
+        (
+            crate::office_mcp::MCP_SERVER_NAME,
+            crate::office_mcp::assistant_tools(),
+        ),
+        (
+            crate::live_info_mcp::MCP_SERVER_NAME,
+            crate::live_info_mcp::tools_list(),
+        ),
+    ];
+    catalogs.iter()
+        .flat_map(|(server, catalog)| {
+            catalog["tools"]
+                .as_array()
+                .expect("built-in MCP tool array")
+                .iter()
+                .map(move |tool| {
+                    let name = tool["name"].as_str().expect("built-in MCP tool name");
+                    format!("{server}__{name}")
+                })
+        })
+        .collect()
 }
 
 fn desktop_mcp_servers_from_registration(
@@ -663,11 +695,7 @@ async fn load_session_with_servers(
     )
     .mcp_servers(servers)
     .meta(Some(permission_mode_meta(permission_mode)));
-    if crate::assistant::is_workspace(cwd) {
-        req.meta
-            .get_or_insert_with(Default::default)
-            .insert("echoagent.assistant".into(), true.into());
-    }
+    add_assistant_tool_metadata(cwd, req.meta.get_or_insert_with(Default::default));
     if let Some(cursor) = cursor {
         let meta = req.meta.get_or_insert_with(Default::default);
         meta.insert("cursor".into(), serde_json::json!(cursor));
@@ -1872,6 +1900,24 @@ mod tests {
             task.await.unwrap().unwrap().active_prompt_id.as_deref(),
             Some("active-prompt")
         );
+    }
+
+    #[test]
+    fn echo_catalog_includes_office_live_information_and_task_dispatch() {
+        let tools = assistant_integration_tools();
+        for tool in [
+            "echoagent-office__office_create",
+            "echoagent-office__office_revise_docx",
+            "echoagent-office__office_calculate",
+            "echoagent-office__assistant_task_action",
+            "echoagent-live-info__weather_forecast",
+            "echoagent-live-info__search_web",
+        ] {
+            assert!(tools.iter().any(|name| name == tool), "missing {tool}");
+        }
+        assert!(tools.iter().all(|name| {
+            name.starts_with("echoagent-office__") || name.starts_with("echoagent-live-info__")
+        }));
     }
 
     #[test]

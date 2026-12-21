@@ -66,11 +66,7 @@ pub struct DocumentExportReceipt {
     pub(crate) editable_source_warning: Option<String>,
 }
 
-fn valid_format(format: &str) -> bool {
-    matches!(format, "docx" | "pdf" | "xlsx" | "pptx")
-}
-
-pub(crate) use echo_agent_tools::desktop_office::safe_file_title;
+pub(crate) use echo_agent_tools::desktop_office::{is_text_export_format, safe_file_title};
 
 fn office_resource(app: &AppHandle, relative: &str) -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
@@ -102,15 +98,13 @@ pub(crate) fn validate_output(path: &Path, format: &str) -> Result<(u64, String)
     if size == 0 || size > MAX_DOCUMENT_FILE_BYTES {
         return Err("生成文件为空或超过 50 MiB 上限".into());
     }
-    if format == "md" {
-        let mut markdown = String::new();
+    if is_text_export_format(format) {
+        let mut content = String::new();
         (&mut file)
             .take(MAX_MARKDOWN_BYTES as u64 + 1)
-            .read_to_string(&mut markdown)
-            .map_err(|_| "生成的 Markdown 不是有效的 UTF-8 文本")?;
-        if markdown.trim().is_empty() || markdown.len() > MAX_MARKDOWN_BYTES {
-            return Err("生成的 Markdown 为空或超过 2 MiB 上限".into());
-        }
+            .read_to_string(&mut content)
+            .map_err(|_| "生成的文件不是有效的 UTF-8 文本")?;
+        validate_text_export(format, &content)?;
     } else if format == "pdf" {
         let mut head = [0u8; 5];
         file.read_exact(&mut head)
@@ -173,10 +167,10 @@ pub(crate) async fn generate(
     request: &DocumentExportRequest,
     output: &Path,
 ) -> Result<(), String> {
-    if request.format == "md" {
+    if is_text_export_format(&request.format) {
         return tokio::fs::write(output, request.markdown.as_bytes())
             .await
-            .map_err(|error| format!("无法生成 Markdown 文件：{error}"));
+            .map_err(|error| format!("无法生成文本文件：{error}"));
     }
     let script = office_resource(app, "worker.mjs")?;
     let font = office_resource(app, "fonts/NotoSansCJKsc-Regular.otf")?;
@@ -292,7 +286,9 @@ async fn export_with_dialog(
 }
 
 pub(crate) fn validate_request(request: &DocumentExportRequest) -> Result<(), String> {
-    if !valid_format(&request.format) {
+    if !matches!(request.format.as_str(), "docx" | "pdf" | "xlsx" | "pptx")
+        && !is_text_export_format(&request.format)
+    {
         return Err("不支持的导出格式".into());
     }
     validate_content(request)
@@ -302,8 +298,11 @@ fn validate_export_request(
     request: &DocumentExportRequest,
     policy: OutputPolicy<'_>,
 ) -> Result<(), String> {
-    if request.format == "md" && matches!(policy, OutputPolicy::Replace) {
-        return validate_content(request);
+    if is_text_export_format(&request.format)
+        && !(matches!(policy, OutputPolicy::Create { .. })
+            || request.format == "md" && matches!(policy, OutputPolicy::Replace))
+    {
+        return Err("不支持的导出格式".into());
     }
     validate_request(request)
 }
@@ -311,6 +310,14 @@ fn validate_export_request(
 fn validate_content(request: &DocumentExportRequest) -> Result<(), String> {
     if request.title.chars().count() > 160 {
         return Err("文档标题过长".into());
+    }
+    if is_text_export_format(&request.format) {
+        if request.pdf_pages.is_some() || request.workbook.is_some()
+            || request.slides.is_some() || request.document.is_some()
+        {
+            return Err("文本文件只接受文本内容".into());
+        }
+        return validate_text_export(&request.format, &request.markdown);
     }
     if let Some(sources) = &request.pdf_pages {
         if request.format != "pdf"
@@ -353,6 +360,17 @@ fn validate_content(request: &DocumentExportRequest) -> Result<(), String> {
         return Err(
             "workbook 仅用于 xlsx，slides 仅用于 pptx；结构化内容与 markdown 只能选择一种".into(),
         );
+    }
+    Ok(())
+}
+
+fn validate_text_export(format: &str, content: &str) -> Result<(), String> {
+    if content.trim().is_empty() || content.len() > MAX_MARKDOWN_BYTES || content.contains('\0') {
+        return Err("文本内容不能为空、包含空字符或超过 2 MiB".into());
+    }
+    if format == "json" {
+        serde_json::from_str::<serde::de::IgnoredAny>(content)
+            .map_err(|error| format!("JSON 内容无效：{error}"))?;
     }
     Ok(())
 }
@@ -618,6 +636,27 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
+    fn plain_text_output_preserves_bytes_and_rejects_invalid_json() {
+        let root = tempfile::tempdir().unwrap();
+        for (format, content) in [
+            ("md", "# Agent 介绍\n\n工具和权限。\n"),
+            ("txt", "Agent 介绍\r\n逐行保留文本\r\n"),
+            ("csv", "name,note\r\nAgent,\"tool, state\"\r\n"),
+            ("json", "{\"name\":\"Agent\",\"enabled\":true}\n"),
+        ] {
+            let output = root.path().join(format!("agent.{format}"));
+            std::fs::write(&output, content).unwrap();
+            assert_eq!(validate_output(&output, format).unwrap(), (
+                content.len() as u64,
+                hex::encode(Sha256::digest(content.as_bytes())),
+            ));
+        }
+        let invalid = root.path().join("invalid.json");
+        std::fs::write(&invalid, "{\"name\":}").unwrap();
+        assert!(validate_output(&invalid, "json").is_err());
+    }
+
+    #[test]
     fn markdown_dialog_validates_utf8_and_records_the_exact_bytes() {
         let markdown =
             "# 中文报告\n\n| 项目 | 编号 |\n| --- | --- |\n| 库存 | 001 |\n\n```text\n甲 < 乙\n```";
@@ -631,7 +670,7 @@ mod tests {
             pdf_pages: None,
         };
         assert!(validate_export_request(&request, OutputPolicy::Replace).is_ok());
-        assert!(validate_request(&request).is_err());
+        assert!(validate_request(&request).is_ok());
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("报告.md");

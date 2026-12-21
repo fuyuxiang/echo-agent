@@ -323,17 +323,32 @@ struct Pending {
 struct InteractionCodes {
     active: HashMap<String, Pending>,
     recent: VecDeque<String>,
+    audience: Option<String>,
+    // A bare or quoted reply only targets approvals already shown in WeChat.
+    shown: HashMap<String, ApprovalDelivery>,
+}
+
+struct ApprovalDelivery {
+    client_id: String,
+    message_id: Option<String>,
+    presented: bool,
 }
 
 impl InteractionCodes {
     fn register(&mut self, binding: &Binding, pending: Pending) -> String {
+        let audience = PromptAuthorization::from_binding(binding).assistant_audience();
+        if self.audience.as_deref() != Some(audience.as_str()) {
+            self.active.clear();
+            self.shown.clear();
+            self.audience = Some(audience);
+        }
         if let Some((code, _)) = self.active.iter().find(|(_, old)| {
             old.request_id == pending.request_id && old.session_id == pending.session_id
         }) {
             return code.clone();
         }
-        let mut code = short_id(&pending.request_id).to_uppercase();
-        while self.active.contains_key(&code)
+        let mut code = String::new();
+        while code.is_empty() || self.active.contains_key(&code)
             || self.recent.contains(&code)
             || binding.recent_codes.contains(&code)
             || binding
@@ -341,7 +356,7 @@ impl InteractionCodes {
                 .iter()
                 .any(|entry| entry.request_code.as_ref() == Some(&code))
         {
-            code = short_id(&Uuid::now_v7().to_string()).to_uppercase();
+            code = Uuid::now_v7().simple().to_string()[28..].to_ascii_uppercase();
         }
         self.recent.push_back(code.clone());
         if self.recent.len() > MAX_ROUTES {
@@ -353,7 +368,77 @@ impl InteractionCodes {
 
     fn close(&mut self, id: &str) {
         self.active.retain(|_, entry| entry.request_id != id);
+        self.shown.retain(|code, _| self.active.contains_key(code));
     }
+
+    fn track_delivery(&mut self, binding: &Binding, code: &str, request_id: &str, client_id: &str) {
+        let audience = PromptAuthorization::from_binding(binding).assistant_audience();
+        if self.audience.as_deref() == Some(audience.as_str())
+            && self.active.get(code).is_some_and(|pending| pending.request_id == request_id)
+        {
+            self.shown.entry(code.into()).or_insert_with(|| ApprovalDelivery {
+                client_id: client_id.into(),
+                message_id: None,
+                presented: false,
+            });
+        }
+    }
+
+    fn mark_presented(&mut self, binding: &Binding, client_id: &str, message_id: Option<String>) {
+        let audience = PromptAuthorization::from_binding(binding).assistant_audience();
+        if self.audience.as_deref() != Some(audience.as_str()) {
+            return;
+        }
+        if let Some(delivery) = self.shown.values_mut().find(|delivery| delivery.client_id == client_id) {
+            delivery.presented = true;
+            if message_id.is_some() {
+                delivery.message_id = message_id;
+            }
+        }
+    }
+
+    fn permission_code(
+        &self, binding: &Binding, verb: &str, code: Option<&str>, reference: Option<&Value>,
+    ) -> Result<String, String> {
+        let audience = PromptAuthorization::from_binding(binding).assistant_audience();
+        if self.audience.as_deref() != Some(audience.as_str()) {
+            return Err("当前没有待处理的确认。".into());
+        }
+        let quoted_id = reference.and_then(|value| value.get("svr_id")).and_then(protocol_id);
+        if reference.is_some() {
+            let quoted = quoted_id.as_ref().and_then(|id| self.shown.iter().find_map(|(candidate, delivery)| {
+                (delivery.message_id.as_ref() == Some(id)).then_some(candidate)
+            })).ok_or("这条引用没有对应的待确认操作，请回复消息里的确认号。")?;
+            if code.is_some_and(|code| code != quoted) {
+                return Err("引用消息与确认号不一致，请重新选择。".into());
+            }
+            return Ok(quoted.clone());
+        }
+        if let Some(code) = code {
+            return Ok(code.into());
+        }
+        let mut candidates = self.active.iter().filter(|(_, pending)| matches!(pending.kind, PendingKind::Permission { .. }));
+        match (candidates.next(), candidates.next()) {
+            (Some((code, _)), None) if self.shown.get(code).is_some_and(|delivery| delivery.presented) => Ok(code.clone()),
+            (Some(_), Some(_)) => Err(format!("有多项操作待确认。请引用对应消息回复，或回复“{verb} 确认号”。")),
+            _ => Err("当前没有可直接回复的确认，请查看待确认消息。".into()),
+        }
+    }
+}
+
+fn permission_reply(input: &str) -> Option<(&str, Option<String>)> {
+    let mut parts = input.split_whitespace();
+    let verb = parts.next()?;
+    if !matches!(verb, "允许" | "拒绝") {
+        return None;
+    }
+    let code = parts.next();
+    if parts.next().is_some() || code.is_some_and(|code| {
+        !matches!(code.len(), 4 | 8) || !code.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return None;
+    }
+    Some((verb, code.map(str::to_ascii_uppercase)))
 }
 
 #[derive(Default)]
@@ -408,6 +493,7 @@ struct AssistantTurn {
     prompt_id: String,
     authorization: PromptAuthorization,
     admitted: bool,
+    send_created_text: bool,
     files: Vec<crate::assistant::DeliveryFile>,
     project_access: Option<ProjectReplyAccess>,
     _completion: tokio::sync::oneshot::Sender<()>,
@@ -939,14 +1025,12 @@ struct OutboundFile {
     confirmed: bool,
 }
 
-fn file_path(app: &AppHandle, client_id: &str) -> Result<PathBuf, String> {
+fn outbox_file_path(data_dir: &Path, client_id: &str) -> Result<PathBuf, String> {
     let id = Uuid::parse_str(client_id).map_err(|_| "无效的微信附件编号")?;
     if id.to_string() != client_id {
         return Err("无效的微信附件编号".into());
     }
-    let directory = crate::paths::desktop_data_dir(app)?.join("weixin-outbox");
-    crate::paths::harden_private_dir(&directory)?;
-    Ok(directory.join(client_id))
+    Ok(data_dir.join("weixin-outbox").join(client_id))
 }
 
 pub(crate) async fn queue_desktop_file(
@@ -1073,12 +1157,14 @@ fn stage_file_delivery(
     } else {
         return Err("文件超过微信单文件 20 MB 上限，可从桌面打开原件或选择分卷发送".into());
     };
+    let data_dir = crate::paths::desktop_data_dir(app)?;
     let mut staged = Vec::with_capacity(parts.len());
     let result = (|| {
         for (name, bytes) in parts {
             let id = Uuid::now_v7().to_string();
-            let path = file_path(app, &id)?;
+            let path = outbox_file_path(&data_dir, &id)?;
             let sha256 = format!("{:x}", Sha256::digest(&bytes));
+            // The private writer creates the outbox on the first staged attachment.
             crate::paths::write_private_file(&path, &bytes)?;
             staged.push((id, name, path, sha256));
         }
@@ -1224,7 +1310,7 @@ async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), St
             auth.check_session(app, &file.session_id)
         }
     };
-    let path = file_path(app, &file.client_id)?;
+    let path = outbox_file_path(&crate::paths::desktop_data_dir(app)?, &file.client_id)?;
     let retire = |status: &str| -> Result<(), String> {
         mutate_binding(|current| {
             if current.bot_id == binding.bot_id && current.user_id == binding.user_id {
@@ -2027,13 +2113,65 @@ fn format_task_page(
     Ok(sections.join("\n\n"))
 }
 
-fn reviewable_permission_details(raw_input: Option<&Value>) -> Option<String> {
-    let input = raw_input?;
-    if input.is_null() || input.get("_truncated").and_then(Value::as_bool) == Some(true) {
+fn permission_effect(app: &AppHandle, authorization: &PromptAuthorization, permission: &PermissionFrontend) -> Option<String> {
+    let raw = permission.raw_input.as_ref()?;
+    if raw.get("_truncated").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    let details = input.to_string();
-    (details.chars().count() <= 2400).then_some(details)
+    let tool = raw.get("tool_name").and_then(Value::as_str)?;
+    if tool != permission.title
+        || !matches!(raw.get("variant").and_then(Value::as_str), Some("UseTool" | "MCPTool"))
+    {
+        return None;
+    }
+    let args = raw.get("tool_input")?;
+    let field = |name| args.get(name).and_then(Value::as_str);
+    let workspace_path = |name| {
+        let path = Path::new(field(name)?);
+        if !path.is_absolute() { return None; }
+        let relative = authorization.with_session(app, &permission.session_id, |_, root| {
+            let relative = path.strip_prefix(dunce::simplified(root)).map_err(|error| error.to_string())?;
+            Ok(relative.to_string_lossy().into_owned())
+        }).ok()?;
+        (!relative.is_empty() && relative.chars().count() <= 240 && !relative.chars().any(char::is_control)).then_some(relative)
+    };
+    match tool {
+        "echoagent-office__office_create" if args.get("pdfPages").is_none_or(Value::is_null) => {
+            Some(format!("在当前工作区新建《{}》", workspace_path("outputPath")?))
+        }
+        "echoagent-office__office_document_update" => {
+            Some(format!("用修改后的版本替换工作区里的《{}》", workspace_path("path")?))
+        }
+        "echoagent-office__office_revise_docx" => {
+            Some(format!("修改《{}》，另存为《{}》", workspace_path("source")?, workspace_path("outputPath")?))
+        }
+        "echoagent-office__assistant_file_action" => {
+            let target = field("target")?;
+            authorization.check_session(app, target).ok()?;
+            let file = crate::assistant::find_file(app, target, field("fileId")?).ok()?;
+            let name = weixin_list_label(&file.name, 140);
+            Some(format!("将《{name}》发回这个微信单聊"))
+        }
+        "echoagent-office__assistant_task_action" => match field("kind")? {
+            kind @ ("new" | "continue") => {
+                let task = field("text")?;
+                if task.trim().is_empty() || task.chars().count() > 300 { return None; }
+                let location = if kind == "new" {
+                    let cwd = field("cwd")?;
+                    if cwd.chars().count() > 240 || cwd.chars().any(char::is_control) { return None; }
+                    format!("在工作区《{cwd}》新建任务")
+                } else {
+                    let target = field("target")?;
+                    authorization.check_session(app, target).ok()?;
+                    let title = crate::sessions::find_session_summary(target).ok().flatten()?.title;
+                    format!("继续任务《{}》", weixin_list_label(&title, 120))
+                };
+                Some(format!("{location}：{}", weixin_list_label(task, 300)))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 #[tauri::command]
@@ -2149,9 +2287,11 @@ pub(crate) async fn weixin_disconnect(app: AppHandle) -> Result<(), String> {
     app.state::<WeixinState>().output.lock().unwrap().clear();
     let _guard = BINDING_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
     if let Some(binding) = load_binding()? {
-        for item in binding.file_outbox {
-            if let Ok(path) = file_path(&app, &item.client_id) {
-                let _ = std::fs::remove_file(path);
+        if let Ok(data_dir) = crate::paths::desktop_data_dir(&app) {
+            for item in binding.file_outbox {
+                if let Ok(path) = outbox_file_path(&data_dir, &item.client_id) {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         }
     }
@@ -2437,10 +2577,8 @@ pub(crate) fn init(app: &AppHandle) {
         let Some(binding) = load_binding().ok().flatten() else {
             return;
         };
-        if PromptAuthorization::from_binding(&binding)
-            .check_interaction(&permission_app, &permission.session_id)
-            .is_err()
-        {
+        let authorization = PromptAuthorization::from_binding(&binding);
+        if authorization.check_interaction(&permission_app, &permission.session_id).is_err() {
             return;
         }
         let allow = permission
@@ -2454,15 +2592,8 @@ pub(crate) fn init(app: &AppHandle) {
         if allow.is_none() && deny.is_none() {
             return;
         }
-        let details = reviewable_permission_details(permission.raw_input.as_ref());
-        let can_allow = allow.is_some()
-            && details.as_ref().is_some_and(|details| {
-                details.chars().count()
-                    + permission.title.chars().count()
-                    + permission.tool_kind.chars().count()
-                    + 120
-                    <= MAX_REPLY_CHARS - 80
-            });
+        let effect = permission_effect(&permission_app, &authorization, &permission);
+        let can_allow = allow.is_some() && effect.is_some();
         let code = permission_app
             .state::<WeixinState>()
             .pending
@@ -2481,31 +2612,12 @@ pub(crate) fn init(app: &AppHandle) {
                     },
                 },
             );
-        let text = if can_allow {
-            let details = details.expect("can_allow requires complete parameters");
-            format!(
-                "#{} 需要确认：{}\n工具：{}\n操作参数：{}\n回复“允许 {}”{}。",
-                short_id(&permission.session_id),
-                permission.title,
-                permission.tool_kind,
-                details,
-                code,
-                if deny.is_some() {
-                    format!("或“拒绝 {}”", code)
-                } else {
-                    String::new()
-                }
-            )
+        let text = if let Some(effect) = effect.filter(|_| can_allow) {
+            let reply = if deny.is_some() { "回复“允许”或“拒绝”。" } else { "回复“允许”。" };
+            format!("要{effect}吗？\n{reply}\n确认号 {code}")
         } else {
-            format!(
-                "#{} 操作参数无法在微信完整核实，请在桌面审阅后批准{}。",
-                short_id(&permission.session_id),
-                if deny.is_some() {
-                    format!("；微信可回复“拒绝 {}”", code)
-                } else {
-                    String::new()
-                }
-            )
+            let reply = if deny.is_some() { "\n也可以回复“拒绝”。" } else { "" };
+            format!("这项操作需要在桌面核对详情并确认。{reply}\n确认号 {code}")
         };
         tauri::async_runtime::spawn(async move {
             let _ = send_interaction_text(
@@ -2933,6 +3045,11 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
             return Ok(());
         }
     }
+    if let (Some(code), Some(request)) = (&message.request_code, &message.request_id) {
+        app.state::<WeixinState>().pending.lock().unwrap().track_delivery(
+            &binding, code, request, &message.client_id,
+        );
+    }
     let response = api_post(
         &binding.base_url,
         "ilink/bot/sendmessage",
@@ -2968,13 +3085,22 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
         {
             current.outbox.pop_front();
             if let Some(session_id) = &message.session_id {
-                if let Some(message_id) = response_id {
-                    remember_outbound_route(current, message_id, session_id.clone());
+                if let Some(message_id) = &response_id {
+                    remember_outbound_route(current, message_id.clone(), session_id.clone());
                 }
             }
         }
         Ok(())
     })?;
+    if saved.bot_id == binding.bot_id && saved.user_id == binding.user_id
+        && saved.access_revision == binding.access_revision
+    {
+        if message.request_code.is_some() {
+            app.state::<WeixinState>().pending.lock().unwrap().mark_presented(
+                &saved, &message.client_id, response_id,
+            );
+        }
+    }
     if let Some(id) = message.echo_update_id.as_deref() {
         if saved.user_id == binding.user_id
             && saved.bot_id == binding.bot_id
@@ -3377,6 +3503,11 @@ async fn process_message(app: &AppHandle, start: &Binding, message: &Value) -> R
             }
             Ok(())
         })?;
+        if let Some(client_id) = message.get("client_id").and_then(Value::as_str) {
+            app.state::<WeixinState>().pending.lock().unwrap().mark_presented(
+                &binding, client_id, message.get("message_id").and_then(protocol_id),
+            );
+        }
         OUTBOX_NOTIFY
             .get_or_init(tokio::sync::Notify::new)
             .notify_one();
@@ -3519,6 +3650,13 @@ async fn route_message(
     reference: Option<&Value>,
     attachments: Vec<String>,
 ) -> Result<(), String> {
+    if attachments.is_empty() {
+        if let Some((verb, code)) = permission_reply(input) {
+            let code = app.state::<WeixinState>().pending.lock().unwrap()
+                .permission_code(binding, verb, code.as_deref(), reference)?;
+            return resolve_interaction(app, binding, verb, &code, "").await;
+        }
+    }
     if reference.is_none()
         && attachments.is_empty()
         && crate::assistant::ReadQuery::parse(input).is_some()
@@ -3539,6 +3677,26 @@ async fn route_message(
         .map(|reference| quoted_session_target(binding, &sessions, &all_sessions, reference))
         .transpose()?
         .flatten();
+    if attachments.is_empty() {
+        if let Some(request) = crate::assistant::WeixinFileRequest::parse(input) {
+            let audience = authorization.assistant_audience();
+            let current = if let Some(target) = quoted_target.or(binding.active_session.as_deref()) {
+                Some(target.to_owned())
+            } else {
+                crate::assistant::current_session(&audience)?
+            };
+            let Some(id) = current else {
+                return send_text(binding, "当前会话里还没有可发送的文件。", None).await;
+            };
+            authorization.check_session(app, &id)?;
+            if let Some(question) =
+                crate::assistant::return_weixin_file(app, &id, &audience, &request).await?
+            {
+                return send_text(binding, &question, Some(&id)).await;
+            }
+            return Ok(());
+        }
+    }
     if attachments.is_empty() && matches!(input, "返回助理" | "/assistant") {
         *binding = mutate_binding(|current| {
             authorization.require_current(current)?;
@@ -3736,7 +3894,7 @@ async fn route_message(
         .flatten()
     {
         let code = rest.split_whitespace().next().unwrap_or("").to_uppercase();
-        if matches!(verb, "允许" | "拒绝" | "通过" | "回答") {
+        if matches!(verb, "通过" | "拒绝" | "回答") {
             return resolve_interaction(app, binding, verb, &code, rest).await;
         }
     }
@@ -3968,6 +4126,7 @@ pub(crate) fn submit_assistant_prompt(
                     prompt_id: prompt_id.clone(),
                     authorization: authorization.clone(),
                     admitted: false,
+                    send_created_text: explicitly_requests_file_delivery(&input),
                     files: Vec::new(),
                     project_access: None,
                     _completion: completion,
@@ -4044,6 +4203,14 @@ pub(crate) fn submit_assistant_prompt(
         }
     });
     Ok(())
+}
+
+fn explicitly_requests_file_delivery(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['。', '！', '!', '？', '?']);
+    ["发给我", "发我", "发回微信", "发到这个微信"]
+        .iter().any(|suffix| text.ends_with(suffix))
+        && !["不要发", "不用发", "无需发", "别发", "禁止发", "先确认"]
+            .iter().any(|phrase| text.contains(phrase))
 }
 
 fn finish_assistant_request(auth: &PromptAuthorization, prompt_id: &str) -> Result<(), String> {
@@ -4134,6 +4301,7 @@ pub(crate) fn attach_assistant_file(
     app: &AppHandle,
     session_id: &str,
     file: crate::assistant::DeliveryFile,
+    require_explicit_delivery: bool,
 ) {
     if let Some(turn) = app
         .state::<WeixinState>()
@@ -4143,6 +4311,7 @@ pub(crate) fn attach_assistant_file(
         .get_mut(session_id)
     {
         if turn.admitted
+            && (!require_explicit_delivery || turn.send_created_text)
             && turn.files.len() < 20
             && !turn
                 .files
@@ -4191,11 +4360,12 @@ async fn resolve_interaction(
         .ok_or("确认编号不存在或已过期")?;
     let request_id = pending.request_id.clone();
     if PromptAuthorization::from_binding(binding)
-        .check_session(app, &pending.session_id)
+        .check_interaction(app, &pending.session_id)
         .is_err()
     {
         return Err("此会话未授权微信访问".into());
     }
+    let permission = matches!(&pending.kind, PendingKind::Permission { .. });
     let resolved = match pending.kind {
         PendingKind::Permission { allow, deny } => {
             let option = match verb {
@@ -4294,6 +4464,12 @@ async fn resolve_interaction(
         .lock()
         .unwrap()
         .close(&request_id);
+    if permission && resolved {
+        if verb == "拒绝" {
+            return send_text(binding, "已拒绝这项操作。", Some(&pending.session_id)).await;
+        }
+        return Ok(());
+    }
     send_text(
         binding,
         if resolved {
@@ -4354,9 +4530,7 @@ fn queue_scoped_text(
     project_access: Option<ProjectReplyAccess>,
 ) -> Result<(), String> {
     // The Echo conversation still needs its full routing ID in the outbox.
-    let label_session_id = session_id.filter(|id| {
-        interaction.is_some() || !crate::assistant::is_assistant_session(id)
-    });
+    let label_session_id = session_id.filter(|id| interaction.is_none() && !crate::assistant::is_assistant_session(id));
     let segments = outbound_segments(text, label_session_id);
     if segments.is_empty() {
         return Ok(());
@@ -4446,8 +4620,9 @@ mod tests {
 
     use super::{
         cdn_url, decrypt_media, default_workspace, encrypt_media, format_task_page, message_id,
-        outbound_segments, quoted_session_marker, quoted_session_target, reconcile_bot_echo,
-        reply_context, reviewable_permission_details, revoke_session_access, task_page_command,
+        explicitly_requests_file_delivery, outbound_segments, permission_reply,
+        quoted_session_marker, quoted_session_target, reconcile_bot_echo,
+        reply_context, revoke_session_access, task_page_command,
         uploaded_file_item, validate_base_url, Binding, InboundAttempt, OutboundText,
     };
     use crate::sessions::SessionSummary;
@@ -4493,20 +4668,44 @@ mod tests {
     }
 
     #[test]
-    fn remote_permission_requires_complete_parameters() {
-        assert_eq!(
-            reviewable_permission_details(Some(&json!({"path": "notes.txt"}))),
-            Some("{\"path\":\"notes.txt\"}".into())
-        );
-        assert!(reviewable_permission_details(None).is_none());
-        assert!(reviewable_permission_details(Some(&json!(null))).is_none());
-        assert!(reviewable_permission_details(Some(
-            &json!({"_truncated": true, "message": "omitted"})
-        ))
-        .is_none());
-        assert!(
-            reviewable_permission_details(Some(&json!({"content": "x".repeat(2500)}))).is_none()
-        );
+    fn remote_approval_selects_only_a_shown_matching_confirmation() {
+        let mut binding = Binding::default();
+        let mut codes = super::InteractionCodes::default();
+        let pending = |id: &str| super::Pending {
+            request_id: id.into(),
+            session_id: "session".into(),
+            kind: super::PendingKind::Permission { allow: Some("once".into()), deny: Some("deny".into()) },
+        };
+        assert_eq!(permission_reply("允许"), Some(("允许", None)));
+        assert_eq!(permission_reply("拒绝 ab12"), Some(("拒绝", Some("AB12".into()))));
+        assert!(permission_reply("允许 新建任务").is_none());
+        let first = codes.register(&binding, pending("first"));
+        assert_eq!(first.len(), 4);
+        assert!(codes.permission_code(&binding, "允许", None, None).is_err());
+        codes.track_delivery(&binding, &first, "first", "client-1");
+        assert!(codes.permission_code(&binding, "允许", None, None).is_err());
+        codes.mark_presented(&binding, "client-1", None);
+        codes.mark_presented(&binding, "client-1", Some("message-1".into()));
+        assert_eq!(codes.permission_code(&binding, "允许", None, None).unwrap(), first);
+        let second = codes.register(&binding, pending("second"));
+        codes.track_delivery(&binding, &second, "second", "client-2");
+        codes.mark_presented(&binding, "client-2", Some("message-2".into()));
+        assert!(codes.permission_code(&binding, "允许", None, None).is_err());
+        let quote = json!({"svr_id":"message-1"});
+        assert_eq!(codes.permission_code(&binding, "允许", None, Some(&quote)).unwrap(), first);
+        assert!(codes.permission_code(&binding, "允许", Some(&second), Some(&quote)).is_err());
+        codes.close("first");
+        assert!(codes.permission_code(&binding, "允许", None, Some(&quote)).is_err());
+        binding.access_revision = "revoked".into();
+        assert!(codes.permission_code(&binding, "允许", Some(&second), None).is_err());
+    }
+
+    #[test]
+    fn new_text_attachments_require_same_chat_delivery_intent() {
+        assert!(explicitly_requests_file_delivery("写个 Markdown 文件发给我。"));
+        assert!(!explicitly_requests_file_delivery("帮我写一份关于agent介绍的markdown文件"));
+        assert!(!explicitly_requests_file_delivery("写个 Markdown 文件发给同事"));
+        assert!(!explicitly_requests_file_delivery("写个 Markdown 文件，先别发给我"));
     }
 
     #[test]
@@ -4902,6 +5101,28 @@ mod tests {
         )
         .is_ok());
         assert!(cdn_url(&json!({"full_url": "https://example.com/private"})).is_err());
+    }
+
+    #[test]
+    fn first_attachment_creates_the_private_outbox() {
+        let desktop = tempfile::tempdir().unwrap();
+        let client_id = uuid::Uuid::now_v7().to_string();
+        let path = super::outbox_file_path(desktop.path(), &client_id).unwrap();
+        assert!(!desktop.path().join("weixin-outbox").exists());
+        assert!(super::outbox_file_path(desktop.path(), "../other-file").is_err());
+
+        let bytes = b"test attachment";
+        crate::paths::write_private_file(&path, bytes).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &std::path::Path| {
+                path.metadata().unwrap().permissions().mode() & 0o777
+            };
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+            assert_eq!(mode(&path), 0o600);
+        }
     }
 
     #[test]

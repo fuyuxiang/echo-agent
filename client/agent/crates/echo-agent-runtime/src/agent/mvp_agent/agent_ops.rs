@@ -4539,16 +4539,21 @@ impl MvpAgent {
             }
         }
         let mut session_memory_config = self.memory_config.clone();
-        if session_meta.and_then(|meta| meta.get("echoagent.assistant")).and_then(serde_json::Value::as_bool) == Some(true) {
+        if let Some(assistant) = session_meta.and_then(|meta| meta.get("echoagent.assistant")) {
             // The assistant's history can be exposed through a messaging channel.
             // Keep general filesystem, shell, memory and delegated tools out of it.
             agent_definition.memory = None;
             session_memory_config = None;
             agent_definition.allowed_subagent_types = Some(Vec::new());
-            let allowed = [
-                "office_create", "office_verify", "office_document_read", "office_document_update",
-                "assistant_preferences", "assistant_tasks", "assistant_task_action", "assistant_files", "assistant_file_action", "assistant_audio",
-            ].into_iter().map(|name| format!("echoagent-office__{name}")).collect::<Vec<_>>();
+            // The desktop host derives these names from its built-in services.
+            // Keep generic connectors in task sessions with their own permissions.
+            let allowed = assistant.get("tools")
+                .and_then(serde_json::Value::as_array)
+                .into_iter().flatten()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|name| name.starts_with("echoagent-office__") || name.starts_with("echoagent-live-info__"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
             agent_definition.session_tools_allowlist = Some(
                 ["search_tool", "use_tool"].into_iter().map(str::to_owned).chain(allowed.iter().cloned()).collect()
             );

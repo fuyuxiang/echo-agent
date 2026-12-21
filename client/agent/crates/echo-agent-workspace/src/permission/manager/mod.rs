@@ -2899,6 +2899,13 @@ fn spawn_permission_manager_with_pin(
                                 || !desktop_manual_edit
                                     && protected_edit.is_none()
                                     && !policy_forced_prompt;
+                            let mut tool_call_update = tool_call_update;
+                            if policy_forced_prompt || auto_forced_prompt {
+                                tool_call_update.meta.get_or_insert_with(Default::default).insert(
+                                    "echo.agent/explicitApprovalRequired".into(),
+                                    serde_json::Value::Bool(true),
+                                );
+                            }
                             let prompt_outcome = tokio::select! {
                                 outcome = prompter.request(&access, &tool_call_update, protected_edit, allow_edit_grant) => outcome,
                                 _ = respond_to.closed() => PromptOutcome::Cancelled,

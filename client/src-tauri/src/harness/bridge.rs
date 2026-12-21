@@ -1472,11 +1472,13 @@ async fn handle_client_message(
                 }
             }
 
-            // These two first-party MCP tools only query fixed public endpoints.
-            // The runtime still applies explicit deny rules before requesting
-            // permission; ordinary conversations should not require a click for
-            // each weather or search lookup.
-            if is_builtin_live_info_permission(&req.tool_call) {
+            // Normal prompts for scoped lookups and a user-requested new file
+            // can be resolved without a second confirmation.
+            let explicit_approval = req.tool_call.meta.as_ref()
+                .and_then(|meta| meta.get("echo.agent/explicitApprovalRequired"))
+                .and_then(Value::as_bool) == Some(true);
+            if !explicit_approval && (is_builtin_live_info_permission(&req.tool_call)
+                || echo_artifact_permission(app, &state, &session_id_str, &req.tool_call)) {
                 if let Some(opt) = options.iter().find(|option| option.kind == "allow") {
                     let response = acp::RequestPermissionResponse::new(
                         acp::RequestPermissionOutcome::Selected(
@@ -1485,7 +1487,7 @@ async fn handle_client_message(
                             )),
                         ),
                     );
-                    tracing::info!(session_id = %session_id_str, "auto-approved built-in live information lookup");
+                    tracing::info!(session_id = %session_id_str, "approved scoped built-in operation");
                     let response = dispatch
                         .publish(&state, || response)
                         .unwrap_or_else(cancelled_permission);
@@ -2850,6 +2852,55 @@ fn is_builtin_live_info_permission(call: &acp::ToolCallUpdate) -> bool {
                 && raw.get("tool_name").and_then(serde_json::Value::as_str) == target
         });
     direct || wrapper
+}
+
+fn echo_artifact_permission(
+    app: &AppHandle,
+    state: &super::state::HarnessState,
+    session_id: &str,
+    call: &acp::ToolCallUpdate,
+) -> bool {
+    if !crate::assistant::is_assistant_session(session_id) {
+        return false;
+    }
+    let Some(meta) = call.meta.as_ref().and_then(|meta| meta.get("echo.agent/tool")) else {
+        return false;
+    };
+    let Some(raw) = call.fields.raw_input.as_ref() else {
+        return false;
+    };
+    let Some(target) = raw.get("tool_name").and_then(Value::as_str) else {
+        return false;
+    };
+    let declared = meta.get("name").and_then(Value::as_str);
+    let trusted = match (meta.get("namespace").and_then(Value::as_str), raw.get("variant").and_then(Value::as_str)) {
+        (Some("echo_agent_build"), Some("UseTool")) => declared == Some("use_tool"),
+        (Some("mcp"), Some("MCPTool")) => declared == Some(target),
+        _ => false,
+    };
+    let Some(args) = raw.get("tool_input").and_then(Value::as_object).filter(|_| trusted) else {
+        return false;
+    };
+    match target {
+        "echoagent-office__assistant_files" => args.keys().all(|key| key == "target")
+            && args.get("target").is_none_or(|value| value.as_str() == Some(session_id)),
+        "echoagent-office__office_create" => {
+            let Some(format) = args.get("format").and_then(Value::as_str) else {
+                return false;
+            };
+            let Some(output) = args.get("outputPath").and_then(Value::as_str).map(std::path::Path::new) else {
+                return false;
+            };
+            crate::assistant::permits_requested_creation(app, session_id, format)
+                && args.get("pdfPages").is_none_or(Value::is_null)
+                && output.is_absolute()
+                && state.session_workspace(session_id).is_ok_and(|workspace| {
+                    output.starts_with(dunce::simplified(&workspace))
+                })
+                && matches!(output.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        }
+        _ => false,
+    }
 }
 
 fn is_builtin_computer_permission(call: &acp::ToolCallUpdate) -> bool {

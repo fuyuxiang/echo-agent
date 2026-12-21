@@ -147,6 +147,7 @@ fn creation_lock(session: &str) -> Result<Arc<CreationLock>, String> {
 struct CreateArguments {
     #[serde(flatten)]
     document: crate::document_export::DocumentExportRequest,
+    content: Option<String>,
     pdf_pages: Option<Vec<crate::document_export::PdfPageSource>>,
     output_path: Option<String>,
     request_id: Option<String>,
@@ -286,16 +287,14 @@ async fn handle_post(
         }),
         "ping" => json!({}),
         "tools/list" => {
-            let mut tools = office_tools();
             if crate::assistant::is_assistant_session(&session_id)
                 || crate::meta::session_workspace(&session_id)
                     .is_some_and(|cwd| crate::assistant::is_workspace(&cwd))
             {
-                if let Some(list) = tools.get_mut("tools").and_then(Value::as_array_mut) {
-                    list.extend(crate::assistant::tools());
-                }
+                assistant_tools()
+            } else {
+                office_tools()
             }
-            tools
         }
         "tools/call" => match call_tool(&state.app, &session_id, &request.params).await {
             Ok(receipt) => json!({ "content": [{ "type": "text", "text": receipt.to_string() }] }),
@@ -473,6 +472,12 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
             .map_err(|error| format!("文档参数无效：{error}"))?;
     let mut request = arguments.document;
     request.pdf_pages = arguments.pdf_pages;
+    if let Some(content) = arguments.content {
+        if !crate::document_export::is_text_export_format(&request.format) || !request.markdown.is_empty() {
+            return Err("content 仅用于 MD、TXT、CSV 或 JSON，请提供一种内容来源".into());
+        }
+        request.markdown = content;
+    }
     crate::document_export::validate_request(&request)?;
     // Use the live native session binding. Historical listings are capped and
     // can omit an older task even while it is open in the desktop.
@@ -527,6 +532,7 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
     if let Some(key) = &key {
         if let Some(receipt) = crate::session_artifacts::creation_receipt(session_id, key, &digest)?
         {
+            crate::assistant::office_result(app, session_id, &receipt);
             return serde_json::to_value(receipt).map_err(|e| e.to_string());
         }
     }
@@ -704,6 +710,15 @@ fn office_tools() -> Value {
             serde_json::from_str(include_str!("office-tools.json")).expect("bundled Office schema")
         })
         .clone()
+}
+
+pub(crate) fn assistant_tools() -> Value {
+    let mut catalog = office_tools();
+    catalog["tools"]
+        .as_array_mut()
+        .expect("bundled Office tool array")
+        .extend(crate::assistant::tools());
+    catalog
 }
 
 fn rpc_result(id: Value, result: Value) -> Response {

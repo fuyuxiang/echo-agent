@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "office_create",
-      "description": "Create real docx/pdf/xlsx/pptx using the bundled local generator; do not install Python or converters. Supply title and format at the top level. Use markdown for basic exports, workbook for Excel formulas/charts, slides for PPTX with an exact page count, or pdfPages for merging, splitting or reordering existing PDF pages without reflow. PDF example: {\"title\":\"Selected pages\",\"format\":\"pdf\",\"pdfPages\":[{\"path\":\"report.pdf\",\"pages\":[[2,4],[1,1]]}]}. To split into several files, use one call per output. PPTX example: {\"title\":\"Overview\",\"format\":\"pptx\",\"slides\":[{\"title\":\"Cover\",\"body\":\"Summary\"}]}. Put the cover and all other pages in slides. outputPath is relative to the task workspace, or an absolute path inside it; honor the user's output directory/name. Never overwrites existing files. Reuse requestId for retries. Returns a verified file receipt. Formulas: arithmetic, comparisons, SUM/AVERAGE/MIN/MAX/COUNT/ROUND/ABS/PRODUCT/MEDIAN/IF/IFERROR, local/cross-sheet references. No external workbooks. For content checks use office_verify. These are file operations and need no desktop mode.",
+      "description": "Create a real file in the task workspace using the built-in generator. For Markdown (.md), TXT, CSV and JSON, use format md/txt/csv/json and put the full UTF-8 file text in content. Supply valid comma-separated records for CSV and a valid JSON value for JSON. Do not wrap file contents in Markdown fences. For docx/pdf/xlsx/pptx use markdown for basic exported documents, workbook for Excel formulas/charts, slides for PPTX with an exact page count, or pdfPages to copy or reorder existing PDF pages. PDF example: {\"title\":\"Selected pages\",\"format\":\"pdf\",\"pdfPages\":[{\"path\":\"report.pdf\",\"pages\":[[2,4],[1,1]]}]}. To split into several files, use one call per output. PPTX example: {\"title\":\"Overview\",\"format\":\"pptx\",\"slides\":[{\"title\":\"Cover\",\"body\":\"Summary\"}]}. Put the cover and all other pages in slides. outputPath is relative to the task workspace, or an absolute path inside it; honor the user's output directory/name. Never overwrites existing files. Reuse requestId for retries. Returns a verified file receipt. Formulas: arithmetic, comparisons, SUM/AVERAGE/MIN/MAX/COUNT/ROUND/ABS/PRODUCT/MEDIAN/IF/IFERROR, local/cross-sheet references. No external workbooks. For Office content checks use office_verify. This file tool needs no shell or desktop mode.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -17,11 +17,21 @@
               "docx",
               "pdf",
               "xlsx",
-              "pptx"
+              "pptx",
+              "md",
+              "txt",
+              "csv",
+              "json"
             ]
           },
           "markdown": {
             "type": "string",
+            "maxLength": 2097152
+          },
+          "content": {
+            "description": "Complete UTF-8 file content for md, txt, csv or json.",
+            "type": "string",
+            "minLength": 1,
             "maxLength": 2097152
           },
           "outputPath": {
@@ -283,6 +293,10 @@
           "format"
         ],
         "oneOf": [
+          {
+            "properties": { "format": { "enum": ["md", "txt", "csv", "json"] } },
+            "required": ["content"]
+          },
           {
             "required": [
               "markdown"
