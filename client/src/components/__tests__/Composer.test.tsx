@@ -637,7 +637,7 @@ describe("Composer", () => {
   });
 
   // ---------- 已选专家取消 ----------
-  it("activeExpertName + onDismissExpert 时顶部 chip 与底部 footer 各渲染一个移除按钮", () => {
+  it("只在编辑区上方显示已选专家", () => {
     const onDismissExpert = vi.fn();
     render(
       <Composer
@@ -646,8 +646,10 @@ describe("Composer", () => {
         onDismissExpert={onDismissExpert}
       />,
     );
-    // 同一 aria-label 出现两次:顶部 chip 与底部 footer badge 各一。
-    expect(screen.getAllByRole("button", { name: "移除已选专家" })).toHaveLength(2);
+    const badge = screen.getByRole("button", { name: "移除已选专家" }).closest(".echo-composer__expert-badge");
+    expect(badge).toHaveTextContent("小坦克");
+    expect(badge?.closest(".echo-composer__footer")).toBeNull();
+    expect((badge!.compareDocumentPosition(screen.getByRole("textbox")) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
   });
 
   it("点击顶部 chip 的移除按钮触发 onDismissExpert 且不影响输入框文本", () => {
@@ -661,29 +663,12 @@ describe("Composer", () => {
         onDismissExpert={onDismissExpert}
       />,
     );
-    const removeButtons = screen.getAllByRole("button", { name: "移除已选专家" });
-    // 顶部 chip 是第一个(按 DOM 顺序出现在 footer 之前)。
-    fireEvent.click(removeButtons[0]);
+    fireEvent.click(screen.getByRole("button", { name: "移除已选专家" }));
     expect(onDismissExpert).toHaveBeenCalledTimes(1);
     // 输入框文本保留:dismiss 只撤销专家身份,不破坏用户已输入/预填的内容。
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
       "已预填的 quickPrompt",
     );
-  });
-
-  it("点击底部 footer 的移除按钮同样触发 onDismissExpert", () => {
-    const onDismissExpert = vi.fn();
-    render(
-      <Composer
-        {...base}
-        activeExpertName="小坦克"
-        onDismissExpert={onDismissExpert}
-      />,
-    );
-    const removeButtons = screen.getAllByRole("button", { name: "移除已选专家" });
-    // 底部 footer badge 是第二个。
-    fireEvent.click(removeButtons[1]);
-    expect(onDismissExpert).toHaveBeenCalledTimes(1);
   });
 
   it("未传 onDismissExpert 时仍显示徽标,不抛错(向下兼容旧调用方)", () => {
@@ -692,6 +677,24 @@ describe("Composer", () => {
     ).not.toThrow();
     // 没有移除按钮 — 旧路径下行为不变。
     expect(screen.queryByRole("button", { name: "移除已选专家" })).toBeNull();
+  });
+
+  it("恢复草稿中的行内技能并发送原有命令文本", async () => {
+    const skills = vi.spyOn(agentClient, "skillsList").mockResolvedValue([
+      { name: "factory-acceptance", displayName: "软件交付验收", enabled: true },
+    ]);
+    const onSend = vi.fn();
+    const draft = "请用 /factory-acceptance 核对交付结果";
+    try {
+      render(<Composer {...base} draftKey="skill-draft" draft={draft} onSend={onSend} />);
+      const chip = await screen.findByText("软件交付验收");
+      expect(screen.getByRole("textbox")).toContainElement(chip);
+      expect(chip.closest(".echo-composer__skill")).toHaveAttribute("title", "/factory-acceptance");
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+      expect(onSend).toHaveBeenCalledExactlyOnceWith(draft, []);
+    } finally {
+      skills.mockRestore();
+    }
   });
 
   it("编辑重发时同时恢复正文和附件", () => {

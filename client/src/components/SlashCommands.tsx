@@ -33,7 +33,7 @@ interface SlashCommandsProps {
   /** Increment when the runtime advertises a refreshed command catalog. */
   refreshKey?: number;
   /** 选中某命令时的回调，参数是完整命令文本（如 "/commit"）。 */
-  onPick: (command: string) => void;
+  onPick: (command: string, skillLabel?: string) => void;
 }
 
 export interface SlashCommandsHandle {
@@ -111,6 +111,11 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
     setActiveIdx(0);
   }, [query]);
 
+  const pick = (command: SlashCommand) => {
+    if (command.source?.startsWith("skill:")) onPick(`/${command.name}`, command.displayName || command.name);
+    else onPick(`/${command.name}`);
+  };
+
   // A live catalog refresh can shrink the filtered list without changing the
   // query. Keep Enter/Tab selection inside the rows that are actually visible.
   useEffect(() => {
@@ -125,7 +130,7 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
       setActiveIdx,
       () => {
         const command = matches[activeIdx];
-        if (command) onPick(`/${command.name}`);
+        if (command) pick(command);
       },
       () => setDismissedToken(tokenKey),
       visible,
@@ -143,7 +148,7 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
             <button
               type="button"
               className={`slash-commands__item ${idx === activeIdx ? "slash-commands__item--active" : ""}`}
-              onClick={() => onPick(`/${cmd.name}`)}
+              onClick={() => pick(cmd)}
               onMouseEnter={() => setActiveIdx(idx)}
             >
               <span className="slash-commands__name">{cmd.displayName || `/${cmd.name}`}</span>

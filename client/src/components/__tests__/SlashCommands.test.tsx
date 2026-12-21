@@ -53,7 +53,7 @@ describe("SlashCommands", () => {
     render(<SlashCommands text="/会议纪要" cursor={5} onPick={onPick} />);
 
     fireEvent.click(await screen.findByText("会议纪要"));
-    expect(onPick).toHaveBeenCalledWith("/echo-meeting-minutes");
+    expect(onPick).toHaveBeenCalledWith("/echo-meeting-minutes", "会议纪要");
   });
 
   it("键盘选择严格限制在已渲染的 12 条内", async () => {

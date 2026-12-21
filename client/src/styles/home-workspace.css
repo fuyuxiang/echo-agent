@@ -149,6 +149,45 @@
   overflow-y: auto;
 }
 .echo-composer--home .echo-composer__input { min-height: clamp(68px, 10vh, 88px); }
+.echo-composer__input--skills {
+  position: relative;
+  padding: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.echo-composer__input--skills[data-empty="true"]::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  color: var(--echo-text-weak);
+  pointer-events: none;
+}
+.echo-composer__input--skills[aria-disabled="true"] { cursor: default; }
+.echo-composer__skill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  max-width: 100%;
+  padding-inline: 0.55em;
+  vertical-align: baseline;
+  line-height: 1.55;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--echo-text-strong);
+  background: var(--echo-bg-hover);
+  border-radius: var(--echo-radius-full);
+}
+.echo-composer__skill-icon {
+  flex: 0 0 1em;
+  height: 1em;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2 2 7l10 5 10-5-10-5ZM2 12l10 5 10-5M2 17l10 5 10-5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.echo-composer__skill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .echo-composer--disabled .echo-composer__editor[data-empty] { display: none; }
 .echo-composer__setup-hint {
   display: flex;
@@ -190,10 +229,6 @@
   margin: 0;
   border-radius: var(--echo-radius-full);
 }
-.echo-composer__context > .echo-composer__expert-badge {
-  max-width: 100%;
-  border-radius: 6px;
-}
 .echo-composer__context .echo-composer-meta__workspace,
 .echo-composer__context .workspace-picker__label { max-width: 8rem; }
 .echo-composer__disclaimer { height: auto; min-height: 20px; margin-top: 4px; font-size: var(--echo-caption-compact-size); line-height: 1.5; }
@@ -210,8 +245,7 @@
 /* Main and side conversations share one wrap rule, including model controls.
  * Extra context can grow upward without moving the primary action row. */
 .echo-composer--compact .echo-composer__footer { align-items: flex-end; flex-wrap: nowrap; }
-.echo-composer--compact .echo-composer__context { flex: 0 0 auto; max-width: 55%; min-height: 36px; }
-.echo-composer--compact .echo-composer__context:not(:has(.echo-composer__expert-badge)) { flex-wrap: nowrap; }
+.echo-composer--compact .echo-composer__context { flex: 0 0 auto; max-width: 55%; min-height: 36px; flex-wrap: nowrap; }
 .echo-composer--compact .permission-picker { min-width: 0; max-width: 100%; }
 .echo-composer--compact .permission-picker__trigger { max-width: 100%; }
 .echo-composer--compact .permission-picker__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

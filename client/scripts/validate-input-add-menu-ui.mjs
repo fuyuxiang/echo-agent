@@ -158,9 +158,9 @@ try {
       const composer = page.locator(".echo-composer");
       const add = page.getByRole("button", { name: "添加", exact: true });
       const before = await composer.boundingBox();
-      const assertStable = async () => {
+      const assertStable = async (beforeMenu = before) => {
         const after = await composer.boundingBox();
-        assert(Math.abs(after.y - before.y) < 1 && Math.abs(after.x - before.x) < 1, `menu focus moved the workbench: ${JSON.stringify({ before, after })}`);
+        assert(Math.abs(after.y - beforeMenu.y) < 1 && Math.abs(after.x - beforeMenu.x) < 1, `menu focus moved the workbench: ${JSON.stringify({ beforeMenu, after })}`);
       };
       await page.evaluate(async (withOrganization) => {
         const { useKnowledgeStore } = await import("/src/stores/knowledge-store.ts");
@@ -266,8 +266,19 @@ try {
       await page.waitForFunction(() => document.activeElement?.textContent?.includes("需求评审 01"));
       await pointerClick(page, page.getByRole("menu", { name: "技能子菜单" }).getByRole("menuitem").filter({ hasText: "需求评审 01" }));
       const input = page.locator(".echo-composer__input");
-      const draft = await input.inputValue();
-      assert(draft.includes("/review-skill-0"));
+      const skill = input.locator(".echo-composer__skill");
+      await skill.waitFor();
+      assert.equal(await skill.textContent(), "需求评审 01");
+      assert.equal(await skill.getAttribute("title"), "/review-skill-0");
+      await page.waitForFunction(() => document.activeElement?.matches(".echo-composer__input"));
+      await page.keyboard.press("Backspace");
+      await skill.waitFor({ state: "detached" });
+      await page.keyboard.press("ControlOrMeta+z");
+      await skill.waitFor();
+      await page.keyboard.insertText("请核对交付结果");
+      const draft = await input.textContent();
+      assert.equal(draft, "需求评审 01 请核对交付结果");
+      const beforeInstall = await composer.boundingBox();
       await pointerClick(page, page.locator(".echo-composer__add"));
       await page.getByRole("menuitem", { name: "技能", exact: true }).focus();
       await page.keyboard.press("ArrowRight");
@@ -276,8 +287,11 @@ try {
       await importer.waitFor();
       await fits(page, importer);
       await pointerClick(page, importer.getByRole("button", { name: "关闭" }));
-      assert.equal(await input.inputValue(), draft);
-      await assertStable();
+      assert.equal(await input.textContent(), draft);
+      await assertStable(beforeInstall);
+      await page.getByRole("button", { name: "发送", exact: true }).click();
+      await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "review_send"
+        && call.args.text === "/review-skill-0 请核对交付结果"));
       await page.close();
     }
   } finally { await workbenchServer.close(); }

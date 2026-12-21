@@ -17,11 +17,6 @@ import { ThumbImg } from "./experts-panel/shared/ThumbImg";
 import { ContextUsagePill } from "./ContextUsagePill";
 import { estimateSendCost } from "@/lib/token-estimate";
 import {
-  blocks,
-  assemblePrompt,
-  blockLabel,
-} from "@/lib/content-blocks";
-import {
   createInputHistory,
   pushHistory,
   navigateHistory,
@@ -47,6 +42,7 @@ import { InputAddMenu } from "./InputAddMenu";
 import { ComposerCapabilityNavigation } from "@/lib/capability-navigation";
 import { AttachmentList } from "./AttachmentList";
 import { ExpandedDraftEditor } from "./ExpandedDraftEditor";
+import { ComposerSkillEditor, skillReferences, type ComposerSkillEditorHandle } from "./ComposerSkillEditor";
 import type { AutomationMode } from "@/lib/automation-client";
 import {
   getActiveAsr,
@@ -60,6 +56,7 @@ import {
   filesystemAttachmentStats,
   discardAttachmentBlob,
   saveAttachmentBlob,
+  skillsList,
   type AttachmentFileStat,
 } from "@/lib/agent-client";
 import {
@@ -210,11 +207,11 @@ export function Composer({
   onClientSlashCommand,
   /** While a turn is active, submissions go to the durable follow-up queue. */
   onEnqueue,
-  /** Name of the expert currently bound to this session (shown as badge in footer). */
+  /** Name of the expert currently bound to this session. */
   activeExpertName,
   /** Local avatar path for the expert badge. */
   activeExpertAvatar,
-  /** Dismiss the active expert (clear pending selection). Called from the × on either chip. */
+  /** Dismiss the active expert from the badge. */
   onDismissExpert,
   /** Session id powering the context-usage pill (omit on the home page). */
   usageSessionId,
@@ -348,11 +345,11 @@ export function Composer({
   ) => boolean | void | Promise<boolean | void>;
   /** 流式时额外提供「加入待发送队列」。 */
   onEnqueue?: (text: string, attachments?: string[]) => boolean | void | Promise<boolean | void>;
-  /** Name of the expert currently bound to this session (shown as badge in footer). */
+  /** Name of the expert currently bound to this session. */
   activeExpertName?: string;
   /** Local avatar path for the expert badge. */
   activeExpertAvatar?: string;
-  /** Dismiss the active expert (clear pending selection). Called from the × on either chip. */
+  /** Dismiss the active expert from the badge. */
   onDismissExpert?: () => void;
   /** Session id powering the context-usage pill (omit on the home page). */
   usageSessionId?: string;
@@ -384,6 +381,8 @@ export function Composer({
   const { requestConfirmation: confirmWorkspaceChange, dialog: workspaceDialog } = useAppDialog(draftKey);
   const isCurrentDraftEpoch = (epoch: number) => mountedRef.current && scopeEpochRef.current === epoch;
   const [text, setText] = useState("");
+  const [skillLabels, setSkillLabels] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const usesSkillEditor = skillLabels.size > 0;
   const [composing, setComposing] = useState(false);
   const [dismissedPrediction, setDismissedPrediction] = useState<string>();
   const predictionKey = prediction ? JSON.stringify([prediction.sessionId, prediction.turnId, prediction.generation]) : undefined;
@@ -581,16 +580,6 @@ export function Composer({
   const histRef = useRef<InputHistory>(createInputHistory(50));
   const histCursorRef = useRef<number>(0);
   const draftRef = useRef<string>("");
-  // 多块提示预览(对齐 EchoAgent content-blocks):仅显示专家/技能
-  // 引用。附件在下方有可删除的独立 chip，不再重复渲染一份。
-  const blockList = useMemo(() => {
-    const list = [];
-    if (activeExpertName) list.push(blocks.expert({ name: activeExpertName, path: "", scope: "local", raw: "" }));
-    if (sceneTag) list.push(blocks.skill(sceneTag.label));
-    return list;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeExpertName, sceneTag]);
-  const hasRefs = blockList.length > 0;
   const [voiceStatus, setVoiceStatus] = useState<"idle" | "listening" | "stopping">("idle");
   const voiceActive = voiceStatus !== "idle";
   const recognitionRef = useRef<VoiceRecognition | null>(null);
@@ -609,10 +598,18 @@ export function Composer({
   const mountedRef = useRef(true);
   const onDraftChangeRef = useRef(onDraftChange);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const skillEditor = useRef<ComposerSkillEditorHandle>(null);
+  const inputElement = () => skillEditor.current?.element() ?? ref.current;
+  const inputSelection = (): [number, number] => skillEditor.current?.selection()
+    ?? [ref.current?.selectionStart ?? 0, ref.current?.selectionEnd ?? 0];
+  const selectInput = (start: number, end = start) => {
+    if (skillEditor.current) skillEditor.current.setSelection(start, end);
+    else ref.current?.setSelectionRange(start, end);
+  };
   const workspaceErrorId = useId();
   const predictionDescriptionId = useId();
   useEffect(() => {
-    if (focusRequest) ref.current?.focus();
+    if (focusRequest) inputElement()?.focus();
   }, [focusRequest]);
 
   const cancelVoice = useCallback(() => {
@@ -675,7 +672,7 @@ export function Composer({
     el.style.height = `${el.scrollHeight}px`;
   }, []);
 
-  useLayoutEffect(() => { resizeComposer(); }, [resizeComposer, text]);
+  useLayoutEffect(() => { resizeComposer(); }, [resizeComposer, text, usesSkillEditor]);
 
   useEffect(() => {
     const el = ref.current;
@@ -688,7 +685,30 @@ export function Composer({
     observer?.observe(el);
     window.addEventListener("resize", resizeComposer);
     return () => { observer?.disconnect(); window.removeEventListener("resize", resizeComposer); };
-  }, [resizeComposer]);
+  }, [resizeComposer, usesSkillEditor]);
+
+  const loadDraftSkillLabels = async (value: string) => {
+    if (!/(?:^|\s)\/[^\s/]/.test(value) || !slashCommandsEnabled) return;
+    const epoch = scopeEpochRef.current;
+    try {
+      const skills = await skillsList(cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd);
+      if (!isCurrentDraftEpoch(epoch)) return;
+      const labels = new Map<string, string>();
+      for (const skill of skills) {
+        if (!skill.enabled || skill.userInvocable === false) continue;
+        labels.set(`/${skill.name.toLowerCase()}`, skill.displayName || skill.name);
+        if (skill.qualifiedName) labels.set(`/${skill.qualifiedName.toLowerCase()}`, skill.displayName || skill.name);
+      }
+      const references = [...skillReferences(textRef.current, labels)];
+      if (references.length) setSkillLabels(previous => {
+        const next = new Map(previous);
+        for (const { command, label } of references) {
+          if (!next.has(command.toLowerCase())) next.set(command.toLowerCase(), label);
+        }
+        return next;
+      });
+    } catch { /* The saved slash commands remain editable as text. */ }
+  };
 
   // Restore before applying explicit template/edit commands. A same-scope
   // external reset must reach the textarea; ordinary typing already has the
@@ -699,6 +719,7 @@ export function Composer({
     if (changedScope) {
       scopeEpochRef.current += 1;
       setExpandedDraft(null);
+      setSkillLabels(new Map());
       cancelVoice();
       ownedAttachmentPathsRef.current.clear();
       attachmentSizesRef.current.clear();
@@ -711,11 +732,16 @@ export function Composer({
       setStopping(false);
     }
     draftScopeRef.current = scope;
-    if (scope !== undefined && textRef.current !== (draft ?? "")) {
-      textRef.current = draft ?? "";
-      setText(textRef.current);
-      setCursorPos(textRef.current.length);
-      localRevisionRef.current += 1;
+    if (scope !== undefined) {
+      const restoredText = draft ?? "";
+      const changedText = textRef.current !== restoredText;
+      if (changedText) {
+        textRef.current = restoredText;
+        setText(restoredText);
+        setCursorPos(restoredText.length);
+        localRevisionRef.current += 1;
+      }
+      if (changedScope || changedText) void loadDraftSkillLabels(restoredText);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey, draft]);
@@ -736,8 +762,9 @@ export function Composer({
       updateText(initialText);
       setCursorPos(initialText.length);
       onInitialTextConsumed?.();
+      void loadDraftSkillLabels(initialText);
       requestAnimationFrame(() => {
-        if (!document.activeElement?.closest('[aria-modal="true"]')) ref.current?.focus();
+        if (!document.activeElement?.closest('[aria-modal="true"]')) inputElement()?.focus();
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -761,11 +788,12 @@ export function Composer({
       updateAttachments(replacement);
     }
     setCursorPos(next.length);
+    void loadDraftSkillLabels(next);
     requestAnimationFrame(() => {
-      const el = ref.current;
+      const el = inputElement();
       if (!el || document.activeElement?.closest('[aria-modal="true"]')) return;
       el.focus();
-      el.selectionStart = el.selectionEnd = next.length;
+      selectInput(next.length);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalTextNonce]);
@@ -846,11 +874,11 @@ export function Composer({
   useLayoutEffect(() => { startVoiceRef.current = startVoice; });
 
   useLayoutEffect(() => {
-    const input = ref.current;
+    const input = inputElement();
     if (voiceBinding !== "Alt" || !voiceReady || !input) return;
 
     const isDraftHidden = () => Boolean(input.closest("[hidden], [inert]")) || getComputedStyle(input).visibility === "hidden";
-    const canStartHold = () => input.isConnected && !input.disabled && !isDraftHidden()
+    const canStartHold = () => input.isConnected && !input.matches(':disabled, [aria-disabled="true"]') && !isDraftHidden()
       && !document.hidden && !isGlobalShortcutBlocked() && !composingRef.current
       && !recognitionRef.current
       && (document.activeElement === input || !isTextEntryElement(document.activeElement));
@@ -890,7 +918,7 @@ export function Composer({
         held.recognition = recognition;
         if (document.activeElement !== input) {
           input.focus();
-          input.setSelectionRange(input.value.length, input.value.length);
+          selectInput(textRef.current.length);
         }
       }, VOICE_HOLD_DELAY_MS);
     };
@@ -920,7 +948,7 @@ export function Composer({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       releaseHeldVoice();
     };
-  }, [draftKey, voiceBinding, voiceReady, clearHeldVoice, releaseHeldVoice, stopVoice]);
+  }, [draftKey, usesSkillEditor, voiceBinding, voiceReady, clearHeldVoice, releaseHeldVoice, stopVoice]);
 
   useEffect(() => {
     if (!voiceReady) cancelVoice();
@@ -951,7 +979,7 @@ export function Composer({
           if (!payload) return;
           // The WebView reports drops even while capability management hides
           // this Composer and preserves its draft for the return journey.
-          const input = ref.current;
+          const input = inputElement();
           if (!input || input.closest("[hidden], [inert]") || draftOnlyRef.current || getComputedStyle(input).visibility === "hidden") {
             setDragHovering(false);
             return;
@@ -1009,7 +1037,7 @@ export function Composer({
 
   /** Handle supported clipboard files without disturbing ordinary text/HTML paste. */
   const handlePaste = async (
-    event: React.ClipboardEvent<HTMLTextAreaElement>,
+    event: Pick<ClipboardEvent, "clipboardData" | "preventDefault">,
   ) => {
     const epoch = scopeEpochRef.current;
     const items = event.clipboardData?.items;
@@ -1344,6 +1372,7 @@ export function Composer({
 
   // Cursor tracking for command and mention autocomplete.
   const [cursorPos, setCursorPos] = useState(0);
+  const [caretAfterSkill, setCaretAfterSkill] = useState(false);
   const [mentionInputFocused, setMentionInputFocused] = useState(false);
   const composerRef = useRef<HTMLElement>(null);
   const mentionCwd = cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd;
@@ -1355,15 +1384,16 @@ export function Composer({
     setCursorPos(cursor);
     requestAnimationFrame(() => {
       if (!isCurrentDraftEpoch(epoch) || textRef.current !== next) return;
-      ref.current?.focus({ preventScroll: true });
-      ref.current?.setSelectionRange(cursor, cursor);
+      inputElement()?.focus({ preventScroll: true });
+      selectInput(cursor);
     });
   };
   const slashCommandsRef = useRef<SlashCommandsHandle>(null);
   const atMenuRef = useRef<AtMentionHandle>(null);
   const composingRef = useRef(false);
   // The shared parser skips command arguments and recognizes desktop Skill titles.
-  const slashVisible = slashCommandsEnabled && !!slashTokenAtCursor(text, cursorPos) && apiReady && !streaming;
+  const slashCursor = usesSkillEditor && caretAfterSkill ? 0 : cursorPos;
+  const slashVisible = slashCommandsEnabled && !!slashTokenAtCursor(text, slashCursor) && apiReady && !streaming;
   const visiblePrediction = prediction && prediction.sessionId === String(draftKey)
     && predictionKey !== dismissedPrediction && !text.length && !(draft ?? "").length
     && !attachments.length && !allowContextOnly && !voiceActive && !composing && !expandedDraft && !sceneTag
@@ -1372,32 +1402,138 @@ export function Composer({
 
   const acceptPrediction = (suggestedText: string) => {
     const epoch = scopeEpochRef.current;
-    ref.current?.focus({ preventScroll: true });
+    inputElement()?.focus({ preventScroll: true });
     // Filling a suggestion stays separate from sending it.
     updateText(suggestedText);
     setCursorPos(suggestedText.length);
     requestAnimationFrame(() => {
       if (isCurrentDraftEpoch(epoch) && textRef.current === suggestedText) {
-        ref.current?.setSelectionRange(suggestedText.length, suggestedText.length);
+        selectInput(suggestedText.length);
       }
     });
   };
 
-  const handleSlashPick = (command: string) => {
+  const rememberSkillLabel = (command: string, label: string) => {
+    const key = command.toLowerCase();
+    setSkillLabels(previous => previous.get(key) === label ? previous : new Map(previous).set(key, label));
+  };
+
+  const handleSlashPick = (command: string, skillLabel?: string) => {
     const replacement = replaceSlashToken(text, cursorPos, command);
     if (!replacement) return;
-    updateText(replacement.text);
-    setCursorPos(replacement.cursor);
-    // Refocus + put caret at the insertion point.
-    requestAnimationFrame(() => {
-      const el = ref.current;
-      if (!el) return;
-      el.focus();
-      el.selectionStart = el.selectionEnd = replacement.cursor;
-    });
+    if (skillLabel) rememberSkillLabel(command, skillLabel);
+    updateTextAndCaret(replacement.text, replacement.cursor);
+  };
+
+  useLayoutEffect(() => {
+    if (mentionInputFocused && !expandedDraft) {
+      inputElement()?.focus({ preventScroll: true });
+      selectInput(cursorPos);
+    }
+    // Transfer focus and the text offset only when the input surface changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usesSkillEditor]);
+
+  const handleInputChange = (value: string) => {
+    updateText(value);
+    histCursorRef.current = histRef.current.items.length;
+  };
+
+  const handleInputKeyDown = (e: KeyboardEvent) => {
+    // WebView2 can report the IME's final Enter with isComposing=false
+    // and keyCode=229. Do not send, choose a menu row or navigate
+    // history until composition has actually finished.
+    if (composingRef.current || e.isComposing || e.keyCode === 229) return;
+    if (draftOnly) return;
+    if (voiceReady && voiceBinding !== "Alt" && matchesShortcut("voice", e) && !isGlobalShortcutBlocked()) {
+      e.preventDefault();
+      if (!e.repeat) toggleVoice();
+      return;
+    }
+    if (visiblePrediction && e.key === "Escape") {
+      e.preventDefault();
+      dismissPrediction();
+      return;
+    }
+    if (atMenuRef.current?.handleKeyDown(e)) {
+      if (e.key === "Escape") e.stopPropagation();
+      return;
+    }
+    if (
+      !e.isComposing
+      && slashCommandsRef.current?.handleKeyDown(e)
+    ) {
+      return;
+    }
+    const wantsSend = matchesShortcut("send", e);
+    const acceptsPrediction = e.key === "Tab" || e.key === "ArrowRight" || (e.key === "Enter" && wantsSend);
+    if (visiblePrediction && acceptsPrediction && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (e.repeat) return;
+      acceptPrediction(visiblePrediction.text);
+      return;
+    }
+    if (wantsSend) {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (streaming) void enqueue();
+      else void send();
+      return;
+    }
+    if (matchesShortcut("newline", e)) {
+      if (!usesSkillEditor && e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      if (skillEditor.current) {
+        skillEditor.current.insertText("\n");
+      } else {
+        const input = ref.current;
+        if (input) {
+          input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
+          updateText(input.value);
+          setCursorPos(input.selectionStart);
+        }
+      }
+      return;
+    }
+    if (e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey) e.preventDefault();
+    // 输入历史 arrow-key recall(对齐 EchoAgent use-input-history)。
+    // 仅在未组合输入(中文输入法)且非 slash 菜单可见时响应。
+    if (!slashVisible && !e.isComposing) {
+      const [selectionStart] = inputSelection();
+      const atFirstLine = selectionStart === 0 || text.length === 0;
+      const atLastLine = selectionStart === text.length;
+      // 已在历史导航中(cursor < items.length)时,↑/↓ 持续翻页,不受光标位置约束。
+      const navigating = histCursorRef.current < histRef.current.items.length;
+      if (e.key === "ArrowUp" && (atFirstLine || navigating)) {
+        if (histCursorRef.current === histRef.current.items.length) {
+          draftRef.current = text; // 进入历史前暂存当前草稿
+        }
+        const r = navigateHistory(histRef.current, histCursorRef.current, "up", draftRef.current);
+        if (r.text !== text) {
+          e.preventDefault();
+          histCursorRef.current = r.cursor;
+          setCursorPos(r.text.length);
+          updateText(r.text);
+          requestAnimationFrame(() => selectInput(r.text.length));
+        }
+      } else if (e.key === "ArrowDown" && (atLastLine || navigating)) {
+        const r = navigateHistory(histRef.current, histCursorRef.current, "down", draftRef.current);
+        if (r.cursor !== histCursorRef.current) {
+          e.preventDefault();
+          histCursorRef.current = r.cursor;
+          setCursorPos(r.text.length);
+          updateText(r.text);
+          requestAnimationFrame(() => selectInput(r.text.length));
+        }
+      }
+    }
   };
 
   const showModelPicker = Boolean(onModelChange && models && (models.length > 0 || modelLoading || apiReady || !openSetup));
+  const inputDisabled = !canEditDraft || awaitingQuestion || disabled;
+  const inputPlaceholder = visiblePrediction ? "" : awaitingQuestion ? "请先处理上方需要确认的事项"
+    : !canEditDraft || sceneTag ? ""
+    : typeof placeholder === "function" ? placeholder(attachments.length) : placeholder ?? "描述你的任务";
 
   const composerCls = [
     "echo-composer",
@@ -1446,8 +1582,9 @@ export function Composer({
           const target = event.target as Element;
           if (target.closest('button, input, textarea, select, summary, a, [role="button"], [role="menu"], [role="listbox"], [contenteditable], .composer-attachments, .composer-blocks')) return;
           if (!apiReady && !draftOnly) { openSetup?.(); return; }
-          const input = ref.current;
-          if (!input || input.disabled || input.selectionStart !== input.selectionEnd) return;
+          const input = inputElement();
+          const [start, end] = inputSelection();
+          if (!input || inputDisabled || start !== end) return;
           if (window.getSelection()?.isCollapsed === false) return;
           input.focus({ preventScroll: true });
         }}
@@ -1484,33 +1621,26 @@ export function Composer({
           </div>
         )}
 
-        {/* 多块提示预览(对齐 EchoAgent content-blocks):引用块 chip 行 */}
-        {hasRefs && (
-          <div className="composer-blocks" title={assemblePrompt(blockList)}>
-            {blockList.map((b) => {
-              const isExpert = b.kind === "expert";
-              const dismissable = isExpert && onDismissExpert;
-              return (
-                <span key={b.id} className="composer-blocks__chip">
-                  {blockLabel(b)}
-                  {dismissable && (
-                    <button
-                      type="button"
-                      className="composer-blocks__chip-remove"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDismissExpert?.();
-                      }}
-                      aria-label="移除已选专家"
-                      title="移除已选专家"
-                    >
-                      <X size={11} strokeWidth={2} />
-                    </button>
-                  )}
-                </span>
-              );
-            })}
-          </div>
+        {activeExpertName && (
+          <span className="echo-composer__expert-badge" title={`当前专家：${activeExpertName}`}>
+            <ThumbImg name={activeExpertName} local={activeExpertAvatar} size={18} shape="circle" />
+            <span className="echo-composer__expert-badge__name">{activeExpertName}</span>
+            {onDismissExpert && (
+              <button
+                type="button"
+                className="echo-composer__expert-badge__remove"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDismissExpert();
+                  if (!inputDisabled) inputElement()?.focus({ preventScroll: true });
+                }}
+                aria-label="移除已选专家"
+                title="移除已选专家"
+              >
+                <X size={11} strokeWidth={2} />
+              </button>
+            )}
+          </span>
         )}
 
         {draftAttachmentControls}
@@ -1518,7 +1648,7 @@ export function Composer({
           onRemove={path => {
             discardOwnedAttachments([path]);
             updateAttachments(prev => prev.filter(item => item !== path));
-            if (attachments.length === 1) ref.current?.focus({ preventScroll: true });
+            if (attachments.length === 1) inputElement()?.focus({ preventScroll: true });
           }} />
         {slashCommandsEnabled && canReadAllAttachments(attachments) && (!text.trimStart().startsWith("/") ||
           parseSlashInvocation(text)?.name === "read-all") && <div className="composer-blocks composer-blocks--read-all">
@@ -1577,36 +1707,7 @@ export function Composer({
           </div>
         )}
 
-        <div className="echo-composer__editor" data-empty={text.length === 0 || undefined}>
-        <textarea
-          ref={ref}
-          className="echo-composer__input"
-          aria-label={inputLabel}
-          aria-describedby={visiblePrediction ? predictionDescriptionId : undefined}
-          rows={1}
-          value={text}
-          disabled={!canEditDraft || awaitingQuestion || disabled}
-          placeholder={
-            visiblePrediction ? "" : awaitingQuestion
-              ? "请先处理上方需要确认的事项"
-              : canEditDraft
-              ? sceneTag
-                ? "" // 有操作类型标签时不显示占位文案(匹配 EchoAgent)
-                : typeof placeholder === "function"
-                  ? placeholder(attachments.length)
-                  : placeholder ?? "描述你的任务"
-              : ""
-          }
-          onChange={(e) => {
-            updateText(e.target.value);
-            setCursorPos(e.target.selectionStart ?? e.target.value.length);
-            // 手动输入时把历史游标重置回末尾(回到「输入框」态)。
-            histCursorRef.current = histRef.current.items.length;
-          }}
-          onSelect={(e) =>
-            setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? cursorPos)
-          }
-          onPaste={draftOnly ? undefined : handlePaste}
+        <div className="echo-composer__editor" data-empty={text.length === 0 || undefined}
           onCompositionStart={() => {
             if (recognitionRef.current || heldVoice.current) cancelVoice();
             composingRef.current = true;
@@ -1621,123 +1722,62 @@ export function Composer({
             composingRef.current = false;
             setComposing(false);
           }}
-          onClick={(e) =>
-            setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? cursorPos)
-          }
-          onKeyUp={(e) => {
-            setCursorPos(e.currentTarget.selectionStart ?? cursorPos);
-          }}
-          onKeyDown={(e) => {
-            // WebView2 can report the IME's final Enter with isComposing=false
-            // and keyCode=229. Do not send, choose a menu row or navigate
-            // history until composition has actually finished.
-            if (composingRef.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-            if (draftOnly) return;
-            const key = e.nativeEvent;
-            if (voiceReady && voiceBinding !== "Alt" && matchesShortcut("voice", key) && !isGlobalShortcutBlocked()) {
-              e.preventDefault();
-              if (!e.repeat) toggleVoice();
-              return;
-            }
-            if (visiblePrediction && e.key === "Escape") {
-              e.preventDefault();
-              dismissPrediction();
-              return;
-            }
-            if (atMenuRef.current?.handleKeyDown(e)) {
-              if (e.key === "Escape") e.stopPropagation();
-              return;
-            }
-            if (
-              !e.nativeEvent.isComposing
-              && slashCommandsRef.current?.handleKeyDown(e)
-            ) {
-              return;
-            }
-            const wantsSend = matchesShortcut("send", key);
-            const acceptsPrediction = e.key === "Tab" || e.key === "ArrowRight" || (e.key === "Enter" && wantsSend);
-            if (visiblePrediction && acceptsPrediction && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-              e.preventDefault();
-              if (e.repeat) return;
-              acceptPrediction(visiblePrediction.text);
-              return;
-            }
-            if (wantsSend) {
-              e.preventDefault();
-              if (e.repeat) return;
-              if (streaming) void enqueue();
-              else void send();
-              return;
-            }
-            if (matchesShortcut("newline", key)) {
-              if (e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey) return;
-              e.preventDefault();
-              const input = e.currentTarget;
-              input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
-              updateText(input.value);
-              setCursorPos(input.selectionStart);
-              return;
-            }
-            if (e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey) e.preventDefault();
-            // 输入历史 arrow-key recall(对齐 EchoAgent use-input-history)。
-            // 仅在未组合输入(中文输入法)且非 slash 菜单可见时响应。
-            if (!slashVisible && !e.nativeEvent.isComposing) {
-              const el = e.target as HTMLTextAreaElement;
-              const atFirstLine = el.selectionStart === 0 || text.length === 0;
-              const atLastLine = el.selectionStart === text.length;
-              // 已在历史导航中(cursor < items.length)时,↑/↓ 持续翻页,不受光标位置约束。
-              const navigating = histCursorRef.current < histRef.current.items.length;
-              if (e.key === "ArrowUp" && (atFirstLine || navigating)) {
-                if (histCursorRef.current === histRef.current.items.length) {
-                  draftRef.current = text; // 进入历史前暂存当前草稿
-                }
-                const r = navigateHistory(histRef.current, histCursorRef.current, "up", draftRef.current);
-                if (r.text !== text) {
-                  e.preventDefault();
-                  histCursorRef.current = r.cursor;
-                  updateText(r.text);
-                  requestAnimationFrame(() => {
-                    const t = ref.current;
-                    if (t) {
-                      t.selectionStart = t.selectionEnd = r.text.length;
-                    }
-                  });
-                }
-              } else if (e.key === "ArrowDown" && (atLastLine || navigating)) {
-                const r = navigateHistory(histRef.current, histCursorRef.current, "down", draftRef.current);
-                if (r.cursor !== histCursorRef.current) {
-                  e.preventDefault();
-                  histCursorRef.current = r.cursor;
-                  updateText(r.text);
-                  requestAnimationFrame(() => {
-                    const t = ref.current;
-                    if (t) {
-                      t.selectionStart = t.selectionEnd = r.text.length;
-                    }
-                  });
-                }
-              }
-            }
-          }}
-        />
-        {visiblePrediction && <div className="echo-composer__prediction" aria-hidden="true" data-testid="composer-prediction">
-          {visiblePrediction.text}
-        </div>}
-        {visiblePrediction && <span className="sr-only" id={predictionDescriptionId} role="status">输入建议「{visiblePrediction.text}」。按 Tab、右方向键或 Enter 填入草稿。</span>}
+        >
+          {usesSkillEditor ? <ComposerSkillEditor
+            ref={skillEditor}
+            value={text}
+            labels={skillLabels}
+            inputLabel={inputLabel}
+            describedBy={visiblePrediction ? predictionDescriptionId : undefined}
+            disabled={Boolean(inputDisabled)}
+            placeholder={inputPlaceholder}
+            onChange={handleInputChange}
+            onSelect={(offset, afterSkill) => {
+              setCursorPos(offset);
+              setCaretAfterSkill(afterSkill);
+            }}
+            onKeyDown={handleInputKeyDown}
+            onPaste={event => { if (!draftOnly) void handlePaste(event); }}
+          /> : <textarea
+            ref={ref}
+            className="echo-composer__input"
+            aria-label={inputLabel}
+            aria-describedby={visiblePrediction ? predictionDescriptionId : undefined}
+            rows={1}
+            value={text}
+            disabled={inputDisabled}
+            placeholder={inputPlaceholder}
+            onChange={event => {
+              handleInputChange(event.currentTarget.value);
+              setCursorPos(event.currentTarget.selectionStart);
+            }}
+            onSelect={event => setCursorPos(event.currentTarget.selectionStart)}
+            onClick={event => setCursorPos(event.currentTarget.selectionStart)}
+            onKeyUp={event => setCursorPos(event.currentTarget.selectionStart)}
+            onPaste={draftOnly ? undefined : handlePaste}
+            onKeyDown={event => {
+              handleInputKeyDown(event.nativeEvent);
+              if (event.nativeEvent.cancelBubble) event.stopPropagation();
+            }}
+          />}
+          {visiblePrediction && <div className="echo-composer__prediction" aria-hidden="true" data-testid="composer-prediction">
+            {visiblePrediction.text}
+          </div>}
+          {visiblePrediction && <span className="sr-only" id={predictionDescriptionId} role="status">输入建议「{visiblePrediction.text}」。按 Tab、右方向键或 Enter 填入草稿。</span>}
         </div>
         {visiblePrediction && <button type="button" className="echo-composer__prediction-accept"
           onClick={() => acceptPrediction(visiblePrediction.text)}><kbd>Tab</kbd> 填入建议</button>}
         {(text.length > 400 || text.split("\n").length > 8) && <button type="button" className="composer-expand-draft"
           disabled={!apiReady || awaitingQuestion || disabled} onClick={event => {
             event.stopPropagation();
-            setExpandedDraft({ scope: draftKey === undefined ? undefined : String(draftKey), selection: [ref.current?.selectionStart ?? 0, ref.current?.selectionEnd ?? 0] });
+            setExpandedDraft({ scope: draftKey === undefined ? undefined : String(draftKey), selection: inputSelection() });
           }}>展开编辑</button>}
         {/* Slash-command autocomplete */}
         {slashCommandsEnabled && apiReady && !streaming && (
           <SlashCommands
             ref={slashCommandsRef}
             text={text}
-            cursor={cursorPos}
+            cursor={slashCursor}
             sessionId={commandSessionId}
             cwd={cwd}
             refreshKey={commandRefreshKey}
@@ -1783,15 +1823,14 @@ export function Composer({
               allowMeetingHistoryWhileDisabled={!apiReady && !awaitingQuestion && !disabled}
               onPickFiles={pickFiles}
               onSelectExpert={onSelectExpert}
-              onSelectSkill={(name) => {
-                onSelectSkill?.(name);
-                if (!onSelectSkill) {
-                  updateText((prev) => {
-                    const prefix = prev.endsWith(" ") || prev === "" ? "" : " ";
-                    return prev + prefix + `/${name} `;
-                  });
-                  requestAnimationFrame(() => ref.current?.focus());
-                }
+              onSelectSkill={(name, displayName) => {
+                if (onSelectSkill) { onSelectSkill(name); return; }
+                const command = `/${name}`;
+                rememberSkillLabel(command, displayName || name);
+                const current = textRef.current;
+                const separator = current && !/\s$/.test(current) ? " " : "";
+                const next = `${current}${separator}${command} `;
+                updateTextAndCaret(next, next.length);
               }}
               cwd={cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd}
               onInstallSkill={() => setInstallSkillOpen(true)}
@@ -1800,26 +1839,6 @@ export function Composer({
               onOpenMeetingMinutes={onOpenMeetingMinutes}
             />
             {leadingTools}
-            {activeExpertName && (
-              <span className="echo-composer__expert-badge" title={`当前专家：${activeExpertName}`}>
-                <ThumbImg name={activeExpertName} local={activeExpertAvatar} size={18} shape="circle" />
-                {activeExpertName}
-                {onDismissExpert && (
-                  <button
-                    type="button"
-                    className="echo-composer__expert-badge__remove"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDismissExpert?.();
-                    }}
-                    aria-label="移除已选专家"
-                    title="移除已选专家"
-                  >
-                    <X size={11} strokeWidth={2} />
-                  </button>
-                )}
-              </span>
-            )}
             {showMeta && !permissionInline && (
               <div className="echo-composer-meta" role="group" aria-label="任务执行设置">
                 {onSelectWorkspace && (
@@ -1922,10 +1941,10 @@ export function Composer({
       )}
       {expandedDraft && expandedDraft.scope === (draftKey === undefined ? undefined : String(draftKey)) && <ExpandedDraftEditor
         value={text} onChange={value => { updateText(value); histCursorRef.current = histRef.current.items.length; }}
-        onPaste={handlePaste} disabled={!apiReady || awaitingQuestion || disabled} selection={expandedDraft.selection} returnFocus={ref.current}
+        onPaste={handlePaste} disabled={!apiReady || awaitingQuestion || disabled} selection={expandedDraft.selection} returnFocus={inputElement() ?? null}
         onClose={selection => {
           setExpandedDraft(null);
-          ref.current?.setSelectionRange(...selection);
+          selectInput(...selection);
           setCursorPos(selection[0]);
         }} />}
       {showDisclaimer && (

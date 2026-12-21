@@ -265,14 +265,7 @@ describe("HomePage", () => {
     // 召唤触发 quickPrompt 预填。
     const input = screen.getByRole("textbox") as HTMLTextAreaElement;
     expect(input.value).toBe("请帮我开始");
-    // 两处 chip 都有 ×。
-    const removeButtons = screen.getAllByRole("button", { name: "移除已选专家" });
-    expect(removeButtons.length).toBeGreaterThanOrEqual(2);
-
-    // 点击第一个移除按钮(顶部 chip)。
-    act(() => { fireEvent.click(removeButtons[0]); });
-
-    // store 清空 → 两处 chip 消失。
+    act(() => { fireEvent.click(screen.getByRole("button", { name: "移除已选专家" })); });
     expect(usePendingExpertStore.getState().expert).toBeNull();
     expect(screen.queryByRole("button", { name: "移除已选专家" })).toBeNull();
     // 输入框已预填的文字保留(只撤销专家身份,不破坏用户文本)。
@@ -295,7 +288,7 @@ describe("HomePage", () => {
 
     // 第一次 dismiss。
     act(() => {
-      fireEvent.click(screen.getAllByRole("button", { name: "移除已选专家" })[0]);
+      fireEvent.click(screen.getByRole("button", { name: "移除已选专家" }));
     });
     expect(usePendingExpertStore.getState().expert).toBeNull();
 

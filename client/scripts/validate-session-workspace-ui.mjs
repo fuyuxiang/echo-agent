@@ -185,8 +185,8 @@ try {
   await page.goto(`${base}?surface=home&automaticWorkspace=1&state=loading`);
   assert.ok(await page.getByRole("button", {name:"自动工作区：点击为本次任务选择固定目录",exact:true}).isDisabled());
 
-  // With a wide sidebar and large text, the expert and long folder must
-  // both stay usable when the footer needs more than one row.
+  // With a wide sidebar and large text, selecting an expert must leave the
+  // folder and permission controls in their original footer positions.
   const tight = await browser.newPage({ viewport: { width: 1024, height: 680 } });
   await tight.addInitScript(() => {
     Object.defineProperty(navigator, "userAgent", { value: `${navigator.userAgent} Macintosh` });
@@ -200,6 +200,14 @@ try {
   await tight.evaluate(() => { document.documentElement.style.fontSize = `${(16 * 18) / 13}px`; });
   await tight.locator(".workspace-picker__trigger").click();
   await tight.waitForFunction(path => document.querySelector(".workspace-picker__trigger")?.getAttribute("data-tip") === `${path}（点击更换）`, tightPath);
+  const footerLayout = () => tight.evaluate(() => {
+    const footer = document.querySelector(".echo-composer__footer").getBoundingClientRect();
+    return [".workspace-picker__trigger", ".permission-picker__trigger"].map(selector => {
+      const rect = document.querySelector(selector).getBoundingClientRect();
+      return [rect.left - footer.left, rect.top - footer.top];
+    });
+  });
+  const footerBeforeExpert = await footerLayout();
   await tight.evaluate(async () => {
     const { usePendingExpertStore } = await import("/src/stores/pending-expert-store.ts");
     usePendingExpertStore.getState().set({
@@ -212,23 +220,24 @@ try {
   });
   const removeExpert = tight.locator(".echo-composer__expert-badge__remove");
   await removeExpert.waitFor();
+  assert.equal(await removeExpert.count(), 1);
+  assert.deepEqual(await footerLayout(), footerBeforeExpert);
   const tightLayout = await tight.evaluate(() => {
     const box = selector => document.querySelector(selector).getBoundingClientRect();
-    const footer = box(".echo-composer__footer");
     const trigger = box(".workspace-picker__trigger");
     const label = box(".workspace-picker__label");
     const expert = box(".echo-composer__expert-badge");
     const remove = box(".echo-composer__expert-badge__remove");
     const composer = document.querySelector(".echo-composer");
     return {
-      footerHeight: footer.height,
+      expertAboveInput: expert.bottom <= box(".echo-composer__input").top,
       triggerWidth: trigger.width,
       labelVisible: label.width > 0 && label.left >= trigger.left && label.right <= trigger.right,
       expertRemoveVisible: remove.left >= expert.left && remove.right <= expert.right,
       overflow: document.documentElement.scrollWidth > innerWidth + 1 || composer.scrollWidth > composer.clientWidth + 1,
     };
   });
-  assert.ok(tightLayout.footerHeight > 40, `Tight footer should wrap: ${JSON.stringify(tightLayout)}`);
+  assert.ok(tightLayout.expertAboveInput, "Expert badge must appear above the editor");
   assert.ok(tightLayout.triggerWidth <= 180, "Long folder label must still cap within 180px");
   assert.ok(tightLayout.labelVisible, `Folder label must stay visible: ${JSON.stringify(tightLayout)}`);
   assert.ok(tightLayout.expertRemoveVisible, `Expert remove control must stay visible: ${JSON.stringify(tightLayout)}`);

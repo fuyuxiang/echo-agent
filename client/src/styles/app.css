@@ -3633,7 +3633,7 @@ button.diff__path {
 
 /* Keep the empty, waiting composer secondary while a question owns input.
    Existing drafts keep their normal height and become editable after resolution. */
-.chatview__footer:has(.question-inline) .echo-composer__input:placeholder-shown {
+.chatview__footer:has(.question-inline) .echo-composer__input:is(:placeholder-shown, [data-empty="true"]) {
   min-height: 24px;
   max-height: 24px;
 }
@@ -4791,9 +4791,9 @@ button.diff__path {
 .echo-composer__input:disabled {
   cursor: pointer;
 }
-/* Expert badge in composer footer (mirrors EchoAgent's input-area expert tag) */
 .echo-composer__expert-badge {
   display: inline-flex;
+  align-self: flex-start;
   align-items: center;
   gap: 5px;
   padding: 3px 4px 3px 7px;
@@ -4801,12 +4801,16 @@ button.diff__path {
   font-weight: 500;
   color: var(--echo-text-medium);
   background: var(--echo-bg-hover, rgba(0,0,0,0.04));
-  border-radius: 999px;
+  border-radius: 6px;
   white-space: nowrap;
-  max-width: 180px;
+  max-width: 100%;
+  user-select: none;
+}
+.echo-composer__expert-badge > .um-thumb-wrap { flex-shrink: 0; }
+.echo-composer__expert-badge__name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  user-select: none;
 }
 .echo-composer__expert-badge__remove {
   display: inline-flex;

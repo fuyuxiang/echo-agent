@@ -21,7 +21,7 @@ interface InputAddMenuProps {
   /** Chat readiness may block actions while local meeting history remains accessible. */
   allowMeetingHistoryWhileDisabled?: boolean;
   onSelectExpert?: (agent: AgentEntry) => void;
-  onSelectSkill?: (skillName: string) => void;
+  onSelectSkill?: (skillName: string, displayName?: string) => void;
   cwd?: string;
   onInstallSkill?: () => void;
   onOpenCapability?: OpenComposerCapability;
@@ -517,10 +517,10 @@ export function InputAddMenu({
     onSelectExpert?.(agent);
   };
 
-  const handleSelectSkill = (name: string) => {
+  const handleSelectSkill = (skill: SkillInfo) => {
     if (disabled) return;
     close();
-    onSelectSkill?.(name);
+    onSelectSkill?.(skill.name, skill.displayName);
   };
 
   const runCatalogAction = (action: () => void) => {
@@ -605,7 +605,7 @@ export function InputAddMenu({
             type="button"
             className="iam-sub-item"
             role="menuitem"
-            onClick={() => handleSelectSkill(s.name)}
+            onClick={() => handleSelectSkill(s)}
           >
             <SkillTabIcon size="sm" />
             <span className="iam-sub-text">

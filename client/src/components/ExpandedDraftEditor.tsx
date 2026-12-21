@@ -8,7 +8,7 @@ import { useModalFocus } from "@/lib/use-modal-focus";
 export function ExpandedDraftEditor({ value, onChange, onPaste, onClose, selection, returnFocus, disabled }: {
   value: string; onChange: (value: string) => void; onPaste: ClipboardEventHandler<HTMLTextAreaElement>;
   onClose: (selection: [number, number]) => void; selection: [number, number];
-  returnFocus: HTMLTextAreaElement | null; disabled?: boolean;
+  returnFocus: HTMLElement | null; disabled?: boolean;
 }) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const close = () => onClose(inputRef.current ? [inputRef.current.selectionStart, inputRef.current.selectionEnd] : selection);
