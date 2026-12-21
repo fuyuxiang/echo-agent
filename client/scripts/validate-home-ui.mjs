@@ -284,7 +284,7 @@ try {
       assert.equal(await page.getByRole("heading", { name: "今天想完成什么？" }).count(), 0);
       assert.equal(await page.getByText("正在创建任务…", { exact: true }).count(), 0);
       assert.ok(await page.getByRole("status").filter({ hasText: "正在准备对话" }).isVisible());
-      assert.ok(await page.getByRole("button", { name: "取消创建", exact: true }).isVisible());
+      assert.equal(await page.getByRole("button", { name: "取消创建", exact: true }).count(), 0);
       const bounds = await preview.boundingBox();
       assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
       await page.screenshot({ path: join(output, `home-${width}-${theme}-pending-conversation.png`) });
@@ -297,14 +297,21 @@ try {
       assert.ok(await page.getByRole("alert").filter({ hasText: "创建任务失败" }).isVisible());
       assert.ok(await page.getByRole("button", { name: "发送", exact: true }).isEnabled());
 
-      // Cancelling the pending preview returns to the editor with the draft kept.
+      // A timed-out retry also returns to the editor with the original draft.
       await input.press("Enter");
       await preview.waitFor({ state: "visible" });
-      await page.getByRole("button", { name: "取消创建", exact: true }).click();
+      assert.ok((await preview.innerText()).includes(prompt));
+      if (width === 1440) assert.ok(await preview.getByRole("button", { name: "打开附件 项目资料.txt" }).isVisible());
+      const timeout = "创建 Agent 会话超时（45 秒），请重试";
+      await page.evaluate(error => window.failHomeReviewSend(error), timeout);
       await input.waitFor({ state: "visible" });
       assert.equal(await input.inputValue(), prompt);
-      assert.equal(await page.getByRole("button", { name: "取消创建", exact: true }).count(), 0);
+      if (width === 1440) assert.ok(await page.getByRole("button", { name: "预览附件 项目资料.txt" }).isVisible());
       await page.waitForFunction(() => document.activeElement?.matches(".echo-composer__input"));
+      const timeoutAlert = page.getByRole("alert").filter({ hasText: "创建任务失败" });
+      await timeoutAlert.locator("summary").click();
+      assert.ok(await timeoutAlert.getByText(timeout, { exact: true }).isVisible());
+      assert.ok(await page.getByRole("button", { name: "发送", exact: true }).isEnabled());
     }
 
     if (width === 1024 && font === 18) {

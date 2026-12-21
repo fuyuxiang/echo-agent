@@ -22,7 +22,6 @@ vi.mock("../HomePage", () => ({ HomePage: (props: ComponentProps<typeof import("
   <button onClick={() => props.onSelectExpert?.({name:"Review",description:"review",scope:"user",path:"/fixture/agents/review.md",raw:"---\nname: Review\n---\nVerify the task"})}>输入菜单选择专家</button>
   <button onClick={() => void props.onSend("my unsent task")}>发送专家任务</button>
   {props.pendingTask && <div role="status">{props.pendingTask.text}</div>}
-  {props.pendingTask && props.onCancelPendingTask && <button onClick={props.onCancelPendingTask}>取消创建</button>}
   {props.sendError && <div role="alert">{props.sendError}</div>}
 </div> }));
 const teamProject = { id: "project", name: "Team", goal: "Deliver", scopeId: "scope", ownerId: "c", revision: 1, updatedAt: 0, role: "admin" as const, members: [], tasks: [{ id: "task", title: "Review", description: "Check interface", acceptance: "Pass", assigneeId: "other", assigneeName: "Other", status: "pending" as const, revision: 1, updatedAt: 0 }], decisions: [], assets: [], events: [] };
@@ -139,102 +138,30 @@ describe("expert task persistent binding admission", () => {
     expect(client.agentNewSession).toHaveBeenCalledTimes(1);
     expect(client.agentSend).toHaveBeenCalledTimes(1);
   });
-  it("准备工作区期间取消立即回到编辑，迟到目录不会创建会话", async () => {
-    let finishWorkspace!: (cwd: string) => void;
-    vi.mocked(client.agentPrepareTaskWorkspace).mockImplementationOnce(() => new Promise(resolve => { finishWorkspace = resolve; }));
-    await start();
-    fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
-    await waitFor(() => expect(client.agentPrepareTaskWorkspace).toHaveBeenCalledOnce());
-    expect(screen.getByText("my unsent task", { selector: '[role="status"]' })).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "取消创建" }));
-    await waitFor(() => expect(screen.queryByText("my unsent task", { selector: '[role="status"]' })).toBeNull());
-    expect(client.agentNewSession).not.toHaveBeenCalled();
-    expect(client.agentSend).not.toHaveBeenCalled();
-    await act(async () => { finishWorkspace("/workspace/Tasks/late"); });
-    expect(client.agentNewSession).not.toHaveBeenCalled();
-    expect(client.agentSend).not.toHaveBeenCalled();
-    expect(client.agentDeleteSession).not.toHaveBeenCalled();
-    expect(useSessionsStore.getState().currentSessionId).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
-    await screen.findByText("已进入会话");
-    expect(client.agentNewSession).toHaveBeenCalledTimes(1);
-    expect(client.agentSend).toHaveBeenCalledTimes(1);
-  });
-  it("会话创建期间取消：界面先恢复，迟到会话被清理且不发送首条消息", async () => {
-    let complete!: (id: string) => void;
-    vi.mocked(client.agentPrepareTaskWorkspace).mockResolvedValueOnce("/workspace/Tasks/cancelled");
-    vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
-    await start();
-    fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
-    await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: "取消创建" }));
-    await waitFor(() => expect(screen.queryByText("my unsent task", { selector: '[role="status"]' })).toBeNull());
-    expect(useSessionsStore.getState().currentSessionId).toBeNull();
-    await act(async () => { complete("late-cancelled-session"); });
-    await waitFor(() => expect(client.agentDeleteSession).toHaveBeenCalledWith("late-cancelled-session", "/workspace/Tasks/cancelled"));
-    expect(client.agentSend).not.toHaveBeenCalled();
-    expect(useSessionsStore.getState().currentSessionId).toBeNull();
-    expect(screen.queryByText("已进入会话")).toBeNull();
-  });
-  it("专家绑定等待期间取消：绑定返回后再清理未开始会话", async () => {
-    let resolveBinding!: (value: boolean) => void;
-    vi.mocked(client.agentSetSessionExpert).mockImplementationOnce(() => new Promise<boolean>(resolve => { resolveBinding = resolve; }));
-    await start();
-    fireEvent.click(screen.getByRole("button", { name: "输入菜单选择专家" }));
-    fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
-    await waitFor(() => expect(client.agentSetSessionExpert).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: "取消创建" }));
-    await waitFor(() => expect(screen.queryByText("my unsent task", { selector: '[role="status"]' })).toBeNull());
-    expect(client.agentDeleteSession).not.toHaveBeenCalled();
-    await act(async () => { resolveBinding(true); });
-    await waitFor(() => expect(client.agentDeleteSession).toHaveBeenCalledWith("new-session", expect.stringMatching(/^\/workspace\/Tasks\//)));
-    expect(client.agentSend).not.toHaveBeenCalled();
-    expect(usePendingExpertStore.getState().expert?.name).toBe("Review");
-    expect(useSessionsStore.getState().currentSessionId).toBeNull();
-  });
-  it("专家会话信息等待期间取消：信息返回后才清理未开始会话", async () => {
-    let resolveInfo!: (value: Awaited<ReturnType<typeof client.agentSessionInfo>>) => void;
-    vi.mocked(client.agentSessionInfo).mockImplementationOnce(() => new Promise(resolve => { resolveInfo = resolve; }));
-    await start();
-    fireEvent.click(screen.getByRole("button", { name: "输入菜单选择专家" }));
-    fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
-    await waitFor(() => expect(client.agentSessionInfo).toHaveBeenCalledWith("new-session"));
-    fireEvent.click(screen.getByRole("button", { name: "取消创建" }));
-    await waitFor(() => expect(screen.queryByText("my unsent task", { selector: '[role="status"]' })).toBeNull());
-    expect(client.agentDeleteSession).not.toHaveBeenCalled();
-    expect(client.agentSetSessionExpert).not.toHaveBeenCalled();
-    await act(async () => { resolveInfo({ model: "model-b" } as never); });
-    await waitFor(() => expect(client.agentDeleteSession).toHaveBeenCalledWith("new-session", expect.stringMatching(/^\/workspace\/Tasks\//)));
-    expect(client.agentSetSessionExpert).not.toHaveBeenCalled();
-    expect(client.agentSend).not.toHaveBeenCalled();
-    expect(usePendingExpertStore.getState().expert?.name).toBe("Review");
-    expect(useSessionsStore.getState().currentSessionId).toBeNull();
-    expect(screen.queryByText("已进入会话")).toBeNull();
-  });
-  it("取消后立即重试：新任务正常进入会话，旧请求迟到只清理旧会话", async () => {
-    let completeLate!: (id: string) => void;
+  it("会话创建超时后结束等待，允许重试并只发送一次首条消息", async () => {
+    let rejectCreation!: (error: Error) => void;
     vi.mocked(client.agentNewSession)
-      .mockImplementationOnce(() => new Promise(resolve => { completeLate = resolve; }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectCreation = reject; }))
       .mockResolvedValueOnce("retry-session");
     await start();
-    fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
+    const send = screen.getByRole("button", { name: "发送专家任务" });
+    fireEvent.click(send);
     await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole("button", { name: "取消创建" }));
-    await waitFor(() => expect(screen.queryByText("my unsent task", { selector: '[role="status"]' })).toBeNull());
+    expect(screen.getByText("my unsent task", { selector: '[role="status"]' })).toBeVisible();
 
-    fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
+    const timeout = "创建 Agent 会话超时（45 秒），请重试";
+    await act(async () => { rejectCreation(new Error(timeout)); });
+    expect(screen.queryByText("my unsent task", { selector: '[role="status"]' })).not.toBeInTheDocument();
+    expect(screen.getByText(timeout, { selector: '[role="alert"]' })).toBeVisible();
+    expect(client.agentSend).not.toHaveBeenCalled();
+    expect(useSessionsStore.getState().currentSessionId).toBeNull();
+
+    fireEvent.click(send);
     await screen.findByText("已进入会话");
-    expect(client.agentNewSession).toHaveBeenCalledTimes(2);
+    const workspaceCalls = vi.mocked(client.agentPrepareTaskWorkspace).mock.calls;
+    expect(workspaceCalls).toHaveLength(2);
+    expect(workspaceCalls[1]).toEqual(workspaceCalls[0]);
     expect(client.agentSend).toHaveBeenCalledExactlyOnceWith("retry-session", "my unsent task", [], "my unsent task", expect.any(String));
-    expect(client.agentDeleteSession).not.toHaveBeenCalled();
-    expect(useSessionsStore.getState().currentSessionId).toBe("retry-session");
-
-    await act(async () => { completeLate("late-first-session"); });
-    await waitFor(() => expect(client.agentDeleteSession).toHaveBeenCalledExactlyOnceWith("late-first-session", expect.stringMatching(/^\/workspace\/Tasks\//)));
-    expect(client.agentSend).toHaveBeenCalledTimes(1);
-    expect(useSessionsStore.getState().currentSessionId).toBe("retry-session");
-    expect(screen.getByText("已进入会话")).toBeVisible();
   });
   it("组织恢复请求持续等待时，个人模型任务仍可初始化并发送", async () => {
     vi.mocked(invoke).mockImplementation(async command => {

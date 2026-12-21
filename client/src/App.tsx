@@ -225,30 +225,6 @@ class SessionNavigationSupersededError extends TrayActionCancelled {
   }
 }
 
-const NEW_TASK_CANCELLED = Symbol("newTaskCancelled");
-type TaskCreationCancellation = {
-  readonly cancelled: boolean;
-  readonly signal: Promise<typeof NEW_TASK_CANCELLED>;
-  cancel: () => void;
-};
-/** Lets the pending preview return to the editor before a native create call settles. */
-function createTaskCreationCancellation(): TaskCreationCancellation {
-  let resolveCancel!: () => void;
-  const signal = new Promise<typeof NEW_TASK_CANCELLED>((resolve) => {
-    resolveCancel = () => resolve(NEW_TASK_CANCELLED);
-  });
-  let cancelled = false;
-  return {
-    signal,
-    get cancelled() { return cancelled; },
-    cancel() {
-      if (cancelled) return;
-      cancelled = true;
-      resolveCancel();
-    },
-  };
-}
-
 function publishQuotaAlert(
   records: UsageRecord[],
   config: QuotaConfig | null,
@@ -521,7 +497,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const defaultModelIdRef = useRef<string | undefined>();
   const promptedUpdateVersionRef = useRef<string | null>(null);
   const newSessionPendingRef = useRef(false);
-  const newSessionCancelRef = useRef<TaskCreationCancellation | null>(null);
   const selectionGenerationRef = useRef(0);
   const handleProjectNavigation = useCallback(() => { selectionGenerationRef.current += 1; }, []);
   const sessionCatalogGenerationRef = useRef(0);
@@ -1913,10 +1888,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
   };
 
-  const handleCancelNewTask = useCallback(() => {
-    newSessionCancelRef.current?.cancel();
-  }, []);
-
   const handleSendNew = async (text: string, attachments: string[] = []): Promise<boolean> => {
     // Composer also locks its button while this promise is pending, but this
     // app-level guard survives a view remount and protects every programmatic
@@ -1925,63 +1896,26 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     let modelId = requireConfiguredModel();
     if (!modelId) return false;
     if (!ensureQuotaAllowsSend()) return false;
-    const cancellation = createTaskCreationCancellation();
-    newSessionCancelRef.current = cancellation;
     newSessionPendingRef.current = true;
     const creation = captureTaskCreation();
     let cwd = newSessionTargetCwd;
     const pendingExpert = usePendingExpertStore.getState().expert;
     let createdSessionId: string | null = null;
-    const race = <T,>(promise: Promise<T>) =>
-      Promise.race<T | typeof NEW_TASK_CANCELLED>([promise, cancellation.signal]);
-    // Cancellation returns to the editor immediately; a native call that is
-    // already in flight still finishes, so its unstarted session is removed.
-    const discardCancelled = (after?: Promise<unknown>) => {
-      const discard = () => {
-        if (!createdSessionId) return;
-        const sessionId = createdSessionId;
-        createdSessionId = null;
-        void discardUnstartedTask(sessionId, cwd);
-      };
-      if (after) void after.then(discard, discard);
-      else discard();
-    };
     setCreatingSession(true);
     setHomeSendError(null);
     setPendingHomeTask({ selection: creation.selection, text, attachments });
     try {
-      if (automaticWorkspace) {
-        const prepared = await race(agentPrepareTaskWorkspace(taskWorkspaceRequestRef.current));
-        if (prepared === NEW_TASK_CANCELLED) return false;
-        cwd = prepared;
-      }
-      if (cancellation.cancelled) return false;
-      const sessionPromise = pendingExpert?.definitionPath && pendingExpert.definitionRaw
-        ? agentNewSession(cwd, modelId, undefined, undefined, { name: pendingExpert.name, path: pendingExpert.definitionPath, raw: pendingExpert.definitionRaw, ...(newSessionModelOverrideRef.current ? { modelOverride: newSessionModelOverrideRef.current } : {}) })
-        : agentNewSession(cwd, modelId);
-      const sessionId = await race(sessionPromise);
-      if (sessionId === NEW_TASK_CANCELLED) {
-        void sessionPromise.then(id => {
-          if (id) void discardUnstartedTask(id, cwd);
-        }).catch(() => {});
-        return false;
-      }
+      if (automaticWorkspace) cwd = await agentPrepareTaskWorkspace(taskWorkspaceRequestRef.current);
+      const sessionId = pendingExpert?.definitionPath && pendingExpert.definitionRaw
+        ? await agentNewSession(cwd, modelId, undefined, undefined, { name: pendingExpert.name, path: pendingExpert.definitionPath, raw: pendingExpert.definitionRaw, ...(newSessionModelOverrideRef.current ? { modelOverride: newSessionModelOverrideRef.current } : {}) })
+        : await agentNewSession(cwd, modelId);
       createdSessionId = sessionId;
-      if (cancellation.cancelled) { discardCancelled(); return false; }
-      if (pendingExpert) {
-        const infoPromise = agentSessionInfo(sessionId);
-        const info = await race(infoPromise);
-        if (info === NEW_TASK_CANCELLED) { discardCancelled(infoPromise); return false; }
-        modelId = info?.model || modelId;
-      }
+      if (pendingExpert) modelId = (await agentSessionInfo(sessionId))?.model || modelId;
       taskWorkspaceRequestRef.current = crypto.randomUUID();
       if (pendingExpert) {
-        const savePromise = agentSetSessionExpert(sessionId, pendingExpert.expertId, pendingExpert.name, "local", pendingExpert.avatarLocal, pendingExpert.definitionPath, pendingExpert.definitionRaw);
-        const saved = await race(savePromise);
-        if (saved === NEW_TASK_CANCELLED) { discardCancelled(savePromise); return false; }
+        const saved = await agentSetSessionExpert(sessionId, pendingExpert.expertId, pendingExpert.name, "local", pendingExpert.avatarLocal, pendingExpert.definitionPath, pendingExpert.definitionRaw);
         if (!saved) throw new Error("专家身份未能保存，请重试；本次消息尚未发送");
       }
-      if (cancellation.cancelled) { discardCancelled(); return false; }
       bindCreatedTaskKnowledge(sessionId, creation);
       // Creation may outlive the home composer. Keep the admitted task scoped
       // to its own transcript without taking the user away from newer navigation.
@@ -2030,10 +1964,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       setHomeSendError(null);
       return true;
     } catch (e) {
-      if (cancellation.cancelled) {
-        discardCancelled();
-        return false;
-      }
       console.error('[EchoAgent] handleSendNew error:', e);
       if (createdSessionId && sessionsStore.getState().currentSessionId !== createdSessionId) {
         try {
@@ -2047,13 +1977,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       showToast(`创建会话失败：${error}`, 6000);
       return false;
     } finally {
-      if (newSessionCancelRef.current === cancellation) {
-        newSessionCancelRef.current = null;
-        newSessionPendingRef.current = false;
-        setCreatingSession(false);
-        setPendingHomeTask(null);
-      }
-      if (cancellation.cancelled) showToast("已取消创建任务，输入已保留", 5000);
+      newSessionPendingRef.current = false;
+      setCreatingSession(false);
+      setPendingHomeTask(null);
     }
   };
 
@@ -4197,7 +4123,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                     : init.auth.reason}
                   creatingSession={creatingSession}
                   pendingTask={pendingHomeTask?.selection === selectionGenerationRef.current ? pendingHomeTask : undefined}
-                  onCancelPendingTask={handleCancelNewTask}
                   sendError={homeSendError}
                   onOpenSettings={() => openSettings("model")}
                   onPlaceholder={handlePlaceholder}

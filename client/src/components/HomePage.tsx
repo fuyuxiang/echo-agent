@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useModalPresence } from "@/lib/use-modal-focus";
 import { AttachmentList } from "./AttachmentList";
-import { Button } from "./Button";
 import { Composer } from "./Composer";
 import { WaitingIndicator } from "./WaitingIndicator";
 import type { ModelOption } from "./ModelSelector";
@@ -29,7 +28,6 @@ export function HomePage({
   setupHint,
   creatingSession,
   pendingTask,
-  onCancelPendingTask,
   sendError,
   onOpenSettings,
   onPlaceholder,
@@ -59,7 +57,6 @@ export function HomePage({
   setupHint?: string;
   creatingSession?: boolean;
   pendingTask?: { text: string; attachments: string[] };
-  onCancelPendingTask?: () => void;
   sendError?: string | null;
   onOpenSettings: () => void;
   onPlaceholder: (label: string) => void;
@@ -240,8 +237,6 @@ export function HomePage({
                   <div className="msg-progress-row home__pending-row">
                     <WaitingIndicator />
                     <span role="status">正在准备对话</span>
-                    {onCancelPendingTask && <Button type="button" size="compact" variant="ghost"
-                      className="home__pending-cancel" data-tip="返回编辑，保留输入和附件" onClick={onCancelPendingTask}>取消创建</Button>}
                   </div>
                 </div>
               </div>

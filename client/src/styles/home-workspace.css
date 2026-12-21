@@ -106,7 +106,6 @@
 .home__send-error details p { margin: 4px 0 0; }
 .home__pending-row { align-items: center; }
 .home__pending-row .waiting-indicator { align-self: center; margin-block-start: 0; }
-.echo-button.home__pending-cancel { margin-inline-start: 8px; --button-fg: var(--echo-text-medium); }
 
 .echo-composer-wrap--home {
   padding: 0;

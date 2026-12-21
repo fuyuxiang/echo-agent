@@ -106,12 +106,12 @@ describe("HomePage", () => {
     }
   });
 
-  it("创建中的预告页提供取消创建入口", () => {
-    const onCancel = vi.fn();
-    render(<HomePage {...base} creatingSession pendingTask={{ text: "整理资料", attachments: [] }} onCancelPendingTask={onCancel} />);
+  it("创建中展示待发送内容和准备状态", () => {
+    render(<HomePage {...base} creatingSession pendingTask={{ text: "整理资料", attachments: [] }} />);
+    expect(screen.getByText("整理资料")).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("正在准备对话");
-    fireEvent.click(screen.getByRole("button", { name: "取消创建" }));
-    expect(onCancel).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "取消创建" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
   it("添加和移除文件时更新引导，保留用户文字，移除最后一份文件后回到输入框", async () => {
