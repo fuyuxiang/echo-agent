@@ -33,7 +33,7 @@ export interface ClientSlashCommand extends SlashCommand {
  * stay out of this table so they continue through ACP's normal prompt path.
  */
 export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
-  { name: "help", description: "打开帮助与问题排查", source: "client" },
+  { name: "help", description: "打开关于页面", source: "client" },
   { name: "new", description: "新建任务，当前任务保留在历史记录中", source: "client" },
   { name: "clear", description: "清空当前视图并开始新任务", source: "client" },
   { name: "search", description: "搜索任务和对话历史", source: "client" },

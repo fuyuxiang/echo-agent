@@ -36,14 +36,19 @@ interface UpdateStore {
 }
 
 let inFlight: Promise<void> | null = null;
+let manualCheckRequested = false;
 
 export const useUpdateStore = create<UpdateStore>((set, get) => ({
   status: "idle",
   downloaded: 0,
 
   check: async (manual = false) => {
-    if (inFlight) return inFlight;
+    if (inFlight) {
+      if (manual && get().status === "checking") manualCheckRequested = true;
+      return inFlight;
+    }
     if (!manual && get().status !== "idle") return;
+    manualCheckRequested = manual;
 
     inFlight = (async () => {
       set({ status: "checking", error: undefined, errorStage: undefined, downloaded: 0, total: undefined });
@@ -61,9 +66,8 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
       } catch (error) {
         const message = friendlyUpdateError(error);
         // A startup check must never interrupt an offline/VPN-less launch.
-        // Keep the diagnostic for Help, but only turn it into a visible error
-        // state when the user explicitly asked for a check.
-        set({ status: manual ? "error" : "idle", error: message, errorStage: "check" });
+        // A manual check can join the same request while startup is checking.
+        set({ status: manualCheckRequested ? "error" : "idle", error: message, errorStage: "check" });
       } finally {
         inFlight = null;
       }

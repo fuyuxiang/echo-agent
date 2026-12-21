@@ -40,8 +40,9 @@ const SETTINGS_SEARCH: SettingsSearchEntry[] = [
   { section: "data", title: "旧版工作台资料", category: "数据管理", keywords: "旧草稿 队列 迁移 档案 核验", target: "legacy-workspace" },
   { section: "data", title: "本地数据目录", category: "数据管理", keywords: "文件夹 存储位置 路径", target: "data-directory" },
   { section: "archived", title: "已归档会话", category: "数据管理", keywords: "任务 恢复 删除 聊天 历史" },
-  { section: "help", title: "版本与更新", category: "帮助与更新", keywords: "升级 检查 安装 下载 关于", target: "updates" },
-  { section: "help", title: "常见问题与使用帮助", category: "帮助与更新", keywords: "文档 排查 支持 问题", target: "help-faq" },
+  { section: "help", title: "版本与更新", category: "关于", keywords: "帮助与更新 升级 检查 安装 下载", target: "updates" },
+  { section: "help", title: "关于 EchoPilot", category: "关于", keywords: "官方网站 官网 www.ojlab.com", target: "about-website" },
+  { section: "help", title: "关注我们", category: "关于", keywords: "二维码 微信 公众号 QQ 社群 视频号", target: "about-social" },
 ];
 
 export function searchSettings(query: string): SettingsSearchEntry[] {

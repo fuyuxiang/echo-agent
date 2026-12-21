@@ -622,7 +622,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
 
   // Update checks run after the shell is interactive and never block agent
   // initialization. Offline/VPN failures stay silent until the user opens the
-  // updater manually from Help.
+  // updater manually.
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void useUpdateStore.getState().check(false);
@@ -633,27 +633,35 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   useEffect(() => {
     if (updateStatus !== "available" || !availableUpdateVersion) return;
     if (promptedUpdateVersionRef.current === availableUpdateVersion) return;
+    if (updateDialogOpen) {
+      promptedUpdateVersionRef.current = availableUpdateVersion;
+      return;
+    }
     // Do not interrupt an operation that already owns focus. The effect runs
     // again when the active dialog closes, so the update prompt is deferred
     // instead of lost or stacked above an unrelated workflow.
     if (modalOpen || settingsOpen || searchOpen || aboutOpen) return;
     promptedUpdateVersionRef.current = availableUpdateVersion;
     setUpdateDialogOpen(true);
-  }, [aboutOpen, availableUpdateVersion, modalOpen, searchOpen, settingsOpen, updateStatus]);
+  }, [aboutOpen, availableUpdateVersion, modalOpen, searchOpen, settingsOpen, updateDialogOpen, updateStatus]);
+
+  const openUpdateDialog = useCallback(() => {
+    setUpdateDialogOpen(true);
+    const updater = useUpdateStore.getState();
+    if (["idle", "checking", "up-to-date", "error"].includes(updater.status)) void updater.check(true);
+  }, []);
 
   const handleCheckForUpdates = useCallback(() => {
     setSettingsOpen(false);
     setSearchOpen(false);
     setAboutOpen(false);
-    setUpdateDialogOpen(true);
-    const updater = useUpdateStore.getState();
-    if (updater.status !== "ready" && updater.status !== "downloading") void updater.check(true);
-  }, []);
+    openUpdateDialog();
+  }, [openUpdateDialog]);
 
   useEffect(() => useUpdateStore.subscribe((next, previous) => {
     if (previous.status !== "downloading" || updateDialogOpen) return;
-    if (next.status === "ready") showToast(`EchoPilot ${next.update?.version ?? ""} 已下载，可在「帮助与更新」中安装`, 6000);
-    if (next.status === "error") showToast(next.error ?? "下载更新失败，可在「帮助与更新」中重试", 6000, "error");
+    if (next.status === "ready") showToast(`EchoPilot ${next.update?.version ?? ""} 已下载，可在「关于」中安装`, 6000);
+    if (next.status === "error") showToast(next.error ?? "下载更新失败，可在「关于」中重试", 6000, "error");
   }), [showToast, updateDialogOpen]);
 
   useEffect(() => {
@@ -4187,6 +4195,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             cwd={activeSessionCwd || newSessionTargetCwd}
             onClose={() => setSettingsOpen(false)}
             onModelsChanged={refreshModels}
+            onCheckForUpdates={openUpdateDialog}
             onOpenOrganization={() => { setSettingsOpen(false); handleNavigate("组织"); }}
             onRestoreSession={handleArchiveSession}
             sessionHistory={historyControls(true)}

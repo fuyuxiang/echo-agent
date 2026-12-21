@@ -11,7 +11,7 @@ import {
   Database,
   BarChart3,
   Shield,
-  HelpCircle,
+  Info,
   X,
   Bell,
   type LucideIcon,
@@ -85,7 +85,7 @@ const NAV_GROUPS: NavGroup[] = [
     { id: "data", label: "数据管理", icon: Database },
   ] },
   { label: "关于与支持", items: [
-    { id: "help", label: "帮助与更新", icon: HelpCircle },
+    { id: "help", label: "关于", icon: Info },
   ] },
 ];
 
@@ -119,6 +119,7 @@ export function SettingsPanel({
   onOpenSession,
   onOpenAutomation,
   onOpenOrganization,
+  onCheckForUpdates,
   onToast,
 }: {
   open: boolean;
@@ -142,6 +143,7 @@ export function SettingsPanel({
   onOpenSession?: (sessionId: string, cwd?: string) => void | Promise<void>;
   onOpenAutomation?: (automationId: string, recordId?: string) => void | Promise<void>;
   onOpenOrganization?: () => void;
+  onCheckForUpdates?: () => void;
   onToast?: (message: string) => void;
 }) {
   const [active, setActive] = useState<SettingsSectionId>(() => resolveSection(initialSection).section);
@@ -376,7 +378,7 @@ export function SettingsPanel({
                   <PersonalMemoryPanel key={memoryEntry} initialView={navigationTarget?.target === "memory-status" ? "support" : navigationTarget?.target === "memory-management" ? "manage" : "overview"} cwd={cwd} sessionId={sessionId} onToast={onToast} onOpenSession={onOpenSession} onUnsavedChange={setMemoryDirty} onBusyChange={setMemoryBusy} />
                 </div>
               ) : active === "help" ? (
-                <HelpSettingsPanel />
+                <HelpSettingsPanel onCheckForUpdates={onCheckForUpdates} />
               ) : active === "security" ? (
                 <SecuritySettingsPanel onOpenTask={onOpenSession ? id => confirmLeave(() => {
                   void Promise.resolve().then(() => onOpenSession(id)).then(onClose)

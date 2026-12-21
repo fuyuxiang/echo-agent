@@ -88,7 +88,6 @@ import {
   memoryList,
   notificationList,
   notificationMarkRead,
-  openExternalUrl,
   permissionList,
   permissionSave,
   internalReload,
@@ -123,14 +122,14 @@ describe("Settings navigation and search", () => {
       expect(frames.length).toBeGreaterThan(0);
 
       search.focus();
-      fireEvent.change(search, { target: { value: "常见问题" } });
+      fireEvent.change(search, { target: { value: "视频号" } });
       act(() => { for (const callback of frames.splice(0)) callback(0); });
 
       expect(search).toHaveFocus();
-      expect(search).toHaveValue("常见问题");
+      expect(search).toHaveValue("视频号");
       expect(screen.getByRole("listbox", { name: "设置搜索结果" })).toBeVisible();
-      fireEvent.click(screen.getByRole("option", { name: /常见问题与使用帮助/ }));
-      expect(await screen.findByText("确认模型配置", { exact: true })).toBeVisible();
+      fireEvent.click(screen.getByRole("option", { name: /关注我们/ }));
+      expect(await screen.findByRole("region", { name: "关注我们" })).toBeVisible();
     } finally {
       requestFrame.mockRestore();
     }
@@ -265,13 +264,13 @@ describe("Settings navigation and search", () => {
     expect(depth).toHaveValue(4);
     fireEvent.click(screen.getByRole("button", { name: "撤销修改" }));
     expect(depth).toHaveValue(2);
-    fireEvent.click(screen.getByRole("button", { name: "帮助与更新" }));
-    expect(screen.getByRole("heading", { name: "帮助与更新", level: 2 })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "关于" }));
+    expect(screen.getByRole("heading", { name: "关于", level: 2 })).toBeInTheDocument();
   });
 
-  it("搜索定位真实配置并展开折叠区域，Escape 先关闭结果列表", async () => {
+  it("搜索定位设置项，Escape 先关闭结果列表", async () => {
     const onClose = vi.fn();
-    render(<ThemeProvider><SettingsPanel open onClose={onClose} /></ThemeProvider>);
+    render(<ThemeProvider><SettingsPanel open onClose={onClose} onCheckForUpdates={() => {}} /></ThemeProvider>);
     const search = screen.getByRole("combobox", { name: "搜索设置" });
     fireEvent.focus(search);
     fireEvent.change(search, { target: { value: "遥测" } });
@@ -289,12 +288,10 @@ describe("Settings navigation and search", () => {
     fireEvent.keyDown(search, { key: "Enter" });
     expect(await screen.findByRole("heading", { name: "推送到其他应用" })).toBeVisible();
     expect(screen.getByRole("button", { name: "通知" })).toHaveAttribute("aria-current", "page");
-    fireEvent.change(search, { target: { value: "常见问题" } });
+    fireEvent.change(search, { target: { value: "版本与更新" } });
     fireEvent.keyDown(search, { key: "Enter" });
-    const faq = screen.getByText("问题排查").closest("details")!;
-    await waitFor(() => expect(faq).toHaveAttribute("open"));
-    expect(screen.getByText("确认模型配置")).toBeVisible();
-    await waitFor(() => expect(faq.querySelector("summary")).toHaveFocus());
+    const updateButton = screen.getByRole("button", { name: "检查更新" });
+    await waitFor(() => expect(updateButton).toHaveFocus());
     fireEvent.change(search, { target: { value: "不存在的设置" } });
     expect(screen.getByText(/没有找到相关设置/)).toBeInTheDocument();
   });
@@ -458,24 +455,22 @@ describe("SettingsPanel", () => {
       </ThemeProvider>,
     );
 
-    expect(screen.getByRole("button", { name: "帮助与更新" }))
+    expect(screen.getByRole("button", { name: "关于" }))
       .toHaveAttribute("aria-current", "page");
-    expect(await screen.findByRole("heading", { name: "帮助与更新", level: 2 }))
+    expect(await screen.findByRole("heading", { name: "关于", level: 2 }))
       .toBeInTheDocument();
   });
 
-  it("通过桌面端系统浏览器打开帮助资源", async () => {
+  it("从关于页打开更新窗口", async () => {
+    const onCheckForUpdates = vi.fn();
     render(
       <ThemeProvider>
-        <SettingsPanel open initialSection="help" onClose={() => {}} />
+        <SettingsPanel open initialSection="help" onClose={() => {}} onCheckForUpdates={onCheckForUpdates} />
       </ThemeProvider>,
     );
 
-    fireEvent.click(await screen.findByRole("link", { name: /使用文档/ }));
-
-    await waitFor(() => {
-      expect(openExternalUrl).toHaveBeenCalledWith("https://fuyuxiang.github.io/echo-agent/");
-    });
+    fireEvent.click(await screen.findByRole("button", { name: "检查更新" }));
+    expect(onCheckForUpdates).toHaveBeenCalledOnce();
   });
 
   it("所有设置入口都能进入对应页面并更新当前页状态", async () => {
@@ -485,7 +480,7 @@ describe("SettingsPanel", () => {
       ["通用", "通用"], ["通知", "通知设置"],
       ["模型", "模型"], ["高级设置", "高级设置"], ["记忆", "记忆"],
       ["模型用量", "模型用量"], ["数据管理", "数据管理"],
-      ["安全与权限", "安全与权限"], ["帮助与更新", "帮助与更新"],
+      ["安全与权限", "安全与权限"], ["关于", "关于"],
     ];
     for (const [label, heading] of pages) {
       const navigationItem = within(screen.getByRole("navigation")).getByRole("button", { name: label });

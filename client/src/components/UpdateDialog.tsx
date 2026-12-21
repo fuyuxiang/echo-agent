@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Download, Loader2, X } from "lucide-react";
+import { Download, Loader2, RefreshCw, X } from "lucide-react";
 import { displayAppUpdateNotes } from "@/lib/app-updater";
 import { APP_VERSION } from "@/lib/app-version";
 import { useUpdateStore } from "@/stores/update-store";
@@ -21,7 +21,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
   const download = useUpdateStore((state) => state.download);
   const install = useUpdateStore((state) => state.install);
   const installing = status === "installing";
-  const progress = total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : undefined;
+  const progress = status === "downloading" && total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : undefined;
   const dialogRef = useModalFocus<HTMLElement>(open, () => {
     if (!installing) onClose();
   });
@@ -49,32 +49,24 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
           <X size={18} />
         </button>
 
-        <header className="update-dialog__header">
-          <span className={`update-dialog__icon update-dialog__icon--${status}`}>
-            {status === "checking" || status === "downloading" || status === "installing" ? (
-              <Loader2 size={24} className="update-dialog__spinner" />
-            ) : status === "up-to-date" || status === "ready" ? (
-              <CheckCircle2 size={24} />
-            ) : status === "error" ? (
-              <AlertTriangle size={24} />
-            ) : (
-              <Download size={24} />
-            )}
-          </span>
+        <h2 id="update-dialog-title" className="update-dialog__title">软件更新</h2>
+        <div className="update-dialog__header">
+          <img className="update-dialog__logo" src="/app-icon.png" width={48} height={48} alt="" draggable={false} />
           <div>
-            <h2 id="update-dialog-title">
+            <h3 aria-live="polite">
               {status === "checking" && "正在检查更新"}
               {status === "available" && `发现 EchoPilot ${update?.version ?? "新版本"}`}
               {status === "downloading" && `正在下载 ${update?.version ?? "更新"}`}
               {status === "ready" && `EchoPilot ${update?.version ?? "新版本"} 已下载`}
               {status === "installing" && "正在安装更新"}
-              {status === "up-to-date" && "已是最新版本"}
+              {status === "up-to-date" && `EchoPilot v${currentVersion ?? APP_VERSION} 已是最新版本`}
               {status === "error" && (errorStage === "install" ? "安装更新失败" : errorStage === "download" ? "下载更新失败" : "检查更新失败")}
-              {status === "idle" && "EchoPilot 版本更新"}
-            </h2>
-            <p>当前版本 v{currentVersion ?? APP_VERSION}</p>
+              {status === "idle" && "检查 EchoPilot 更新"}
+              {status === "checking" && <Loader2 size={16} className="update-dialog__spinner" aria-hidden="true" />}
+            </h3>
+            {status !== "up-to-date" && <p>当前版本 v{currentVersion ?? APP_VERSION}</p>}
           </div>
-        </header>
+        </div>
 
         {status === "available" && update && (
           <div className="update-dialog__release">
@@ -97,13 +89,12 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
           <div className="update-dialog__progress-wrap">
             <div className="update-dialog__progress-label">
               <span>{status === "installing" ? "正在准备安装并重启…" : "下载期间可继续使用 EchoPilot。"}</span>
-              <span>
-                {progress !== undefined ? `${progress}%` : formatBytes(downloaded)}
-              </span>
+              {!installing && <span>{progress !== undefined ? `${progress}%` : formatBytes(downloaded)}</span>}
             </div>
             <div
               className={`update-dialog__progress${progress === undefined ? " update-dialog__progress--indeterminate" : ""}`}
               role="progressbar"
+              aria-label="更新进度"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={progress}
@@ -116,29 +107,30 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
           </div>
         )}
 
-        {status === "up-to-date" && (
-          <p className="update-dialog__message">EchoPilot v{currentVersion ?? APP_VERSION} 已是服务器上的最新稳定版。</p>
-        )}
         {status === "ready" && <p className="update-dialog__message">安装会重启应用。你可以等当前任务完成后再安装。</p>}
         {error && (status === "error" || status === "ready") && <p role="alert" className="update-dialog__error">{error}</p>}
         {status === "idle" && (
           <p className="update-dialog__message">将从内网发布服务检查签名更新。</p>
         )}
 
-        <footer className="update-dialog__actions">
-          {!installing && <button className="settings-btn" onClick={onClose}>{status === "downloading" ? "返回工作" : "稍后再说"}</button>}
+        {!installing && <footer className="update-dialog__actions">
+          {status === "up-to-date" ? (
+            <button className="settings-btn settings-btn--primary" onClick={onClose}>知道了</button>
+          ) : (
+            <button className="settings-btn" onClick={onClose}>{status === "downloading" ? "返回工作" : status === "checking" ? "关闭" : "稍后再说"}</button>
+          )}
           {status === "available" && (
             <button className="settings-btn settings-btn--primary" onClick={() => { void download(); onClose(); }}>
               <Download size={15} /> 在后台下载
             </button>
           )}
           {status === "ready" && <button className="settings-btn settings-btn--primary" onClick={() => void install()}>安装并重启</button>}
-          {(status === "idle" || status === "error" || status === "up-to-date") && (
+          {(status === "idle" || status === "error") && (
             <button className="settings-btn settings-btn--primary" onClick={() => void check(true)}>
-              <Download size={15} /> 重新检查
+              <RefreshCw size={15} aria-hidden="true" /> {status === "error" ? "重新检查" : "检查更新"}
             </button>
           )}
-        </footer>
+        </footer>}
       </section>
     </div>
   );

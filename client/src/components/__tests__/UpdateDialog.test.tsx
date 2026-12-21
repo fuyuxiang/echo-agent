@@ -43,7 +43,18 @@ describe("UpdateDialog", () => {
     expect(screen.getByText(message)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "关闭更新窗口" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
-    expect(await screen.findByRole("heading", { name: "已是最新版本" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "EchoPilot v0.3.11 已是最新版本" })).toBeInTheDocument();
+  });
+
+  it("最新版本仅需确认即可关闭更新窗口", () => {
+    const onClose = vi.fn();
+    useUpdateStore.setState({ status: "up-to-date" });
+    render(<UpdateDialog open onClose={onClose} />);
+    expect(screen.getByRole("dialog", { name: "软件更新" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "EchoPilot v0.3.11 已是最新版本" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "重新检查" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "知道了" }));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("下载窗口可立即关闭，安装失败后仍可重试已下载的更新", async () => {

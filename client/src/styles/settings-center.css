@@ -445,23 +445,6 @@
   line-height: 1.55;
 }
 
-.settings-update-progress {
-  width: min(360px, 100%);
-  height: 6px;
-  margin-top: 4px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--ui-line);
-}
-
-.settings-update-progress > span {
-  display: block;
-  width: 38%;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--echo-brand);
-}
-
 .settings-group__footer {
   display: flex;
   align-items: center;
@@ -1005,50 +988,6 @@ a.help-card:hover {
 
 .help-card--static {
   cursor: default;
-}
-
-.settings-checklist {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.settings-checklist li {
-  display: flex;
-  gap: 13px;
-  padding: 16px 0;
-}
-
-.settings-checklist li + li {
-  border-top: 1px solid var(--ui-line);
-}
-
-.settings-checklist li > span {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
-  border-radius: 50%;
-  background: var(--ui-brand-soft);
-  color: var(--echo-brand);
-  font-size: var(--echo-caption-compact-size);
-  font-weight: 700;
-}
-
-.settings-checklist strong {
-  font-size: var(--echo-ui-text-size);
-}
-
-.settings-checklist p {
-  margin: 3px 0 0;
-  color: var(--echo-text-medium);
-  font-size: var(--echo-caption-size);
-  line-height: 1.55;
 }
 
 .rules-list {

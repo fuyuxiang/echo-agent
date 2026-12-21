@@ -9,7 +9,7 @@ import { Button, IconButton } from "./Button";
  * 每个分区对接 EchoAgent 已有的能力：
  *  - personalize: 主题（接 ThemeProvider）+ 字号
  *  - memory: 记忆行为配置
- *  - help: 版本更新、文档与排查说明
+ *  - help: 关于与版本更新
  *  - security: 系统授权与工具规则
  *  - general: 窗口与后台运行偏好
  *  - agent-settings: 子代理、配置重载与诊断
@@ -24,15 +24,9 @@ import {
   RefreshCw,
   Mail,
   CheckCheck,
-  Download,
-  CheckCircle2,
-  AlertTriangle,
   Loader2,
   Globe2,
   Monitor,
-  BookOpen,
-  LifeBuoy,
-  ChevronDown,
 } from "lucide-react";
 import { useTheme } from "./ThemeProvider";
 import {
@@ -53,7 +47,6 @@ import {
   type MemoryConfig,
 } from "@/lib/agent-client";
 import type { NotificationEntry, PermissionRule } from "@/lib/types";
-import { displayAppUpdateNotes } from "@/lib/app-updater";
 import { APP_VERSION } from "@/lib/app-version";
 import {
   automationCapabilities,
@@ -61,17 +54,18 @@ import {
   automationSetEnabled,
   type AutomationCapabilities,
 } from "@/lib/automation-client";
-import { useUpdateStore } from "@/stores/update-store";
 import { validateOtlpEndpoint } from "@/lib/otlp-exporter";
 import { DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, readFontSize, saveFontSize } from "@/lib/font-size";
 import { useAppDialog } from "./AppDialog";
 import { usePermissionStore } from "@/stores/permission-store";
 import { useSessionsStore } from "@/stores/sessions-store";
+import officialAccountQr from "@/assets/about/official-account.jpg";
+import qqCommunityQr from "@/assets/about/qq-community.jpg";
+import wechatChannelsQr from "@/assets/about/wechat-channels.jpg";
 import "@/styles/help-settings.css";
 import "@/styles/advanced-settings.css";
 import "@/styles/security-settings.css";
 
-const ECHO_AGENT_DOCS_URL = "https://fuyuxiang.github.io/echo-agent/";
 export function SettingsSection({
   back,
   title,
@@ -284,107 +278,67 @@ export function MemorySettingsPanel({ compact = false, onBusyChange, onConfigCha
 
 }
 
-// ---------- 帮助与更新 ----------
+// ---------- 关于 ----------
 
-export function HelpSettingsPanel() {
-  const [resourceError, setResourceError] = useState("");
-  const updateStatus = useUpdateStore((state) => state.status);
-  const update = useUpdateStore((state) => state.update);
-  const releaseNotes = update && displayAppUpdateNotes(update);
-  const checkedAt = useUpdateStore((state) => state.checkedAt);
-  const updateError = useUpdateStore((state) => state.error);
-  const updateErrorStage = useUpdateStore((state) => state.errorStage);
-  const downloaded = useUpdateStore((state) => state.downloaded);
-  const total = useUpdateStore((state) => state.total);
-  const checkUpdate = useUpdateStore((state) => state.check);
-  const downloadUpdate = useUpdateStore((state) => state.download);
-  const installUpdate = useUpdateStore((state) => state.install);
-  const updateBusy = updateStatus === "checking" || updateStatus === "downloading" || updateStatus === "installing";
-  const updateProgress = total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : undefined;
-  const checkedDate = checkedAt ? new Date(checkedAt) : null;
-  const checkedLabel = checkedDate && !Number.isNaN(checkedDate.getTime())
-    ? `${checkedDate.toDateString() === new Date().toDateString() ? "今天 " : checkedDate.toLocaleDateString("zh-CN") + " "}${checkedDate.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}`
-    : null;
-  const statusLabel = {
-    idle: "启动时自动检查更新",
-    checking: "正在检查更新…",
-    available: `发现新版本 v${update?.version}`,
-    downloading: `正在下载 v${update?.version}${updateProgress === undefined ? "" : ` · ${updateProgress}%`}`,
-    ready: `v${update?.version} 已下载，可以安装并重启`,
-    installing: "正在安装，完成后将重启",
-    "up-to-date": "当前已是最新版本",
-    error: updateErrorStage === "install" ? "安装更新失败" : updateErrorStage === "download" ? "下载更新失败" : "检查更新失败",
-  }[updateStatus];
+const ECHO_PILOT_WEBSITE_URL = "https://www.ojlab.com/";
+const ABOUT_CHANNELS = [
+  { id: "official-account", label: "公众号", alt: "微信公众号二维码", image: officialAccountQr },
+  { id: "community", label: "QQ 社群", alt: "QQ 社群二维码", image: qqCommunityQr },
+  { id: "video", label: "视频号", alt: "微信视频号二维码", image: wechatChannelsQr },
+];
 
-  const openHelpResource = (url: string) => {
-    setResourceError("");
-    void openExternalUrl(url).catch((error) => {
-      setResourceError(`打开链接失败：${String(error).replace(/^Error:\s*/, "")}`);
-    });
-  };
+export function HelpSettingsPanel({ onCheckForUpdates }: { onCheckForUpdates?: () => void }) {
+  const [websiteError, setWebsiteError] = useState("");
 
   return (
     <div className="help-settings">
-    <SettingsSection title="帮助与更新">
-      <section className="help-settings__version" aria-label="版本与更新" data-setting-id="updates">
-        <div className="help-settings__version-row">
-          <img className="help-settings__logo" src="/app-icon.png" alt="" width={40} height={40} draggable={false} />
-          <div className="help-settings__identity">
+      <SettingsSection title="关于">
+        <section className="help-settings__version" aria-label="EchoPilot 产品信息">
+          <div className="help-settings__version-row" data-setting-id="updates">
+            <img className="help-settings__logo" src="/app-icon.png" alt="" width={40} height={40} draggable={false} />
             <div className="help-settings__product"><h3>EchoPilot</h3><span>v{APP_VERSION}</span></div>
-            <p className="help-settings__status" role={updateStatus === "error" ? "alert" : "status"}>
-              {updateStatus === "up-to-date" && <CheckCircle2 size={14} aria-hidden="true" />}
-              {updateStatus === "error" && <AlertTriangle size={14} aria-hidden="true" />}
-              {statusLabel}
-            </p>
-            {checkedLabel && !updateBusy && updateStatus !== "error" && <p className="help-settings__checked">上次检查：<time dateTime={checkedAt} title={checkedDate!.toLocaleString("zh-CN")}>{checkedLabel}</time></p>}
+            {onCheckForUpdates && (
+              <button type="button" className="settings-btn" aria-haspopup="dialog" onClick={onCheckForUpdates}>
+                <RefreshCw size={15} aria-hidden="true" /> 检查更新
+              </button>
+            )}
           </div>
-          {updateStatus === "available" ? (
-            <button className="settings-btn settings-btn--primary" onClick={() => void downloadUpdate()}>
-              <Download size={15} aria-hidden="true" /> 在后台下载
-            </button>
-          ) : updateStatus === "ready" ? (
-            <button className="settings-btn settings-btn--primary" onClick={() => void installUpdate()}>
-              安装并重启
-            </button>
-          ) : (
-            <button className="settings-btn" onClick={() => void checkUpdate(true)} disabled={updateBusy}>
-              {updateBusy ? <Loader2 size={15} className="update-dialog__spinner" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}
-              {updateStatus === "checking" ? "检查中" : updateStatus === "downloading" ? "下载中" : updateStatus === "installing" ? "安装中" : updateStatus === "error" ? "重新检查" : "检查更新"}
-            </button>
-          )}
-        </div>
-        {(updateStatus === "downloading" || updateStatus === "installing") && <div className="settings-update-progress help-settings__progress" role="progressbar" aria-label="更新进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={updateStatus === "downloading" ? updateProgress : undefined}>
-          <span style={updateStatus === "downloading" && updateProgress !== undefined ? { width: `${updateProgress}%` } : undefined} />
-        </div>}
-        {updateStatus === "available" && update && releaseNotes?.trim() && (
-          <details className="help-settings__details" key={`notes-${update.version}`}>
-            <summary>更新内容<ChevronDown size={14} aria-hidden="true" /></summary>
-            <p>{releaseNotes}</p>
-          </details>
-        )}
-        {updateStatus === "ready" && updateError && <p className="help-settings__error" role="alert">{updateError}</p>}
-        {updateStatus === "error" && <div className="help-settings__error">
-          <p>{updateErrorStage === "install" ? "重新检查更新后，可再次尝试安装。" : updateErrorStage === "download" ? "请检查网络连接后重新检查更新。" : "请确认已连接企业内网或 VPN，再重试。"}</p>
-          {updateError && <details className="help-settings__details" key={`error-${updateErrorStage}-${updateError}`}><summary>查看详情<ChevronDown size={14} aria-hidden="true" /></summary><p>{updateError}</p></details>}
-        </div>}
-      </section>
-      <div className="help-settings__resources" role="group" aria-label="使用帮助">
-        <a className="help-settings__resource" aria-label="使用文档（在浏览器中打开）" href={ECHO_AGENT_DOCS_URL} onClick={(event) => { event.preventDefault(); openHelpResource(ECHO_AGENT_DOCS_URL); }}>
-          <BookOpen size={19} aria-hidden="true" /><span><strong>使用文档</strong><span>查看功能和配置方法。</span></span><ExternalLink size={16} aria-hidden="true" />
-        </a>
-        <details className="help-settings__troubleshooting" data-setting-id="help-faq">
-          <summary className="help-settings__resource"><LifeBuoy size={19} aria-hidden="true" /><span><strong>问题排查</strong><span>排查模型连接和应用启动问题。</span></span><ChevronDown size={16} aria-hidden="true" /></summary>
-          <div className="help-settings__troubleshooting-body">
-            <ol className="settings-checklist">
-              <li><span>1</span><div><strong>确认模型配置</strong><p>在「模型」中确认有可用模型。个人服务需要配置连接和凭据。</p></div></li>
-              <li><span>2</span><div><strong>检查配置文件</strong><p>确认 <code>~/.echo-agent/config.toml</code> 可以正常读写。</p></div></li>
-              <li><span>3</span><div><strong>重新加载或重启</strong><p>在「高级设置」重新加载配置，仍未生效时重启应用。</p></div></li>
-            </ol>
+          <div className="help-settings__website" data-setting-id="about-website">
+            <div className="help-settings__website-row">
+              <Globe2 size={19} aria-hidden="true" />
+              <strong>关于 EchoPilot</strong>
+              <a
+                className="settings-btn help-settings__website-link"
+                aria-label="前往官网（在浏览器中打开）"
+                href={ECHO_PILOT_WEBSITE_URL}
+                onClick={(event) => {
+                  event.preventDefault();
+                  setWebsiteError("");
+                  void openExternalUrl(ECHO_PILOT_WEBSITE_URL).catch((error) => {
+                    setWebsiteError(`打开链接失败：${String(error).replace(/^Error:\s*/, "")}`);
+                  });
+                }}
+              >
+                前往官网 <ExternalLink size={15} aria-hidden="true" />
+              </a>
+            </div>
+            {websiteError && <p className="settings-msg settings-msg--warn" role="alert">{websiteError}</p>}
           </div>
-        </details>
-      </div>
-      {resourceError && <p className="settings-msg settings-msg--warn" role="alert">{resourceError}</p>}
-    </SettingsSection>
+        </section>
+        <section className="help-settings__social" aria-label="关注我们" data-setting-id="about-social">
+          <h3>关注我们</h3>
+          <ul className="help-settings__channels">
+            {ABOUT_CHANNELS.map(({ id, label, alt, image }) => (
+              <li className="help-settings__channel" key={id}>
+                <span>{label}</span>
+                <div className={`help-settings__qr help-settings__qr--${id}`}>
+                  <img src={image} alt={alt} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </SettingsSection>
     </div>
   );
 }

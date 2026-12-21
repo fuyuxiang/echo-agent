@@ -8588,7 +8588,9 @@ button.diff__path {
 .update-dialog {
   position: relative;
   width: min(520px, calc(100vw - 48px));
-  padding: 26px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: 20px 24px 24px;
   border: 1px solid var(--echo-border-default);
   border-radius: var(--echo-radius-dialog);
   background: var(--echo-bg-primary);
@@ -8611,23 +8613,26 @@ button.diff__path {
 }
 .update-dialog__close:hover:not(:disabled) { background: var(--echo-bg-hover); }
 .update-dialog__close:disabled { cursor: not-allowed; opacity: 0.45; }
-.update-dialog__header { display: flex; align-items: center; gap: 14px; padding-right: 28px; }
-.update-dialog__header h2 { margin: 0; color: var(--echo-text-strong); font-size: var(--echo-page-title-size); }
-.update-dialog__header p { margin: 4px 0 0; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
-.update-dialog__icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 46px;
-  height: 46px;
-  flex: 0 0 46px;
-  border-radius: 13px;
-  background: var(--echo-bg-tertiary);
-  color: var(--echo-brand);
+.update-dialog__title {
+  margin: 0 30px 20px;
+  color: var(--echo-text-medium);
+  font-size: var(--echo-content-title-size);
+  text-align: center;
 }
-.update-dialog__icon--error { color: var(--echo-status-error); }
-.update-dialog__icon--up-to-date { color: var(--echo-color-text-brand-default); }
-.update-dialog__spinner { animation: update-spin 0.85s linear infinite; }
+.update-dialog__header { display: flex; align-items: center; gap: 14px; }
+.update-dialog__header h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--echo-text-strong);
+  font-size: var(--echo-content-title-size);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.update-dialog__header p { margin: 4px 0 0; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
+.update-dialog__logo { flex-shrink: 0; border-radius: 12px; }
+.update-dialog__spinner { flex-shrink: 0; color: var(--echo-brand); animation: update-spin 0.85s linear infinite; }
 @keyframes update-spin { to { transform: rotate(360deg); } }
 .update-dialog__release,
 .update-dialog__message,
@@ -8640,9 +8645,10 @@ button.diff__path {
   background: var(--echo-bg-secondary);
   color: var(--echo-text-medium);
   font-size: var(--echo-ui-text-size);
+  overflow-wrap: anywhere;
   line-height: 1.6;
 }
-.update-dialog__version-row { display: flex; align-items: center; gap: 9px; }
+.update-dialog__version-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
 .update-dialog__version-row strong { color: var(--echo-text-strong); font-size: var(--echo-reading-size); }
 .update-dialog__version-row time { margin-left: auto; color: var(--echo-text-weak); font-size: var(--echo-caption-compact-size); }
 .update-dialog__required {
@@ -8669,8 +8675,12 @@ button.diff__path {
 .update-dialog__progress--indeterminate span { width: 38%; animation: update-progress 1.1s ease-in-out infinite; }
 @keyframes update-progress { from { transform: translateX(-110%); } to { transform: translateX(290%); } }
 .update-dialog__progress-wrap small { display: block; margin-top: 8px; color: var(--echo-text-weak); }
-.update-dialog__actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 22px; }
+.update-dialog__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; margin-top: 22px; }
 .update-dialog__actions .settings-btn { display: inline-flex; align-items: center; gap: 6px; }
+@media (prefers-reduced-motion: reduce) {
+  .update-dialog__spinner,
+  .update-dialog__progress--indeterminate span { animation: none; }
+}
 
 /* ========================================================================
  * PlanPanel — 执行计划浮层

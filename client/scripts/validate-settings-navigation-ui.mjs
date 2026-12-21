@@ -38,7 +38,7 @@ try {
       ["估算费率", "成本估算费率", "usage-rates"],
       ["CSV", "用量明细与导出", "usage-records"],
       ["数据目录", "本地数据目录", "data-directory"],
-      ["常见问题", "常见问题与使用帮助", "help-faq"],
+      ["版本与更新", "版本与更新", "updates"],
       ["权限规则", "高级权限规则", "permission-rules"],
     ]) {
       await search.fill(query);
@@ -75,10 +75,7 @@ try {
         assert.equal(await toggle.isChecked(), checked);
       }
       if (await setting.evaluate(element => element.tagName === "DETAILS")) assert(await setting.evaluate(element => element.open), `${title}: details did not expand`);
-      if (target === "help-faq") {
-        assert(await page.getByText("确认模型配置", { exact: true }).isVisible(), "FAQ search left its content hidden");
-        await page.waitForFunction(() => document.activeElement === document.querySelector('[data-setting-id="help-faq"] > summary'));
-      }
+      if (target === "updates") await page.waitForFunction(() => document.activeElement?.matches('[data-setting-id="updates"] button'));
       if (target === "external-notifications") assert(await setting.getByRole("button", { name: "添加渠道", exact: true }).isVisible());
       if (target === "permission-rules") {
         await setting.getByRole("heading", { name: title, exact: true }).waitFor();

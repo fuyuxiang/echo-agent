@@ -61,6 +61,17 @@ describe("update-store", () => {
     expect(useUpdateStore.getState()).toMatchObject({ status: "error", errorStage: "check" });
   });
 
+  it("手动检查复用正在进行的启动检查，并在失败时展示错误", async () => {
+    let fail!: (error: Error) => void;
+    checkAppUpdate.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const startup = useUpdateStore.getState().check(false);
+    const manual = useUpdateStore.getState().check(true);
+    fail(new Error("检查超时"));
+    await Promise.all([startup, manual]);
+    expect(checkAppUpdate).toHaveBeenCalledOnce();
+    expect(useUpdateStore.getState()).toMatchObject({ status: "error", errorStage: "check", error: "检查超时" });
+  });
+
   it("下载进度独立更新，下载完成后等待用户明确安装", async () => {
     useUpdateStore.setState({ status: "available", update: { version: "0.3.9", mandatory: false } });
     let finish!: (size: number) => void;

@@ -62,6 +62,7 @@ import { useGroupStore } from "../../src/features/groups/group-store";
 import { useMessageQueueStore } from "../../src/stores/message-queue-store";
 import { ATTACHMENTS_META_KEY } from "../../src/lib/user-message";
 import { applyFontSize, readFontSize } from "../../src/lib/font-size";
+import { APP_VERSION } from "../../src/lib/app-version";
 
 import { modelSettingsNativeReview } from "./model-settings-native-review";
 import { advancedSettingsNativeReview } from "./advanced-settings-native-review";
@@ -498,6 +499,7 @@ Object.assign(window, {
           totalBytes: 400_000_000, embeddingReady: ready, rerankerReady: ready };
       }
       switch (command) {
+        case "app_update_check": return { currentVersion: APP_VERSION, checkedAt: new Date().toISOString() };
         case "agent_session_workspace_status": return {cwd:args.cwd, loaded:true, status: query.get("workspace") === "missing" && !(window as any).workspaceReady ? "missing" : "ready", message: query.get("workspace") === "missing" ? "原目录已被移动" : null};
         case "filesystem_pick_directory": workspacePickerCalls.push(args); return query.get("pickedFolder") ?? null;
         case "projects_prepare_workspace": return `/review/EchoAgent/Projects/${args.projectId}`;
@@ -1247,6 +1249,7 @@ function Fixture() {
   const aliases: Record<string, string> = { "技能管理": "技能", "连接器管理": "连接器", "插件管理": "插件" };
   const [label, setLabel] = useState(aliases[query.get("label") ?? ""] ?? query.get("label") ?? "专家·技能·连接器");
   const [expertPageOpen, setExpertPageOpen] = useState(false);
+  const [updateOpen, setUpdateOpen] = useState(false);
   const [recoverySent, setRecoverySent] = useState("");
   const [automationNotificationSequence, setAutomationNotificationSequence] = useState(0);
   const [automationDraft, setAutomationDraft] = useState(() => buildDraft(
@@ -1366,12 +1369,19 @@ function Fixture() {
       ? <AssistantWeixinDialog mode="bind" onClose={() => {}} onConnected={() => {}} />
       : <div className="assistant-chat"><AssistantWelcome name="Echo" connected /></div>;
   }
-  return <SettingsPanel open onOpenOrganization={modelSettingsReview ? () => { modelSettingsReview.calls.logins++; } : undefined}
-    initialModelId={query.get("initialModelId") ?? undefined}
-    initialSection={surface as SettingsSectionId}
-    cwd={surface === "personal-memory" ? "/Users/fuyuxiang/Documents/EchoAgent" : undefined}
-    onOpenSession={query.get("notificationState") === "records" ? () => {} : undefined}
-    onClose={() => {}} />;
+  return <>
+    <SettingsPanel open onOpenOrganization={modelSettingsReview ? () => { modelSettingsReview.calls.logins++; } : undefined}
+      initialModelId={query.get("initialModelId") ?? undefined}
+      initialSection={surface as SettingsSectionId}
+      cwd={surface === "personal-memory" ? "/Users/fuyuxiang/Documents/EchoAgent" : undefined}
+      onOpenSession={query.get("notificationState") === "records" ? () => {} : undefined}
+      onCheckForUpdates={() => {
+        setUpdateOpen(true);
+        void useUpdateStore.getState().check(true);
+      }}
+      onClose={() => {}} />
+    {updateOpen && <UpdateDialog open onClose={() => setUpdateOpen(false)} />}
+  </>;
 }
 function BackupFixture() {
   const request = useWorkBackup(state => state.request);
