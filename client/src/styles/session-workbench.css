@@ -201,7 +201,7 @@
 .session-workspace-directory__heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .session-workspace-directory button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--echo-border-default); background: var(--echo-bg-primary); color: var(--echo-text-strong); border-radius: 6px; padding: 5px 8px; font: inherit; font-size: var(--echo-caption-size); cursor: pointer; }
 .session-workspace-directory button:hover { background: var(--echo-bg-hover); }
-.session-workspace-directory button:disabled { opacity: .55; cursor: default; }
+.session-workspace-directory button:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
 .session-workspace-directory__heading button { flex:none; border:0; background:transparent; min-height:28px; }
 .session-workspace-directory__path { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--echo-caption-size); color:var(--echo-text-medium); user-select:text; }
 .session-workspace-directory__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }

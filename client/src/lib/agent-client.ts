@@ -216,6 +216,8 @@ export interface SessionWorkspaceStatus {
   status: "ready" | "missing" | "unavailable";
   message?: string | null;
   recoverable?: boolean;
+  /** Missing directory and the session may open a continuation in another folder. */
+  continuable?: boolean;
 }
 
 export async function agentSessionWorkspaceStatus(sessionId: string, cwd: string): Promise<SessionWorkspaceStatus> {

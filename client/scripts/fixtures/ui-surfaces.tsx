@@ -500,7 +500,7 @@ Object.assign(window, {
       }
       switch (command) {
         case "app_update_check": return { currentVersion: APP_VERSION, checkedAt: new Date().toISOString() };
-        case "agent_session_workspace_status": return {cwd:args.cwd, loaded:true, status: query.get("workspace") === "missing" && !(window as any).workspaceReady ? "missing" : "ready", message: query.get("workspace") === "missing" ? "原目录已被移动" : null};
+        case "agent_session_workspace_status": return {cwd:args.cwd, loaded:true, status: query.get("workspace") === "missing" && !(window as any).workspaceReady ? "missing" : "ready", message: query.get("workspace") === "missing" ? "原目录已被移动" : null, continuable: query.get("workspace") === "missing" && !(window as any).workspaceReady};
         case "filesystem_pick_directory": workspacePickerCalls.push(args); return query.get("pickedFolder") ?? null;
         case "projects_prepare_workspace": return `/review/EchoAgent/Projects/${args.projectId}`;
         case "open_path": openedWorkspacePaths.push(args.path); return null;
@@ -1113,6 +1113,7 @@ function ConversationLayoutFixture() {
           navigation={{ sidebarCollapsed: layout.collapsed, onToggleSidebar: () => layout.setCollapsed(!layout.collapsed), onNewTask: () => { (window as any).workbenchNewTask = true; } }}
           onNewTask={() => { (window as any).workbenchNewTask = true; }}
           onReloadWorkspace={async () => { (window as any).workspaceReloaded = true; }}
+          onContinueInWorkspace={async (sessionId, cwd) => { workbenchCalls.push({ command: "review_continue", args: { sessionId, cwd } }); }}
           onToast={onToast}
           onPrepareRetry={inlineEdit ? async () => true : undefined}
           onRetrySend={inlineEdit ? async request => {

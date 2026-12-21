@@ -862,8 +862,8 @@ export function ChatView({
   const conversationTurns = useMemo(() => buildConversationTurns(messages, questions, liveSubagents), [messages, questions, liveSubagents]);
   const searchable = messages.some(m => m.parts.some(p => p.kind === "text" && p.text.trim()));
   const hasContent = messages.some(m => m.parts.length > 0 || m.attachments?.length);
-  const continueInWorkspace = onContinueInWorkspace && sessionId && cwd && hasContent && !continuationPending && !taskRunning
-    ? () => { void onContinueInWorkspace(sessionId, cwd); }
+  const continueInWorkspace = onContinueInWorkspace && sessionId && workspace.cwd && workspace.value?.continuable === true && hasContent && !continuationPending && !taskRunning
+    ? () => { void onContinueInWorkspace(sessionId, workspace.cwd!); }
     : undefined;
   const [undoableEmptySession, setUndoableEmptySession] = useState<string | null>(null);
   useEffect(() => {
@@ -1284,6 +1284,16 @@ export function ChatView({
       if (input) input.setSelectionRange(input.value.length, input.value.length);
     });
   };
+  // Removing the workspace notice must not drop keyboard focus onto the page
+  // body; hand it back to the composer unless the user already moved elsewhere.
+  const workspaceNoticeOwner = useRef<string | null>(null);
+  useEffect(() => {
+    const previous = workspaceNoticeOwner.current;
+    workspaceNoticeOwner.current = workspace.notice && sessionId ? sessionId : null;
+    if (previous && !workspace.notice && previous === sessionId && document.activeElement === document.body) {
+      focusComposer(".chatview__main");
+    }
+  }, [workspace.notice, sessionId]);
   const appendWorkspaceContext = (text: string) => {
     if (!sessionId) return;
     const current = useSessionStore.getState().sessionId;
@@ -1756,7 +1766,7 @@ export function ChatView({
                   onClick={() => void controlGoal("clear")}>清除目标</button>
               </>}
           </div>}
-          <SessionWorkspaceNotice workspace={workspace} onContinueInWorkspace={continueInWorkspace} />
+          <SessionWorkspaceNotice workspace={workspace} managedTaskWorkspace={managedTaskWorkspace} onContinueInWorkspace={continueInWorkspace} />
           <Composer
             streaming={taskRunning}
             assistantChat={assistantChat}
@@ -1877,9 +1887,8 @@ export function ChatView({
           appendWorkspaceContext(`请修改 HTML 产物 ${JSON.stringify(path)} 中的元素 ${target}。\n具体修改要求：`);
         }}
         navigationRequestId={workspaceNavigationId}
-        workspaceInfo={<SessionWorkspaceDirectory workspace={workspace} managedTaskWorkspace={managedTaskWorkspace}
-          onOpen={openWorkspaceDirectory}
-          onContinueInWorkspace={continueInWorkspace} />}
+        workspaceInfo={fullView => <SessionWorkspaceDirectory workspace={workspace} managedTaskWorkspace={managedTaskWorkspace}
+          onOpen={openWorkspaceDirectory} showActions={fullView} onContinueInWorkspace={continueInWorkspace} />}
         workspaceStatus={workspaceChecking ? "checking" : workspace.needsModelSetup ? "model-setup" : workspace.available ? "ready" : "unavailable"}
         cwd={cwd}
         messages={messages}

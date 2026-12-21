@@ -127,7 +127,7 @@ interface ToolSidePanelProps {
   onEditBrowserArtifact?: (context: BrowserArtifactEditContext) => void;
   navigationRequestId?: number;
   cwd?: string;
-  workspaceInfo?: ReactNode;
+  workspaceInfo?: ReactNode | ((fullView: boolean) => ReactNode);
   workspaceStatus?: "checking" | "model-setup" | "ready" | "unavailable";
   /** 会话消息（用于聚合文件变更）。 */
   messages?: ChatMessage[];
@@ -845,7 +845,7 @@ export function ToolSidePanel({
           saveReadingPosition();
         }}><div ref={listContentRef}>{view === "fileTree" && <>
           {fileListLayout && <div className="workspace-file-list__actions">{fileListLayout}</div>}
-          {workspaceInfo}
+          {typeof workspaceInfo === "function" ? workspaceInfo(fullView) : workspaceInfo}
         </>}{list}</div></div>
         {split && <div className="tool-side-panel__sash" role="separator" tabIndex={0} aria-orientation="vertical"
           aria-label="调整资源列表宽度" aria-valuemin={MIN_NAV_WIDTH} aria-valuemax={navMaxWidth} aria-valuenow={renderedNavWidth}

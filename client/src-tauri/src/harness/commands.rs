@@ -1190,6 +1190,7 @@ pub struct SessionWorkspaceStatus {
     message: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     recoverable: bool,
+    continuable: bool,
 }
 
 #[tauri::command]
@@ -1223,12 +1224,23 @@ pub fn agent_session_workspace_status(
             (if missing { "missing" } else { "unavailable" }, Some(error))
         }
     };
+    // Mirror the static session restrictions of `session_continue_in_workspace`
+    // so the renderer only offers continuing where the command can accept it.
+    let continuable = status == "missing"
+        && trusted_session_history_cwd(&state, &session_id, Some(&cwd))
+            .is_ok_and(|source| !crate::assistant::is_workspace(&source))
+        && matches!(crate::org::project_binding(&session_id), Ok(None))
+        && crate::sessions::find_session_summary(&session_id)
+            .ok()
+            .flatten()
+            .is_some_and(|summary| !summary.hidden);
     Ok(SessionWorkspaceStatus {
         cwd: original.to_string_lossy().into_owned(),
         loaded: state.session_workspace(&session_id).is_ok(),
         status,
         message,
         recoverable,
+        continuable,
     })
 }
 
