@@ -319,6 +319,27 @@ fn by_name_with_home(
     {
         let home_dirs = user_agent_dirs(home, echo_agent_home);
         for (agents_dir, scope) in home_dirs {
+            if let Some(root) =
+                desktop_capabilities_root().filter(|root| agents_dir == root.join("agents"))
+            {
+                if let Some(def) = echo_agent_tools::util::desktop_capabilities::experts()
+                    .iter()
+                    .find(|expert| expert.name == name)
+                    .and_then(|expert| {
+                        load_definition_from_path(
+                            &root.join(&expert.path),
+                            name,
+                            "Failed to parse desktop expert",
+                            Some(scope),
+                        )
+                    })
+                {
+                    if def.name == name {
+                        return Some(def);
+                    }
+                }
+                continue;
+            }
             if let Some(def) = load_definition_by_name(
                 &agents_dir,
                 name,
@@ -732,6 +753,22 @@ fn load_definitions_from_dir(
     definitions: &mut Vec<AgentDefinition>,
     seen_names: &mut std::collections::HashSet<String>,
 ) {
+    if let Some(root) = desktop_capabilities_root().filter(|root| dir == root.join("agents")) {
+        for expert in echo_agent_tools::util::desktop_capabilities::experts() {
+            let path = root.join(&expert.path);
+            if let Some(def) = load_definition_from_path(
+                &path,
+                &expert.name,
+                "Failed to parse desktop expert",
+                Some(scope),
+            ) {
+                if def.name == expert.name && seen_names.insert(def.name.clone()) {
+                    definitions.push(def);
+                }
+            }
+        }
+        return;
+    }
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => return,

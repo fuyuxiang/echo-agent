@@ -131,14 +131,11 @@ pub async fn list_skills_with_plugins(
         &config.bundled_skill_dirs,
         SkillScope::Bundled,
     ));
-    if let Some(root) = crate::discovery::desktop_capabilities_root() {
-        skills.extend(parse_skill_files(
-            find_skill_paths(root)
-                .into_iter()
-                .map(|path| (path, SkillScope::Bundled))
-                .collect(),
-        ));
-    }
+    skills.extend(parse_skill_files(
+        echo_agent_tools::util::desktop_capabilities::skill_paths()
+            .map(|(_, path)| (path, SkillScope::Bundled))
+            .collect(),
+    ));
 
     let mut skills = filter_skills(skills, &config.ignore);
     skills.sort_by_key(|s| s.scope);

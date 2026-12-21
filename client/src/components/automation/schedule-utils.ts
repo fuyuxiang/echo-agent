@@ -116,6 +116,7 @@ export function buildDraft(template?: AutomationTemplate, initialCwd = ""): Auto
     skills: [],
     expertId: undefined,
     expertName: undefined,
+    builtinExpertId: undefined,
     expertPath: undefined,
     connectorIds: [],
     permissionMode: "default",
@@ -147,6 +148,7 @@ export function draftFromAutomation(a: Automation): AutomationDraft {
     skills: [...(a.skills ?? [])],
     expertId: a.expertId,
     expertName: a.expertName,
+    builtinExpertId: a.builtinExpertId,
     expertPath: a.expertPath,
     connectorIds: [...(a.connectorIds ?? [])],
     permissionMode: a.permissionMode ?? "default",
@@ -251,7 +253,8 @@ export function scheduledAtIso(draft: Pick<AutomationDraft, "scheduledDate" | "s
 }
 
 export function validateDraft(draft: AutomationDraft, opts: ValidateOptions): string | null {
-  if ((draft.expertId || draft.expertName || draft.expertPath) && (!draft.expertPath || !(draft.expertName || draft.expertId))) {
+  if (draft.builtinExpertId ? draft.expertPath
+      : (draft.expertId || draft.expertName || draft.expertPath) && (!draft.expertPath || !(draft.expertName || draft.expertId))) {
     return "专家引用缺少稳定定义路径，请重新选择专家后保存";
   }
   if (!draft.name.trim()) return "请填写自动化任务名称";

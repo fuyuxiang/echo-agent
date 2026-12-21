@@ -34,7 +34,6 @@ pub(crate) use organization::{
 
 const MAX_AGENT_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_AGENT_FILES: usize = 256;
-const MAX_DESKTOP_BUNDLED_AGENTS: usize = 64;
 const MAX_SCANNED_DIRECTORY_ENTRIES: usize = 1024;
 const MAX_AGENT_NAME_CHARS: usize = 256;
 const MAX_AGENT_DESCRIPTION_CHARS: usize = 4_096;
@@ -101,6 +100,8 @@ pub struct AgentEntry {
     pub scope: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desktop_builtin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) builtin_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) builtin_status: Option<BuiltinStatus>,
     /// Absolute path to the `.md` file.
@@ -223,27 +224,35 @@ fn scan_dir_all(dir: &Path, scope: &str) -> Result<Vec<AgentEntry>, String> {
     }
     paths.sort();
     for path in paths {
-        let raw = read_agent_file(&path)?;
-        let fm = parse_frontmatter(&raw);
-        let name = fm
-            .name
-            .clone()
-            .or_else(|| path.file_stem().and_then(|n| n.to_str()).map(String::from))
-            .unwrap_or_else(|| "unnamed".into());
-        out.push(AgentEntry {
-            name,
-            description: fm.description.clone(),
-            scope: scope.to_string(),
-            desktop_builtin: scope == "bundled",
-            builtin_status: None,
-            path: path.to_string_lossy().into_owned(),
-            avatar: fm.avatar,
-            model_tags: fm.model_tags.clone(),
-            skills: fm.skills,
-            raw,
-        });
+        out.push(read_agent_entry(&path, scope, None)?);
     }
     Ok(out)
+}
+
+fn read_agent_entry(
+    path: &Path,
+    scope: &str,
+    builtin_id: Option<String>,
+) -> Result<AgentEntry, String> {
+    let raw = read_agent_file(path)?;
+    let fm = parse_frontmatter(&raw);
+    let name = fm
+        .name
+        .or_else(|| path.file_stem().and_then(|name| name.to_str()).map(String::from))
+        .unwrap_or_else(|| "unnamed".into());
+    Ok(AgentEntry {
+        name,
+        description: fm.description,
+        scope: scope.into(),
+        desktop_builtin: builtin_id.is_some(),
+        builtin_id,
+        builtin_status: None,
+        path: path.to_string_lossy().into_owned(),
+        avatar: fm.avatar,
+        model_tags: fm.model_tags,
+        skills: fm.skills,
+        raw,
+    })
 }
 
 fn scan_dir(dir: &Path, scope: &str) -> Result<Vec<AgentEntry>, String> {
@@ -253,12 +262,23 @@ fn scan_dir(dir: &Path, scope: &str) -> Result<Vec<AgentEntry>, String> {
 }
 
 pub(crate) fn desktop_expert_catalog() -> Result<Vec<AgentEntry>, String> {
-    let Some(root) = echo_agent_core::discovery::desktop_capabilities_root() else {
+    use echo_agent_tools::util::desktop_capabilities as catalog;
+    let Some(root) = catalog::root() else {
         return Ok(Vec::new());
     };
-    let mut agents = scan_dir_all(&root.join("agents"), "bundled")?;
-    agents.truncate(MAX_DESKTOP_BUNDLED_AGENTS);
-    Ok(agents)
+    let mut entries = Vec::new();
+    for expert in catalog::experts() {
+        let path = root.join(&expert.path);
+        if catalog::catalog_path(&path).is_none() {
+            continue;
+        }
+        let entry = read_agent_entry(&path, "bundled", Some(expert.id.clone()))?;
+        if entry.name != expert.name {
+            return Err(format!("内置专家定义与发布清单不一致：{}", path.display()));
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 /// Extract the YAML frontmatter block (`---\n...\n---`) and parse the few
@@ -353,10 +373,12 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
         // Use exactly the runtime resolver, including project ancestors,
         // compatibility directories and built-in shadowing rules.
         let root = Path::new(cwd);
-        let desktop_root = echo_agent_core::discovery::desktop_capabilities_root()
-            .and_then(|root| root.join("agents").canonicalize().ok());
+        use echo_agent_tools::util::desktop_capabilities as catalog;
+        let desktop_root = catalog::root().map(|root| root.join("agents"));
         for directory in echo_agent_core::discovery::agent_scan_directories(root) {
-            scan_dir_all(&directory, "project")?;
+            if desktop_root.as_ref() != Some(&directory) {
+                scan_dir_all(&directory, "project")?;
+            }
         }
         return echo_agent_core::discovery::all_subagents(root, &Default::default())
             .into_iter()
@@ -368,10 +390,7 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
                     Err(error) => return Some(Err(error)),
                 };
                 let fm = parse_frontmatter(&raw);
-                let desktop_builtin = desktop_root.as_ref().is_some_and(|root| {
-                    path.canonicalize()
-                        .is_ok_and(|path| path.parent() == Some(root.as_path()))
-                });
+                let builtin_id = catalog::expert_id(&path).map(str::to_owned);
                 Some(Ok(AgentEntry {
                     name: entry.name,
                     description: Some(definition.description),
@@ -381,7 +400,8 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
                         _ => "bundled",
                     }
                     .into(),
-                    desktop_builtin,
+                    desktop_builtin: builtin_id.is_some(),
+                    builtin_id,
                     builtin_status: None,
                     path: path.to_string_lossy().into_owned(),
                     raw,
@@ -390,7 +410,7 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
                     skills: definition.skills,
                 }))
             })
-            .take(MAX_AGENT_FILES + MAX_DESKTOP_BUNDLED_AGENTS)
+            .take(MAX_AGENT_FILES + catalog::experts().len())
             .collect();
     }
     let mut out = scan_dir(&user_agents_dir(), "user")?;
@@ -447,7 +467,11 @@ pub(crate) fn require_runtime_identity(
     expected: &Path,
     cwd: &Path,
 ) -> Result<(), String> {
-    if !echo_agent_tools::util::desktop_capabilities::is_available(expected) {
+    use echo_agent_tools::util::desktop_capabilities as catalog;
+    if !catalog::is_available(expected) {
+        if catalog::catalog_path(expected).is_none() {
+            return Err(format!("所选内置专家“{name}”已不可用，请重新选择"));
+        }
         return Err(format!("内置专家“{name}”尚未安装，请从专家目录安装后重试"));
     }
     let actual = echo_agent_core::discovery::by_name_in_cwd(name, cwd)
@@ -1019,6 +1043,7 @@ fn save_agent_with_registry_at(
         description: fm.description,
         scope: "user".into(),
         desktop_builtin: false,
+        builtin_id: None,
         builtin_status: None,
         path: path.to_string_lossy().into_owned(),
         avatar: fm.avatar,
@@ -1632,6 +1657,7 @@ mod tests {
             description: None,
             scope: "user".into(),
             desktop_builtin: false,
+            builtin_id: None,
             builtin_status: None,
             path: "/managed/agent.md".into(),
             raw: "prompt".into(),

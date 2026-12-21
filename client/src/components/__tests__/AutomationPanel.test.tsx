@@ -1416,6 +1416,24 @@ describe("自动化专家稳定引用", () => {
     fireEvent.click(screen.getByRole("button", {name: /保存修改|创建任务|保存中/}));
     await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({expertId: "Identity Expert", expertName: "Identity Expert", expertPath: "/tmp/.echo-agent/agents/stable.md"})));
   });
+  it("选择内置专家时显示所选专家并保存目录标识", async () => {
+    beginRunnableEditor();
+    vi.mocked(agentsList).mockResolvedValue([{
+      name: "软件开发专家", scope: "bundled", builtinId: "software-development",
+      path: "/installed/resources/agents/developer.md", raw: "Role",
+    }]);
+    render(<AutomationPanel />);
+    await ready();
+    fireEvent.click(screen.getByRole("button", { name: "召唤专家" }));
+    fireEvent.click(screen.getByRole("button", { name: "软件开发专家" }));
+    expect(useAutomationEditorStore.getState().draft?.builtinExpertId).toBe("software-development");
+    expect(useAutomationEditorStore.getState().draft?.expertPath).toBeUndefined();
+    expect(screen.getByRole("button", { name: "软件开发专家", expanded: true })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /保存修改|创建任务|保存中/ }));
+    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({
+      builtinExpertId: "software-development", expertPath: undefined,
+    })));
+  });
   it("旧专家引用缺少路径时清楚提示重新选择，不因目录里存在同名专家而默默保存", async () => {
     beginRunnableEditor();
     useAutomationEditorStore.getState().setDraft(draft => draft && ({...draft, expertId: "Old Expert", expertName: "Old Expert"}));

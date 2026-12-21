@@ -1473,7 +1473,7 @@ mod tests {
         let app_resources =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
         use crate::desktop_capabilities::{self, BuiltinKind};
-        desktop_capabilities::register(app_resources.clone()).unwrap();
+        desktop_capabilities::register(app_resources.clone(), None).unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let expert_path = app_resources.join("agents/汇报 PPT 制作.md");
         assert!(crate::agents_store::require_runtime_identity(

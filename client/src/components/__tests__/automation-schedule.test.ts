@@ -195,3 +195,15 @@ it("专家稳定定义路径在Automation与编辑草稿往返时保留，旧JSO
   expect(loaded.expertPath).toBeUndefined();
   expect(validateDraft(loaded, {isCreating: false})).toContain("重新选择专家");
 });
+
+it("round-trips a built-in expert by stable ID without a resource path", () => {
+  const draft = {
+    ...buildDraft(), name: "task", prompt: "run", expertId: "软件开发专家",
+    expertName: "软件开发专家", builtinExpertId: "software-development",
+  };
+  expect(validateDraft(draft, { isCreating: true })).toBeNull();
+  const loaded = draftFromAutomation(JSON.parse(JSON.stringify(automationFromDraft(draft))));
+  expect(loaded.builtinExpertId).toBe("software-development");
+  expect(loaded.expertPath).toBeUndefined();
+  expect(validateDraft({ ...loaded, expertPath: "/different/definition.md" }, { isCreating: false })).toMatch(/重新选择/);
+});

@@ -154,7 +154,10 @@ pub struct Automation {
     pub expert_id: Option<String>,
     #[serde(default)]
     pub expert_name: Option<String>,
-    /// Stable definition identity; legacy name-only references require reselection.
+    /// Stable catalog identity for a desktop-shipped expert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin_expert_id: Option<String>,
+    /// Local definition identity. Desktop catalog entries previously stored this too.
     #[serde(default)]
     pub expert_path: Option<String>,
     #[serde(default)]
@@ -682,7 +685,10 @@ fn read_store_with_repairs() -> Result<(AutomationStore, bool), String> {
     let migrated = migrate_legacy_json(&mut value);
     let mut store = serde_json::from_value(value)
         .map_err(|error| format!("migrate {}: {error}", path.display()))?;
-    let repaired = pause_automations_with_removed_models(&mut store) || migrated;
+    let mut repaired = pause_automations_with_removed_models(&mut store) || migrated;
+    for automation in &mut store.automations {
+        repaired |= migrate_builtin_expert(automation);
+    }
     #[cfg(unix)]
     let repaired = repaired
         || std::fs::symlink_metadata(&path)
@@ -3287,6 +3293,7 @@ fn save_automation_in_store(
             || automation.cwds != existing.cwds
             || automation.permission_mode != existing.permission_mode
             || automation.expert_path != existing.expert_path
+            || automation.builtin_expert_id != existing.builtin_expert_id
             || automation.model_is_thinking != existing.model_is_thinking;
         automation.context_generation =
             existing.context_generation.saturating_add(u64::from(reset));
@@ -3961,6 +3968,7 @@ pub fn automations_save(
     // Frontend sends "" for unset optionals; normalize to None.
     blank_to_none(&mut final_automation.expert_id);
     blank_to_none(&mut final_automation.expert_name);
+    blank_to_none(&mut final_automation.builtin_expert_id);
     blank_to_none(&mut final_automation.expert_path);
     blank_to_none(&mut final_automation.scheduled_date);
     blank_to_none(&mut final_automation.scheduled_time);
@@ -3985,6 +3993,7 @@ pub fn automations_save(
             final_automation.cwds.clear();
             final_automation.expert_id = None;
             final_automation.expert_name = None;
+            final_automation.builtin_expert_id = None;
             final_automation.expert_path = None;
         } else {
             crate::projects::automation_context(project_id)?;
@@ -3998,6 +4007,7 @@ pub fn automations_save(
     final_automation.skills.dedup();
     final_automation.connector_ids.sort();
     final_automation.connector_ids.dedup();
+    migrate_builtin_expert(&mut final_automation);
     validate_automation_at(&final_automation, now_local())?;
     final_automation.next_run_at = compute_next_run(&final_automation, now_local());
 
@@ -4903,7 +4913,13 @@ fn require_automated_skill_capability(
     ))
 }
 
-fn selected_expert_identity(automation: &Automation) -> Result<Option<(&str, &str)>, String> {
+#[derive(Debug, PartialEq)]
+enum ExpertIdentity<'a> {
+    Builtin(&'a str),
+    Local { name: &'a str, path: &'a str },
+}
+
+fn selected_expert_identity(automation: &Automation) -> Result<Option<ExpertIdentity<'_>>, String> {
     let name = automation
         .expert_name
         .as_deref()
@@ -4915,9 +4931,10 @@ fn selected_expert_identity(automation: &Automation) -> Result<Option<(&str, &st
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    match (name, path) {
-        (None, None) => Ok(None),
-        (Some(name), Some(path)) => Ok(Some((name, path))),
+    match (automation.builtin_expert_id.as_deref(), name, path) {
+        (Some(id), _, None) if !id.is_empty() => Ok(Some(ExpertIdentity::Builtin(id))),
+        (None, None, None) => Ok(None),
+        (None, Some(name), Some(path)) => Ok(Some(ExpertIdentity::Local { name, path })),
         _ => Err(
             "专家引用缺少稳定定义路径或名称，请打开自动化编辑器重新选择专家后保存；未派发任务"
                 .into(),
@@ -4925,14 +4942,37 @@ fn selected_expert_identity(automation: &Automation) -> Result<Option<(&str, &st
     }
 }
 
+fn migrate_builtin_expert(automation: &mut Automation) -> bool {
+    let Ok(Some(ExpertIdentity::Local { name, path })) = selected_expert_identity(automation) else {
+        return false;
+    };
+    let Some(expert) = crate::desktop_capabilities::legacy_expert(Path::new(path), name) else {
+        return false;
+    };
+    automation.builtin_expert_id = Some(expert.id.clone());
+    automation.expert_path = None;
+    true
+}
+
 fn resolve_selected_expert_prompt(
     automation: &Automation,
     cwd: &Path,
 ) -> Result<Option<String>, String> {
-    let Some((name, path)) = selected_expert_identity(automation)? else {
-        return Ok(None);
+    use echo_agent_tools::util::desktop_capabilities as catalog;
+    let builtin_path;
+    let (name, path) = match selected_expert_identity(automation)? {
+        None => return Ok(None),
+        Some(ExpertIdentity::Builtin(id)) => {
+            let expert = catalog::experts()
+                .iter()
+                .find(|expert| expert.id == id)
+                .ok_or("所选内置专家已不可用，请打开自动化编辑器重新选择")?;
+            let root = catalog::root().ok_or("内置专家目录未加载")?;
+            builtin_path = root.join(&expert.path);
+            (expert.name.as_str(), builtin_path.as_path())
+        }
+        Some(ExpertIdentity::Local { name, path }) => (name, Path::new(path)),
     };
-    let path = Path::new(path);
     crate::agents_store::require_runtime_identity(name, path, cwd)
         .map_err(|error| error.replace("请在团队中", "请在自动化编辑器中"))?;
     // Capture the effective definition and verify its identity again. The
@@ -7766,6 +7806,7 @@ mod tests {
             skills: vec![],
             expert_id: None,
             expert_name: None,
+            builtin_expert_id: None,
             expert_path: None,
             connector_ids: vec![],
             permission_mode: "fullAccess".into(),
@@ -8500,7 +8541,10 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&automation).unwrap()).unwrap();
         assert_eq!(
             selected_expert_identity(&loaded).unwrap(),
-            Some(("old-name", "/stable/definition.md"))
+            Some(ExpertIdentity::Local {
+                name: "old-name",
+                path: "/stable/definition.md",
+            })
         );
     }
 
@@ -8550,5 +8594,122 @@ mod tests {
                 .as_deref(),
             Some("Original role")
         );
+    }
+
+    #[test]
+    fn bundled_automation_survives_resource_move_and_excludes_retired_capabilities() {
+        const MARKER: &str = "ECHO_CATALOG_MIGRATION_TEST_CHILD";
+        if std::env::var_os(MARKER).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("ECHO_AGENT_HOME", dunce::canonicalize(home.path()).unwrap())
+                .env("ECHO_AGENT_REVIEW_ISOLATED", "1")
+                .env(MARKER, "1")
+                .args(["--exact", concat!(module_path!(), "::bundled_automation_survives_resource_move_and_excludes_retired_capabilities")])
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+
+        use echo_agent_tools::util::desktop_capabilities as catalog;
+        let fixture = tempfile::tempdir().unwrap();
+        let temp = dunce::canonicalize(fixture.path()).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
+        let bundle = temp.join("installed/desktop-capabilities");
+        let old_copy = temp.join("target/debug/desktop-capabilities");
+        for entry in walkdir::WalkDir::new(&source) {
+            let entry = entry.unwrap();
+            let target = bundle.join(entry.path().strip_prefix(&source).unwrap());
+            if entry.file_type().is_dir() {
+                std::fs::create_dir_all(target).unwrap();
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+        for number in 0..52 {
+            let name = format!("000-retired-{number}");
+            std::fs::write(
+                bundle.join(format!("agents/{name}.md")),
+                format!("---\nname: {name}\ndescription: Retired\n---\nOld definition"),
+            )
+            .unwrap();
+        }
+        let retired_skill = "skills/retired-catalog-test/SKILL.md";
+        std::fs::create_dir_all(bundle.join(retired_skill).parent().unwrap()).unwrap();
+        std::fs::write(
+            bundle.join(retired_skill),
+            "---\nname: retired-catalog-test\ndescription: Retired\n---\nOld skill",
+        )
+        .unwrap();
+        crate::desktop_capabilities::register(bundle.clone(), Some(old_copy.clone())).unwrap();
+        crate::desktop_capabilities::validate_packaged(bundle.parent().unwrap()).unwrap();
+
+        let mut installed = catalog::Installations::read().unwrap();
+        let expert = catalog::experts()
+            .iter()
+            .find(|expert| expert.id == "software-development")
+            .unwrap();
+        installed.set(expert.path.clone(), true);
+        installed.set(PathBuf::from("agents/000-retired-0.md"), true);
+        installed.set(PathBuf::from(retired_skill), true);
+        let state = catalog::installation_file().unwrap();
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        crate::paths::write_private_file(state, &installed.encode().unwrap()).unwrap();
+        let cwd = temp.join("workspace");
+        std::fs::create_dir(&cwd).unwrap();
+        assert!(echo_agent_core::discovery::by_name_in_cwd("000-retired-0", &cwd).is_none());
+        assert!(!catalog::is_available(&bundle.join(retired_skill)));
+
+        let mut automation = test_automation();
+        automation.expert_id = Some(expert.name.clone());
+        automation.expert_name = Some(expert.name.clone());
+        automation.expert_path = Some(old_copy.join(&expert.path).to_string_lossy().into_owned());
+        automation.new_session_each_run = false;
+        automation.context_generation = 4;
+        automation.dedicated_session_id = Some("existing-session".into());
+        write_store(&AutomationStore {
+            automations: vec![automation],
+        })
+        .unwrap();
+        let (store, repaired) = read_store_with_repairs().unwrap();
+        assert!(repaired);
+        write_store(&store).unwrap();
+        let mut automation = read_store().unwrap().automations.pop().unwrap();
+        assert_eq!(
+            automation.builtin_expert_id.as_deref(),
+            Some(expert.id.as_str())
+        );
+        assert!(!migrate_builtin_expert(&mut automation));
+        assert!(automation.expert_path.is_none());
+        assert_eq!(automation.context_generation, 4);
+        assert_eq!(
+            automation.dedicated_session_id.as_deref(),
+            Some("existing-session")
+        );
+        let (client, _actor) = echo_agent_acp::acp_channels();
+        let context = futures::executor::block_on(resolve_execution_context(
+            &client.tx,
+            &automation,
+            &cwd,
+            "catalog-migration",
+        ))
+        .unwrap();
+        assert!(automation_prompt(&automation, &context).contains("你是 EchoPilot 的软件开发专家"));
+
+        let project = cwd.join(".echo-agent/agents");
+        std::fs::create_dir_all(&project).unwrap();
+        let shadow = project.join(format!("{}.md", expert.name));
+        std::fs::copy(bundle.join(&expert.path), &shadow).unwrap();
+        assert!(resolve_selected_expert_prompt(&automation, &cwd).is_err());
+        automation.builtin_expert_id = None;
+        automation.expert_path = Some(shadow.to_string_lossy().into_owned());
+        assert!(!migrate_builtin_expert(&mut automation));
+        assert!(resolve_selected_expert_prompt(&automation, &cwd)
+            .unwrap()
+            .is_some());
     }
 }

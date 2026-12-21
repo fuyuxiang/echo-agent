@@ -1,5 +1,8 @@
 use std::process::Command;
 
+#[path = "build/desktop_catalog.rs"]
+mod desktop_catalog;
+
 fn check_release_models(manifest_dir: &std::path::Path) {
     for (source, directory, prepare) in [
         (
@@ -136,6 +139,12 @@ fn main() {
     );
     check_release_models(&manifest_dir);
     configure_speech_sidecar(&manifest_dir);
+    println!("cargo:rerun-if-changed=../src/lib/builtin-capabilities.json");
+    println!("cargo:rerun-if-changed=resources/desktop-capabilities");
+    let out_dir =
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo must set OUT_DIR"));
+    desktop_catalog::write_desktop_catalog(&manifest_dir, &out_dir, tauri_build::is_dev())
+        .expect("invalid desktop capability resources");
     let commit = std::env::var("ECHOAGENT_BUILD_COMMIT")
         .ok()
         .filter(|value| !value.trim().is_empty())

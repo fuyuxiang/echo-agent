@@ -706,24 +706,15 @@ pub fn parse_skill_files(skill_files: Vec<(PathBuf, SkillScope)>) -> Vec<SkillIn
     let installations =
         crate::util::desktop_capabilities::Installations::read().unwrap_or_default();
     parse_skill_files_inner(skill_files.into_iter().filter(|(path, _)| {
-        crate::util::desktop_capabilities::catalog_path(path)
-            .is_none_or(|path| installations.contains(&path))
+        crate::util::desktop_capabilities::is_available_in(path, &installations)
     }))
 }
 
 /// Management catalog metadata, including packages unavailable to the runtime.
 pub fn desktop_skill_catalog() -> Vec<SkillInfo> {
-    let Some(root) = crate::util::desktop_capabilities::root() else {
-        return Vec::new();
-    };
     parse_skill_files_inner(
-        find_skill_paths(root)
-            .into_iter()
-            .filter(|path| {
-                crate::util::desktop_capabilities::catalog_path(path)
-                    .is_some_and(|path| path.starts_with("skills"))
-            })
-            .map(|path| (path, SkillScope::Bundled)),
+        crate::util::desktop_capabilities::skill_paths()
+            .map(|(_, path)| (path, SkillScope::Bundled)),
     )
 }
 

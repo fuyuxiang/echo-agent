@@ -10,8 +10,8 @@ const resources = "src-tauri/resources/desktop-capabilities";
 const index = JSON.parse(readFileSync("src/lib/builtin-capabilities.json", "utf8"));
 const description = raw => JSON.parse(/^description: (.*)$/m.exec(raw)[1]);
 const payload = {
-  experts: Object.keys(index.experts).map(name => {
-    const path = join(resources, "agents", `${name}.md`);
+  experts: Object.entries(index.experts).map(([name, item]) => {
+    const path = join(resources, "agents", item.file ?? `${name}.md`);
     const raw = readFileSync(path, "utf8");
     return { name, path, raw, description: description(raw), scope: "bundled", skills: /^skills: \[([^\]]+)\]/m.exec(raw)?.[1].split(", ") ?? [] };
   }),

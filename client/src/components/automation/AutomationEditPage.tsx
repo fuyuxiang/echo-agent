@@ -246,6 +246,7 @@ function ExpertChip({
   selectedId,
   selectedName,
   selectedPath,
+  builtinExpertId,
   onChange,
   disabled,
 }: {
@@ -253,9 +254,14 @@ function ExpertChip({
   selectedId?: string;
   selectedName?: string;
   selectedPath?: string;
-  onChange: (id?: string, name?: string, path?: string) => void;
+  builtinExpertId?: string;
+  onChange: (entry?: AgentEntry) => void;
   disabled?: boolean;
 }) {
+  const selected = experts.find(entry => builtinExpertId
+    ? entry.builtinId === builtinExpertId
+    : entry.name === (selectedName || selectedId) && entry.path === selectedPath);
+  const hasSelection = Boolean(builtinExpertId || selectedId || selectedName || selectedPath);
   return (
     <ToolbarDropdown
       disabled={disabled}
@@ -263,8 +269,8 @@ function ExpertChip({
         <>
           <ExpertIcon size="sm" />
           <span className="atm-prompt-chip-label">
-            {selectedId
-              ? `${selectedName || selectedId}${selectedPath ? "" : " · 需重新选择"}`
+            {hasSelection
+              ? `${selected?.name || selectedName || selectedId || "专家"}${selected ? "" : " · 需重新选择"}`
               : "召唤专家"}
           </span>
           <ChevronDownIcon size="sm" className="atm-prompt-chip-caret" />
@@ -273,11 +279,11 @@ function ExpertChip({
     >
       <button
         type="button"
-        className={`atm-chip-option${!selectedId ? " active" : ""}`}
-        onClick={() => onChange(undefined, undefined, undefined)}
+        className={`atm-chip-option${!hasSelection ? " active" : ""}`}
+        onClick={() => onChange()}
       >
         <span className="atm-chip-option-check">
-          {!selectedId && <CheckIcon size="sm" />}
+          {!hasSelection && <CheckIcon size="sm" />}
         </span>
         <span>不使用专家</span>
       </button>
@@ -286,11 +292,11 @@ function ExpertChip({
           key={e.path}
           type="button"
           title={e.path}
-          className={`atm-chip-option${selectedId === e.name && selectedPath === e.path ? " active" : ""}`}
-          onClick={() => onChange(e.name, e.name, e.path)}
+          className={`atm-chip-option${selected === e ? " active" : ""}`}
+          onClick={() => onChange(e)}
         >
           <span className="atm-chip-option-check">
-            {selectedId === e.name && selectedPath === e.path && (
+            {selected === e && (
               <CheckIcon size="sm" />
             )}
           </span>
@@ -993,9 +999,13 @@ export function AutomationEditPage({
                   selectedId={draft.expertId}
                   selectedName={draft.expertName}
                   selectedPath={draft.expertPath}
+                  builtinExpertId={draft.builtinExpertId}
                   disabled={saving}
-                  onChange={(id, name, path) =>
-                    set({ expertId: id, expertName: name, expertPath: path })
+                  onChange={(entry) =>
+                    set({
+                      expertId: entry?.name, expertName: entry?.name,
+                      builtinExpertId: entry?.builtinId, expertPath: entry?.builtinId ? undefined : entry?.path,
+                    })
                   }
                 />
                 <AutomationPermissionPicker

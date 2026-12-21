@@ -232,14 +232,33 @@ try {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $scratch 'RejectedAlias'))) 'Junction bypassed the temporary path guard'
     } finally { [System.IO.Directory]::Delete($junction) }
 
-    # Remove only this acceptance's cache, then launch the repaired installation.
+    # Seed files left by an older installer. Keep them on disk so this checks
+    # the running catalog's inventory, rather than accidental cleanup.
+    $phase = 'upgrade with retired desktop capabilities'
+    $retiredExperts = 1..52 | ForEach-Object {
+        $name = '000-retired-expert-{0:d2}' -f $_
+        $path = Join-Path $defaultDir "desktop-capabilities\agents\$name.md"
+        Set-Content -LiteralPath $path -Value @('---', "name: $name", 'description: Retired fixture', '---', 'Old package.')
+        $path
+    }
+    $retiredSkillDir = Join-Path $defaultDir 'desktop-capabilities\skills\retired-catalog-skill'
+    New-Item -ItemType Directory -Path $retiredSkillDir | Out-Null
+    $retiredSkill = Join-Path $retiredSkillDir 'SKILL.md'
+    Set-Content -LiteralPath $retiredSkill -Value @('---', 'name: retired-catalog-skill', 'description: Retired fixture', '---', 'Old package.')
+    Invoke-Installer '/S /UPDATE'
+    Assert-Install $defaultDir
+    foreach ($oldEntry in @($retiredExperts) + @($retiredSkill)) {
+        Assert-True (Test-Path -LiteralPath $oldEntry -PathType Leaf) "Retired fixture unexpectedly removed: $oldEntry"
+    }
+
+    # Remove only this acceptance's cache, then launch the upgraded installation.
     Remove-Item -LiteralPath $scratch -Recurse -Force
     Assert-Install $defaultDir
-    $phase = 'launch repaired desktop'
+    $phase = 'launch upgraded desktop'
     node (Join-Path $PSScriptRoot 'prepare-meeting-speech.mjs') --installed-app (Join-Path $defaultDir 'echoagent.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Installed meeting speech verification failed.' }
     node (Join-Path $PSScriptRoot 'validate-packaged-desktop.mjs') (Join-Path $defaultDir 'echoagent.exe')
-    if ($LASTEXITCODE -ne 0) { throw 'Repaired desktop WebView/IPC/Office validation failed' }
+    if ($LASTEXITCODE -ne 0) { throw 'Upgraded desktop catalog/WebView/IPC/Office validation failed' }
     Write-Host "Windows installation acceptance passed ($assertions assertions)."
 } catch {
     $message = "Phase: $phase; assertions passed: $assertions; $($_.Exception.Message)"

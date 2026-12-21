@@ -405,6 +405,7 @@ pub async fn desktop_validation_ready(
         return Err("Validation requires an isolated runtime home and the main window".into());
     }
     let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
+    crate::desktop_capabilities::validate_packaged(&resources)?;
     for relative in [
         if cfg!(windows) {
             "office/node/node.exe"

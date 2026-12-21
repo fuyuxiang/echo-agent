@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use echo_agent_tools::implementations::skills::discovery::desktop_skill_catalog;
 use echo_agent_tools::util::desktop_capabilities::{self as catalog, Installations};
@@ -8,6 +9,91 @@ use serde::{Deserialize, Serialize};
 use crate::harness::{skills::refresh_live_skills, state::HarnessState};
 
 static INSTALLATION_UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CATALOG_ERROR: OnceLock<String> = OnceLock::new();
+static PREVIOUS_RESOURCE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+const MANIFEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/desktop-capabilities.json"));
+
+fn resource_root(
+    development: bool,
+    source: &Path,
+    resources: Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    if development {
+        Ok(source.to_owned())
+    } else {
+        resources.map(|root| root.join("desktop-capabilities"))
+    }
+}
+
+pub(crate) fn initialize(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let development = tauri::is_dev();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
+    let resources = app.path().resource_dir().map_err(|error| error.to_string());
+    let previous_root = if development {
+        resources
+            .as_ref()
+            .ok()
+            .and_then(|root| dunce::canonicalize(root).ok())
+            .map(|root| root.join("desktop-capabilities"))
+    } else if cfg!(debug_assertions) {
+        // Older debug packages could read the checkout on the build machine.
+        source
+            .parent()
+            .and_then(|root| dunce::canonicalize(root).ok())
+            .map(|root| root.join("desktop-capabilities"))
+    } else {
+        None
+    };
+    let result = resource_root(development, &source, resources).and_then(|root| {
+        register(root.clone(), previous_root)
+            .map_err(|error| format!("{}：{error}", root.display()))?;
+        tracing::info!(%development, path = %root.display(), "registered desktop capabilities");
+        Ok(())
+    });
+    if let Err(error) = result {
+        tracing::warn!(%development, %error, "could not load bundled desktop capabilities");
+        let _ = CATALOG_ERROR.set(format!("内置专家和技能目录加载失败：{error}"));
+    }
+}
+
+#[tauri::command]
+pub(crate) fn desktop_builtin_catalog_error() -> Option<String> {
+    CATALOG_ERROR.get().cloned()
+}
+
+fn legacy_expert_at<'a>(
+    experts: &'a [catalog::Expert],
+    root: &Path,
+    path: &Path,
+    name: &str,
+) -> Option<&'a catalog::Expert> {
+    let path = dunce::simplified(path);
+    let relative = path.strip_prefix(root).ok()?;
+    if !relative
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    // A clean build can remove the old copy. If the file still exists, reject
+    // aliases that resolve outside the known resource location.
+    match dunce::canonicalize(path) {
+        Ok(actual) if actual == path => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        _ => return None,
+    }
+    experts
+        .iter()
+        .find(|expert| expert.path == relative && expert.name == name)
+}
+
+pub(crate) fn legacy_expert(path: &Path, name: &str) -> Option<&'static catalog::Expert> {
+    catalog::root()
+        .into_iter()
+        .chain(PREVIOUS_RESOURCE_ROOT.get().map(PathBuf::as_path))
+        .find_map(|root| legacy_expert_at(catalog::experts(), root, path, name))
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,15 +103,50 @@ pub(crate) enum BuiltinStatus {
     Unavailable,
 }
 
-pub(crate) fn register(root: PathBuf) -> std::io::Result<()> {
+pub(crate) fn register(root: PathBuf, previous_root: Option<PathBuf>) -> std::io::Result<()> {
     catalog::register(
         root,
         crate::paths::echo_agent_home_dir().join("desktop-capabilities/installed.json"),
-    )
+        MANIFEST,
+    )?;
+    if let Some(root) = previous_root {
+        let _ = PREVIOUS_RESOURCE_ROOT.set(root);
+    }
+    Ok(())
 }
 
 pub(crate) fn installations() -> Result<Installations, String> {
     Installations::read().map_err(|error| format!("读取内置目录的安装状态失败：{error}"))
+}
+
+pub(crate) fn validate_packaged(resources: &Path) -> Result<(), String> {
+    let root = dunce::canonicalize(resources.join("desktop-capabilities"))
+        .map_err(|error| error.to_string())?;
+    if catalog::root() != Some(root.as_path()) {
+        return Err("Desktop capabilities did not load from packaged resources".into());
+    }
+    let experts = crate::agents_store::desktop_expert_catalog()?;
+    let actual_experts: std::collections::BTreeSet<_> =
+        experts.iter().map(|expert| expert.name.as_str()).collect();
+    let expected_experts: std::collections::BTreeSet<_> = catalog::experts()
+        .iter()
+        .map(|expert| expert.name.as_str())
+        .collect();
+    let skills = desktop_skill_catalog();
+    let actual_skills: std::collections::BTreeSet<_> =
+        skills.iter().map(|skill| skill.name.as_str()).collect();
+    let expected_skills: std::collections::BTreeSet<_> =
+        catalog::skill_paths().map(|(name, _)| name).collect();
+    if expected_experts.is_empty()
+        || expected_skills.is_empty()
+        || experts.len() != expected_experts.len()
+        || skills.len() != expected_skills.len()
+        || actual_experts != expected_experts
+        || actual_skills != expected_skills
+    {
+        return Err("Packaged desktop catalog does not match its published manifest".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn catalog_only_status(state: &Installations, path: &str) -> BuiltinStatus {
@@ -46,7 +167,7 @@ pub(crate) enum BuiltinKind {
 pub(crate) fn update(kind: BuiltinKind, name: &str, installed: bool) -> Result<bool, String> {
     let installation_file = catalog::installation_file().ok_or("内置目录未加载")?;
     let skills = desktop_skill_catalog();
-    let (path, linked_skills) = match kind {
+    let (path, linked_skills): (_, &[String]) = match kind {
         BuiltinKind::Skill => (
             skills
                 .iter()
@@ -54,14 +175,18 @@ pub(crate) fn update(kind: BuiltinKind, name: &str, installed: bool) -> Result<b
                 .ok_or("内置技能不存在，请刷新列表")?
                 .path
                 .clone(),
-            Vec::new(),
+            &[],
         ),
         BuiltinKind::Expert => {
-            let expert = crate::agents_store::desktop_expert_catalog()?
-                .into_iter()
+            let expert = catalog::experts()
+                .iter()
                 .find(|expert| expert.name == name)
                 .ok_or("内置专家不存在，请刷新列表")?;
-            (expert.path, expert.skills)
+            let root = catalog::root().ok_or("内置目录未加载")?;
+            (
+                root.join(&expert.path).to_string_lossy().into_owned(),
+                &expert.skills,
+            )
         }
     };
     let relative = catalog::catalog_path(Path::new(&path)).ok_or("内置资源路径无效")?;
@@ -80,11 +205,12 @@ pub(crate) fn update(kind: BuiltinKind, name: &str, installed: bool) -> Result<b
     current.set(relative, installed);
     let mut refresh_skills = matches!(kind, BuiltinKind::Skill);
     if installed {
-        for skill in skills.iter().filter(|skill| {
-            linked_skills
+        for name in linked_skills {
+            let name = name.strip_prefix("bundled:").unwrap_or(name);
+            let skill = skills
                 .iter()
-                .any(|name| name.strip_prefix("bundled:").unwrap_or(name) == skill.name)
-        }) {
+                .find(|skill| skill.name == name)
+                .ok_or_else(|| format!("关联内置技能不可用：{name}"))?;
             let relative =
                 catalog::catalog_path(Path::new(&skill.path)).ok_or("关联技能路径无效")?;
             if !current.contains(&relative) {
@@ -117,4 +243,50 @@ pub(crate) async fn desktop_builtin_set_installed(
         refresh_live_skills(&state).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_and_package_use_their_own_resource_root() {
+        let source = Path::new("checkout/resources/desktop-capabilities");
+        let resources = || Ok(PathBuf::from("app/Resources"));
+        assert_eq!(resource_root(true, source, resources()).unwrap(), source);
+        assert_eq!(
+            resource_root(false, source, resources()).unwrap(),
+            Path::new("app/Resources/desktop-capabilities")
+        );
+        assert_eq!(
+            resource_root(true, source, Err("copy missing".into())).unwrap(),
+            source
+        );
+        assert!(resource_root(false, source, Err("bundle missing".into())).is_err());
+    }
+
+    #[test]
+    fn legacy_path_requires_a_known_root_and_matching_expert_name() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(scratch.path()).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(MANIFEST).unwrap();
+        let experts: Vec<catalog::Expert> =
+            serde_json::from_value(manifest["experts"].clone()).unwrap();
+        let expert = experts
+            .iter()
+            .find(|entry| entry.id == "software-development")
+            .unwrap();
+        let copied = root.join("target/debug/desktop-capabilities");
+        assert_eq!(
+            legacy_expert_at(&experts, &copied, &copied.join(&expert.path), &expert.name)
+                .map(|entry| entry.id.as_str()),
+            Some(expert.id.as_str())
+        );
+        assert!(
+            legacy_expert_at(&experts, &copied, &root.join(&expert.path), &expert.name).is_none()
+        );
+        assert!(
+            legacy_expert_at(&experts, &copied, &copied.join(&expert.path), "另一位专家").is_none()
+        );
+    }
 }

@@ -131,7 +131,7 @@ async fn resident_reload_child() {
     let cwd = home.join("workspace");
     let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
     use crate::desktop_capabilities::{self, BuiltinKind};
-    desktop_capabilities::register(resources.clone()).unwrap();
+    desktop_capabilities::register(resources.clone(), None).unwrap();
     let handle = crate::harness::agent_runtime::spawn_agent_runtime().unwrap();
     let run = async {
         let init = crate::harness::agent_runtime::initialize(&handle.tx)

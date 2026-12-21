@@ -733,6 +733,7 @@ export interface AgentEntry {
   scope: string;
   /** True for expert definitions shipped by the desktop app. */
   desktopBuiltin?: boolean;
+  builtinId?: string;
   builtinStatus?: BuiltinStatus;
   /** Absolute path to the `.md` file. */
   path: string;
@@ -1012,6 +1013,8 @@ export interface Automation {
   skills: string[];
   expertId?: string;
   expertName?: string;
+  /** Stable ID of an expert shipped with the desktop app. */
+  builtinExpertId?: string;
   /** Absolute stable definition path captured when selecting the expert. */
   expertPath?: string;
   connectorIds: string[];
