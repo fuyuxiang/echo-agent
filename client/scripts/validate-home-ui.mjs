@@ -132,6 +132,10 @@ try {
     await page.goto(url, { waitUntil: "networkidle" });
     const input = page.getByRole("textbox", { name: "输入问题或任务", exact: true });
     await input.waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches(".echo-composer__input"),
+      null, { timeout: 5000 });
+    assert.ok(await page.getByRole("button", { name: /^自动工作区/ }).isVisible());
+    assert.equal(await page.getByRole("button", { name: "取消选择工作目录", exact: true }).count(), 0);
     const applyFont = () => page.evaluate(font => {
       document.documentElement.style.fontSize = `${16 * font / 13}px`;
     }, font);
@@ -150,13 +154,16 @@ try {
         return {
           title: rect(title), composer: rect(composer), home: rect(home),
           titleAlign: getComputedStyle(title).textAlign,
+          titleFamily: getComputedStyle(title).fontFamily,
           inputAlign: getComputedStyle(composer.querySelector("textarea")).textAlign,
+          inputFamily: getComputedStyle(composer.querySelector("textarea")).fontFamily,
           descriptionCount: document.querySelectorAll(".home__description").length,
           rootFontSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
           overflow: document.documentElement.scrollWidth > innerWidth + 1 || home.scrollWidth > home.clientWidth + 1,
         };
       });
       assert.equal(geometry.titleAlign, "center");
+      assert.equal(geometry.titleFamily, geometry.inputFamily, `${width}/${theme}/${state}: title must share the UI font stack`);
       assert.ok(Math.abs(geometry.rootFontSize - 16 * font / 13) < 0.01, "Font preference must actually be applied");
       assert.equal(geometry.descriptionCount, 0);
       assert.equal(geometry.overflow, false, `${width}/${theme}/${state}: horizontal overflow`);
@@ -277,6 +284,7 @@ try {
       assert.equal(await page.getByRole("heading", { name: "今天想完成什么？" }).count(), 0);
       assert.equal(await page.getByText("正在创建任务…", { exact: true }).count(), 0);
       assert.ok(await page.getByRole("status").filter({ hasText: "正在准备对话" }).isVisible());
+      assert.ok(await page.getByRole("button", { name: "取消创建", exact: true }).isVisible());
       const bounds = await preview.boundingBox();
       assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
       await page.screenshot({ path: join(output, `home-${width}-${theme}-pending-conversation.png`) });
@@ -288,6 +296,15 @@ try {
       await page.waitForFunction(() => document.activeElement?.matches(".echo-composer__input"));
       assert.ok(await page.getByRole("alert").filter({ hasText: "创建任务失败" }).isVisible());
       assert.ok(await page.getByRole("button", { name: "发送", exact: true }).isEnabled());
+
+      // Cancelling the pending preview returns to the editor with the draft kept.
+      await input.press("Enter");
+      await preview.waitFor({ state: "visible" });
+      await page.getByRole("button", { name: "取消创建", exact: true }).click();
+      await input.waitFor({ state: "visible" });
+      assert.equal(await input.inputValue(), prompt);
+      assert.equal(await page.getByRole("button", { name: "取消创建", exact: true }).count(), 0);
+      await page.waitForFunction(() => document.activeElement?.matches(".echo-composer__input"));
     }
 
     if (width === 1024 && font === 18) {
@@ -296,6 +313,8 @@ try {
       await page.getByRole("button", { name: "打开模型设置", exact: true }).waitFor();
       assert.equal(await page.locator(".echo-composer__input").isVisible(), false);
       assert.equal(await page.locator(".model-selector__trigger").count(), 0);
+      assert.ok(await page.getByRole("button", { name: /^自动工作区/ }).isDisabled());
+      assert.ok(await page.getByRole("button", { name: "请求批准", exact: true }).isDisabled());
       await inspect("no-model");
 
       await page.goto(url, { waitUntil: "networkidle" });
@@ -328,6 +347,23 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   }
+  const windows = await browser.newPage({ viewport: { width: 1024, height: 680 } });
+  const windowsErrors = [];
+  windows.on("pageerror", error => windowsErrors.push(error.message));
+  await windows.goto(`${base}?${new URLSearchParams({ surface: "home", platform: "other", windowChrome: "1", theme: "light" })}`, { waitUntil: "networkidle" });
+  const windowsChrome = await windows.evaluate(() => {
+    const box = selector => {
+      const rect = document.querySelector(selector).getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom, height: rect.height };
+    };
+    return { titlebar: box(".titlebar"), controls: box(".main-page-controls"), home: box(".home") };
+  });
+  assert.ok(windowsChrome.titlebar.height >= 31 && windowsChrome.titlebar.height <= 33, "Windows title bar stays 32px");
+  assert.equal(windowsChrome.controls.height, 0, "Empty page controls row collapses under the Windows title bar");
+  assert.ok(Math.abs(windowsChrome.home.top - windowsChrome.titlebar.bottom) <= 1, "Home content starts directly below the Windows title bar");
+  assert.deepEqual(windowsErrors, []);
+  await windows.screenshot({ path: join(output, "home-windows-1024.png") });
+  await windows.close();
   writeFileSync(join(output, "review.json"), JSON.stringify(evidence, null, 2));
   console.log(`Passed ${evidence.length} home layouts, attachment and draft interactions, pending submission recovery and @ mention interactions in 3 layouts. Evidence: ${output}`);
 } finally {

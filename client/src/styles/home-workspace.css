@@ -1,16 +1,28 @@
 /* ---------- Home ---------- */
 
 .home {
-  background: var(--echo-surface-canvas);
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  margin: 0 auto;
+  padding: var(--echo-spacing-9) var(--echo-page-gutter);
+  overflow-x: hidden;
+  overflow-y: auto;
   position: relative;
   isolation: isolate;
-  min-height: 0;
-  max-width: none;
-  overflow-x: hidden;
-  padding: var(--echo-spacing-9) var(--echo-page-gutter);
+  background: var(--echo-surface-canvas);
 }
+.home[hidden] { display: none; }
 
 .home__inner {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
   max-width: var(--echo-home-width);
   flex: 0 0 auto;
   gap: 28px;
@@ -20,21 +32,60 @@
 }
 
 .home__header {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   align-items: center;
 }
 
 .home__title {
+  margin: 0;
   font-size: var(--echo-font-display-size);
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: -0.025em;
+  /* Share the bundled CJK family with the rest of the UI on every platform. */
+  font-family: var(--echo-font-family);
+  color: var(--echo-text-strong);
   text-align: center;
 }
 
 .home__composer-area {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   gap: 16px;
+}
+
+.home__expert-example {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--echo-border-default);
+  border-radius: var(--echo-radius-card);
+  background: var(--echo-surface-content);
+  color: var(--echo-text-strong);
+}
+
+.home__expert-example p {
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Home layout follows the main pane, not the window: the same width can come
+ * from a narrow window or a wide sidebar. */
+@container app-main (max-width: 960px) {
+  .home { padding-left: 32px; padding-right: 32px; }
+  .home__inner { gap: 24px; }
+}
+@container app-main (max-width: 760px) {
+  .home { padding: 32px 24px; }
+  .home__title { font-size: var(--echo-font-display-compact-size); }
 }
 
 .home__send-error {
@@ -53,6 +104,9 @@
   cursor: pointer;
 }
 .home__send-error details p { margin: 4px 0 0; }
+.home__pending-row { align-items: center; }
+.home__pending-row .waiting-indicator { align-self: center; margin-block-start: 0; }
+.echo-button.home__pending-cancel { margin-inline-start: 8px; --button-fg: var(--echo-text-medium); }
 
 .echo-composer-wrap--home {
   padding: 0;
@@ -153,6 +207,13 @@
 @container composer (max-width: 490px) {
   .echo-composer__context { flex-basis: 100%; }
   .composer-primary-tools .model-selector__label { max-width: 7rem; }
+}
+/* On home, keep the footer on one row once the composer can hold both groups.
+ * The workspace label yields width before the primary actions wrap below. */
+@container composer (min-width: 491px) {
+  .echo-composer--home .echo-composer__context { flex: 1 1 0; flex-wrap: nowrap; }
+  .echo-composer--home .echo-composer__context .echo-composer-meta:not(:has(.echo-composer-meta__workspace-error)) { flex-wrap: nowrap; }
+  .echo-composer--home .echo-composer__context .permission-picker { flex: none; }
 }
 
 /* Main and side conversations share one wrap rule, including model controls.

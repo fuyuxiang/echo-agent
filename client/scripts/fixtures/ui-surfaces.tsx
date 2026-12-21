@@ -1181,8 +1181,11 @@ function HomeReviewFixture() {
   const [projectPage, setProjectPage] = useState(false);
   const [pendingTask, setPendingTask] = useState<{ text: string; attachments: string[] }>();
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const pendingResolve = useRef<((accepted: boolean) => void) | null>(null);
   const layout = useAppSidebarLayout();
-  const [cwd, setCwd] = useState(query.has("automaticWorkspace") ? "" : "/review/EchoAgent");
+  // Match App defaults: new tasks use an automatic workspace unless a folder
+  // is explicitly selected for this draft.
+  const [cwd, setCwd] = useState(query.has("selectedWorkspace") ? "/review/EchoAgent" : "");
   const state = query.get("state");
   const noModel = state === "no-model";
   const sendError = state === "error"
@@ -1193,12 +1196,19 @@ function HomeReviewFixture() {
     setSubmissionError(null);
     setPendingTask({ text, attachments });
     return new Promise<boolean>((resolve) => {
+      pendingResolve.current = resolve;
       Object.assign(window, { failHomeReviewSend: () => {
+        pendingResolve.current = null;
         setSubmissionError("工作目录暂不可用");
         setPendingTask(undefined);
         resolve(false);
       } });
     });
+  };
+  const cancelPendingTask = () => {
+    pendingResolve.current?.(false);
+    pendingResolve.current = null;
+    setPendingTask(undefined);
   };
   return <div className={"app" + (query.get("platform") === "mac" ? " app--macos" : "")}><SidebarLayoutContext.Provider value={layout.context}>
     <ReviewWindowChrome />
@@ -1215,7 +1225,7 @@ function HomeReviewFixture() {
           <SessionNavigation sidebarCollapsed={layout.collapsed} onToggleSidebar={layout.context.toggleSidebar}
             onNewTask={() => { (window as any).workbenchNewTask = true; }} />
         </header>
-        {projectPage ? <ProjectsPanel cwd={cwd} /> : <HomePage onSend={send} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading" || Boolean(pendingTask)} pendingTask={pendingTask} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" onSelectWorkspace={setCwd} />}
+        {projectPage ? <ProjectsPanel cwd={cwd} /> : <HomePage onSend={send} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading" || Boolean(pendingTask)} pendingTask={pendingTask} onCancelPendingTask={cancelPendingTask} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" onSelectWorkspace={setCwd} />}
       </main>
     </div>
     <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} onSelect={() => setSearchOpen(false)} />

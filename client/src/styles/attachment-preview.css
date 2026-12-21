@@ -3,8 +3,8 @@
   align-self: flex-start;
   align-items: center;
   gap: 5px;
-  min-height: 28px;
-  padding: 3px 6px;
+  min-height: 32px;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--echo-radius-control);
   background: transparent;

@@ -17,7 +17,7 @@ describe("WorkspacePicker", () => {
   ])("点击直接打开系统选择器并从当前有效目录开始：$expected", async ({ expected, ...props }) => {
     const select = vi.fn();
     render(<WorkspacePicker {...props} onSelectWorkspace={select} />);
-    const trigger = screen.getByRole("button", { name: /^工作目录(?:：|$)/ });
+    const trigger = screen.getByRole("button", { name: /^(?:工作目录|自动工作区)(?:：|$)/ });
     fireEvent.click(trigger);
     expect(filesystemPickDirectory).toHaveBeenCalledExactlyOnceWith(expected);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -31,8 +31,9 @@ describe("WorkspacePicker", () => {
     const select = vi.fn();
     const props = { defaultWorkspaceCwd: "/default", onSelectWorkspace: select };
     const view = render(<WorkspacePicker {...props} automaticWorkspace />);
-    const initial = screen.getByRole("button", { name: "工作目录" });
-    expect(initial).toHaveTextContent("工作目录");
+    const initial = screen.getByRole("button", { name: "自动工作区：点击为本次任务选择固定目录" });
+    expect(initial).toHaveTextContent("自动工作区");
+    expect(initial).toHaveAttribute("data-tip", "每个任务自动分配独立文件夹；点击为本次任务选择固定目录");
     expect(initial.parentElement).not.toHaveClass("workspace-picker--selected");
     expect(screen.queryByRole("button", { name: "取消选择工作目录" })).toBeNull();
     vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/work/交付资料");
@@ -42,13 +43,13 @@ describe("WorkspacePicker", () => {
     const trigger = screen.getByRole("button", { name: /工作目录：\/work\/交付资料/ });
     expect(trigger).toHaveTextContent("交付资料");
     expect(trigger).not.toHaveTextContent("work/");
-    expect(trigger).toHaveAttribute("data-tip", "/work/交付资料");
+    expect(trigger).toHaveAttribute("data-tip", "/work/交付资料（点击更换）");
     expect(trigger.parentElement).toHaveClass("workspace-picker--selected");
     fireEvent.click(screen.getByRole("button", { name: "取消选择工作目录" }));
     expect(select).toHaveBeenLastCalledWith("", trigger);
     expect(filesystemPickDirectory).toHaveBeenCalledTimes(1);
     view.rerender(<WorkspacePicker {...props} automaticWorkspace />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "工作目录" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("button", { name: "自动工作区：点击为本次任务选择固定目录" })).toHaveFocus());
   });
 
   it("项目草稿可回到项目目录，项目默认和必填目录不可直接清空", async () => {

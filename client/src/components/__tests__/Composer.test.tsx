@@ -274,6 +274,16 @@ describe("Composer", () => {
     expect(screen.getByRole("textbox")).toBeDisabled();
   });
 
+  it("模型不可用时任务执行设置整体禁用", () => {
+    const props = { ...base, showMeta: true, onSelectWorkspace: vi.fn(), defaultWorkspaceCwd: "/default", onOpenSettings: vi.fn() };
+    const view = render(<Composer {...props} apiReady={false} />);
+    expect(screen.getByRole("button", { name: /^工作目录/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "请求批准" })).toBeDisabled();
+    view.rerender(<Composer {...props} apiReady />);
+    expect(screen.getByRole("button", { name: /^工作目录/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "请求批准" })).toBeEnabled();
+  });
+
   it("showMeta 时渲染权限模式选择器（PermissionPicker）", () => {
     // 未创建的当前任务默认 ask → 触发器显示"请求批准"。
     render(<Composer {...base} showMeta onPlaceholder={vi.fn()} />);
@@ -283,6 +293,15 @@ describe("Composer", () => {
   it("未传入工作空间数据时不展示无效入口", () => {
     render(<Composer {...base} showMeta />);
     expect(screen.queryByText("选择工作空间")).toBeNull();
+  });
+
+  it("首页布局由 homeLayout 显式控制，不由 showMeta 与 compact 推导", () => {
+    const view = render(<Composer {...base} showMeta />);
+    expect(view.container.querySelector(".echo-composer")).not.toHaveClass("echo-composer--home");
+    expect(view.container.querySelector(".echo-composer-wrap")).not.toHaveClass("echo-composer-wrap--home");
+    view.rerender(<Composer {...base} showMeta homeLayout />);
+    expect(view.container.querySelector(".echo-composer")).toHaveClass("echo-composer--home");
+    expect(view.container.querySelector(".echo-composer-wrap")).toHaveClass("echo-composer-wrap--home");
   });
 
   it("后端拒绝发送时保留输入与草稿", async () => {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useId, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Paperclip, X } from "lucide-react";
 import { attachmentBasename, isImageAttachment } from "@/lib/user-message";
 import { attachmentSizeLabel } from "@/lib/attachment-preview";
@@ -14,9 +14,40 @@ export function AttachmentList({ paths, cwd, variant = "composer", sizes, onRemo
 }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const trigger = useRef<HTMLElement | null>(null);
   const draft = variant === "composer";
+  const layoutKey = paths.length > 2 ? paths.join("\u0000") : "";
+  const measureOverflow = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const style = getComputedStyle(list);
+    const gap = parseFloat(style.columnGap) || 0;
+    const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const items = Array.from(list.children) as HTMLElement[];
+    // Chip widths are independent of wrap mode, so this stays accurate while expanded.
+    const contentWidth = items.reduce((total, item) => total + item.getBoundingClientRect().width, 0)
+      + Math.max(0, items.length - 1) * gap;
+    const available = list.clientWidth - padding;
+    setOverflows(available > 0 && contentWidth > available + 0.5);
+  }, []);
+  useLayoutEffect(() => {
+    if (!draft) return;
+    measureOverflow();
+  }, [draft, layoutKey, measureOverflow]);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!draft || !list || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureOverflow);
+    observer.observe(list);
+    for (const item of Array.from(list.children)) observer.observe(item);
+    return () => observer.disconnect();
+  }, [draft, layoutKey, measureOverflow]);
+  useEffect(() => {
+    if ((!draft || !overflows) && expanded) setExpanded(false);
+  }, [draft, overflows, expanded]);
   // A removed/replaced file must not revive its preview if it is added later.
   if (selected && !paths.includes(selected)) setSelected(null);
   if (!paths.length) {
@@ -24,11 +55,13 @@ export function AttachmentList({ paths, cwd, variant = "composer", sizes, onRemo
     return null;
   }
   return <>
-    {draft && paths.length > 2 && <button type="button" className="composer-attachments__toggle"
-      aria-controls={listId} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+    {draft && paths.length > 2 && overflows && <button type="button" className="composer-attachments__toggle"
+      aria-controls={listId} aria-expanded={expanded}
+      data-tip={expanded ? "收起为一行" : `展开全部 ${paths.length} 个附件`}
+      onClick={() => setExpanded(value => !value)}>
       <Paperclip size={14} aria-hidden="true" />附件 {paths.length}<ChevronDown size={14} aria-hidden="true" />
     </button>}
-    <div id={listId} className={draft ? `composer-attachments${expanded ? " composer-attachments--expanded" : ""}` : "msg__attachments"}
+    <div ref={listRef} id={listId} className={draft ? `composer-attachments${expanded ? " composer-attachments--expanded" : ""}` : "msg__attachments"}
       role="list" aria-label={draft ? "待发送附件" : "附件"}>
       {paths.map(path => {
         const name = attachmentBasename(path);

@@ -135,16 +135,17 @@ try {
     const chosenPath = "/review/" + "用于检查长文件夹名称的交付资料".repeat(3);
     await page.goto(`${base}?surface=home&automaticWorkspace=1&pickedFolder=${encodeURIComponent(chosenPath)}&theme=${theme}`);
     if (width < 900) await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
-    const picker = page.getByRole("button", { name: "工作目录", exact: true });
+    const picker = page.getByRole("button", { name: "自动工作区：点击为本次任务选择固定目录", exact: true });
     const draft = page.getByRole("textbox", { name: "输入问题或任务", exact: true });
     await draft.fill("保留目录选择前的任务草稿");
+    assert.equal(await picker.getAttribute("data-tip"), "每个任务自动分配独立文件夹；点击为本次任务选择固定目录");
     assert.equal(await page.locator(".workspace-picker__arrow,.workspace-picker__menu").count(), 0);
     assert.equal(await picker.getAttribute("aria-haspopup"), null);
     assert.equal(await page.getByRole("button", { name: "取消选择工作目录", exact: true }).count(), 0);
     await page.screenshot({ path: join(output, `workspace-default-${width}-${theme}.png`) });
     await picker.click();
     const chosen = page.locator(".workspace-picker__trigger");
-    await page.waitForFunction(path => document.querySelector(".workspace-picker__trigger")?.getAttribute("data-tip") === path, chosenPath);
+    await page.waitForFunction(path => document.querySelector(".workspace-picker__trigger")?.getAttribute("data-tip") === `${path}（点击更换）`, chosenPath);
     assert.equal(await chosen.innerText(), chosenPath.split("/").at(-1));
     assert.equal(await page.locator(".workspace-picker--selected").count(), 1);
     assert.equal(await page.getByRole("menu", { name: "选择工作目录", exact: true }).count(), 0);
@@ -175,14 +176,52 @@ try {
     const confirmation = page.getByRole("dialog", { name: "更改草稿的工作目录？", exact: true });
     await confirmation.waitFor();
     await confirmation.getByRole("button", { name: "取消", exact: true }).click();
-    assert.equal(await chosen.getAttribute("data-tip"), chosenPath);
+    assert.equal(await chosen.getAttribute("data-tip"), `${chosenPath}（点击更换）`);
     await clear.click();
     await confirmation.getByRole("button", { name: "切换目录", exact: true }).click();
     await picker.waitFor();
     assert.equal(await draft.inputValue(), "请检查 @src/index.ts");
   }
   await page.goto(`${base}?surface=home&automaticWorkspace=1&state=loading`);
-  assert.ok(await page.getByRole("button", {name:"工作目录",exact:true}).isDisabled());
+  assert.ok(await page.getByRole("button", {name:"自动工作区：点击为本次任务选择固定目录",exact:true}).isDisabled());
+
+  // Minimum window + widest sidebar + largest text: the long folder label
+  // yields width so the primary actions stay on one footer row.
+  const tight = await browser.newPage({ viewport: { width: 1024, height: 680 } });
+  await tight.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: `${navigator.userAgent} Macintosh` });
+    localStorage.setItem("app-sidebar-width", "400");
+    localStorage.setItem("app-sidebar-width-version", "2");
+  });
+  const tightErrors = [];
+  tight.on("pageerror", error => tightErrors.push(error.message));
+  const tightPath = "/review/" + "用于检查长文件夹名称的交付资料".repeat(3);
+  await tight.goto(`${base}?surface=home&automaticWorkspace=1&pickedFolder=${encodeURIComponent(tightPath)}&theme=light`);
+  await tight.evaluate(() => { document.documentElement.style.fontSize = `${(16 * 18) / 13}px`; });
+  await tight.locator(".workspace-picker__trigger").click();
+  await tight.waitForFunction(path => document.querySelector(".workspace-picker__trigger")?.getAttribute("data-tip") === `${path}（点击更换）`, tightPath);
+  const tightLayout = await tight.evaluate(() => {
+    const box = selector => document.querySelector(selector).getBoundingClientRect();
+    const footer = box(".echo-composer__footer");
+    const trigger = box(".workspace-picker__trigger");
+    const permission = box(".permission-picker__trigger");
+    const model = box(".model-selector__trigger");
+    const composer = document.querySelector(".echo-composer");
+    return {
+      footerHeight: footer.height,
+      triggerWidth: trigger.width,
+      sameRow: Math.abs((permission.top + permission.height / 2) - (model.top + model.height / 2)) <= 2,
+      overflow: document.documentElement.scrollWidth > innerWidth + 1 || composer.scrollWidth > composer.clientWidth + 1,
+    };
+  });
+  assert.ok(tightLayout.footerHeight <= 40, `Tight footer must stay one row: ${JSON.stringify(tightLayout)}`);
+  assert.ok(tightLayout.triggerWidth <= 180, "Long folder label must still cap within 180px");
+  assert.ok(tightLayout.sameRow, `Primary tools must stay on the permission row: ${JSON.stringify(tightLayout)}`);
+  assert.equal(tightLayout.overflow, false, "Tight home composer must not overflow");
+  assert.deepEqual(tightErrors, []);
+  await tight.screenshot({ path: join(output, "home-tight-1024-400-18.png") });
+  await tight.close();
+
   assert.deepEqual(errors, []);
   console.log(`Session workspace UI passed: creation, fixed directory, recovery, long paths, desktop/mobile, light/dark. Evidence: ${output}`);
 } finally {

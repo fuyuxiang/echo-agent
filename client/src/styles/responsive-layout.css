@@ -8,11 +8,6 @@
     padding-right: 24px;
   }
 
-  .home {
-    padding-left: 32px;
-    padding-right: 32px;
-  }
-
   .um-topbar {
     align-items: stretch;
     flex-wrap: wrap;
@@ -222,13 +217,6 @@
 }
 
 @container app-main (max-width: 760px) {
-  .home {
-    padding: 32px 24px;
-  }
-
-  .home__title {
-    font-size: var(--echo-font-display-compact-size);
-  }
 .template-grid,
 .quota-panel__stats {
     grid-template-columns: minmax(0, 1fr);
@@ -284,11 +272,6 @@
     width: var(--app-sidebar-width, 248px);
   }
 
-  .home {
-    padding-left: 32px;
-    padding-right: 32px;
-  }
-
   .um-topbar {
     align-items: stretch;
     flex-wrap: wrap;
@@ -342,14 +325,6 @@
     padding-right: 24px;
   }
 
-  .home {
-    padding-inline: 28px;
-  }
-
-  .home__inner {
-    gap: 24px;
-  }
-
   .chatview__inner,
   .chatview__footer {
     padding-left: 24px;
@@ -360,10 +335,6 @@
 @media (max-width: 760px) {
   .sidebar {
     width: var(--app-sidebar-width, 248px);
-  }
-
-  .home {
-    padding-inline: 24px;
   }
 
   .um-topbar-right {

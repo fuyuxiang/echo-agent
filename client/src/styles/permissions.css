@@ -39,6 +39,9 @@
 .permission-picker__value[data-mode-id="always-approve"],
 .permission-picker__mode[data-mode-id="always-approve"] .permission-picker__mode-label,
 .permission-picker__mode[data-mode-id="always-approve"] .permission-picker__mode-icon { color: var(--echo-color-text-warning-default); }
+.permission-picker__trigger:disabled { color: var(--echo-control-disabled-fg); cursor: not-allowed; }
+.permission-picker__trigger:disabled .permission-picker__trigger-icon,
+.permission-picker__trigger:disabled .permission-picker__label { color: inherit; }
 .permission-picker__status { margin: 4px; padding: 8px; border-radius: 7px; background: var(--echo-warning-soft); color: var(--echo-color-text-warning-default); font-size: var(--echo-caption-compact-size); line-height: 1.5; }
 .permission-full-access-overlay {
   position: fixed; inset: 0; z-index: var(--echo-layer-dialog); display: grid; place-items: center;

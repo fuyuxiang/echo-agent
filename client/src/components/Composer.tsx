@@ -160,6 +160,7 @@ export function Composer({
   focusRequest = 0,
   compact = false,
   assistantChat = false,
+  homeLayout = false,
   active = true,
   filesOnly = false,
   inputLabel = "输入问题或任务",
@@ -267,6 +268,8 @@ export function Composer({
   /** Keep the card compact when showing the task settings row. */
   compact?: boolean;
   assistantChat?: boolean;
+  /** Full-size task-entry layout used by HomePage; independent of showMeta/compact. */
+  homeLayout?: boolean;
   /** Whether the containing conversation is visible and can receive voice and file input. */
   active?: boolean;
   /** Keep attachment controls in a conversation that does not expose task capabilities. */
@@ -367,6 +370,9 @@ export function Composer({
 }) {
   const apiReady = sessionApiReady && !draftOnly;
   const canEditDraft = apiReady || draftOnly;
+  // Model/runtime not ready: task settings have nothing to configure for and
+  // must not stay interactive while the editor and primary actions are locked.
+  const composerUnavailable = !apiReady && !draftOnly;
   const openSetup = draftOnly && !allowDraftModelSetup ? undefined : onOpenSettings;
   const storageErrors = useStorageHealth((state) => state.errors);
   const draftScopeRef = useRef(draftKey === undefined ? undefined : String(draftKey));
@@ -1392,7 +1398,6 @@ export function Composer({
   };
 
   const showModelPicker = Boolean(onModelChange && models && (models.length > 0 || modelLoading || apiReady || !openSetup));
-  const homeLayout = showMeta && !compact;
 
   const composerCls = [
     "echo-composer",
@@ -1516,8 +1521,8 @@ export function Composer({
             if (attachments.length === 1) ref.current?.focus({ preventScroll: true });
           }} />
         {slashCommandsEnabled && canReadAllAttachments(attachments) && (!text.trimStart().startsWith("/") ||
-          parseSlashInvocation(text)?.name === "read-all") && <div className="composer-blocks">
-          <Button type="button" size="compact" variant="ghost" disabled={disabled || sending}
+          parseSlashInvocation(text)?.name === "read-all") && <div className="composer-blocks composer-blocks--read-all">
+          <Button type="button" size="compact" variant="secondary" disabled={disabled || sending}
             aria-pressed={parseSlashInvocation(text)?.name === "read-all"}
             title="核对每份附件的全部内容，结束时显示核对范围"
             onClick={() => {
@@ -1826,12 +1831,12 @@ export function Composer({
                     projectDefault={projectWorkspaceDefault}
                     selectionKey={draftKey}
                     workspaceErrorId={workspaceError ? workspaceErrorId : undefined}
-                    disabled={disabled || sending}
+                    disabled={composerUnavailable || disabled || sending}
                     onBusyChange={busy => { workspacePickingRef.current = busy; setWorkspacePicking(busy); }}
                   />
                 )}
                 <PermissionPicker onToast={onToast} sessionId={commandSessionId}
-                  disabled={draftOnly || permissionDisabled} />
+                  disabled={draftOnly || composerUnavailable || permissionDisabled} />
                 {workspaceError && <p id={workspaceErrorId} role="alert" className="echo-composer-meta__workspace-error">{workspaceError}</p>}
               </div>
             )}

@@ -30,10 +30,88 @@ describe("HomePage", () => {
       .toHaveAttribute("placeholder", "描述你的任务，/ 查找命令，@ 引用文件");
     expect(screen.getByRole("textbox")).toHaveValue("");
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(document.querySelector(".echo-composer--home")).not.toBeNull();
     expect(document.querySelector(".home__description")).toBeNull();
     expect(screen.queryByText(/本地 Agent 工作台/)).toBeNull();
     expect(screen.queryByText(/结合当前工作区、模型和工具/)).toBeNull();
     expect(document.querySelector(".home__brand-mark")).toBeNull();
+  });
+
+  it("首页就绪后自动聚焦输入框，不抢占已有焦点或模态弹窗", async () => {
+    const outside = document.createElement("button");
+    outside.textContent = "其他控件";
+    document.body.appendChild(outside);
+    try {
+      const view = render(<HomePage {...base} apiReady={false} />);
+      const input = screen.getByRole("textbox");
+      expect(input).toBeDisabled();
+      outside.focus();
+      view.rerender(<HomePage {...base} apiReady />);
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      expect(input).not.toHaveFocus();
+      expect(outside).toHaveFocus();
+      view.unmount();
+
+      const modal = document.createElement("div");
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+      modal.tabIndex = -1;
+      document.body.appendChild(modal);
+      modal.focus();
+      render(<HomePage {...base} />);
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      expect(screen.getByRole("textbox")).not.toHaveFocus();
+      modal.remove();
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("进入或新建任务时聚焦输入框，显式新建即使在聚焦其他控件后也回到输入框", async () => {
+    const onHandled = vi.fn();
+    const view = render(<HomePage {...base} newTaskRequest={0} onNewTaskRequestHandled={onHandled} />);
+    const input = screen.getByRole("textbox");
+    await waitFor(() => expect(input).toHaveFocus());
+    const add = screen.getByRole("button", { name: "添加" });
+    add.focus();
+    expect(add).toHaveFocus();
+    view.rerender(<HomePage {...base} newTaskRequest={1} onNewTaskRequestHandled={onHandled} />);
+    await waitFor(() => expect(input).toHaveFocus());
+    await waitFor(() => expect(onHandled).toHaveBeenCalledExactlyOnceWith(1));
+
+    // 已回执清空的请求不会重放，后续唯一请求仍然生效。
+    view.rerender(<HomePage {...base} newTaskRequest={0} onNewTaskRequestHandled={onHandled} />);
+    add.focus();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(add).toHaveFocus();
+    view.rerender(<HomePage {...base} newTaskRequest={2} onNewTaskRequestHandled={onHandled} />);
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(onHandled).toHaveBeenLastCalledWith(2);
+  });
+
+  it("从其他页面挂载首页时，显式新建请求不会被当成已处理", async () => {
+    const outside = document.createElement("button");
+    outside.textContent = "新建任务";
+    document.body.appendChild(outside);
+    try {
+      outside.focus();
+      const onHandled = vi.fn();
+      render(<HomePage {...base} newTaskRequest={3} onNewTaskRequestHandled={onHandled} />);
+      const input = screen.getByRole("textbox");
+      await waitFor(() => expect(input).toHaveFocus());
+      expect(onHandled).toHaveBeenCalledExactlyOnceWith(3);
+      expect(outside).not.toHaveFocus();
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("创建中的预告页提供取消创建入口", () => {
+    const onCancel = vi.fn();
+    render(<HomePage {...base} creatingSession pendingTask={{ text: "整理资料", attachments: [] }} onCancelPendingTask={onCancel} />);
+    expect(screen.getByRole("status")).toHaveTextContent("正在准备对话");
+    fireEvent.click(screen.getByRole("button", { name: "取消创建" }));
+    expect(onCancel).toHaveBeenCalledOnce();
   });
 
   it("添加和移除文件时更新引导，保留用户文字，移除最后一份文件后回到输入框", async () => {

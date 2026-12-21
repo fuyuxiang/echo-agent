@@ -92,7 +92,7 @@ function Review() {
           onSend: (text, files) => { setSent({ text, paths: files }); return true; },
         }} /></div>}
       <Composer streaming={false} onCancel={() => {}} draftKey={scope} draft={draft} onDraftChange={setDraft}
-        showMeta cwd="/review"
+        showMeta homeLayout cwd="/review"
         onSend={(text, files) => { setSent({ text, paths: files ?? [] }); return true; }} />
     </div>
   </main>;

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useModalPresence } from "@/lib/use-modal-focus";
 import { AttachmentList } from "./AttachmentList";
+import { Button } from "./Button";
 import { Composer } from "./Composer";
 import { WaitingIndicator } from "./WaitingIndicator";
 import type { ModelOption } from "./ModelSelector";
@@ -19,12 +21,15 @@ function homePlaceholder(attachmentCount: number): string {
 /** EchoAgent 首页：单一任务入口。 */
 export function HomePage({
   onSend,
+  newTaskRequest,
+  onNewTaskRequestHandled,
   streaming,
   apiReady,
   modelLoading = false,
   setupHint,
   creatingSession,
   pendingTask,
+  onCancelPendingTask,
   sendError,
   onOpenSettings,
   onPlaceholder,
@@ -44,12 +49,17 @@ export function HomePage({
   onClientSlashCommand,
 }: {
   onSend: (text: string, attachments?: string[]) => boolean | void | Promise<boolean | void>;
+  /** One-shot id issued by explicit "new task" entry points to refocus the composer. */
+  newTaskRequest?: number;
+  /** Acknowledges a handled request so later mounts do not replay it. */
+  onNewTaskRequestHandled?: (request: number) => void;
   streaming: boolean;
   apiReady: boolean;
   modelLoading?: boolean;
   setupHint?: string;
   creatingSession?: boolean;
   pendingTask?: { text: string; attachments: string[] };
+  onCancelPendingTask?: () => void;
   sendError?: string | null;
   onOpenSettings: () => void;
   onPlaceholder: (label: string) => void;
@@ -81,6 +91,39 @@ export function HomePage({
   // Pending expert (set after "召唤" in the detail modal).
   const pendingExpert = usePendingExpertStore((s) => s.expert);
   const hasDraft = homeDraft.length > 0;
+  const modalOpen = useModalPresence();
+  const composerReady = Boolean(apiReady) && !creatingSession && !pendingTask;
+  const handledNewTaskRequest = useRef(0);
+
+  // A ready home composer should receive the caret when entering the page,
+  // without taking focus from a control the user already moved to or a dialog.
+  useEffect(() => {
+    if (!composerReady || modalOpen) return;
+    const frame = requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if ((!active || active === document.body || active === document.documentElement)
+          && !document.querySelector('[aria-modal="true"]')) {
+        setFocusRequest((request) => request + 1);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [composerReady, modalOpen]);
+
+  // Explicit new-task actions (sidebar, shortcut, tray, slash command) refocus
+  // the composer even while focus rests on the triggering control. Requests
+  // are one-shot ids acknowledged once handled, so a later mount never replays
+  // one that already received focus.
+  useEffect(() => {
+    const request = newTaskRequest ?? 0;
+    if (!request || request === handledNewTaskRequest.current || !composerReady || modalOpen) return;
+    const frame = requestAnimationFrame(() => {
+      if (document.querySelector('[aria-modal="true"]')) return;
+      handledNewTaskRequest.current = request;
+      onNewTaskRequestHandled?.(request);
+      setFocusRequest((value) => value + 1);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [newTaskRequest, composerReady, modalOpen, onNewTaskRequestHandled]);
 
   useEffect(() => {
     if (!creatingSession && sendError && document.activeElement === document.body) {
@@ -155,6 +198,7 @@ export function HomePage({
             automaticWorkspace={automaticWorkspace}
             defaultWorkspaceCwd={defaultWorkspaceCwd}
             showMeta
+            homeLayout
             draft={homeDraft}
             draftKey={HOME_DRAFT_KEY}
             onDraftChange={(t) => setDraft(HOME_DRAFT_KEY, t)}
@@ -193,9 +237,11 @@ export function HomePage({
                   </div>
                 </div>
                 <div className="msg__loading">
-                  <div className="msg-progress-row">
+                  <div className="msg-progress-row home__pending-row">
                     <WaitingIndicator />
                     <span role="status">正在准备对话</span>
+                    {onCancelPendingTask && <Button type="button" size="compact" variant="ghost"
+                      className="home__pending-cancel" data-tip="返回编辑，保留输入和附件" onClick={onCancelPendingTask}>取消创建</Button>}
                   </div>
                 </div>
               </div>

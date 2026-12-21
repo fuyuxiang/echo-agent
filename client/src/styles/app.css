@@ -78,6 +78,15 @@
 .main-page-controls .main-topbar__btn {
   -webkit-app-region: no-drag;
 }
+/* Windows/Linux already have a full-width title bar, and window navigation
+ * lives in the sidebar. An empty controls row is dead space above the page;
+ * macOS keeps the strip because it is the main-pane window drag region. */
+.app:not(.app--macos) .main-page-controls:empty {
+  flex-basis: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
 .app--macos .app__body--collapsed:not(:has(> .window-sidebar-navigation)) .main-page-controls {
   /* 三个红绿灯总宽约 70px,左侧留 84px */
   padding-left: 84px;
@@ -4985,8 +4994,9 @@ button.diff__path {
   font-size: var(--echo-caption-compact-size);
 }
 .echo-composer__add {
-  width: 24px;
-  height: 24px;
+  /* Same 32px hit box as .echo-composer__tool and the footer pickers. */
+  width: 32px;
+  height: 32px;
   border: none;
   background: none;
   cursor: pointer;
@@ -5006,8 +5016,9 @@ button.diff__path {
 }
 .iam-knowledge-indicator {
   position: absolute;
-  inset-block-start: 3px;
-  inset-inline-end: 3px;
+  /* The 32px trigger centers its 16px icon at 8px; keep the dot on the icon corner. */
+  inset-block-start: 7px;
+  inset-inline-end: 7px;
   width: 5px;
   height: 5px;
   border-radius: 50%;
@@ -5632,8 +5643,9 @@ button.diff__path {
 }
 .echo-composer__send:disabled,
 .echo-composer__send--empty {
-  background: var(--echo-bg-tertiary);
-  color: var(--echo-text-tertiary);
+  /* Same muted pair as other disabled footer controls, not body-tertiary text. */
+  background: var(--echo-control-disabled-bg);
+  color: var(--echo-control-disabled-fg);
 }
 .echo-composer__send:disabled {
   cursor: default;
@@ -5911,86 +5923,6 @@ button.diff__path {
 
 @media (max-width: 980px) {
   .pd-side { width: 250px; padding-inline: 14px; }
-}
-
-/* ===== HomePage (EchoAgent echo-home-page,实测:标题36/600/lh48) ===== */
-.home {
-  height: 100%;
-  overflow-y: auto;
-  /* EchoAgent CDP: home bg=transparent (inherits app #F2F2F2) */
-  background: transparent;
-  display: flex;
-  width: 100%;
-  margin: 0 auto;
-  box-sizing: border-box;
-  flex-direction: column;
-}
-.home__inner {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
-}
-.home__header {
-  display: flex;
-  flex-direction: column;
-}
-.home__title {
-  margin: 0;
-  font-size: var(--echo-font-display-size);
-  font-weight: 600;
-  line-height: 48px;
-  /* EchoAgent uses "PingFang SC" as the primary font for titles. */
-  font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-  color: var(--echo-text-strong);
-}
-.home__composer-area {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.home[hidden] {
-  display: none;
-}
-/* 横向可滚动的 chip 列表(二级能力 / 三级模板) */
-/* 折叠态末尾的"更多"展开按钮 */
-/* 左右滚动箭头按钮 */
-/* 边缘渐隐遮罩(提示可继续滚动) */
-/* 三级:推荐模板 chip(灰底 + ↘ 箭头) */
-.home__template {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 240px;
-  height: 32px;
-  padding: 0 4px 0 12px;
-  border: none;
-  border-radius: 8px;
-  background: var(--echo-bg-tertiary, #f2f2f2);
-  color: var(--echo-text-strong);
-  font-size: var(--echo-ui-text-size);
-  line-height: 22px;
-  cursor: pointer;
-  overflow: hidden;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: background-color .18s;
-}
-.home__template:hover { background: var(--echo-bg-hover, #ebebeb); }
-.home__template-text {
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.home__template-arrow {
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--echo-text-medium);
 }
 
 /* ===== Composer 内"操作类型"黑色标签(复刻 EchoAgent scene tag) ===== */
@@ -6942,13 +6874,12 @@ button.diff__path {
   color: var(--echo-color-text-brand-default);
   flex-shrink: 0;
 }
-/* Optional folder binding is a single chip with a separate, named clear action. */
+/* Optional folder binding stays a plain footer control with a separate, named clear action. */
 .workspace-picker { align-items: center; flex-wrap: wrap; min-width: 0; max-width: 180px; border-radius: 8px; }
-.workspace-picker--selected { background: var(--echo-bg-hover); }
 .workspace-picker__trigger { min-width: 0; max-width: 100%; gap: 6px; }
 .workspace-picker__trigger > svg { flex: none; }
 .workspace-picker--selected .workspace-picker__trigger { flex: 1; padding-right: 6px; }
-.workspace-picker__clear { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 26px; margin-right: 3px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--echo-text-weak); cursor: pointer; }
+.workspace-picker__clear { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--echo-text-weak); cursor: pointer; }
 .workspace-picker__clear:hover:not(:disabled) { background: var(--echo-bg-active); color: var(--echo-text-strong); }
 .workspace-picker__clear:disabled { color: var(--echo-control-disabled-fg); cursor: not-allowed; }
 
@@ -7162,6 +7093,16 @@ button.diff__path {
   flex-wrap: wrap;
   gap: 4px;
   padding: 0 16px 6px;
+}
+/* The read-all toggle shares the attachment/textarea left edge instead of
+ * inheriting the indented reference-chip row padding. */
+.composer-blocks--read-all { padding: 0 0 6px; }
+.composer-blocks--read-all .echo-button[aria-pressed="true"] {
+  --button-bg: var(--echo-control-selected-bg);
+  --button-hover: var(--echo-control-selected-bg-hover);
+  --button-active: var(--echo-control-selected-bg-active);
+  --button-fg: var(--echo-control-selected-fg);
+  --button-border: var(--echo-brand-border);
 }
 .composer-blocks__chip {
   display: inline-flex;
@@ -11635,9 +11576,13 @@ button.diff__path {
 .context-usage__pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  /* Match the 32px footer controls; the icon-only state keeps a 32px target. */
+  flex: none;
+  min-width: 32px;
+  height: 32px;
   gap: 4px;
-  height: 24px;
-  padding: 0 6px 0 2px;
+  padding: 0 6px;
   border: none;
   border-radius: 999px;
   background: transparent;
