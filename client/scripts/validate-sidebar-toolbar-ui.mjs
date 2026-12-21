@@ -580,12 +580,11 @@ try {
     }
   }
   if (!process.argv.includes("--navigation-only")) {
-    // All optional navigation entries need a taller window before the roomy
-    // catalog controls fit; resizing still preserves focus across both modes.
+    // Resizing preserves focus on the disclosure below the project list.
     await catalogPage.setViewportSize({ width: 1024, height: 1000 });
     await catalogPage.goto(`${base}?surface=home&sidebarCatalog=both&groups=12&windowChrome=1&theme=light&platform=mac`);
     const disclosure = catalogPage.locator('.sidebar__catalog-more[aria-controls="sidebar-project-list"]');
-    await catalogPage.locator('.sidebar__catalog-more:not(.sidebar__catalog-more--compact)[aria-controls="sidebar-project-list"]').waitFor();
+    await disclosure.waitFor();
     await disclosure.focus();
     for (const height of [680, 1000]) {
       await catalogPage.setViewportSize({ width: 1024, height });

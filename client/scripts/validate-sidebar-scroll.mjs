@@ -190,14 +190,13 @@ export async function validateSidebarScroll(page, output) {
       const layout = await disclosure.evaluate(button => {
         const list = document.getElementById(button.getAttribute("aria-controls"));
         return {
-          inHeading: Boolean(button.closest(".sidebar__section-head")),
           belowList: button.previousElementSibling === list
             && button.getBoundingClientRect().top >= list.getBoundingClientRect().bottom,
           remaining: list.querySelectorAll(":scope > .sidebar__catalog-rows > [inert]").length,
         };
       });
-      assert.ok((layout.inHeading || layout.belowList) && layout.remaining > 0, `${id}: disclosure belongs to its preview`);
-      assert.equal(await disclosure.textContent(), layout.inHeading ? `更多 ${layout.remaining}` : `查看更多（${layout.remaining}）`);
+      assert.ok(layout.belowList && layout.remaining > 0, `${id}: disclosure stays below its preview at height ${height}`);
+      assert.equal(await disclosure.textContent(), `查看更多（${layout.remaining}）`);
     }
     assert.equal(await page.getByRole("region", { name: "最近专家团" }).count(), 0);
     const before = await snapshot();

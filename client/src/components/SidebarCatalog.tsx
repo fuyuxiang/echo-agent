@@ -32,7 +32,6 @@ export function useSidebarCatalog(enabled: boolean) {
     setExpandedSections(previous => previous[section] === expanded ? previous : { ...previous, [section]: expanded });
   }, []);
   const [previews, setPreviews] = useState<Partial<Record<CatalogSection, Preview>>>({});
-  const [compactDisclosures, setCompactDisclosures] = useState(false);
   const disclosureFocus = useRef<string>();
   const reveal = useRef<{ section: CatalogSection; index: number } | null>(null);
 
@@ -86,7 +85,7 @@ export function useSidebarCatalog(enabled: boolean) {
           sizes.push(sizes[sizes.length - 1] + outerHeight(row));
         }
         const count = rows.children.length;
-        return [{ id, sizes, hasHeading: Boolean(heading), count, visible: Math.min(1, count) }];
+        return [{ id, sizes, count, visible: Math.min(1, count) }];
       });
       for (const element of observed) if (!targets.has(element)) resize.unobserve(element);
       for (const element of targets) if (!observed.has(element)) resize.observe(element);
@@ -94,14 +93,10 @@ export function useSidebarCatalog(enabled: boolean) {
 
       const rowHeight = (list: typeof lists[number], visible: number) =>
         Math.ceil(list.sizes[visible]);
-      const minimumWithFooters = lists.reduce((total, list) =>
-        total + rowHeight(list, list.visible) + (list.visible < list.count ? moreHeight : 0), 0);
-      const compact = minimumWithFooters > space;
-      if (compact !== compactDisclosures) setCompactDisclosures(compact);
       const cost = (list: typeof lists[number], visible: number) =>
-        rowHeight(list, visible) + (visible < list.count && !(compact && list.hasHeading) ? moreHeight : 0);
+        rowHeight(list, visible) + (visible < list.count ? moreHeight : 0);
 
-      // Give every section a complete row before adding more preview rows.
+      // Keep one row and its footer per section. The shared viewport scrolls if they exceed its height.
       for (const list of lists) space -= cost(list, list.visible);
       let added = true;
       while (added && space >= 0) {
@@ -127,7 +122,7 @@ export function useSidebarCatalog(enabled: boolean) {
       const focused = document.activeElement;
       if (focused?.classList.contains("sidebar__catalog-more") && catalog.contains(focused)) {
         const section = lists.find(list => listIds[list.id] === focused.getAttribute("aria-controls"))?.id;
-        if (section && (compact !== compactDisclosures || !next[section]?.remaining)) {
+        if (section && !next[section]?.remaining) {
           disclosureFocus.current = listIds[section];
         }
       }
@@ -144,7 +139,7 @@ export function useSidebarCatalog(enabled: boolean) {
       resize.disconnect();
       mutations.disconnect();
     };
-  }, [compactDisclosures, enabled]);
+  }, [enabled]);
 
   useLayoutEffect(() => {
     const listId = disclosureFocus.current;
@@ -152,9 +147,9 @@ export function useSidebarCatalog(enabled: boolean) {
     disclosureFocus.current = undefined;
     const list = ref.current?.querySelector<HTMLElement>(`#${listId}`);
     if (list && document.activeElement === document.body) focusCatalogDisclosure(list);
-  }, [compactDisclosures, previews]);
+  }, [previews]);
 
-  return { ref, expandedSections, setSectionExpanded, previews, reveal, compactDisclosures };
+  return { ref, expandedSections, setSectionExpanded, previews, reveal };
 }
 
 export type SidebarCatalogState = ReturnType<typeof useSidebarCatalog>;
@@ -165,23 +160,22 @@ function focusCatalogDisclosure(list: HTMLElement) {
     section?.querySelector<HTMLElement>(".sidebar__section-label"))?.focus();
 }
 
-export function SidebarCatalogMore({ section, catalog, inHeading = false }: {
+function SidebarCatalogMore({ section, catalog }: {
   section: CatalogSection;
   catalog?: SidebarCatalogState;
-  inHeading?: boolean;
 }) {
   const preview = catalog?.previews[section];
-  if (!catalog || !preview?.remaining || inHeading !== catalog.compactDisclosures) return null;
+  if (!catalog || !preview?.remaining) return null;
   const expanded = catalog.expandedSections[section];
   const label = expanded ? `收起更多${sectionNames[section]}`
     : `查看更多${sectionNames[section]}（${preview.remaining}）`;
-  return <button type="button" className={`sidebar__catalog-more${inHeading ? " sidebar__catalog-more--compact" : ""}`}
+  return <button type="button" className="sidebar__catalog-more"
     aria-controls={listIds[section]} aria-expanded={expanded} aria-label={label} title={label}
     onClick={() => {
       catalog.reveal.current = expanded ? null : { section, index: preview.visible };
       catalog.setSectionExpanded(section, !expanded);
     }}>
-    {expanded ? "收起" : inHeading ? `更多 ${preview.remaining}` : `查看更多（${preview.remaining}）`}
+    {expanded ? "收起" : `查看更多（${preview.remaining}）`}
   </button>;
 }
 

@@ -52,7 +52,7 @@ import { MoveToProjectDialog } from "./MoveToProjectDialog";
 import { useAppDialog } from "./AppDialog";
 import { SidebarMenuCustomizer } from "./SidebarMenuCustomizer";
 import { WindowSidebarNavigation } from "./WindowSidebarNavigation";
-import { SidebarCatalogList, SidebarCatalogMore, useSidebarCatalog } from "./SidebarCatalog";
+import { SidebarCatalogList, useSidebarCatalog } from "./SidebarCatalog";
 import { Button, IconButton } from "./Button";
 import { SidebarAccount } from "./SidebarAccount";
 import { ActionMenu } from "./ActionMenu";
@@ -1465,7 +1465,6 @@ export function Sidebar({
           />
           {projectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{projectUnread > 99 ? "99+" : projectUnread}</span>}
         </button>
-        {projectsOpen && <SidebarCatalogMore section="projects" catalog={catalog} inHeading />}
         {(projectCount > 0 || projectScope !== "all") && <ActionMenu
           label="筛选项目" menuLabel="项目筛选"
           menuClassName="topbar-actions__menu sidebar__project-scope-menu"
@@ -1651,7 +1650,6 @@ export function Sidebar({
               className={"sidebar__chevron" + (tasksOpen ? "" : " sidebar__chevron--collapsed")}
             />
           </button>}
-          {tasksOpen && !batchMode && <SidebarCatalogMore section="tasks" catalog={catalog} inHeading />}
           {registerWindowNavigation && taskFilter}
         </div>}
         {(tasksOpen || (!registerWindowNavigation && showEmptyTaskState)) && (

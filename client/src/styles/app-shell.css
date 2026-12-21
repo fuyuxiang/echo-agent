@@ -360,15 +360,6 @@ body.vscode-dark #sidebar-task-filter-menu {
   font-size: inherit;
 }
 
-.sidebar__catalog-more--compact { padding-inline: 6px; font-size: var(--echo-caption-compact-size); }
-.sidebar__section-head:has(> .sidebar__catalog-more--compact) .sidebar__section-label { padding-inline-end: 4px; }
-.sidebar__section-head:has(> .sidebar__catalog-more--compact) .sidebar__section-label > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .sidebar__node-wrap[data-project-expanded] > .sidebar__node {
   position: sticky;
   top: 0;
