@@ -1331,6 +1331,7 @@ impl SessionActor {
                 .get_tool_metadata(&call.function.name)
                 .is_some_and(|metadata| {
                     metadata.tool_namespace() == echo_agent_tools::types::tool::ToolNamespace::MCP
+                        && call.function.name != super::memory_tools::CURRENT_CONVERSATION_SEARCH
                 })
                 || !readonly_tool_kind_allowed(
                     self.tool_bridge_handle().tool_kind(&call.function.name),
@@ -1613,7 +1614,14 @@ impl SessionActor {
             .await?;
             return Ok(Err(ToolLoop::Continue));
         }
-        let access_kind = AccessKind::from(&tool_input);
+        let access_kind = match &tool_input {
+            ToolInput::MCPTool(tool)
+                if tool.tool_name == super::memory_tools::CURRENT_CONVERSATION_SEARCH =>
+            {
+                AccessKind::Read(None)
+            }
+            _ => AccessKind::from(&tool_input),
+        };
         // The same post-hook capability goes to the permission manager and dispatch.
         if let AccessKind::MCPTool { name, .. } = &access_kind {
             let writes = matches!(

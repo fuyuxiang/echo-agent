@@ -12,6 +12,12 @@ use serde::Deserialize;
 mod memory_tool_listing;
 use memory_tool_listing::model_memory_list_response;
 
+#[path = "current_conversation.rs"]
+mod current_conversation;
+use current_conversation::CurrentConversationTool;
+
+pub(super) const CURRENT_CONVERSATION_SEARCH: &str = CurrentConversationTool::NAME;
+
 #[derive(Deserialize, JsonSchema)]
 pub(super) struct ManageMemoryInput {
     /// list, remember, correct, forget, or complete. Forget accepts id OR topic.
@@ -470,7 +476,26 @@ impl SessionActor {
         &self,
         bridge: &echo_agent_tools::bridge::ToolBridge,
     ) -> Result<(), String> {
-        let Some(storage) = self.memory.storage() else {
+        let storage = self.memory.storage();
+        if !self.startup_hints.is_subagent {
+            bridge
+                .register_mcp_tools(
+                    CURRENT_CONVERSATION_SEARCH.to_owned(),
+                    CurrentConversationTool::new(
+                        self.transcript_path(),
+                        self.session_info.id.clone(),
+                        storage.clone().unwrap_or_else(|| {
+                            MemoryStorage::new(std::path::Path::new(&self.session_info.cwd), None)
+                        }),
+                        self.current_prompt_id.clone(),
+                        self.notifications.persistence_tx.clone(),
+                    ),
+                    None,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let Some(storage) = storage else {
             return Ok(());
         };
         bridge

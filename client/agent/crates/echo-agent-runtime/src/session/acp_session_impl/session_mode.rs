@@ -61,6 +61,10 @@ pub(super) fn readonly_tool_input_allowed(input: &ToolInput) -> bool {
                 None | Some(echo_agent_tool_types::SubagentIsolationMode::None)
             );
     }
+    if let ToolInput::MCPTool(tool) = input {
+        // This name is reserved for the local, session-bound transcript reader.
+        return tool.tool_name == super::memory_tools::CURRENT_CONVERSATION_SEARCH;
+    }
     matches!(
         input,
         ToolInput::ReadFile(_)

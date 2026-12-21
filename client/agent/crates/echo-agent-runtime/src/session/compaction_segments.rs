@@ -56,6 +56,13 @@ impl SessionActor {
                     .into_owned(),
             ),
         };
-        mode.transcript_hint(location.as_deref())
+        let tool = super::memory_tools::CURRENT_CONVERSATION_SEARCH;
+        let mut hint = mode.transcript_hint(location.as_deref());
+        if self.agent.borrow().tool_bridge().tool_kind(tool).is_some() {
+            hint.get_or_insert_default().push_str(&format!(
+                "\n\nIf a follow-up depends on precise details missing from this summary, use {tool} to find the original message."
+            ));
+        }
+        hint
     }
 }
