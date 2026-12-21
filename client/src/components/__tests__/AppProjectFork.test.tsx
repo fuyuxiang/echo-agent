@@ -289,6 +289,22 @@ describe("App deletion feedback", () => {
       expect(screen.getByRole("button", { name: "查看记忆" })).toBeInTheDocument();
     } else expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
+
+  it("deletes side chats through their own workspace binding before deleting the main session", async () => {
+    await start(false);
+    act(() => {
+      const store = useSessionsStore.getState();
+      store.upsert({ sessionId: "side-a", cwd: "/child-workspace", title: "侧边聊天" });
+      store.createSideChatThread("source", { childId: "side-a" });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "删除项目源会话" }));
+
+    await waitFor(() => expect(useSessionsStore.getState().independent.some(item => item.sessionId === "source")).toBe(false));
+    expect(vi.mocked(client.agentDeleteSession).mock.calls).toEqual([["side-a", "/child-workspace"], ["source", "/workspace"]]);
+    expect(useSessionsStore.getState().sideChats.source).toBeUndefined();
+    expect(useSessionsStore.getState().independent.some(item => item.sessionId === "side-a")).toBe(false);
+  });
 });
 
 describe("project conversation edits", () => {

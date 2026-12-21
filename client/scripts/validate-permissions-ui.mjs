@@ -76,10 +76,11 @@ try {
     const optionCase = width === 1280 ? "short" : width === 768 ? "long" : "path";
     await page.goto(`${base}&theme=${theme}&permissionCase=${width === 1024 ? "command" : "history"}&permissionOptions=${optionCase}`);
     const card = page.getByRole("region", { name: "操作授权" });
+    const approvalStatus = page.locator('[data-session-id="review-conversation"]').getByRole("img", { name: "等待审批", exact: true });
     await card.waitFor();
     await page.evaluate(font => { document.documentElement.style.fontSize = `${font}px`; }, font);
     assert.equal(await page.locator(".session-header [role=status]").count(), 0);
-    await page.locator(".sidebar__approval-status").first().waitFor();
+    await approvalStatus.waitFor();
     const geometry = await card.evaluate(element => {
       const rect = element.getBoundingClientRect();
       const composer = document.querySelector(".echo-composer").getBoundingClientRect();
@@ -139,7 +140,7 @@ try {
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "允许一次", exact: true }).click();
     await card.waitFor({ state: "hidden" });
-    await page.waitForFunction(() => !document.querySelector(".session-header__status--approval"));
+    await approvalStatus.waitFor({ state: "hidden" });
     assert.equal(await page.evaluate(() => window.recoveryReview.modeChanges), 0);
     assert.equal(await page.evaluate(() => window.recoveryReview.permissionResolutions), 1);
     iconEvidence.push({ viewportWidth: width, theme, font, modes: await checkModeIcons(page, suffix) });

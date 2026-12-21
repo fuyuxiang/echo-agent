@@ -17,6 +17,7 @@ import { useSessionsStore } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useSettingsDraft } from "@/lib/settings-drafts";
 import { openWorkBackup } from "@/lib/work-backup";
+import { SIDE_CHAT_DELETION_NOTICE } from "@/lib/side-chat-lifecycle";
 import type { SessionStatus } from "@/lib/types";
 import { useAppDialog } from "./AppDialog";
 import { SettingsSection } from "./SettingsSections";
@@ -277,7 +278,7 @@ export function ArchivedSessionsSettingsPanel({
     const snapshot = [...selectedEntries];
     requestConfirmation({
       title: `永久删除所选 ${snapshot.length} 个对话？`,
-      description: "对话历史与应用内关联信息将被删除且无法恢复；项目资产和工作区原始文件不会被删除。",
+      description: `对话历史与应用内关联信息将被删除且无法恢复。${SIDE_CHAT_DELETION_NOTICE}项目资产和工作区原始文件不会被删除。`,
       confirmLabel: `永久删除 ${snapshot.length} 个对话`,
       danger: true,
       action: async () => {
@@ -312,7 +313,7 @@ export function ArchivedSessionsSettingsPanel({
     if (!onDeleteSession || busyIds.has(entry.sessionId) || bulkBusy) return;
     requestConfirmation({
       title: `永久删除对话“${entry.title}”？`,
-      description: "对话历史与应用内关联信息将被删除且无法恢复；项目资产和工作区原始文件不会被删除。",
+      description: `对话历史与应用内关联信息将被删除且无法恢复。${SIDE_CHAT_DELETION_NOTICE}项目资产和工作区原始文件不会被删除。`,
       confirmLabel: "永久删除",
       danger: true,
       action: async () => {

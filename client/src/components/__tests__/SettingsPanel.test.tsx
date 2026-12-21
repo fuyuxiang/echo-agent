@@ -1122,7 +1122,9 @@ describe("SettingsPanel", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索已归档会话" }), { target: { value: "项目" } });
 
     fireEvent.click(screen.getByRole("button", { name: "永久删除 项目归档" }));
-    expect(screen.getByRole("alertdialog", { name: "永久删除对话“项目归档”？" })).toHaveTextContent("无法恢复");
+    const confirmation = screen.getByRole("alertdialog", { name: "永久删除对话“项目归档”？" });
+    expect(confirmation).toHaveTextContent("无法恢复");
+    expect(confirmation).toHaveTextContent("关联的侧边聊天历史、未发送草稿和草稿附件记录也会永久删除。");
     fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
     await waitFor(() => expect(onDeleteSession).toHaveBeenCalledWith("project-chat", "/workspace"));
   });
@@ -1169,8 +1171,9 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("checkbox", { name: "选择 项目归档" })).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
 
-    expect(screen.getByRole("alertdialog", { name: "永久删除所选 1 个对话？" }))
-      .toHaveTextContent("无法恢复");
+    const confirmation = screen.getByRole("alertdialog", { name: "永久删除所选 1 个对话？" });
+    expect(confirmation).toHaveTextContent("无法恢复");
+    expect(confirmation).toHaveTextContent("关联的侧边聊天历史、未发送草稿和草稿附件记录也会永久删除。");
     expect(onDeleteSession).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "永久删除 1 个对话" }));
 

@@ -783,6 +783,9 @@ Object.assign(window, {
         ];
         case "agent_resolve_permission":
           if (query.get("permissionFailure") === "1") throw new Error("连接暂不可用，请重试");
+          if (args.requestId === "workbench-permission") {
+            useSessionsStore.getState().upsert({ sessionId: "review-conversation", status: "working" });
+          }
           return true;
         case "agent_resolve_question":
           if (query.get("questionFailure") === "1") throw new Error("连接暂不可用，请重试，已填写的回答仍会保留");

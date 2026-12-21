@@ -5,7 +5,7 @@ import { Composer } from "@/components/Composer";
 import { ReplyQuotes } from "@/components/ReplyQuotes";
 import { MessageItem } from "@/components/MessageItem";
 import type { ModelOption } from "@/components/ModelSelector";
-import { agentCancel, agentDeleteSession, agentLoadSession, agentNewSession, agentSessionLoadInFlight, agentSetModel } from "@/lib/agent-client";
+import { agentCancel, agentLoadSession, agentNewSession, agentSessionLoadInFlight, agentSetModel } from "@/lib/agent-client";
 import { beginAgentTurn } from "@/lib/agent-turn";
 import { friendlyError } from "@/lib/error-format";
 import { isConfiguredModelId } from "@/lib/model-selection";
@@ -19,58 +19,7 @@ import { selectPermissionForSession, usePermissionStore } from "@/stores/permiss
 import { selectQuestionForSession, useQuestionStore } from "@/stores/question-store";
 import { useStickToBottom } from "@/components/use-stick-to-bottom";
 import { appendReplyQuotes } from "@/lib/user-message";
-
-const workByThread = new Map<string, Promise<void>>();
-const closingThreads = new Set<string>();
-const listeners = new Set<() => void>();
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
-function notifyThreadState() {
-  listeners.forEach(listener => listener());
-}
-
-function beginSideChatWork(key: string) {
-  let resolve!: () => void;
-  workByThread.set(key, new Promise<void>(done => { resolve = done; }));
-  notifyThreadState();
-  return () => {
-    workByThread.delete(key);
-    resolve();
-    notifyThreadState();
-  };
-}
-
-export async function closeWorkspaceSideChat(
-  parentId: string, threadId: string, cwd?: string, onDeleteSession?: (id: string, cwd?: string) => Promise<void>,
-  onClosed?: () => void,
-): Promise<void> {
-  const key = sideChatDraftKey(parentId, threadId);
-  if (closingThreads.has(key)) return;
-  closingThreads.add(key);
-  notifyThreadState();
-  try {
-    // Creation and model changes must finish before native session teardown.
-    await workByThread.get(key);
-    const state = useSessionsStore.getState();
-    const child = getSideChatThread(state.sideChats[parentId], threadId)?.childId;
-    if (child && child === parentId) throw new Error("侧边聊天会话标识无效");
-    if (child && !state.deletedSessionIds.includes(child)) {
-      if (onDeleteSession) await onDeleteSession(child, cwd);
-      else {
-        await agentDeleteSession(child, cwd);
-        state.remove(child);
-        useSessionStore.getState().dropSessionCache(child);
-      }
-    }
-    onClosed?.();
-    state.removeSideChatThread(parentId, threadId);
-  } finally {
-    closingThreads.delete(key);
-    notifyThreadState();
-  }
-}
+import { beginSideChatWork, sideChatClosing, sideChatWorkPending, subscribeSideChatActivity } from "@/lib/side-chat-lifecycle";
 
 async function loadSideChat(sessionId: string, cwd: string) {
   const modelId = await agentLoadSession(sessionId, cwd);
@@ -91,8 +40,8 @@ export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, re
   const [restoreState, setRestoreState] = useState<{ sessionId: string; status: "loading" | "ready" | "failed"; error?: string }>();
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const sendingOwner = parentId && threadId ? sideChatDraftKey(parentId, threadId) : undefined;
-  const sending = useSyncExternalStore(subscribe, () => Boolean(sendingOwner && workByThread.has(sendingOwner)));
-  const closing = useSyncExternalStore(subscribe, () => Boolean(sendingOwner && closingThreads.has(sendingOwner)));
+  const sending = useSyncExternalStore(subscribeSideChatActivity, () => Boolean(sendingOwner && sideChatWorkPending(sendingOwner)));
+  const closing = useSyncExternalStore(subscribeSideChatActivity, () => Boolean(parentId && sendingOwner && sideChatClosing(parentId, sendingOwner)));
   const resumedId = useRef<string>();
   const transcript = useSessionStore(state => child ? state.transcripts[child] : undefined);
   const deleted = useSessionsStore(state => Boolean(child && state.deletedSessionIds.includes(child)));
@@ -137,7 +86,7 @@ export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, re
     resumedId.current = id;
   };
   const changeModel = async (id: string) => {
-    if (!parentId || !threadId || !sendingOwner || !cwd || !ready || busy || workByThread.has(sendingOwner) || closingThreads.has(sendingOwner) || deleted || pendingPermission || pendingQuestion
+    if (!parentId || !threadId || !sendingOwner || !cwd || !ready || busy || sideChatWorkPending(sendingOwner) || sideChatClosing(parentId, sendingOwner) || deleted || pendingPermission || pendingQuestion
       || !isConfiguredModelId(models ?? [], id)) return;
     setError("");
     if (!child) {
@@ -147,7 +96,7 @@ export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, re
     const finish = beginSideChatWork(sendingOwner);
     try {
       await ensureLoaded(child, cwd);
-      if (closingThreads.has(sendingOwner) || getSideChatThread(useSessionsStore.getState().sideChats[parentId], threadId)?.childId !== child) return;
+      if (sideChatClosing(parentId, sendingOwner) || getSideChatThread(useSessionsStore.getState().sideChats[parentId], threadId)?.childId !== child) return;
       await agentSetModel(child, id);
       useSessionsStore.getState().upsert({ sessionId: child, currentModelId: id });
     } catch (cause) {
@@ -157,7 +106,7 @@ export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, re
     }
   };
   const send = async (message: string, attachments: string[] = []): Promise<boolean> => {
-    if (!parentId || !threadId || !sendingOwner || !cwd || !ready || (!message.trim() && !attachments.length) || workByThread.has(sendingOwner) || closingThreads.has(sendingOwner)
+    if (!parentId || !threadId || !sendingOwner || !cwd || !ready || (!message.trim() && !attachments.length) || sideChatWorkPending(sendingOwner) || sideChatClosing(parentId, sendingOwner)
       || busy || deleted || pendingPermission || pendingQuestion) return false;
     if (!child && !selectedPermission) {
       setError("侧边聊天权限尚未就绪，请检查权限设置后重试。");
@@ -181,7 +130,7 @@ export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, re
       } else await ensureLoaded(id, cwd);
       const currentThread = getSideChatThread(useSessionsStore.getState().sideChats[parentId], threadId);
       const latest = useSessionStore.getState().transcripts[id];
-      if (closingThreads.has(sendingOwner) || currentThread?.childId !== id || latest?.streamingMessageId || latest?.pendingSendNowPromptId
+      if (sideChatClosing(parentId, sendingOwner) || currentThread?.childId !== id || latest?.streamingMessageId || latest?.pendingSendNowPromptId
         || selectPermissionForSession(id)(usePermissionStore.getState()) || selectQuestionForSession(id)(useQuestionStore.getState())) return false;
       const quotaAfterLoad = manualSendQuotaError();
       if (quotaAfterLoad) { setError(quotaAfterLoad); return false; }

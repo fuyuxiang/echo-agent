@@ -4,6 +4,7 @@ import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayou
 import { createPortal } from "react-dom";
 import { Check, Download, FolderClosed, FolderOpen, Minus, Pencil, Settings2, SquarePen } from "lucide-react";
 import { openWorkBackup } from "@/lib/work-backup";
+import { deleteSessionWithSideChats, SIDE_CHAT_DELETION_NOTICE } from "@/lib/side-chat-lifecycle";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stores/sessions-store";
 import { useProjectsStore, type ProjectPanelRequest } from "@/stores/projects-store";
@@ -929,16 +930,17 @@ export function Sidebar({
   // directory. Only drop the sidebar entry once the backend confirms.
   const handleDelete = useCallback(async (sessionId: string) => {
     const cwd = resolveSessionCwd(sessionId);
-    if (onDeleteSession) await onDeleteSession(sessionId, cwd);
-    else {
-      const result = await agentDeleteSession(sessionId, cwd);
-      onSessionDeleted?.(sessionId);
-      removeSession(sessionId, cwd);
-      useProjectsStore.getState().removeSessionReferences(sessionId);
+    if (onDeleteSession) return onDeleteSession(sessionId, cwd);
+    await deleteSessionWithSideChats(sessionId, cwd, async (id, explicitCwd) => {
+      const directory = resolveSessionCwd(id) ?? explicitCwd;
+      const result = await agentDeleteSession(id, directory);
+      onSessionDeleted?.(id);
+      removeSession(id, directory);
+      useProjectsStore.getState().removeSessionReferences(id);
       if (result?.memoryCleanupWarning) {
         onToast?.(`对话已删除，部分记忆未能清理，请到记忆页面检查。\n${result.memoryCleanupWarning}`);
       }
-    }
+    });
   }, [onDeleteSession, onSessionDeleted, onToast, removeSession, resolveSessionCwd]);
 
   // Pin/unpin — EchoAgent-only state (~/.echo-agent/echoagent-state.json).
@@ -988,6 +990,7 @@ export function Sidebar({
       description: (
         <>
           该对话的全部历史记录和自动生成的会话摘要将被永久删除，且无法恢复。
+          {SIDE_CHAT_DELETION_NOTICE}
           项目资产和工作区原始文件不会被删除。
         </>
       ),
@@ -1206,7 +1209,7 @@ export function Sidebar({
     requestConfirmation({
       title: `${label} ${selected.length} 项任务？`,
       description: remove
-        ? "所选任务的对话记录和自动生成的会话摘要将永久删除。项目资产和工作区原始文件会保留。"
+        ? `所选任务的对话记录和自动生成的会话摘要将永久删除。${SIDE_CHAT_DELETION_NOTICE}项目资产和工作区原始文件会保留。`
         : "任务会从侧边栏移除。可在「设置 → 数据管理 → 已归档会话」中恢复。",
       confirmLabel: label,
       danger: remove,

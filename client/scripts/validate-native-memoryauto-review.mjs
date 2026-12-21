@@ -31,8 +31,32 @@ export async function runNativeMemoryAutoReview(executable){
  const result={version:1,kind:'real-native-memoryauto-driver',home,cwd,output,passed:false,nativeVerified:false,binarySha256:sha(binary),fixtureSha256:sha(fixture),modelId:PRIVATE_REVIEW_MODEL_ID,phases:[],errors:[],backgroundTimersAcceleratedViaSupportedConfiguration:true,externalAccountsUsed:false};let active,logs,expected,interrupted=false;
  const interrupt=()=>{interrupted=true;active?.kill('SIGTERM');};process.once('SIGINT',interrupt);process.once('SIGTERM',interrupt);
  try{for(const phase of ['first-launch','restart']){assert(!interrupted);if(phase==='restart'){const configPath=join(home,'config.toml'),config=readFileSync(configPath,'utf8');assert(config.includes('min_sessions = 100'));writeFileSync(configPath,config.replace('min_sessions = 100','min_sessions = 1'),{mode:0o600});result.dreamGateChangedAfterNormalExit={minSessionsBefore:100,minSessionsAfter:1};}const scope={schema:1,home,cwd,nonce,phase,modelId:PRIVATE_REVIEW_MODEL_ID,expected:expected??null};writeFileSync(join(home,'native-memoryauto-manifest.private.json'),JSON.stringify(scope),{mode:0o600});const path=join(home,'native-review.json');if(existsSync(path))unlinkSync(path);const started=Date.now();active=spawn(executable,['--data-home',home],{cwd,env:memoryAutoEnvironment(process.env,phase),stdio:['ignore','pipe','pipe']});const child=active;let ended=false,code,signal,error;child.once('error',e=>{error=e;ended=true;});const closed=new Promise(r=>child.once('close',(c,s)=>{ended=true;code=c;signal=s;r();}));logs=captureReviewModelLogs(child,join(output,`${phase}-app.log`));writeFileSync(join(output,`${phase}-launch.json`),JSON.stringify({pid:child.pid,...scope}),{mode:0o600});let picked=false,nextActivate=0;const screenshots=[];
- while(!ended&&Date.now()-started<960000){if(Date.now()>nextActivate){activateNativeReviewWindow(child.pid);nextActivate=Date.now()+15000;}const ready=join(bootstrap,'memoryauto-picker-ready.json');if(phase==='first-launch'&&!picked&&existsSync(ready)){assert.deepEqual(JSON.parse(bytes(ready,home)),{nonce,cwd});picked=nativeMemoryAutoFolder({pid:child.pid,home,cwd,nonce,action:'workspace'});}const progress=join(bootstrap,'memoryauto-progress.json');if(existsSync(progress)&&!screenshots.length){const p=JSON.parse(bytes(progress,home));if(p.checks.some(c=>c.id==='memoryauto-natural-extraction'&&c.result==='passed')||phase==='restart'&&p.checks.some(c=>c.id==='memoryauto-background-dream'&&c.result==='passed')){const shot=captureOwnedWindow(child.pid,join(output,`${phase}-native-memory.png`));if(shot)screenshots.push(shot);}}await Promise.race([closed,delay(100)]);}
- assert(ended,'Automatic memory desktop journey exceeded deadline');await closed;await logs.finished;if(error)throw error;assert(!logs.overflow&&!logs.incomplete);const report=JSON.parse(readFileSync(path));writeFileSync(join(output,`${phase}.json`),redactReviewModelSecrets(JSON.stringify(report,null,2)),{mode:0o600});result.phases.push({phase,pid:child.pid,exitCode:code,signal,seconds:(Date.now()-started)/1000,screenshots});assert.equal(code,0);assert.equal(signal,null);expected=verifyMemoryAutoReport(report,scope,child.pid,started);if(phase==='first-launch'){assert(picked);assert(JSON.parse(bytes(join(home,'echoagent-picked-workspaces.json'),home)).includes(cwd));result.osPickerVerified=true;}result.phases.at(-1).physicalProof=physical(home,expected,phase);active=undefined;}
+ const ready = join(bootstrap, `memoryauto-picker-ready-${phase}.json`);
+ while (!ended && Date.now() - started < 960000) {
+   if (Date.now() > nextActivate) {
+     activateNativeReviewWindow(child.pid);
+     nextActivate = Date.now() + 15000;
+   }
+   if (!picked && existsSync(ready)) {
+     assert.deepEqual(JSON.parse(bytes(ready, home)), { nonce, cwd, phase });
+     picked = nativeMemoryAutoFolder({ pid: child.pid, home, cwd, nonce, action: 'workspace' });
+   }
+   const progress = join(bootstrap, 'memoryauto-progress.json');
+   if (existsSync(progress) && !screenshots.length) {
+     const { checks } = JSON.parse(bytes(progress, home));
+     const screenshotCheck = phase === 'restart' ? 'memoryauto-background-dream' : 'memoryauto-natural-extraction';
+     if (checks.some(check => check.id === screenshotCheck && check.result === 'passed')) {
+       const shot = captureOwnedWindow(child.pid, join(output, `${phase}-native-memory.png`));
+       if (shot) screenshots.push(shot);
+     }
+   }
+   await Promise.race([closed, delay(100)]);
+ }
+ assert(ended,'Automatic memory desktop journey exceeded deadline');await closed;await logs.finished;if(error)throw error;assert(!logs.overflow&&!logs.incomplete);const report=JSON.parse(readFileSync(path));writeFileSync(join(output,`${phase}.json`),redactReviewModelSecrets(JSON.stringify(report,null,2)),{mode:0o600});result.phases.push({phase,pid:child.pid,exitCode:code,signal,seconds:(Date.now()-started)/1000,screenshots});assert.equal(code,0);assert.equal(signal,null);expected=verifyMemoryAutoReport(report,scope,child.pid,started);
+ assert(picked, `Native workspace picker did not complete during ${phase}`);
+ assert(JSON.parse(bytes(join(home, 'echoagent-picked-workspaces.json'), home)).includes(cwd));
+ result.phases.at(-1).physicalProof=physical(home,expected,phase);active=undefined;}
+ result.osPickerVerified = true;
  result.expected=expected;result.passed=result.nativeVerified=true;
  }catch(error){result.errors.push(String(error.stack??error).slice(0,6000));}finally{if(active&&active.exitCode===null&&active.signalCode===null){active.kill('SIGTERM');await delay(1000);if(active.exitCode===null&&active.signalCode===null)active.kill('SIGKILL');}await logs?.finished;process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);result.finishedAt=new Date().toISOString();writeFileSync(join(output,'result.json'),redactReviewModelSecrets(JSON.stringify(result,null,2)),{mode:0o600});}
  console.log(JSON.stringify({passed:result.passed,nativeVerified:result.nativeVerified,home,cwd,output,errors:result.errors}));return result;

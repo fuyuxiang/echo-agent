@@ -1293,6 +1293,7 @@ export function ChatView({
   const askAboutAnswer = (text: string) => {
     if (!sessionId || useSessionStore.getState().sessionId !== sessionId) return;
     const state = useSessionsStore.getState();
+    if (state.deletingSessionIds.has(sessionId)) return;
     const active = getOpenSideChatThread(state.sideChats[sessionId]);
     if (active) state.updateSideChatThread(sessionId, active.id, { reference: text });
     else state.createSideChatThread(sessionId, { reference: text });

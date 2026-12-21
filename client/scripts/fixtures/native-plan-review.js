@@ -96,11 +96,27 @@ window.__echoNativePlanReview = async ({ invoke, home, cwd, phase, expected, ret
     await waitFor(() => [...document.querySelectorAll('.msg--user')].some((item) => visible(item) && item.textContent?.includes(text)), 'Actual user message');
   };
   const panel = async () => {
-    if (!visible(document.querySelector('.chatview__plan-panel .plan-panel'))) {
-      (await waitFor(() => document.querySelector('.chatview__plan-toggle'), 'Actual plan toggle')).click();
+    const progress = () => document.querySelector('#session-task-progress[aria-label="任务进度"]');
+    if (!visible(progress())) {
+      const trigger = await waitFor(() => {
+        const element = document.querySelector('.session-header button[aria-label="成果与进度"]');
+        return visible(element) && element;
+      }, 'Results and progress menu');
+      if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+      const entry = await waitFor(() => {
+        const element = document.querySelector('[role="menuitem"][aria-controls="session-task-progress"]');
+        return visible(element) && element;
+      }, 'Task progress menu item');
+      entry.click();
     }
+    const planTab = await waitFor(() => {
+      const element = [...(progress()?.querySelectorAll('[role="tab"]') ?? [])]
+        .find(tab => visible(tab) && tab.textContent.trim() === '计划');
+      return element;
+    }, 'Plan tab in task progress');
+    if (planTab.getAttribute('aria-selected') !== 'true') planTab.click();
     return waitFor(() => {
-      const element = document.querySelector('.chatview__plan-panel .plan-panel');
+      const element = progress()?.querySelector('.plan-panel');
       return visible(element) ? element : null;
     }, 'Production PlanPanel');
   };

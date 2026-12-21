@@ -28,6 +28,7 @@ import { Toast, type ToastAction } from "./components/Toast";
 import { useToastQueue } from "./lib/use-toast-queue";
 import { useRendererRecoveryStatus, type RendererRecoveryStatus } from "./lib/renderer-recovery";
 import { readRecoverySessionId, saveRecoverySessionId } from "./lib/recovery-context";
+import { deleteSessionWithSideChats } from "./lib/side-chat-lifecycle";
 import { legacyWorkspaceSessions } from "./lib/legacy-workspace";
 import { planRecoveryAttempt, MAX_RECOVERY_ATTEMPTS } from "./lib/recovery-policy";
 import { toastMessage, type ToastMessageKind } from "./lib/toast-message";
@@ -2688,7 +2689,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (next && !quiet) showArchivedSessionActions(sessionId);
   };
 
-  const handleDeleteSession = async (sessionId: string, explicitCwd?: string) => {
+  const deleteSingleSession = async (sessionId: string, explicitCwd?: string) => {
     const summary = findSessionSummary(sessionId);
     const cwd = summary?.cwd || explicitCwd;
     const result = await agentDeleteSession(sessionId, cwd);
@@ -2704,6 +2705,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       ]);
     }
   };
+  const handleDeleteSession = (sessionId: string, cwd?: string) =>
+    deleteSessionWithSideChats(sessionId, cwd, deleteSingleSession);
 
   // Application-level shortcuts shown in Settings. Composer-specific Enter,
   // Shift+Enter, slash and @ behavior stays scoped to the input component.
@@ -4038,7 +4041,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   onSend={handleSendCurrent}
                   onSendNow={handleSendNowCurrent}
                   onCancel={handleCancel}
-                  onDeleteSideChat={handleDeleteSession}
+                  onDeleteSideChat={deleteSingleSession}
                   cancelling={cancellingSessionId === currentSessionId}
                   apiReady={chatReady}
                   setupHint={chatSetupHint}

@@ -43,7 +43,8 @@ import { BrowserPreview, type BrowserArtifactEditContext, type BrowserOpenReques
 import { WorkspaceStart } from "./workspace-panel/WorkspaceStart";
 import { WorkspaceGit } from "./workspace-panel/WorkspaceGit";
 import { WorkspaceTerminal, closeWorkspaceTerminal } from "./workspace-panel/WorkspaceTerminal";
-import { closeWorkspaceSideChat, WorkspaceSideChat } from "./workspace-panel/WorkspaceSideChat";
+import { WorkspaceSideChat } from "./workspace-panel/WorkspaceSideChat";
+import { closeWorkspaceSideChat } from "@/lib/side-chat-lifecycle";
 import { getOpenSideChatThread, useSessionsStore } from "@/stores/sessions-store";
 import { friendlyError } from "@/lib/error-format";
 import type { ModelOption } from "./ModelSelector";
@@ -838,7 +839,9 @@ export function ToolSidePanel({
             onView={next => {
               if (next === "fileTree") setSelectedFilePath(undefined);
               if (next === "sideChat" && sessionId) {
-                useSessionsStore.getState().createSideChatThread(sessionId);
+                const state = useSessionsStore.getState();
+                if (state.deletingSessionIds.has(sessionId)) return;
+                state.createSideChatThread(sessionId);
                 requestAnimationFrame(() => panelRef.current?.querySelector<HTMLTextAreaElement>(
                   ".workspace-side-chat .echo-composer__input:not(:disabled)",
                 )?.focus({ preventScroll: true }));

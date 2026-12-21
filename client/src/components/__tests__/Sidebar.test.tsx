@@ -82,7 +82,7 @@ describe("Sidebar", () => {
     sharedCatalogReview.reload.mockClear();
     localStorage.removeItem(SIDEBAR_MENU_STORAGE_KEY);
     resetOrgSessionMirror();
-    useSessionsStore.setState({ deletedSessionIds: [],
+    useSessionsStore.setState({ deletedSessionIds: [], deletingSessionIds: new Set(), sideChats: {},
       independent: [],
       workspaces: [],
       tasksOpen: true,
@@ -273,7 +273,9 @@ describe("Sidebar", () => {
     const bar = enterBatchFromTask("第一项");
     fireEvent.click(bar.getByRole("checkbox", { name: "全选可管理项" }));
     fireEvent.click(bar.getByRole("button", { name: "永久删除" }));
-    const modal = within(screen.getByRole("alertdialog", { name: "永久删除 2 项任务？" }));
+    const confirmation = screen.getByRole("alertdialog", { name: "永久删除 2 项任务？" });
+    expect(confirmation).toHaveTextContent("关联的侧边聊天历史、未发送草稿和草稿附件记录也会永久删除。");
+    const modal = within(confirmation);
     vi.mocked(agentDeleteSession).mockClear()
       .mockResolvedValueOnce({ memorySummariesDeleted: 0 }).mockRejectedValueOnce(new Error("暂时不可写"));
     fireEvent.click(modal.getByRole("button", { name: "永久删除" }));
@@ -1153,6 +1155,28 @@ describe("Sidebar", () => {
     if (partial) expect(onToast).toHaveBeenCalledWith(expect.stringContaining("对话已删除，部分记忆未能清理"));
     else expect(onToast).not.toHaveBeenCalled();
     vi.mocked(agentDeleteSession).mockClear();
+  });
+
+  it("确认范围包含关联侧聊，并在删除主会话前删除侧聊", async () => {
+    const store = useSessionsStore.getState();
+    store.setIndependent([
+      { sessionId: "parent", title: "有侧聊的任务", cwd: "/workspace" },
+      { sessionId: "child", title: "侧聊记录", cwd: "/child-workspace" },
+    ]);
+    store.createSideChatThread("parent", { childId: "child" });
+    vi.mocked(agentDeleteSession).mockClear().mockResolvedValue({ memorySummariesDeleted: 0 });
+    render(<Sidebar {...base} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "有侧聊的任务的会话操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
+    const dialog = screen.getByRole("alertdialog", { name: "永久删除对话“有侧聊的任务”？" });
+    expect(dialog).toHaveTextContent("关联的侧边聊天历史、未发送草稿和草稿附件记录也会永久删除。");
+    expect(agentDeleteSession).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "永久删除" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(vi.mocked(agentDeleteSession).mock.calls).toEqual([["child", "/child-workspace"], ["parent", "/workspace"]]);
+    expect(useSessionsStore.getState().independent).toEqual([]);
   });
 
   it("删除失败保留任务并在确认框内说明，支持原位重试而不重复 Toast", async () => {

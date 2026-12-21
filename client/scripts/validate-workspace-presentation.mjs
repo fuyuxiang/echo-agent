@@ -400,6 +400,15 @@ export async function validateWorkspacePresentation(browser, base) {
     });
     await stop.waitFor({ state: "detached" });
     await sideInput.fill("工作区缓存淘汰之后的侧边草稿");
+    const selectedSideChat = () => page.evaluate(async () => {
+      const { getOpenSideChatThread, useSessionsStore } = await import("/src/stores/sessions-store.ts");
+      const chat = useSessionsStore.getState().sideChats["review-conversation"];
+      const thread = getOpenSideChatThread(chat);
+      return { threadId: thread?.id, childId: thread?.childId, threadCount: chat?.threads.length };
+    });
+    const originalSideChat = await selectedSideChat();
+    assert.equal(originalSideChat.childId, "review-workspace-side-chat");
+    assert.equal(originalSideChat.threadCount, 1);
     await page.evaluate(async () => {
       const { saveWorkspacePresentation, workspacePresentationKey } = await import("/src/lib/workspace-presentation.ts");
       for (let index = 0; index < 55; index++) saveWorkspacePresentation(workspacePresentationKey(`other-workspace-${index}`), "view", "start");
@@ -408,13 +417,10 @@ export async function validateWorkspacePresentation(browser, base) {
     });
     await page.reload();
     await page.getByRole("button", { name: "展开工作区", exact: true }).click();
-    await panel.getByRole("button", { name: "侧边聊天", exact: true }).click();
+    await tab("侧边聊天").click();
+    assert.equal(await tab("侧边聊天").getAttribute("aria-selected"), "true");
     assert.equal(await sideInput.inputValue(), "工作区缓存淘汰之后的侧边草稿");
-    const sideId = await page.evaluate(async () => {
-      const { useSessionsStore } = await import("/src/stores/sessions-store.ts");
-      return useSessionsStore.getState().sideChats["review-conversation"]?.childId;
-    });
-    assert.equal(sideId, "review-workspace-side-chat");
+    assert.deepEqual(await selectedSideChat(), originalSideChat);
     assert.deepEqual(errors, []);
     console.log("Workspace: contextual header, results preview, split input/stop/approval, full and narrow approval, session tab restoration, merged changes, terminal and side chat passed.");
   } finally {

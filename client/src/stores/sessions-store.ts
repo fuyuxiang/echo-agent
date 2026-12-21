@@ -171,6 +171,7 @@ interface SessionsState {
   drafts: Record<string, string>;
   draftReplyQuotes: Record<string, DraftReplyQuote[]>;
   sideChats: Record<string, SideChat>;
+  deletingSessionIds: ReadonlySet<string>;
 
   setIndependent: (list: SessionSummary[]) => void;
   /** Merge a partial cwd-scoped hydration into the complete catalog. */
@@ -198,6 +199,7 @@ interface SessionsState {
   updateSideChatThread: (parentId: string, threadId: string, patch: SideChatFields) => void;
   removeSideChatThread: (parentId: string, threadId: string) => void;
   importSideChatThreads: (parentId: string, childIds: string[]) => void;
+  setSessionDeleting: (id: string, deleting: boolean) => void;
   /** Insert or merge a session entry. A cwd-less patch updates an existing row
    *  or waits for a later authoritative catalog hydration. */
   upsert: (s: Partial<SessionSummary> & { sessionId: string }) => void;
@@ -230,6 +232,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   drafts: readDurable<Record<string, string>>("echoagent.drafts.v1", {}, isStringMap),
   draftReplyQuotes: readDurable<Record<string, DraftReplyQuote[]>>(DRAFT_REPLY_QUOTES_KEY, {}, isDraftReplyQuoteMap),
   sideChats: initialSideChats,
+  deletingSessionIds: new Set(),
 
   setIndependent: (incoming) =>
     set((state) => {
@@ -321,7 +324,8 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   }),
   updateSideChat: (parentId, patch) => {
     const state = get();
-    if (state.deletedSessionIds.includes(parentId) || (patch.childId && state.deletedSessionIds.includes(patch.childId))) return;
+    if (state.deletingSessionIds.has(parentId) || state.deletedSessionIds.includes(parentId)
+      || (patch.childId && state.deletedSessionIds.includes(patch.childId))) return;
     const existing = state.sideChats[parentId];
     if (existing) {
       if (Object.keys(patch).length) get().updateSideChatThread(parentId, existing.activeThreadId, patch);
@@ -331,7 +335,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     set({ sideChats: { ...state.sideChats, [parentId]: chat } });
   },
   createSideChatThread: (parentId, draft) => set(state => {
-    if (state.deletedSessionIds.includes(parentId)) return state;
+    if (state.deletingSessionIds.has(parentId) || state.deletedSessionIds.includes(parentId)) return state;
     const threads = state.sideChats[parentId]?.threads ?? [];
     const id = crypto.randomUUID();
     const used = new Set(threads.filter(thread => thread.open !== false).map(thread => thread.number));
@@ -383,6 +387,13 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       threads: [...(chat?.threads ?? []), ...added],
       activeThreadId: chat?.activeThreadId ?? added[0].id,
     } } };
+  }),
+  setSessionDeleting: (id, deleting) => set(state => {
+    if (state.deletingSessionIds.has(id) === deleting) return state;
+    const deletingSessionIds = new Set(state.deletingSessionIds);
+    if (deleting) deletingSessionIds.add(id);
+    else deletingSessionIds.delete(id);
+    return { deletingSessionIds };
   }),
 
   upsert: (incoming) => {
@@ -444,10 +455,14 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     set((state) => {
       // A deletion also invalidates late submission callbacks, including when
       // the catalog has already been refreshed and no longer contains this id.
-      saveDraftAttachments(id, []);
-      saveDraftAttachments(`side-chat:${id}`, []);
-      touchDraft(id);
-      touchDraft(`side-chat:${id}`);
+      const draftKeys = new Set([id, sideChatDraftKey(id, LEGACY_SIDE_CHAT_ID)]);
+      for (const thread of state.sideChats[id]?.threads ?? []) {
+        draftKeys.add(sideChatDraftKey(id, thread.id));
+      }
+      for (const key of draftKeys) {
+        saveDraftAttachments(key, []);
+        touchDraft(key);
+      }
       persistSessionControl(id);
       const removed = state.independent.find((x) => x.sessionId === id);
       const independent = state.independent.filter((x) => x.sessionId !== id);
