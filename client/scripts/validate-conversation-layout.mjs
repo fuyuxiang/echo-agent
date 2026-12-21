@@ -90,9 +90,10 @@ export async function validateConversationLayout(page, output) {
           assert.ok(metadata.bottom <= row.row.bottom && metadata.right <= row.row.right, "session metadata escapes its row");
         }
       }
-      const first = page.locator(".sidebar__conv").first();
+      const first = page.locator("#sidebar-task-list .sidebar__conv").first();
       const action = first.locator(".sidebar__conv-action");
-      assert.equal(await action.evaluate(element => getComputedStyle(element).opacity), "1", "the session action must be visible at rest");
+      await page.mouse.move(width - 10, 10);
+      assert.equal(await action.evaluate(element => getComputedStyle(element).opacity), "0", "the task action must be hidden at rest");
       await first.hover();
       assert.deepEqual(await rows(), before, "hover must keep titles and status markers in place");
       await page.mouse.move(width - 10, 10);

@@ -505,6 +505,16 @@ body.vscode-dark #sidebar-task-filter-menu {
   /* Keep the surrounding task row visible when the inner control receives focus. */
   scroll-margin-block: 4px;
 }
+
+@media (hover: hover) {
+  .sidebar__list-section--tasks
+    .sidebar__conv:not(:hover, :focus-within:where(:root:not([data-input-modality="pointer"]) *))
+    > .sidebar__conv-action[aria-expanded="false"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
 .sidebar__conv-line { align-items: center; gap: 8px; }
 .sidebar__conv-leading { width: 16px; justify-content: center; }
 

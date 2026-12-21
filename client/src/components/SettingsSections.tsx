@@ -66,7 +66,6 @@ import { validateOtlpEndpoint } from "@/lib/otlp-exporter";
 import { DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, readFontSize, saveFontSize } from "@/lib/font-size";
 import { useAppDialog } from "./AppDialog";
 import { usePermissionStore } from "@/stores/permission-store";
-import { PermissionPicker } from "@/components/PermissionPicker";
 import { useSessionsStore } from "@/stores/sessions-store";
 import "@/styles/help-settings.css";
 import "@/styles/advanced-settings.css";
@@ -585,9 +584,6 @@ export function SecuritySettingsPanel({ onOpenTask }: { onOpenTask?: (sessionId:
         {automationError && <p className="settings-msg settings-msg--warn" role="alert">检查失败：{automationError}</p>}
         {automationFeedback && <p className={automationFeedback.startsWith("无法") ? "settings-msg settings-msg--warn" : "security-settings__feedback"} role={automationFeedback.startsWith("无法") ? "alert" : "status"}>{automationFeedback}</p>}
       </section>
-      <SettingsGroup title="任务权限" desc="适用于本机的交互任务。定时任务使用各自的权限。" settingId="task-permission-mode">
-        <PermissionPicker />
-      </SettingsGroup>
       <SettingsGroup
         title="高级权限规则"
         desc="优先级从高到低为拒绝、询问、允许，保存后重启 Agent 生效。"

@@ -88,6 +88,9 @@ describe("安全与权限设置", () => {
     expect(screen.getByRole("group", { name: "浏览器操作状态" })).toHaveTextContent("已就绪");
     expect(screen.getByText("在对话中说明要在哪个网页或应用中完成什么操作。")).toBeVisible();
     expect(screen.queryByText(/移动鼠标不会暂停任务|可能发送给当前模型/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "任务权限", exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("适用于本机的交互任务。定时任务使用各自的权限。")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "请求批准", exact: true })).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "高级权限规则" })).toBeVisible();
     const list = await screen.findByRole("list", { name: "权限规则列表" });
     expect(list).toBeVisible();

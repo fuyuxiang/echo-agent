@@ -40,7 +40,9 @@ async function verifySessionMenuFocus() {
         const menu = page.getByRole("menu", { name: /会话操作$/ });
         const rename = menu.getByRole("menuitem", { name: "重命名", exact: true });
         const standalone = sessionId === "sidebar-task-0";
-        const organize = standalone ? ["移入项目…", "打开工作文件夹", "批量操作"] : ["移出项目", "打开工作文件夹"];
+        const organize = standalone
+          ? ["移入项目…", "打开工作文件夹", "备份此对话…", "批量操作"]
+          : ["移出项目", "打开工作文件夹", "备份此对话…"];
 
         await row.hover();
         await opener.click();
@@ -191,10 +193,15 @@ async function verifyBatchTaskActions() {
         const labels = controls.filter(button => button.classList.contains("sidebar__batch-action")).map(button => {
           const content = button.querySelector(".echo-button__content");
           const text = Array.from(content.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
-          if (!text) return 0;
+          if (!text) return { label: "", lines: 0, fits: false };
           const range = document.createRange();
           range.selectNodeContents(text);
-          return range.getClientRects().length;
+          const lines = [...range.getClientRects()];
+          const bounds = button.getBoundingClientRect();
+          const fits = lines.length > 0 && lines.every(line =>
+            line.left >= bounds.left - 1 && line.right <= bounds.right + 1 &&
+            line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1);
+          return { label: text.textContent.trim(), lines: lines.length, fits };
         });
         return {
           placement: list.bottom <= bar.top + 1 && bar.bottom <= footer.top + 1 && footer.bottom <= sidebar.bottom + 1,
@@ -205,7 +212,13 @@ async function verifyBatchTaskActions() {
           labels,
         };
       });
-      assert.deepEqual(placement, { placement: true, controls: true, labels: [1, 1, 1] }, `${theme}: narrow sidebar must keep all batch controls inside the panel with single-line labels`);
+      const layout = `${theme}, ${width}px at ${fontSize}px font size`;
+      assert.ok(placement.placement && placement.controls, `${layout}: batch controls must stay inside the panel`);
+      assert.deepEqual(placement.labels.map(item => item.label), ["备份", "归档", "删除", "移入项目"]);
+      for (const { label, lines, fits } of placement.labels) {
+        const maxLines = width === 220 && label === "移入项目" ? 2 : 1;
+        assert.ok(fits && lines <= maxLines, `${layout}: ${label} must fit in ${maxLines} line(s)`);
+      }
       const beforeScroll = await bar.boundingBox();
       const taskList = sidebar.getByRole("region", { name: "任务列表" });
       await taskList.evaluate(list => { list.scrollTop = list.scrollHeight; });
@@ -260,10 +273,31 @@ async function verifyRowHitTargets() {
     assert.equal(await desktop.getByRole("menu").count(), 0, "a fast click on the badge must open the session");
 
     const action = completed.locator(".sidebar__conv-action");
+    const opacity = button => button.evaluate(element => getComputedStyle(element).opacity);
     await desktop.mouse.move(900, 0);
-    assert.equal(await action.evaluate(button => getComputedStyle(button).opacity), "1", "the distinct menu target must be visible before hovering");
+    assert.equal(await opacity(action), "0", "the task action must be hidden at rest");
+    await completed.hover();
+    assert.equal(await opacity(action), "1", "hovering the row must reveal its action");
+    assert.equal(await opacity(waiting.locator(".sidebar__conv-action")), "0", "a task selected with the pointer must hide its action when the pointer leaves");
+    await desktop.mouse.move(900, 0);
+    assert.equal(await opacity(action), "0", "leaving the row must hide its action");
+
+    const taskButton = completed.locator(".sidebar__conv-select");
+    await taskButton.focus();
+    await desktop.keyboard.press("Tab");
+    assert.ok(await action.evaluate(element => element === document.activeElement));
+    assert.equal(await opacity(action), "1", "the action must be visible when keyboard-focused");
+    await desktop.keyboard.press("Shift+Tab");
+    assert.ok(await taskButton.evaluate(element => element === document.activeElement));
+    assert.equal(await opacity(action), "1", "keyboard focus on the task title must also reveal its action");
+
+    await completed.hover();
     await action.click();
-    await desktop.getByRole("menuitem", { name: "批量操作", exact: true }).click();
+    const batchItem = desktop.getByRole("menuitem", { name: "批量操作", exact: true });
+    await batchItem.hover();
+    assert.equal(await completed.evaluate(element => element.matches(":hover")), false);
+    assert.equal(await opacity(action), "1", "the action must stay visible while the pointer is in the menu");
+    await batchItem.click();
     const bar = desktop.getByRole("group", { name: "批量任务操作" });
     await bar.waitFor();
     const checkbox = completed.getByRole("checkbox");
@@ -283,6 +317,8 @@ async function verifyRowHitTargets() {
   const touch = await browser.newPage({ viewport: { width: 1024, height: 800 }, hasTouch: true, isMobile: true });
   try {
     await touch.goto(`${base}&sessionTimes=1&theme=dark`);
+    const taskAction = touch.locator('[data-session-id="sidebar-task-0"] .sidebar__conv-action');
+    assert.equal(await taskAction.evaluate(button => getComputedStyle(button).opacity), "1", "touch users must see the task action without hovering");
     await touch.locator(".sidebar").evaluate(sidebar => sidebar.style.setProperty("--app-sidebar-width", "240px"));
     await touch.evaluate(() => { document.documentElement.style.fontSize = `${16 * 18 / 13}px`; });
     const project = touch.getByRole("button", { name: "产品设计", exact: true });
