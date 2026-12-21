@@ -902,16 +902,28 @@ pub fn run() {
                 }
             }
             retrieval_models::initialize_from_resources(app.handle());
-            let capabilities = app.path().resource_dir()
-                .ok()
-                .map(|root| root.join("desktop-capabilities"))
-                .filter(|root| root.join("agents").is_dir() && root.join("skills").is_dir());
+            let resource_capabilities = || {
+                app.path()
+                    .resource_dir()
+                    .ok()
+                    .map(|root| root.join("desktop-capabilities"))
+                    .filter(|root| root.join("agents").is_dir() && root.join("skills").is_dir())
+            };
+            // Debug builds read the working tree's bundled capabilities directly:
+            // Tauri's dev resource copy overwrites files but never removes entries
+            // deleted from the repository, so a stale target resource directory
+            // would otherwise keep removed experts/skills and push real ones past
+            // the catalog scan limit.
             #[cfg(debug_assertions)]
-            let capabilities = capabilities.or_else(|| {
+            let capabilities = {
                 let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("resources/desktop-capabilities");
-                (root.join("agents").is_dir() && root.join("skills").is_dir()).then_some(root)
-            });
+                (root.join("agents").is_dir() && root.join("skills").is_dir())
+                    .then_some(root)
+                    .or_else(resource_capabilities)
+            };
+            #[cfg(not(debug_assertions))]
+            let capabilities = resource_capabilities();
             if let Some(root) = capabilities {
                 if let Err(error) = desktop_capabilities::register(root) {
                     tracing::warn!(%error, "could not register bundled desktop capabilities");
