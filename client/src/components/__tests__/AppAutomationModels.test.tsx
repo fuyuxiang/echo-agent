@@ -1871,6 +1871,9 @@ describe("自动化会话模型同步", () => {
     fireEvent.click(screen.getByText("打开其他任务"));
     expect(await screen.findByText("自选目录的旧聊天")).toBeVisible();
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    const workspaceNotice = await screen.findByRole("region", { name: "工作目录状态" });
+    expect(within(workspaceNotice).getByText("此对话的工作目录可能已被重命名或删除")).toBeVisible();
+    expect(workspaceNotice).toHaveTextContent("不会迁移原目录中的文件或成果");
 
     const expand = screen.queryByRole("button", { name: "展开工作区" });
     if (expand) fireEvent.click(expand);
@@ -1879,7 +1882,7 @@ describe("自动化会话模型同步", () => {
     const files = within(panel).queryByRole("button", { name: "任务文件" });
     if (!files) fireEvent.click(within(panel).getByText("更多工具"));
     fireEvent.click(files ?? within(panel).getByRole("button", { name: "任务文件" }));
-    fireEvent.click(await screen.findByRole("button", { name: "在新目录继续" }));
+    fireEvent.click(await within(panel).findByRole("button", { name: "在新目录继续" }));
     await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("continued"));
     expect(invoke).toHaveBeenCalledWith("session_continue_in_workspace", {
       sessionId: id, cwd, destination, requestId: expect.any(String),

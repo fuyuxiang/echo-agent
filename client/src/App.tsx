@@ -3830,6 +3830,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   }, [assistantWorkspaceCandidate, placeholderView]);
 
   const chatVisible = Boolean(currentSessionId && !placeholderView && !settingsOpen && !searchOpen && !assistantWeixinMode);
+  // The task surface whose workspace state is visible; checks pause while another surface covers it.
+  const workspaceSurfaceSessionId = currentSessionId && !placeholderView && !capabilityVisit && !settingsOpen && !searchOpen && !assistantWeixinMode && !aboutOpen
+    ? currentSessionId : null;
   useEffect(() => {
     if (!viewingAssistant || !currentSessionId || !("__TAURI_INTERNALS__" in window)) return;
     let active = true;
@@ -4108,6 +4111,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   onOpenContinuationSession={(id, target) => { void handleOpenContinuationSession(id, target); }}
                   conversationNavigation={conversationNavigation}
                   onToast={showToast}
+                  workspaceSurfaceSessionId={workspaceSurfaceSessionId}
                   onSelectExpert={handleStartWithExpert}
                   onOpenSubagentSession={handleOpenSubagentSession}
                   subagentScrollRestore={subagentScrollRestore}

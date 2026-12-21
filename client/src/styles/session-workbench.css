@@ -206,6 +206,16 @@
 .session-workspace-directory__path { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:var(--echo-caption-size); color:var(--echo-text-medium); user-select:text; }
 .session-workspace-directory__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
 
+/* Persistent workspace state beside the composer: sending is blocked, so the
+ * reason and recovery actions stay visible until the directory is restored. */
+.chatview__workspace-notice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--echo-border-default); border-radius: 10px; background: var(--echo-bg-primary); color: var(--echo-text-medium); font-size: var(--echo-caption-size); line-height: 1.5; }
+.chatview__workspace-notice__text { display: grid; gap: 2px; flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.chatview__workspace-notice__text > span { color: var(--echo-text-strong); }
+.chatview__workspace-notice__text small { font: inherit; color: var(--echo-text-medium); }
+.chatview__workspace-notice__path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.chatview__workspace-notice__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chatview__workspace-notice__actions .btn { flex: none; }
+
 /* Paused/stopped feedback is part of the turn for every tool mode. */
 .chatview .session-turn-feedback { margin:12px 0 0; padding:6px 0; border:0; border-radius:0; background:transparent; color:var(--echo-text-medium); font-size:var(--echo-ui-text-size); flex-wrap:wrap; }
 .chatview .session-turn-feedback > span { min-width:0; overflow-wrap:anywhere; }
