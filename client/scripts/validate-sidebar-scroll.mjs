@@ -236,6 +236,12 @@ export async function validateSidebarScroll(page, output) {
     const lastChild = project.locator(".sidebar__children .sidebar__conv-select").last();
     await lastChild.focus();
     assert.ok(await fullyInCatalog(lastChild), "the last project conversation is reachable through the shared scroller");
+    if (height === 600) {
+      assert.ok(await projectName.evaluate(button => {
+        const viewport = button.closest(".sidebar__content").getBoundingClientRect();
+        return button.getBoundingClientRect().bottom <= viewport.top;
+      }), "the project name scrolls out of view as its conversations pass through the short sidebar");
+    }
     assert.equal(await page.getByRole("button", { name: "项目列表", exact: true }).innerText(), "项目 (18)");
     await page.screenshot({path:join(output,`sidebar-project-children-${height}.png`)});
     await projectName.click();

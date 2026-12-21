@@ -360,19 +360,9 @@ body.vscode-dark #sidebar-task-filter-menu {
   font-size: inherit;
 }
 
-.sidebar__node-wrap[data-project-expanded] > .sidebar__node {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background-color: var(--sidebar-surface);
-}
-
 .sidebar__node--project { color: var(--sidebar-text); }
-.sidebar__node-wrap[data-project-expanded] > .sidebar__node:hover,
 .sidebar__node--project:hover { background: var(--sidebar-hover); }
-.sidebar__node-wrap[data-project-expanded] > .sidebar__node--active,
 .sidebar__node--active { background: var(--sidebar-selected); color: var(--sidebar-text); }
-.sidebar__node-wrap[data-project-expanded] > .sidebar__node--active:hover,
 .sidebar__node--active:hover { background: var(--sidebar-selected-hover); }
 .sidebar__node-open {
   display: flex;
@@ -410,10 +400,6 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__node-action {
   /* Focus scrolls the inner button; include the surrounding project row. */
   scroll-margin-block: 6px;
-}
-
-.sidebar__children .sidebar__conv button {
-  scroll-margin-block-start: 36px;
 }
 
 .sidebar__children {
