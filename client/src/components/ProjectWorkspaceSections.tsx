@@ -9,6 +9,7 @@ import type { ProjectWorkspace } from "@/lib/use-project-workspace";
 import { displayPath } from "@/lib/display-path";
 import { useAppDialog } from "./AppDialog";
 import { TaskDrawer } from "./ProjectTasks";
+import { ProjectSnapshotNotice } from "./ProjectConnectionNotice";
 import { canEditTeamProject, projectCollaborationCapabilities, projectRoleUnavailable } from "@/lib/team-project-client";
 import type { ProjectChatMessage } from "@/lib/project-conversation";
 
@@ -104,7 +105,17 @@ export function ProjectActivity({ project, sharedId, workspace, onOpenTask, draf
         {entry.taskId && <button className="pd-btn pd-btn--ghost" onClick={() => onOpenTask(entry.taskId!)}>查看任务<ArrowUpRight size={13} /></button>}
       </div>
     </article>;
-  })}</div>{canComment ? <div className="project-activity-composer"><label htmlFor="project-comment">给项目留个言{workspace.snapshot && "（项目成员可见）"}</label><textarea id="project-comment" value={text} maxLength={8000} disabled={busy} onChange={e => updateText(e.target.value)} placeholder="记录进展、补充背景或提出问题…" rows={3} /><button className="pd-btn pd-btn--primary" disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "保存中…" : "发布留言"}</button>{error && <p role="alert">{error}</p>}</div> : <p className="project-workspace-hint">{workspace.snapshot?.role === "viewer" ? "当前为仅查看权限。" : workspace.snapshot && !canEditTeamProject(workspace.snapshot.role) ? projectRoleUnavailable : "组织服务升级后可发布共享项目留言。"}</p>}</div>;
+  })}</div>
+    {canComment ? <div className="project-activity-composer">
+      <label htmlFor="project-comment">给项目留个言{workspace.snapshot && "（项目成员可见）"}</label>
+      <textarea id="project-comment" value={text} maxLength={8000} disabled={busy} onChange={e => updateText(e.target.value)} placeholder="记录进展、补充背景或提出问题…" rows={3} />
+      <button className="pd-btn pd-btn--primary" disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "保存中…" : "发布留言"}</button>
+      {error && <p role="alert">{error}</p>}
+    </div> : !workspace.snapshot ? <ProjectSnapshotNotice workspace={workspace} /> : <p className="project-workspace-hint">
+      {workspace.snapshot.role === "viewer" ? "当前为仅查看权限。"
+        : !canEditTeamProject(workspace.snapshot.role) ? projectRoleUnavailable : "组织服务升级后可发布共享项目留言。"}
+    </p>}
+  </div>;
 }
 
 export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose, sourceMessage, selectedDecision, onOpenSource, documents, initialTab = "memory" }: {
@@ -152,7 +163,9 @@ export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose, 
   return <><TaskDrawer title={documents ? "项目记忆与文档" : "项目记忆与决定"} onClose={onClose}>
     {documents && <div className="project-state-filters" role="group" aria-label="项目资料类别">{([['memory', '项目记忆'], ['documents', '项目文档']] as const).map(([key, label]) => <button type="button" className="pd-btn" key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>{label}</button>)}</div>}
     {tab === "documents" ? documents : <><div className="project-material-search"><input className="pd-search-inline" aria-label="搜索项目记忆" placeholder="搜索决定与依据…" value={query} onChange={event => setQuery(event.target.value)} />{canPropose && <button className="pd-btn" onClick={() => save()}><Plus size={14} />记录决定</button>}</div>
-    {!decisions.length && <p className="project-workspace-hint">{query ? "没有符合条件的项目记忆。" : "尚未记录项目决定。"}</p>}
+    {!decisions.length && (sharedId && (!workspace.snapshot || workspace.loading)
+      ? <ProjectSnapshotNotice workspace={workspace} />
+      : <p className="project-workspace-hint">{query ? "没有符合条件的项目记忆。" : "尚未记录项目决定。"}</p>)}
     {decisions.map(d => <article ref={selectedDecision === d.id ? selected : undefined} className="project-decision" key={d.id}><span className="project-status" data-state={d.status === "active" ? "completed" : "paused"}>{({ active: "已确认", proposed: "待确认", retired: "已作废", superseded: "已替代" })[d.status]}</span><p>{d.content}</p>{d.rationale && <small>{d.rationale}</small>}{d.sourceMessageId && onOpenSource && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => { onClose(); onOpenSource(d.sourceMessageId!); }}>查看来源讨论<ArrowUpRight size={14} /></button>}{"history" in d && !!d.history?.length && <details><summary>更正记录</summary>{d.history.map((h, i) => <p key={i}>{h.content} · {new Date(h.updatedAt).toLocaleString()}</p>)}</details>}{writable && <div className="project-task-actions"><button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => save(d.id)}>更正</button>{d.status !== "active" ? <button className="pd-btn" disabled={busy || d.status === "superseded"} onClick={() => void changeStatus(d.id, true)}><Check size={14} />{d.status === "proposed" ? "确认采用" : "恢复"}</button> : <button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => requestConfirmation({ title: "作废这条项目决定？", description: "作废后不再作为后续任务依据，原记录保留。", confirmLabel: "作废决定", action: () => changeStatus(d.id, false) })}>作废</button>}</div>}</article>)}{error && <p role="alert" className="project-inline-error">{error}</p>}</>}
   </TaskDrawer>{dialog}</>;
 }

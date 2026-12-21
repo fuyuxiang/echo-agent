@@ -128,7 +128,7 @@ interface ToolSidePanelProps {
   navigationRequestId?: number;
   cwd?: string;
   workspaceInfo?: ReactNode;
-  workspaceAvailable?: boolean;
+  workspaceStatus?: "checking" | "model-setup" | "ready" | "unavailable";
   /** 会话消息（用于聚合文件变更）。 */
   messages?: ChatMessage[];
   automationStatus?: AutomationStatus | null;
@@ -166,7 +166,7 @@ export function ToolSidePanel({
   onUseContext,
   onOpenWeb,
   workspaceInfo,
-  workspaceAvailable = true,
+  workspaceStatus = "ready",
   mode,
   toolCall,
   artifacts,
@@ -246,6 +246,10 @@ export function ToolSidePanel({
   if (fileTreeVisit.current.sessionId !== sessionId) fileTreeVisit.current = { sessionId, visited: false };
   if (open && view === "fileTree") fileTreeVisit.current.visited = true;
   const owner = workspacePresentationKey(sessionId, cwd);
+  const workspaceAvailable = workspaceStatus === "ready";
+  const workspaceWaitMessage = workspaceStatus === "checking" ? "正在检查工作目录…"
+    : workspaceStatus === "model-setup" ? "配置模型后即可连接工作目录。" : undefined;
+  const workspaceWaiting = workspaceWaitMessage && <p className="tool-side-panel__empty" role="status">{workspaceWaitMessage}</p>;
   const saved = useMemo(() => getWorkspacePresentation<PanelSelection>(owner, "selection"), [owner]);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | undefined>(saved?.artifact);
   const [selectedFilePath, setSelectedFilePath] = useState<string | undefined>(saved?.file);
@@ -389,6 +393,7 @@ export function ToolSidePanel({
     return Array.isArray(pages) ? pages.filter(item => typeof item?.label === "string" && (item.path || item.url)) : [];
   });
   const [selectedPageKey, setSelectedPageKey] = useState(() => getWorkspacePresentation<string>(owner, "browserSelected"));
+  const [pendingLocalPage, setPendingLocalPage] = useState<{ owner: typeof owner; page: SavedPage }>();
   const [browserTabActions, setBrowserTabActions] = useState<BrowserTabAction[]>([]);
   const browserActionSequence = useRef(0);
   const handleBrowserTabAction = useCallback((sequence: number) => {
@@ -430,19 +435,35 @@ export function ToolSidePanel({
   const dormantTabs: UnifiedTab[] = dormantPages.map(page => ({
     id: `saved-page:${savedPageKey(page)}`, kind: "browser", label: page.label, subtitle: page.path ?? page.url, viewWhenActive: "browser",
   }));
+  const openSavedLocalPage = useCallback((page: SavedPage, path: string) => {
+    const artifact = artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd));
+    if (artifact) onSelectArtifact(artifact);
+    else if (workspaceAvailable && cwd && relativeToWorkspace(cwd, artifactFileKey(path, cwd))) {
+      // The host opens the HTML against its authorized session workspace.
+      onSelectArtifact({ id: path, path, kind: "file", title: page.label, toolCallId: "", status: "completed" });
+    } else if (workspaceStatus !== "model-setup") onToast?.("网页文件暂不可用，请恢复工作目录后重试");
+  }, [artifacts, cwd, onSelectArtifact, onToast, workspaceAvailable, workspaceStatus]);
   const restorePage = (page: SavedPage) => {
     setSelectedPageKey(savedPageKey(page));
     handleViewChange("browser");
-    const path = page.path;
-    if (path) {
-      const artifact = artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd));
-      if (artifact) onSelectArtifact(artifact);
-      else if (workspaceAvailable && cwd && relativeToWorkspace(cwd, artifactFileKey(path, cwd))) {
-        // The host opens the HTML against its authorized session workspace.
-        onSelectArtifact({ id: path, path, kind: "file", title: page.label, toolCallId: "", status: "completed" });
-      } else onToast?.("网页文件暂不可用，请恢复工作目录后重试");
-    } else if (page.url) onOpenWeb?.(page.url);
+    if (page.path && workspaceStatus === "checking") {
+      setPendingLocalPage({ owner, page });
+      return;
+    }
+    setPendingLocalPage(undefined);
+    if (page.path) openSavedLocalPage(page, page.path);
+    else if (page.url) onOpenWeb?.(page.url);
   };
+  useEffect(() => {
+    if (!pendingLocalPage) return;
+    const { page } = pendingLocalPage;
+    if (!open || view !== "browser" || pendingLocalPage.owner !== owner || selectedPageKey !== savedPageKey(page)) {
+      setPendingLocalPage(undefined);
+    } else if (workspaceStatus !== "checking" && page.path) {
+      setPendingLocalPage(undefined);
+      openSavedLocalPage(page, page.path);
+    }
+  }, [open, openSavedLocalPage, owner, pendingLocalPage, selectedPageKey, view, workspaceStatus]);
   const [tabOrder, setTabOrder] = useState(() => {
     const savedOrder = getWorkspacePresentation<string[]>(owner, "tabOrder");
     return Array.isArray(savedOrder) ? Array.from(new Set(savedOrder.filter(key => typeof key === "string")
@@ -475,6 +496,7 @@ export function ToolSidePanel({
     tabsApi.reorderTabs(ids);
   };
   const pickTab = (id: string) => {
+    setPendingLocalPage(undefined);
     const sideChat = sideChatTabs.find(tab => tab.id === id);
     if (sideChat?.sideChatThreadId) return selectSideChat(sideChat.sideChatThreadId);
     if (id.startsWith("saved-page:")) {
@@ -709,7 +731,7 @@ export function ToolSidePanel({
         onExpandedPathsChange={expandedPaths => {
           selectionRef.current.value.fileTree = { root: cwd, expandedPaths };
           saveWorkspacePresentation(owner, "selection", selectionRef.current.value);
-        }} /> : <p className="tool-side-panel__empty">工作目录暂不可用，请先恢复连接</p>}
+        }} /> : workspaceWaiting || <p className="tool-side-panel__empty">工作目录暂不可用，请先恢复连接</p>}
     </div>}
   </>;
   const showingContent = !showToolDetail && !runtimeView && (!listView || split || !showList);
@@ -849,11 +871,11 @@ export function ToolSidePanel({
               handleViewChange(next);
             }}
             onFile={openWorkspaceFile} onWeb={url => onOpenWeb ? onOpenWeb(url) : handleViewChange("browser")} />}
-          {view === "terminal" && !showToolDetail && <WorkspaceTerminal sessionId={workspaceAvailable ? sessionId : undefined} active={open} toolbarTarget={terminalToolbar} />}
+          {view === "terminal" && !showToolDetail && (workspaceWaiting || <WorkspaceTerminal sessionId={workspaceAvailable ? sessionId : undefined} active={open} toolbarTarget={terminalToolbar} />)}
           {view === "sideChat" && !showToolDetail && <div className="task-details__side-chat">
-            <WorkspaceSideChat key={sideChatThreadId} parentId={sessionId} threadId={sideChatThreadId} cwd={workspaceAvailable ? cwd : undefined} modelId={modelId} models={models}
+            {workspaceWaiting || <WorkspaceSideChat key={sideChatThreadId} parentId={sessionId} threadId={sideChatThreadId} cwd={workspaceAvailable ? cwd : undefined} modelId={modelId} models={models}
               ready={assistantReady} onOpenSettings={onOpenModelSettings} onToast={onToast}
-              active={open && view === "sideChat" && !showToolDetail} onUseContext={useContextInChat} />
+              active={open && view === "sideChat" && !showToolDetail} onUseContext={useContextInChat} />}
           </div>}
           {changesView && gitAvailable && workspaceAvailable && <div className="workspace-task-tabs" role="group" aria-label="变更范围">
             <button type="button" aria-pressed={!showGit} onClick={() => setChangeScope("task")}>本任务</button>
@@ -873,7 +895,8 @@ export function ToolSidePanel({
                 shared: automationStatus.execution?.browserSource === "panel" } : undefined}
             agentWorking={automationStatus?.sessionId === sessionId && computerTaskRunning(automationStatus)} />
             {dormantSelection && browserState?.activeId == null && <div className="workspace-browser-restore">
-              <button type="button" className="btn btn--ghost" onClick={() => restorePage(dormantSelection)}>重新打开网页</button>
+              {dormantSelection.path && workspaceWaiting}
+              <button type="button" className="btn btn--ghost" disabled={Boolean(pendingLocalPage)} onClick={() => restorePage(dormantSelection)}>重新打开网页</button>
             </div>}
           </div>}
           {showToolDetail && (toolCall ? <ToolCallDetailBody tc={toolCall} executionEnded={toolMessage ? !toolMessageActive : false} executionState={toolState}

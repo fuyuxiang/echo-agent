@@ -1192,7 +1192,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             if (isKnowledgeBridge && (connectionLost || intentionalShutdown || p.reason === "config_changed")) {
               const hadReadyAcknowledgement = invalidateAgentKnowledgeSourceSync(p.sessionId);
               const selected = useKnowledgeStore.getState().sessionSources[p.sessionId] ?? [];
-              if (hadReadyAcknowledgement && selected.length > 0 && !intentionalShutdown) {
+              if (connectionLost && hadReadyAcknowledgement && selected.length > 0 && !intentionalShutdown) {
                 const labels = [
                   selected.includes("personal") ? "个人知识" : null,
                   selected.includes("organization") ? "组织知识" : null,
@@ -4080,6 +4080,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   setupRequiresSettings={!modelSwitching && !assistantSendBlocked && (needsModelSetup
                     || (!sessionNotReady && (!init.auth.ready || (viewingAssistant ? !activeSessionModelId : models.length === 0))))}
                   draftOnly={sessionNotReady || assistantSendBlocked}
+                  sessionRestoring={sessionLoading}
+                  sessionNeedsModelSetup={needsModelSetup}
                   sessionRestoreError={sessionRestoreError}
                   onRetrySessionRestore={() => { void handleSelectSession(currentSessionId, activeSessionCwd, true); }}
                   onOpenSecuritySettings={() => openSettings("security", "automation-control")}

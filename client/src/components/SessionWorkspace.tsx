@@ -19,7 +19,7 @@ export function SessionWorkspaceDirectory({ workspace, managedTaskWorkspace = fa
         <FolderOpen size={15} aria-hidden="true" />
       </button>
     </div>
-    {!workspace.checking && !workspace.available && !workspace.value?.recoverable && <div className="session-workspace-directory__actions">
+    {!workspace.checking && !workspace.available && !workspace.needsModelSetup && !workspace.value?.recoverable && <div className="session-workspace-directory__actions">
       <button type="button" disabled={workspace.busy} onClick={() => void workspace.retry()}>{workspace.busy ? "正在检查…" : "恢复连接"}</button>
       <button type="button" disabled={workspace.busy} onClick={() => void workspace.authorize()}>重新授权</button>
       {workspace.value?.status === "missing" && onContinueInWorkspace && (

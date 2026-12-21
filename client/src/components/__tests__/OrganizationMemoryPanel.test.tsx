@@ -132,7 +132,15 @@ describe("OrganizationMemoryPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法连接组织服务");
     expect(screen.queryByLabelText("组织知识概况")).toBeNull();
     expect(screen.getByText("组织资料暂不可用，恢复连接后刷新查看。")).toBeInTheDocument();
+    let finishScopes!: (scopes: (typeof personalScope | typeof teamScope)[]) => void;
+    api.orgListScopes.mockImplementationOnce(() => new Promise(resolve => { finishScopes = resolve; }));
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(screen.getByText("正在读取组织资料…")).toBeVisible();
+    expect(screen.queryByText("组织资料暂不可用，恢复连接后刷新查看。")).toBeNull();
+    expect(screen.queryByText("当前范围暂无已发布内容")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(finishScopes).toBeTypeOf("function"));
+    await act(async () => finishScopes([personalScope, teamScope]));
     expect(await openOrganizationOverview()).toHaveTextContent("可检索文档");
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(api.orgListScopes).toHaveBeenCalledTimes(2);

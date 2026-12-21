@@ -8,6 +8,7 @@ import type { ProjectWorkspace } from "@/lib/use-project-workspace";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { Markdown } from "./markdown/Markdown";
+import { ProjectSnapshotNotice } from "./ProjectConnectionNotice";
 
 const BRIEFING = "我是新加入的项目成员。请说明项目目标、当前进展、有效方案和理由、待验收与阻塞事项、我应该先接手什么，并引用依据。";
 
@@ -37,7 +38,7 @@ function ProjectQuestions({ open, projectId, draftKey, workspace, onClose }: {
   useEffect(() => {
     if (answer && !visibleAnswer) {
       setAnswer(null); setPreview(null);
-      setNotice(workspace.snapshot ? "项目内容已更新，请重新提问以获取最新依据。" : "项目连接不可用，恢复连接后可重新查询。");
+      setNotice(workspace.snapshot ? "项目内容已更新，请重新提问以获取最新依据。" : "");
     }
   }, [answer, visibleAnswer, workspace.snapshot]);
 
@@ -80,6 +81,7 @@ function ProjectQuestions({ open, projectId, draftKey, workspace, onClose }: {
   });
 
   if (!open) return null;
+  const connecting = !workspace.snapshot && workspace.loading;
   return createPortal(<div className="modal-overlay" onClick={onClose}>
     <div ref={focus} className="create-colleague-dialog project-questions-dialog" role="dialog" aria-modal="true" aria-label="问项目" tabIndex={-1} onClick={e => e.stopPropagation()}>
       <div className="create-colleague-header"><h3>问项目</h3><button type="button" className="create-colleague-close" aria-label="关闭项目问答" onClick={onClose}><X size={18} /></button></div>
@@ -92,8 +94,8 @@ function ProjectQuestions({ open, projectId, draftKey, workspace, onClose }: {
         </form>
         {busy && <p role="status">正在核对项目依据…</p>}
         {notice && <p role="status">{notice}</p>}
-        {error && <p role="alert" className="project-inline-error">{error}</p>}
-        {!workspace.snapshot && <p role="alert" className="project-inline-error">{workspace.error || "项目连接不可用，请刷新项目后重试。"}<button type="button" className="pd-btn" disabled={workspace.loading} onClick={() => void workspace.refresh()}>刷新项目</button></p>}
+        {error && !connecting && <p role="alert" className="project-inline-error">{error}</p>}
+        {!workspace.snapshot && <ProjectSnapshotNotice workspace={workspace} />}
         {visibleAnswer && <article aria-label="项目问答结果" className="project-question-answer">
           <p className="project-workspace-hint">依据共享项目版本 {visibleAnswer.projectRevision} · {visibleAnswer.verification === "supported" ? "经来源核验" : "来源摘录，尚未形成完整回答"}</p>
           <Markdown complete>{visibleAnswer.answer}</Markdown>

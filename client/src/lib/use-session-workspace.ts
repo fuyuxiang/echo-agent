@@ -4,8 +4,15 @@ import { isTauriAvailable } from "./tauri-kb-reader";
 import { friendlyError } from "./error-format";
 
 /** Checks metadata and access only; never enumerates the task's files. */
-export function useSessionWorkspace(sessionId: string | null, cwd: string | undefined, refreshSignal: unknown,
-  onReload?: (cwd: string) => Promise<void>, onToast?: (message: string) => void) {
+export function useSessionWorkspace(sessionId: string | null, cwd: string | undefined, {
+  sessionRestoring, sessionNeedsModelSetup, refreshSignal, onReload, onToast,
+}: {
+  sessionRestoring: boolean;
+  sessionNeedsModelSetup?: boolean;
+  refreshSignal: unknown;
+  onReload?: (cwd: string) => Promise<void>;
+  onToast?: (message: string) => void;
+}) {
   const key = `${sessionId ?? ""}:${cwd ?? ""}`;
   const owner = useRef(key);
   owner.current = key;
@@ -23,9 +30,7 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
       const value = await agentSessionWorkspaceStatus(sessionId, claimedCwd!);
       if (!value || !["ready", "missing", "unavailable"].includes(value.status)) throw new Error("无法获取任务目录状态，请重试");
       if (owner.current !== key || request !== sequence.current) return false;
-      setResult({ key, value: value.status === "ready" && value.loaded === false
-        ? { ...value, status: "unavailable", message: "工作目录可用，请点击重试连接，重新加载本会话" }
-        : value });
+      setResult({ key, value });
       return value.status === "ready";
     } catch (error) {
       if (owner.current === key && request === sequence.current) {
@@ -36,11 +41,16 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
   }, [sessionId, cwd, key]);
 
   useEffect(() => {
+    if (sessionRestoring) {
+      // A valid directory can report loaded=false until the session is attached.
+      setResult(undefined);
+      return;
+    }
     void check();
     const focus = () => { if (!operations.current.has(key)) void check(); };
     window.addEventListener("focus", focus);
     return () => { ++sequence.current; window.removeEventListener("focus", focus); };
-  }, [check, refreshSignal, key]);
+  }, [check, refreshSignal, key, sessionRestoring]);
 
   const recover = async (authorize = false) => {
     if (operations.current.has(key) || !cwd) return;
@@ -68,13 +78,19 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
       setRecovering(new Set(operations.current));
     }
   };
-  const value = result?.key === key ? result.value : undefined;
-  const notice = !value || value.status === "ready" || value.recoverable ? undefined
+  const value = !sessionRestoring && result?.key === key ? result.value : undefined;
+  const unbound = value?.status === "ready" && value.loaded === false;
+  const needsModelSetup = unbound && sessionNeedsModelSetup === true;
+  const busy = recovering.has(key);
+  const notice = !value || busy || value.recoverable || needsModelSetup ? undefined
     : value.status === "missing" ? "此对话的工作目录可能已被重命名或删除"
-    : value.loaded === false ? "此对话尚未连接，请重新连接工作目录"
-    : "此对话的工作目录暂时无法访问";
+    : unbound ? "此对话尚未连接，请重新连接工作目录"
+    : value.status === "unavailable" ? "此对话的工作目录暂时无法访问" : undefined;
   useEffect(() => {
-    if (!notice) { lastNotice.current = null; return; }
+    if (!notice) {
+      if (!busy && (value || lastNotice.current?.key !== key)) lastNotice.current = null;
+      return;
+    }
     // Rechecking on window focus or retry must not keep resurfacing the same
     // toast. A different session, changed cause or a new failure after recovery
     // is a new notice. Never include the raw path or diagnostics in this toast.
@@ -82,10 +98,10 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
     if (!callbacks.current.onToast) return;
     lastNotice.current = { key, message: notice };
     callbacks.current.onToast(notice);
-  }, [key, notice]);
-  const checking = Boolean(sessionId && cwd && isTauriAvailable() && !value);
-  return { cwd: value?.cwd ?? cwd, value, checking, busy: recovering.has(key),
-    available: !checking && (!value || value.status === "ready"),
-    canSend: !checking && (!value || value.status === "ready" || value.recoverable === true),
+  }, [key, notice, value, busy]);
+  const checking = sessionRestoring || Boolean(sessionId && cwd && isTauriAvailable() && !value);
+  const available = !checking && !unbound && (!value || value.status === "ready");
+  return { cwd: value?.cwd ?? cwd, value, checking, busy, available, needsModelSetup,
+    canSend: available || value?.recoverable === true,
     retry: () => recover(), authorize: () => recover(true) };
 }

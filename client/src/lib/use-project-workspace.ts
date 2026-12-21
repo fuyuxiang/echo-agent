@@ -21,10 +21,14 @@ export async function loadTeamProjectSnapshot(projectId: string, operation = cap
 export function useProjectWorkspace(projectId?: string, checked?: CheckedProjectSnapshot) {
   const boundary = useOrgSessionStore(s => s.boundaryRevision);
   const loggedIn = useOrgSessionStore(s => s.session?.loggedIn);
+  const hydrated = useOrgSessionStore(s => s.hydrated);
   const key = `${boundary}:${projectId ?? ""}`;
   const initialSnapshot = loggedIn && checked?.boundary === boundary && checked.snapshot.id === projectId ? checked.snapshot : null;
   const checkedKey = useRef(initialSnapshot ? key : null);
-  const [state, setState] = useState<{ key: string; snapshot: TeamProjectSnapshot | null; loading: boolean; error: string }>({ key, snapshot: initialSnapshot, loading: false, error: "" });
+  const awaitingSnapshot = Boolean(projectId && (loggedIn || !hydrated));
+  const [state, setState] = useState<{ key: string; snapshot: TeamProjectSnapshot | null; loading: boolean; error: string }>({
+    key, snapshot: initialSnapshot, loading: awaitingSnapshot && !initialSnapshot, error: "",
+  });
   const current = useRef(key); current.current = key;
   const sequence = useRef(0);
   const refresh = useCallback(async () => {
@@ -72,6 +76,6 @@ export function useProjectWorkspace(projectId?: string, checked?: CheckedProject
       throw error;
     }
   };
-  return { ...(state.key === key && loggedIn ? state : { snapshot: null, loading: false, error: "" }), refresh, mutate };
+  return { ...(state.key === key && loggedIn ? state : { snapshot: null, loading: awaitingSnapshot, error: "" }), refresh, mutate };
 }
 export type ProjectWorkspace = ReturnType<typeof useProjectWorkspace>;

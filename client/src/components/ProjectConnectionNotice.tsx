@@ -1,6 +1,15 @@
 import { Info } from "lucide-react";
 import { projectConnectionIssue } from "@/lib/team-project-client";
+import type { ProjectWorkspace } from "@/lib/use-project-workspace";
 import { Button } from "./Button";
+
+export function ProjectSnapshotNotice({ workspace }: { workspace: ProjectWorkspace }) {
+  if (workspace.loading) return <p className="project-workspace-hint" role="status">正在连接共享项目…</p>;
+  return <p className="project-inline-error" role="alert">
+    {workspace.error || "项目连接不可用，请刷新项目后重试。"}
+    <button type="button" className="pd-btn" onClick={() => void workspace.refresh()}>刷新项目</button>
+  </p>;
+}
 
 export function ProjectConnectionNotice({ error, loading = false, openingProject = false, partialResults = false, localRecord = false, onRetry, onOpenOrganization }: {
   error: string; loading?: boolean; openingProject?: boolean; partialResults?: boolean; localRecord?: boolean; onRetry?: () => void; onOpenOrganization?: () => void;

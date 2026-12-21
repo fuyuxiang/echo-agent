@@ -20,6 +20,26 @@ beforeEach(() => {
 });
 const query = () => { fireEvent.change(screen.getByRole("textbox", { name: "项目问题" }), { target: { value: "项目当前进展？" } }); fireEvent.click(screen.getByRole("button", { name: "查询项目" })); };
 
+it("reports a failed project read and clears that warning while refreshing", () => {
+  const pending = { ...workspace(null), loading: true };
+  const failed = { ...workspace(null), error: "项目服务响应失败" };
+  const rendered = render(view(pending));
+  expect(screen.getByRole("status")).toHaveTextContent("正在连接共享项目…");
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  rendered.rerender(view(failed));
+  expect(screen.getByRole("alert")).toHaveTextContent(failed.error);
+  fireEvent.click(screen.getByRole("button", { name: "刷新项目" }));
+  expect(failed.refresh).toHaveBeenCalledOnce();
+  rendered.rerender(view(pending));
+  expect(screen.getByRole("status")).toHaveTextContent("正在连接共享项目…");
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  rendered.rerender(view());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "新成员快速了解项目" })).toBeEnabled();
+});
+
 it("lets a viewer query without a configured model and opens freshly authorized sources", async () => {
   const ws = workspace(); render(view(ws)); query();
   expect(await screen.findByLabelText("项目问答结果")).toHaveTextContent("当前任务待验收");

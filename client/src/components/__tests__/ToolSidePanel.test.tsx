@@ -6,6 +6,7 @@ import { SidebarLayoutContext, useAppSidebarLayout } from "@/lib/sidebar-layout"
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import type { AutomationStatus } from "@/lib/automation-client";
+import { saveWorkspacePresentation, workspacePresentationKey } from "@/lib/workspace-presentation";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 // Native authorization/byte budgets are this suite's boundary. The actual
@@ -45,6 +46,37 @@ function renderPanel(
     />,
   );
 }
+
+it.each(["fileTree", "terminal", "sideChat"] as const)("waits for the workspace in the %s view", mode => {
+  render(<ToolSidePanel open mode={mode} workspaceStatus="checking" artifacts={[]} cwd="/workspace" sessionId={`checking-${mode}`}
+    onClose={vi.fn()} onSelectTool={vi.fn()} onSelectArtifact={vi.fn()} />);
+  expect(screen.getByText("正在检查工作目录…")).toBeVisible();
+  expect(screen.queryByText(/工作目录暂不可用|恢复本任务的工作目录|工作目录不可用/)).toBeNull();
+});
+
+it.each(["ready", "unavailable"] as const)("reopens saved HTML only after the workspace resolves to %s", workspaceStatus => {
+  const cwd = "/workspace";
+  const sessionId = `html-restore-${workspaceStatus}`;
+  const path = `${cwd}/report.html`;
+  const owner = workspacePresentationKey(sessionId, cwd);
+  saveWorkspacePresentation(owner, "browserPages", [{ path, label: "report.html" }]);
+  saveWorkspacePresentation(owner, "browserSelected", `artifact:${path}`);
+  const props = { open: true, mode: "browser" as const, artifacts: [], cwd, sessionId,
+    onClose: vi.fn(), onSelectTool: vi.fn(), onSelectArtifact: vi.fn(), onToast: vi.fn() };
+  const { rerender } = render(<ToolSidePanel {...props} workspaceStatus="checking" />);
+  fireEvent.click(screen.getByRole("tab", { name: "report.html" }));
+  expect(props.onToast).not.toHaveBeenCalled();
+  expect(props.onSelectArtifact).not.toHaveBeenCalled();
+
+  rerender(<ToolSidePanel {...props} workspaceStatus={workspaceStatus} />);
+  if (workspaceStatus === "ready") {
+    expect(props.onSelectArtifact).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path }));
+    expect(props.onToast).not.toHaveBeenCalled();
+  } else {
+    expect(props.onToast).toHaveBeenCalledExactlyOnceWith("网页文件暂不可用，请恢复工作目录后重试");
+    expect(props.onSelectArtifact).not.toHaveBeenCalled();
+  }
+});
 
 describe("ToolSidePanel resize lifecycle", () => {
   let viewport: number;

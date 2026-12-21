@@ -277,8 +277,11 @@ export function OrganizationMemoryPanel({
     total: number;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
-  const [workspaceUnavailable, setWorkspaceUnavailable] = useState(false);
+  const [workspace, setWorkspace] = useState<{ loaded: boolean; phase: "loading" | "ready" | "failed"; error?: string }>({ loaded: false, phase: "loading" });
+  const workspaceLoaded = workspace.loaded;
+  const workspaceLoading = workspace.phase === "loading";
+  const workspaceUnavailable = workspace.phase === "failed";
+  const workspaceFeedback = error ?? workspace.error;
   const [serverUrl, setServerUrl] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -323,8 +326,7 @@ export function OrganizationMemoryPanel({
     setBusy(false);
     setUploadProgress(null);
     setError(null);
-    setWorkspaceLoaded(false);
-    setWorkspaceUnavailable(false);
+    setWorkspace({ loaded: false, phase: "loading" });
     workspaceGeneration.current += 1;
     workspaceLoad.current = null;
     previewGeneration.current += 1;
@@ -371,6 +373,7 @@ export function OrganizationMemoryPanel({
     const generation = ++workspaceGeneration.current;
     const isCurrent = () => useOrgSessionStore.getState().boundaryRevision === boundary
       && workspaceGeneration.current === generation;
+    setWorkspace(previous => ({ loaded: previous.loaded, phase: "loading" }));
     const promise = (async () => {
       const nextScopes = await orgListScopes();
       if (!isCurrent()) return;
@@ -383,10 +386,9 @@ export function OrganizationMemoryPanel({
       setPublishScope((current) => nextScopes.some((scope) => scope.id === current && scope.kind !== "personal")
         ? current
         : nextScopes.find((scope) => scope.kind === "team")?.id || nextScopes.find((scope) => scope.kind === "org")?.id || "");
-      setWorkspaceLoaded(true);
-      setWorkspaceUnavailable(false);
+      setWorkspace({ loaded: true, phase: "ready" });
     })().catch((reason) => {
-      if (isCurrent()) setWorkspaceUnavailable(true);
+      if (isCurrent()) setWorkspace(previous => ({ loaded: previous.loaded, phase: "failed", error: String(reason) }));
       throw reason;
     }).finally(() => {
       if (workspaceLoad.current?.promise === promise) workspaceLoad.current = null;
@@ -401,13 +403,7 @@ export function OrganizationMemoryPanel({
     if (!next.session?.loggedIn) setLoading(false);
     // Native login events arrive before the login IPC result. Every signed-in
     // boundary needs a workspace; concurrent callers share its current load.
-    if (next.session?.loggedIn) {
-      void loadWorkspace().catch((reason) => {
-        if (useOrgSessionStore.getState().boundaryRevision === next.boundaryRevision) {
-          setError(String(reason));
-        }
-      });
-    }
+    if (next.session?.loggedIn) void loadWorkspace().catch(() => {});
   }), [clearWorkspace, loadWorkspace]);
 
   useEffect(() => {
@@ -435,7 +431,7 @@ export function OrganizationMemoryPanel({
         if (nextSession.username || nextSession.user?.username) {
           setUsername(nextSession.username ?? nextSession.user?.username ?? "");
         }
-        if (nextSession.loggedIn) await loadWorkspace();
+        if (nextSession.loggedIn) await loadWorkspace().catch(() => {});
       })
       .catch((reason) => alive && isCurrentBoundary(boundary) && setError(String(reason)))
       .finally(() => alive && setLoading(false));
@@ -466,7 +462,7 @@ export function OrganizationMemoryPanel({
     let disposed = false;
     let refreshInFlight = false;
     const timer = window.setInterval(() => {
-      if (refreshInFlight) return;
+      if (refreshInFlight || busyRef.current) return;
       refreshInFlight = true;
       void loadWorkspace()
         .catch((reason) => {
@@ -507,7 +503,7 @@ export function OrganizationMemoryPanel({
       setSession(next);
       mirrorOrgSession(next);
       setPassword("");
-      await loadWorkspace();
+      await loadWorkspace().catch(() => {});
     } catch (reason) {
       if (isCurrentBoundary(boundary)) setError(String(reason).replace(/^Error:\s*/, ""));
     } finally {
@@ -521,6 +517,9 @@ export function OrganizationMemoryPanel({
     if (busyRef.current) return;
     setBusy(true);
     setError(null);
+    const generation = ++workspaceGeneration.current;
+    workspaceLoad.current = null;
+    setWorkspace(previous => ({ loaded: previous.loaded, phase: "loading" }));
     try {
       const nextSession = await orgSession();
       if (!isCurrentBoundary(boundary)) return;
@@ -534,9 +533,11 @@ export function OrganizationMemoryPanel({
         resetWorkspace(nextSession);
         return;
       }
-      await loadWorkspace(true);
+      await loadWorkspace(true).catch(() => {});
     } catch (reason) {
-      if (isCurrentBoundary(boundary)) setError(String(reason));
+      if (isCurrentBoundary(boundary) && workspaceGeneration.current === generation) {
+        setWorkspace(previous => ({ loaded: previous.loaded, phase: "failed", error: String(reason) }));
+      }
     } finally {
       if (isCurrentBoundary(boundary)) setBusy(false);
     }
@@ -1106,7 +1107,7 @@ export function OrganizationMemoryPanel({
                 <option value="">{view === "mine" ? "全部状态" : tab === "memories" ? "全部类型" : tab === "documents" ? "全部状态" : "全部技能"}</option>
                 {(view === "mine" ? [["pending", "待处理"], ["approved", "已通过"], ["rejected", "已拒绝"], ...(tab === "skills" ? [["revoked", "已撤销"]] : [["withdrawn", "已撤回"]])] : tab === "memories" ? Object.entries(memoryKindLabel) : tab === "documents" ? [["ready", "可检索"], ["processing", "处理中"], ["failed", "处理失败"], ...((librarySummary?.documentKeywordOnly !== undefined || activeQuery.filter === "keywordOnly") ? [["keywordOnly", librarySummary?.documentSemanticPartial === undefined ? "语义索引待完善" : "关键词检索"]] : []), ...((librarySummary?.documentSemanticPartial !== undefined || activeQuery.filter === "semanticPartial") ? [["semanticPartial", "部分语义可用"]] : [])] : [["installed", "已启用同步"], ["available", "未启用同步"], ["mandatory", "组织必装"]]).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </Select></div>
-              <div className="org-resource-list-actions"><span className="org-resource-count" role="status">{activePage.loading ? "正在更新…" : activePage.error ? "更新失败" : folderBrowsing
+              <div className="org-resource-list-actions"><span className="org-resource-count" role="status">{workspaceLoading || activePage.loading ? "正在更新…" : activePage.error || workspaceUnavailable && !workspaceLoaded ? "更新失败" : folderBrowsing
                 ? `${pages.documents.folderTotal ?? 0} 个文件夹 · ${pages.documents.documentTotal ?? 0} 份文档` : `共 ${activePage.total} 项`}</span>
                 {!workspaceUnavailable && <button type="button" className="org-icon-button" aria-label="刷新" title="刷新当前列表" disabled={busy} onClick={() => void refreshWorkspace()}><RefreshCw size={16} className={busy ? "org-memory__spin" : undefined} /></button>}
                 {tab === "skills" && <button type="button" className="org-icon-button" aria-label="同步技能" title="同步技能" onClick={() => void syncSkills()} disabled={busy}><Download size={16} /></button>}
@@ -1120,11 +1121,15 @@ export function OrganizationMemoryPanel({
             {activeQuery.query && <span className="org-document-search-context">当前授权范围的搜索结果</span>}
           </nav>}
           {tab !== "experts" && <div className="org-resource-scroll" ref={contentRef} tabIndex={0} aria-label={`${pageTitle}资源区域`} onScroll={event => { scrollPositions.current[scrollKey] = event.currentTarget.scrollTop; }}>
-            {error && !showMemoryForm && !skillDialog && !folderBatch && !preview && !skillDetail && <OrganizationError reason={error} busy={busy} onRetry={workspaceUnavailable || !workspaceLoaded ? () => void refreshWorkspace() : undefined} onDismiss={() => setError(null)} />}
+            {workspaceFeedback && !showMemoryForm && !skillDialog && !folderBatch && !preview && !skillDetail && <OrganizationError reason={workspaceFeedback} busy={busy} onRetry={workspaceUnavailable ? () => void refreshWorkspace() : undefined} onDismiss={() => {
+              if (error) setError(null);
+              else setWorkspace(previous => ({ ...previous, error: undefined }));
+            }} />}
+            {workspaceLoading && <p className="org-workspace-status" role="status">正在读取组织资料…</p>}
             {workspaceUnavailable && workspaceLoaded && <p className="org-workspace-status" role="status">组织资料更新失败，下方保留上次加载的内容。</p>}
             {uploadProgress && <div className="org-memory__upload-progress" role="status"><Loader2 className="org-memory__spin" size={15} /><span>{uploadProgress.label}</span><strong>{uploadProgress.completed}/{uploadProgress.total}</strong></div>}
-            {tab !== "overview" && activePage.error && !workspaceUnavailable && <OrganizationError reason={activePage.error} onRetry={() => library.retry(activeResource)} />}
-            {!workspaceLoaded && <p className="org-workspace-status" role="status">组织资料暂不可用，恢复连接后刷新查看。</p>}
+            {tab !== "overview" && activePage.error && !workspaceLoading && !workspaceUnavailable && <OrganizationError reason={activePage.error} onRetry={() => library.retry(activeResource)} />}
+            {workspaceUnavailable && !workspaceLoaded && <p className="org-workspace-status" role="status">组织资料暂不可用，恢复连接后刷新查看。</p>}
             {workspaceLoaded && (tab === "overview" || tab === "documents" && view === "published") && (librarySummary?.documentKeywordOnly ?? 0) > 0 && <p className="org-workspace-status" role="note">{librarySummary!.documentSemanticPartial === undefined ? `${librarySummary!.documentKeywordOnly} 份文档语义索引尚未完整，仍可搜索、查看和下载。` : `${librarySummary!.documentKeywordOnly} 份文档目前使用关键词检索，语义检索暂不可用。仍可搜索、查看和下载这些文档。`}</p>}
             {workspaceLoaded && (tab === "overview" || tab === "documents" && view === "published") && (librarySummary?.documentSemanticPartial ?? 0) > 0 && <p className="org-workspace-status" role="note">{librarySummary!.documentSemanticPartial} 份文档的部分内容支持语义检索，全文仍可通过关键词搜索，也可查看和下载。</p>}
             {tab === "overview" && <section className="org-overview">
@@ -1138,11 +1143,11 @@ export function OrganizationMemoryPanel({
                   disabled={!session.organizationMemoryEnabled || !onStartConversation}>发起对话</button>
               </div>
               {workspaceLoaded && librarySummary && <><div className="org-overview__metrics" aria-label="组织知识概况"><button type="button" onClick={() => setTab("memories")}><span>已发布经验</span><strong>{librarySummary.memories}</strong><small>{pendingMemoryCount} 条待处理</small></button><button type="button" onClick={() => setTab("documents")}><span>可检索文档</span><strong>{librarySummary.documentReady}</strong><small>{librarySummary.documentProcessing} 条处理中 · 共 {librarySummary.documents} 份文档</small></button><button type="button" onClick={() => setTab("skills")}><span>已启用同步的 Skills</span><strong>{librarySummary.skillInstalled}/{librarySummary.skills}</strong><small>{librarySummary.skillMandatory} 个组织必装</small></button></div>
-                <div className="org-overview__attention"><h3>待处理</h3>{pendingCount === 0 && <div className="org-library__empty">暂无待处理事项</div>}{pendingMemoryCount > 0 && <div className="org-overview__attention-row"><AlertTriangle size={17} /><span>{pendingMemoryCount} 条经验待处理</span><button onClick={() => navigatePending("memories")}>查看经验</button></div>}{pendingDocumentCount > 0 && <div className="org-overview__attention-row"><AlertTriangle size={17} /><span>{pendingDocumentCount} 项文档正在扫描或建立索引</span><button onClick={() => { if (librarySummary.documentPending > 0) navigatePending("documents"); else { setTab("documents"); setResourceViews(previous => ({ ...previous, documents: "published" })); library.update("documents", { filter: "processing" }); } }}>查看文档</button></div>}{pendingSkillCount > 0 && <div className="org-overview__attention-row"><AlertTriangle size={17} /><span>{pendingSkillCount} 个 Skill 待处理</span><button onClick={() => navigatePending("skills")}>查看 Skills</button></div>}</div></>}
+                <div className="org-overview__attention"><h3>待处理</h3>{!workspaceLoading && !workspaceUnavailable && pendingCount === 0 && <div className="org-library__empty">暂无待处理事项</div>}{pendingMemoryCount > 0 && <div className="org-overview__attention-row"><AlertTriangle size={17} /><span>{pendingMemoryCount} 条经验待处理</span><button onClick={() => navigatePending("memories")}>查看经验</button></div>}{pendingDocumentCount > 0 && <div className="org-overview__attention-row"><AlertTriangle size={17} /><span>{pendingDocumentCount} 项文档正在扫描或建立索引</span><button onClick={() => { if (librarySummary.documentPending > 0) navigatePending("documents"); else { setTab("documents"); setResourceViews(previous => ({ ...previous, documents: "published" })); library.update("documents", { filter: "processing" }); } }}>查看文档</button></div>}{pendingSkillCount > 0 && <div className="org-overview__attention-row"><AlertTriangle size={17} /><span>{pendingSkillCount} 个 Skill 待处理</span><button onClick={() => navigatePending("skills")}>查看 Skills</button></div>}</div></>}
             </section>}
             {workspaceLoaded && tab !== "overview" && <div className={`org-resource-results${activePage.loading ? " is-loading" : ""}`} aria-busy={activePage.loading}>
               {view === "mine" && activePage.items.some(item => "state" in item && item.state === "pending") && <p className="org-submission-guidance" role="note">安全检查通过后，服务器会按组织策略发布；需要人工审核时，请联系组织管理员。</p>}
-              {activePage.items.length === 0 && !(folderBrowsing && documentFolders.length > 0) && !activePage.loading && !activePage.error && <div className="org-resource-empty"><PackageOpen size={28} /><strong>{activeQuery.query || activeQuery.scopeId || activeQuery.filter ? "没有找到匹配的内容" : view === "mine" ? "还没有提交记录" : "当前范围暂无已发布内容"}</strong><p>{activeQuery.query || activeQuery.scopeId || activeQuery.filter ? "试试其他关键词，或调整筛选条件。" : view === "mine" ? "提交后的安全检查与发布进度会显示在这里。" : "上传或提交后，通过处理的内容会显示在这里。"}</p>{(activeQuery.query || activeQuery.scopeId || activeQuery.filter) && <button className="echo-button" onClick={() => updateQuery({ query: "", scopeId: "", filter: "" })}>清空筛选</button>}</div>}
+              {!workspaceLoading && !workspaceUnavailable && activePage.items.length === 0 && !(folderBrowsing && documentFolders.length > 0) && !activePage.loading && !activePage.error && <div className="org-resource-empty"><PackageOpen size={28} /><strong>{activeQuery.query || activeQuery.scopeId || activeQuery.filter ? "没有找到匹配的内容" : view === "mine" ? "还没有提交记录" : "当前范围暂无已发布内容"}</strong><p>{activeQuery.query || activeQuery.scopeId || activeQuery.filter ? "试试其他关键词，或调整筛选条件。" : view === "mine" ? "提交后的安全检查与发布进度会显示在这里。" : "上传或提交后，通过处理的内容会显示在这里。"}</p>{(activeQuery.query || activeQuery.scopeId || activeQuery.filter) && <button className="echo-button" onClick={() => updateQuery({ query: "", scopeId: "", filter: "" })}>清空筛选</button>}</div>}
               {view === "published" && tab === "memories" && <div className="org-resource-grid">{memories.map(memory => <article className="org-library__row org-memory-row" key={memory.id}>
                 <button type="button" className="org-memory-summary org-resource-open" onClick={() => setMemoryDetail(memory)}>
                   <OrganizationResourceIcon kind="memory" name={memory.content} fallback={memoryIcons[memory.kind]} />

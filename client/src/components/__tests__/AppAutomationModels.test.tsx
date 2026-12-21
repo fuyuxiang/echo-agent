@@ -1932,6 +1932,8 @@ describe("自动化会话模型同步", () => {
     expect(invoke).not.toHaveBeenCalledWith("agent_cancel", expect.anything());
 
     await waitFor(() => expect(finishLoad).toBeTypeOf("function"));
+    expect(invoke).not.toHaveBeenCalledWith("agent_session_workspace_status", expect.anything());
+    expect(screen.queryByText("此对话尚未连接，请重新连接工作目录")).toBeNull();
     await act(async () => finishLoad("model-a"));
     expect(invoke).toHaveBeenCalledWith("agent_recover_session", { sessionId: id, cwd: "/workspace" });
     expect(invoke).toHaveBeenCalledWith("knowledge_traces_load", { sessionId: id, cursor: null });
@@ -1941,6 +1943,8 @@ describe("自动化会话模型同步", () => {
     }
     const send = screen.getByRole("button", { name: "发送" });
     await waitFor(() => expect(send).toBeEnabled());
+    expect(invoke).toHaveBeenCalledWith("agent_session_workspace_status", { sessionId: id, cwd: "/workspace" });
+    expect(screen.queryByText("此对话尚未连接，请重新连接工作目录")).toBeNull();
     expect(screen.getByRole("button", { name: "模型 A" })).toBeEnabled();
     expect(input).toHaveValue("继续解释");
     fireEvent.click(send);
@@ -1982,7 +1986,14 @@ describe("自动化会话模型同步", () => {
 
   it("新电脑可查看导入记录并进入模型设置，配置后恢复同一会话并保留草稿", async () => {
     chatViewHarness.actual = actualChatView;
+    vi.stubGlobal("__TAURI_INTERNALS__", { metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } } });
+    const native = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => command === "agent_session_workspace_status"
+      ? { cwd: "/workspace/Tasks/other", status: "ready", loaded: vi.mocked(client.agentLoadSession).mock.calls.length > 1 }
+      : native(command, args));
     await openImportedTaskWithoutModels();
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_session_workspace_status", { sessionId: "other", cwd: "/workspace/Tasks/other" }));
+    expect(screen.queryByText("此对话尚未连接，请重新连接工作目录")).toBeNull();
     expect(screen.queryByText(/会话恢复失败|凭证同步尚未完成|重试恢复会话/)).toBeNull();
     const input = screen.getByRole("textbox", { name: "输入问题或任务" });
     fireEvent.change(input, { target: { value: "继续上次的任务" } });
@@ -2000,6 +2011,26 @@ describe("自动化会话模型同步", () => {
     expect(client.agentSend).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(client.agentSend).toHaveBeenCalledWith("other", "继续上次的任务", [], "继续上次的任务", expect.any(String)));
+  });
+
+  it("知识工具列表变化会清除缓存，确认断开后才提示", async () => {
+    const sessionId = "knowledge-reconfigure";
+    const notice = "个人知识连接已中断，下次发送前将自动重连";
+    const native = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => command === "agent_set_knowledge_sources"
+      ? { personalSelected: true, personalAttached: true, organizationSelected: false, organizationAttached: false }
+      : native(command, args));
+    await start();
+    act(() => useKnowledgeStore.getState().setSessionSources(sessionId, ["personal"]));
+    await client.agentSetKnowledgeSources(sessionId, ["personal"]);
+    const event = { sessionId, name: client.KNOWLEDGE_MCP_SERVER_NAME, source: "local" };
+    act(() => handlers.onMcpStatus?.({ ...event, status: "ready", reason: "config_changed" }));
+    expect(screen.queryByText(notice)).toBeNull();
+    expect(client.invalidateAgentKnowledgeSourceSync(sessionId)).toBe(false);
+
+    await client.agentSetKnowledgeSources(sessionId, ["personal"]);
+    act(() => handlers.onMcpStatus?.({ ...event, status: "unavailable", reason: "transport_closed" }));
+    expect(await screen.findByText(notice)).toBeVisible();
   });
 
   it("模型配置完成时不抢回已离开的导入会话", async () => {

@@ -11,8 +11,8 @@ const reload = vi.fn(async () => {});
 const toast = vi.fn();
 const openDirectory = vi.fn();
 const continueInWorkspace = vi.fn();
-function Fixture({ id = "s1", cwd = "/original" }: { id?: string; cwd?: string }) {
-  const workspace = useSessionWorkspace(id, cwd, null, reload, toast);
+function Fixture({ id = "s1", cwd = "/original", sessionRestoring = false }: { id?: string; cwd?: string; sessionRestoring?: boolean }) {
+  const workspace = useSessionWorkspace(id, cwd, { sessionRestoring, refreshSignal: null, onReload: reload, onToast: toast });
   return <><SessionWorkspaceDirectory workspace={workspace} onOpen={openDirectory} onContinueInWorkspace={continueInWorkspace} />
     <button disabled={!workspace.canSend || workspace.busy}>发送任务</button></>;
 }
@@ -98,12 +98,18 @@ describe("fixed session workspace", () => {
     expect(screen.getByText("/second")).toBeInTheDocument();
   });
 
-  it("does not enable sending when the directory exists but history has not loaded", async () => {
+  it("only reports a disconnected session after restoration ends", async () => {
     vi.mocked(agentSessionWorkspaceStatus).mockResolvedValueOnce({cwd:"/original",status:"ready",loaded:false})
       .mockResolvedValueOnce({cwd:"/original",status:"ready",loaded:false})
       .mockResolvedValue({cwd:"/original",status:"ready",loaded:true});
-    render(<Fixture />);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("此对话尚未连接，请重新连接工作目录"));
+    const view = render(<Fixture sessionRestoring />);
+    fireEvent.focus(window);
+    expect(agentSessionWorkspaceStatus).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "发送任务" })).toBeDisabled();
+
+    view.rerender(<Fixture />);
+    await waitFor(() => expect(toast).toHaveBeenCalledExactlyOnceWith("此对话尚未连接，请重新连接工作目录"));
     expect(screen.getByRole("button", {name:"发送任务"})).toBeDisabled();
     fireEvent.click(screen.getByRole("button", {name:"恢复连接"}));
     await waitFor(() => expect(reload).toHaveBeenCalledOnce());

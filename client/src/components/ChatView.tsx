@@ -149,6 +149,8 @@ export function ChatView({
   setupHint,
   setupRequiresSettings = true,
   draftOnly = false,
+  sessionRestoring = false,
+  sessionNeedsModelSetup,
   sessionRestoreError,
   onRetrySessionRestore,
   onOpenSettings,
@@ -223,6 +225,8 @@ export function ChatView({
   setupHint?: string;
   setupRequiresSettings?: boolean;
   draftOnly?: boolean;
+  sessionRestoring?: boolean;
+  sessionNeedsModelSetup?: boolean;
   sessionRestoreError?: string;
   onRetrySessionRestore?: () => void;
   onOpenSettings?: () => void;
@@ -274,7 +278,10 @@ export function ChatView({
   const taskRunning = streaming || computerTaskRunning(automation.status);
   const runtimeErrorContext = useSessionStore(s => s.runtimeErrorContext);
   const workspaceRefreshSignal = useMemo(() => ({error, revision:taskRefreshSignal}), [error, taskRefreshSignal]);
-  const workspace = useSessionWorkspace(sessionId, cwd, workspaceRefreshSignal, onReloadWorkspace, onToast);
+  const workspace = useSessionWorkspace(sessionId, cwd, {
+    sessionRestoring, sessionNeedsModelSetup, refreshSignal: workspaceRefreshSignal, onReload: onReloadWorkspace, onToast,
+  });
+  const workspaceChecking = workspace.checking || workspace.busy;
   const managedTaskWorkspace = isManagedTaskWorkspace(workspace.cwd, defaultWorkspaceCwd);
   const openWorkspaceDirectory = () => {
     if (workspace.cwd && workspace.available && !workspace.busy) {
@@ -1503,7 +1510,7 @@ export function ChatView({
                       latest={isLastAssistant || idx > latestQuestionIndex && forkTargets.has(m.id)}
                       retrying={isLastAssistant && Boolean(sessionId && retryingSessions.has(sessionId))}
                       retryDisabled={retryBlocked || !apiReady || modelLoading || replacingTurn || sendNowPending || continuationPending}
-                      retryDisabledReason={continuationPending ? "正在创建新对话，请稍候" : draftOnly ? setupHint : !workspace.available || workspace.busy ? "请先恢复本任务的工作目录，再重试回复" : !apiReady ? "请先配置可用模型" : modelLoading ? "正在同步模型，请稍候" : undefined}
+                      retryDisabledReason={continuationPending ? "正在创建新对话，请稍候" : draftOnly ? setupHint : workspaceChecking ? "正在检查工作目录，请稍候" : !workspace.available ? "请先恢复本任务的工作目录，再重试回复" : !apiReady ? "请先配置可用模型" : modelLoading ? "正在同步模型，请稍候" : undefined}
                       onRetry={
                         isLastAssistant && !execution && !inheritedIds.has(m.id) && !streaming && m.complete && !taskFeedback
                           ? handleRetry
@@ -1865,7 +1872,7 @@ export function ChatView({
           onOpen={openWorkspaceDirectory}
           onContinueInWorkspace={onContinueInWorkspace && sessionId && cwd && hasContent && !continuationPending && !taskRunning
             ? () => { void onContinueInWorkspace(sessionId, cwd); } : undefined} />}
-        workspaceAvailable={workspace.available}
+        workspaceStatus={workspaceChecking ? "checking" : workspace.needsModelSetup ? "model-setup" : workspace.available ? "ready" : "unavailable"}
         cwd={cwd}
         messages={messages}
         automationStatus={automation.status}

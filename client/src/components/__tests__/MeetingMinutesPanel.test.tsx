@@ -85,6 +85,27 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     expect(screen.queryByRole("button", { name: "导入音频" })).toBeNull();
   });
 
+  it("only shows an empty library after the list request succeeds", async () => {
+    let failRead!: (error: Error) => void;
+    let finishRetry!: (records: never[]) => void;
+    mocks.meetingList.mockImplementationOnce(() => new Promise((_, reject) => { failRead = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+    render(<MeetingMinutesPanel />);
+    expect(screen.getByText("正在读取会议纪要…")).toBeVisible();
+    expect(screen.queryByText("暂无会议纪要")).toBeNull();
+
+    await act(async () => failRead(new Error("无法读取本地纪要")));
+    expect(screen.getByRole("alert")).toHaveTextContent("纪要列表读取失败：无法读取本地纪要");
+    expect(screen.queryByText("暂无会议纪要")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(screen.getByText("正在读取会议纪要…")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("暂无会议纪要")).toBeNull();
+
+    await act(async () => finishRetry([]));
+    expect(screen.getByText("暂无会议纪要")).toBeVisible();
+  });
+
   it("offers local transcription for previously imported audio", async () => {
     const imported = {
       id: "imported", title: "产品访谈", createdAt: 0, updatedAt: 0, status: "recorded",

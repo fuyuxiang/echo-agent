@@ -196,6 +196,7 @@ export function MeetingMinutesPanel({
   const [title, setTitle] = useState(defaultMeetingTitle);
   const [tab, setTab] = useState<DetailTab>("minutes");
   const [busy, setBusy] = useState<string | null>(null);
+  const [listLoading, setListLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [, setDraftRevision] = useState(0);
   const [draftTranscript, setDraftTranscript] = useState<TranscriptSegment[]>([]);
@@ -276,11 +277,12 @@ export function MeetingMinutesPanel({
   const refreshList = useCallback(async (preferId?: string | null, expectedSelectedId?: string | null) => {
     const request = ++listRefreshRef.current;
     const recorderAtRequest = meetingRecorder.current();
+    setListLoading(true);
+    setLoadError(null);
     try {
       const next = await meetingList();
       if (request !== listRefreshRef.current) return;
       setRecords(next);
-      setLoadError(null);
 
       const cachedId = recorderAtRequest.meeting?.id;
       if (!recorderAtRequest.active && cachedId && cachedId !== preferId && !next.some(item => item.id === cachedId)) {
@@ -313,6 +315,8 @@ export function MeetingMinutesPanel({
       }
     } catch (error) {
       if (request === listRefreshRef.current) setLoadError(errorText(error));
+    } finally {
+      if (request === listRefreshRef.current) setListLoading(false);
     }
   }, [applyRecord, refreshJobState, resetRecordInteraction]);
 
@@ -617,6 +621,8 @@ export function MeetingMinutesPanel({
   const exportedDraft = tab === "minutes" ? hasMinutesDraft : hasTranscriptDraft;
   const libraryToggleLabel = libraryOpen ? "收起纪要列表" : "展开纪要列表";
   const libraryId = `${tabPrefix}-library`;
+  const listReady = !listLoading && !loadError;
+  const visibleRecords = records.filter(record => record.title.toLocaleLowerCase().includes(listQuery.toLocaleLowerCase()));
 
   return <section className="meeting-workbench" aria-label={SIDEBAR_MENU_ITEMS.meetings.label}>
     <ManagementToolbar title={SIDEBAR_MENU_ITEMS.meetings.label}>
@@ -639,20 +645,21 @@ export function MeetingMinutesPanel({
           >
             <PanelLeft size={18} aria-hidden="true" />
           </button>
-          {libraryOpen && <h2 className="meeting-library__heading">纪要列表({records.length})</h2>}
+          {libraryOpen && <h2 className="meeting-library__heading">纪要列表{records.length > 0 || listReady ? `(${records.length})` : ""}</h2>}
         </div>
         <div className="meeting-library__contents" id={libraryId} aria-hidden={!libraryOpen || undefined}>
           <label className="meeting-search"><Search size={15} /><input aria-label="搜索会议名称" placeholder="搜索会议名称" value={listQuery} onChange={event => setListQuery(event.target.value)} /></label>
           <div className="meeting-library__items">
-            {records.filter(record => record.title.toLocaleLowerCase().includes(listQuery.toLocaleLowerCase())).map(record => <button type="button" key={record.id} className={`meeting-library__item${selected?.id === record.id && !showCreate ? " is-selected" : ""}`} aria-current={selected?.id === record.id && !showCreate ? "true" : undefined} onClick={() => void chooseRecord(record)}>
+            {visibleRecords.map(record => <button type="button" key={record.id} className={`meeting-library__item${selected?.id === record.id && !showCreate ? " is-selected" : ""}`} aria-current={selected?.id === record.id && !showCreate ? "true" : undefined} onClick={() => void chooseRecord(record)}>
               <strong>{record.title}</strong><span>{formatMeetingDuration(record.durationSeconds)} · {recorder.processingIds?.includes(record.id) ? "处理中" : meetingStatusLabel(record)}</span><small>{new Date(record.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</small>
             </button>)}
-            {!records.length && <div className="meeting-library__empty">
+            {listLoading && <p className="meeting-muted" role="status">正在读取会议纪要…</p>}
+            {listReady && !records.length && <div className="meeting-library__empty">
               <div className="meeting-library__empty-icon" aria-hidden="true"><AudioLines size={18} /></div>
               <strong>暂无会议纪要</strong>
               <p className="meeting-muted">新建纪要后，可在这里查看转写原文和纪要。</p>
             </div>}
-            {!!records.length && !records.some(record => record.title.toLocaleLowerCase().includes(listQuery.toLocaleLowerCase())) && <p className="meeting-muted">没有找到匹配的会议</p>}
+            {listReady && records.length > 0 && !visibleRecords.length && <p className="meeting-muted">没有找到匹配的会议</p>}
           </div>
         </div>
       </aside>

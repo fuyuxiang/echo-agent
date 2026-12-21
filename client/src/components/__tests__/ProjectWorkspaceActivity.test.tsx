@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { ProjectActivity } from "../ProjectWorkspaceSections";
+import { ProjectActivity, ProjectDecisionsDialog } from "../ProjectWorkspaceSections";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 import { useSessionsStore } from "@/stores/sessions-store";
 import type { ProjectWorkspace } from "@/lib/use-project-workspace";
@@ -30,10 +30,30 @@ it("preserves a shared note and idempotency key across a failed response and tab
 
 it("locks shared comments when access or server capability is missing", () => {
   const mutate = vi.fn();
-  const { rerender } = render(<ProjectActivity project={project} sharedId="s" workspace={{ snapshot: null, mutate } as unknown as ProjectWorkspace} onOpenTask={vi.fn()} />);
+  const { rerender } = render(<ProjectActivity project={project} sharedId="s" workspace={{ snapshot: null, loading: true, mutate } as unknown as ProjectWorkspace} onOpenTask={vi.fn()} />);
+  expect(screen.getByRole("status")).toHaveTextContent("正在连接共享项目…");
+  expect(screen.queryByText("组织服务升级后可发布共享项目留言。")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
   rerender(<ProjectActivity project={project} sharedId="s" workspace={{ snapshot: { role: "viewer", tasks: [], runs: [], events: [], comments: [] }, mutate } as unknown as ProjectWorkspace} onOpenTask={vi.fn()} />);
   expect(screen.queryByRole("textbox")).toBeNull(); expect(mutate).not.toHaveBeenCalled();
+});
+
+it("shows an empty shared decision list only after a successful read", () => {
+  const view = (state: Partial<ProjectWorkspace>) => <ProjectDecisionsDialog project={project} sharedId="s"
+    workspace={state as ProjectWorkspace} onClose={vi.fn()} />;
+  const rendered = render(view({ snapshot: null, loading: true }));
+  expect(screen.getByRole("status")).toHaveTextContent("正在连接共享项目…");
+  expect(screen.queryByText("尚未记录项目决定。")).toBeNull();
+
+  rendered.rerender(view({ snapshot: null, error: "读取决定失败" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("读取决定失败");
+  expect(screen.queryByText("尚未记录项目决定。")).toBeNull();
+
+  rendered.rerender(view({ snapshot: {
+    id: "s", name: project.name, goal: "", scopeId: "scope", ownerId: "owner", role: "viewer", revision: 1, updatedAt: 0,
+    tasks: [], assets: [], members: [], decisions: [], events: [],
+  } }));
+  expect(screen.getByText("尚未记录项目决定。")).toBeVisible();
 });
 
 it("keeps local decision revisions and retires them without deleting the record", () => {
