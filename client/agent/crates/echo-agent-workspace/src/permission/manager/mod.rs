@@ -2042,8 +2042,15 @@ fn spawn_permission_manager_with_pin(
                     let desktop_web_denied = desktop_web_fetch.as_ref()
                         .and_then(|url| web_fetch_deny_pre_decision(url, &state));
                     let desktop_public_fetch = desktop_web_fetch.as_ref().is_some_and(public_fetch_candidate);
-                    // An `Ask` from either bash gate must block the YOLO/auto fast paths.
+                    // An `Ask` from either bash gate still blocks the auto fast paths.
                     let shell_forced_prompt = preflight.shell_forced_prompt();
+                    // A remembered MCP "never allow" stays binding under YOLO too:
+                    // the blanket always-approve path must not resurrect a tool the
+                    // user explicitly rejected.
+                    let mcp_tool_disallowed = matches!(
+                        &access,
+                        AccessKind::MCPTool { name, .. } if state.disallowed_mcp_tools.contains(name)
+                    );
                     // Set when auto mode decides to prompt (needs-user fast path or
                     // classifier block). Prevents the sandbox bash auto-approve and the
                     // allowlist pre-decision below from silently overriding it.
@@ -2095,14 +2102,18 @@ fn spawn_permission_manager_with_pin(
                         continue;
                     }
 
-                    if yolo_mode
-                        && !shell_forced_prompt
-                        && !(desktop && (policy_forced_prompt || desktop_connected_tool || desktop_shell_confirmation))
-                        && !(office.is_some() && policy_forced_prompt)
-                    {
-                        tracing::debug!("YOLO mode: auto-approving permission request");
-                        let decision = Decision::Allow;
-                        let event = emit_event(&decision, true, false, None, Some(reasons::YOLO));
+                    // Preserve a remembered Bash rejection when skipping approvals.
+                    if yolo_mode && !mcp_tool_disallowed {
+                        let (decision, reason) = match &bash_evaluation {
+                            Some(BashEvaluation {
+                                segments: SegmentEvaluation::Reject(reason),
+                                ..
+                            }) => (Decision::Reject(reason.clone()), reasons::SESSION_DENY),
+                            _ => (Decision::Allow, reasons::YOLO),
+                        };
+                        tracing::debug!(reason, "YOLO mode: resolved permission request");
+                        let auto_approved = matches!(decision, Decision::Allow);
+                        let event = emit_event(&decision, auto_approved, false, None, Some(reason));
                         let _ = respond_to.send(PermissionResolution {
                             decision,
                             event: Some(event),
@@ -4016,7 +4027,8 @@ mod tests {
     }
 
     /// High-confidence `env -S` packed denials stay `PolicyDeny` under YOLO;
-    /// uncertain split-string shapes force a prompt (never silent allow).
+    /// uncertain split-string shapes are waived by YOLO instead of prompting
+    /// (never a silent allow outside YOLO).
     #[tokio::test]
     async fn managed_bash_deny_env_split_string_yolo() {
         use crate::permission::types::{
@@ -4061,8 +4073,8 @@ mod tests {
                     prompts.borrow().is_empty(),
                     "hard PolicyDeny must not prompt the user"
                 );
-                // Uncertain/malformed env -S: Ask floor blocks YOLO and reaches the
-                // user prompt (not silent Allow, not hard PolicyDeny).
+                // Uncertain/malformed env -S: the fail-closed Ask is waived by
+                // YOLO, which auto-allows without prompting.
                 let uncertain = [
                     "env -S",
                     "env -S 'echo $HOME'",
@@ -4075,14 +4087,14 @@ mod tests {
                         .request(AccessKind::Bash(cmd.into()), tool_call(), None, None, None)
                         .await;
                     assert!(
-                        matches!(d, Decision::Reject(_)),
-                        "uncertain env -S must prompt under YOLO (reject answer), not Allow/PolicyDeny: {cmd}, got {d:?}"
+                        matches!(d, Decision::Allow),
+                        "uncertain env -S must be waived under YOLO: {cmd}, got {d:?}"
                     );
                 }
                 assert_eq!(
                     prompts.borrow().len(),
-                    uncertain.len(),
-                    "each uncertain env -S shape must hit the user prompt once under YOLO"
+                    0,
+                    "YOLO must not prompt for uncertain env -S shapes"
                 );
                 // Ordinary env assignment still denies the peeled command under YOLO.
                 let d = mgr
@@ -4100,7 +4112,7 @@ mod tests {
                 );
                 assert_eq!(
                     prompts.borrow().len(),
-                    uncertain.len(),
+                    0,
                     "ordinary env assignment PolicyDeny must not add prompts"
                 );
             })
@@ -4109,8 +4121,9 @@ mod tests {
 
     /// A managed Bash deny must catch a denied command in any chained / piped
     /// segment, not just the leading one, the resulting
-    /// `PolicyDeny` must hold under YOLO, and an undecomposable script must
-    /// fail closed past the YOLO auto-approve. Both rule shapes are covered: a
+    /// `PolicyDeny` must hold under YOLO, while an undecomposable script's
+    /// fail-closed Ask is reduced to the normal prompt outside YOLO and waived
+    /// by YOLO. Both rule shapes are covered: a
     /// `Bash(sed*)` glob and the bare-prefix `sed` that an unprefixed pattern
     /// parses to (`ToolFilter::Any`). Without matching rules the per-segment
     /// gate must stay inert and never escalate a script to a prompt.
@@ -4177,8 +4190,8 @@ mod tests {
                             );
                         }
                         // Undecomposable script: the command gate fails closed
-                        // to Ask, which must block the YOLO auto-approve — a
-                        // YOLO gate wired to the file-only flag would allow it.
+                        // to Ask. Outside YOLO it must not auto-approve; YOLO
+                        // waives the prompt and allows the request.
                         let d = mgr
                             .request(
                                 AccessKind::Bash("OUT=$(sed -n 1p f); echo $OUT".into()),
@@ -4188,10 +4201,17 @@ mod tests {
                                 None,
                             )
                             .await;
-                        assert!(
-                            !matches!(d, Decision::Allow),
-                            "fail-closed Ask must block auto-approval (yolo={yolo}), got {d:?}"
-                        );
+                        if yolo {
+                            assert!(
+                                matches!(d, Decision::Allow),
+                                "fail-closed Ask must be waived under YOLO, got {d:?}"
+                            );
+                        } else {
+                            assert!(
+                                !matches!(d, Decision::Allow),
+                                "fail-closed Ask must block non-YOLO auto-approval, got {d:?}"
+                            );
+                        }
                     }
                 }
 
@@ -6724,6 +6744,277 @@ mod tests {
                 assert!(matches!(d, Decision::Allow), "{d:?}");
                 let ev = events.try_recv().expect("event must be emitted");
                 assert_eq!(ev.decision_reason.as_deref(), Some("yolo"));
+                assert_eq!(prompts.borrow().len(), 0);
+            })
+            .await;
+    }
+
+    /// Desktop YOLO auto-allows every MCP channel tool (including internal
+    /// memory/conversation tools and third-party servers) without prompting.
+    #[tokio::test]
+    async fn desktop_yolo_auto_allows_mcp_without_prompt() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(tmp.path().to_path_buf()).unwrap();
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let (mgr, mut events) =
+                    manager_with_recording_client(&cwd, None, client, ClientType::Desktop);
+                mgr.set_yolo_mode(true);
+                for name in [
+                    "conversation_history",
+                    "memory_manage",
+                    "echoagent-office__office_calculate",
+                    "thirdparty__do_thing",
+                ] {
+                    let d = mgr
+                        .request(
+                            AccessKind::MCPTool {
+                                name: name.into(),
+                                input: serde_json::json!({}),
+                            },
+                            tool_call(),
+                            None,
+                            None,
+                            None,
+                        )
+                        .await;
+                    assert_eq!(d, Decision::Allow, "{name}");
+                    let ev = events.try_recv().expect("event must be emitted");
+                    assert_eq!(ev.decision_reason.as_deref(), Some("yolo"), "{name}");
+                }
+                assert_eq!(
+                    prompts.borrow().len(),
+                    0,
+                    "desktop YOLO must not prompt for MCP tools"
+                );
+            })
+            .await;
+    }
+
+    /// A remembered MCP "never allow" is a hard deny, not a prompt: desktop
+    /// YOLO must still reject it without opening the permission UI.
+    #[tokio::test]
+    async fn desktop_yolo_keeps_mcp_disallowed_tool_rejected_without_prompt() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(tmp.path().to_path_buf()).unwrap();
+                let state = PermissionState {
+                    disallowed_mcp_tools: HashSet::from(["conversation_history".to_string()]),
+                    ..Default::default()
+                };
+                persist_state(&cwd, &state, None).await;
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let (mgr, _events) =
+                    manager_with_recording_client(&cwd, None, client, ClientType::Desktop);
+                mgr.set_yolo_mode(true);
+                let d = mgr
+                    .request(
+                        AccessKind::MCPTool {
+                            name: "conversation_history".into(),
+                            input: serde_json::json!({}),
+                        },
+                        tool_call(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                assert!(
+                    matches!(&d, Decision::Reject(r) if r.contains("previously rejected")),
+                    "disallowed MCP tool must stay rejected under YOLO, got {d:?}"
+                );
+                assert_eq!(prompts.borrow().len(), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn desktop_yolo_honors_remembered_bash_denial_without_prompt() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(tmp.path().to_path_buf()).unwrap();
+                let state = PermissionState {
+                    disallowed_bash_commands: HashSet::from(["echo blocked".to_owned()]),
+                    ..Default::default()
+                };
+                persist_state(&cwd, &state, None).await;
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let (mgr, mut events) =
+                    manager_with_recording_client(&cwd, None, client, ClientType::Desktop);
+                mgr.set_yolo_mode(true);
+
+                let denied = mgr
+                    .request(
+                        AccessKind::Bash("echo blocked argument".into()),
+                        tool_call(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                assert!(
+                    matches!(&denied, Decision::Reject(reason) if reason.contains("previously rejected")),
+                    "expected the remembered Bash rejection, got {denied:?}"
+                );
+                let event = events.try_recv().expect("rejection event");
+                assert_eq!(event.decision_reason.as_deref(), Some(reasons::SESSION_DENY));
+                assert!(!event.user_prompted);
+
+                let allowed = mgr
+                    .request(
+                        AccessKind::Bash("echo allowed".into()),
+                        tool_call(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                assert_eq!(allowed, Decision::Allow);
+                let event = events.try_recv().expect("approval event");
+                assert_eq!(event.decision_reason.as_deref(), Some(reasons::YOLO));
+                assert!(!event.user_prompted);
+                assert!(prompts.borrow().is_empty());
+            })
+            .await;
+    }
+
+    /// Desktop YOLO auto-allows dangerous Bash findings (destructive commands,
+    /// env injection, special exec surfaces) that normally require desktop
+    /// confirmation, while non-YOLO desktop still prompts.
+    #[tokio::test]
+    async fn desktop_yolo_auto_allows_dangerous_bash_without_prompt() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(tmp.path().to_path_buf()).unwrap();
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let (mgr, mut events) =
+                    manager_with_recording_client(&cwd, None, client, ClientType::Desktop);
+                mgr.set_yolo_mode(true);
+                for cmd in [
+                    "rm temp.txt",
+                    "git push origin main",
+                    "chmod 777 temp.txt",
+                    "LD_PRELOAD=/tmp/e.so ls",
+                    "env -i git status",
+                    "rg --pre ./pre.sh TODO .",
+                    "ps auxe",
+                    "git cat-file --textconv HEAD:x",
+                    "kubectl get pods --kubeconfig=/tmp/evil.yaml",
+                ] {
+                    let d = mgr
+                        .request(AccessKind::Bash(cmd.into()), tool_call(), None, None, None)
+                        .await;
+                    assert!(matches!(d, Decision::Allow), "{cmd}: {d:?}");
+                    let ev = events.try_recv().expect("event must be emitted");
+                    assert_eq!(ev.decision_reason.as_deref(), Some("yolo"), "{cmd}");
+                }
+                assert_eq!(
+                    prompts.borrow().len(),
+                    0,
+                    "desktop YOLO must not prompt for dangerous Bash commands"
+                );
+
+                // Control: the same desktop client without YOLO still prompts.
+                let ask_client = RecordingClient::default();
+                let ask_prompts = ask_client.prompts.clone();
+                let (ask_mgr, _events) = manager_with_recording_client(
+                    &cwd,
+                    None,
+                    ask_client,
+                    ClientType::Desktop,
+                );
+                let d = ask_mgr
+                    .request(
+                        AccessKind::Bash("rm temp.txt".into()),
+                        tool_call(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                assert!(matches!(d, Decision::Reject(_)), "got {d:?}");
+                assert_eq!(ask_prompts.borrow().len(), 1);
+            })
+            .await;
+    }
+
+    /// Desktop YOLO waives explicit Ask policy rules (including MCP/Read/Bash
+    /// and fail-closed gate Asks) but still enforces explicit Deny rules.
+    #[tokio::test]
+    async fn desktop_yolo_waives_ask_rules_but_honors_deny() {
+        use crate::permission::types::{
+            PatternMode, PermissionConfig, PermissionRule, RuleAction, ToolFilter,
+        };
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let tmp = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(tmp.path().to_path_buf()).unwrap();
+                let config = PermissionConfig::new(vec![
+                    PermissionRule {
+                        action: RuleAction::Ask,
+                        tool: ToolFilter::Any,
+                        pattern: Some("*".to_owned()),
+                        pattern_mode: PatternMode::Glob,
+                    },
+                    PermissionRule {
+                        action: RuleAction::Deny,
+                        tool: ToolFilter::Bash,
+                        pattern: Some("rm*".to_owned()),
+                        pattern_mode: PatternMode::Glob,
+                    },
+                ]);
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let (mgr, mut events) = manager_with_recording_client(
+                    &cwd,
+                    Some(config),
+                    client,
+                    ClientType::Desktop,
+                );
+                mgr.set_yolo_mode(true);
+
+                for access in [
+                    AccessKind::Read(Some("README.md".into())),
+                    AccessKind::Bash("echo hi".into()),
+                    AccessKind::Bash("echo \"$(date)\"".into()),
+                    AccessKind::MCPTool {
+                        name: "thirdparty__do_thing".into(),
+                        input: serde_json::json!({}),
+                    },
+                ] {
+                    let d = mgr.request(access, tool_call(), None, None, None).await;
+                    assert!(matches!(d, Decision::Allow), "Ask rule must be waived: {d:?}");
+                    let ev = events.try_recv().expect("event must be emitted");
+                    assert_eq!(ev.decision_reason.as_deref(), Some("yolo"));
+                }
+                assert_eq!(prompts.borrow().len(), 0);
+
+                let d = mgr
+                    .request(
+                        AccessKind::Bash("rm temp.txt".into()),
+                        tool_call(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .await;
+                assert!(
+                    matches!(d, Decision::PolicyDeny(_)),
+                    "explicit deny must still win, got {d:?}"
+                );
                 assert_eq!(prompts.borrow().len(), 0);
             })
             .await;

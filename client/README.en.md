@@ -6,13 +6,13 @@
 
 EchoPilot is an open-source desktop workspace for AI agents. Assign work in a real directory, follow the agent's plan and tool calls, handle approvals, and review file changes and deliverables in the same session.
 
-The source version is **2.0.0**. Desktop distribution targets Windows x64, macOS on Apple Silicon, and macOS on Intel. [Version configuration](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
+The source version is **2.1.1**. Desktop distribution targets Windows x64, macOS on Apple Silicon, and macOS on Intel. [Version configuration](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
 
 ![EchoPilot home screen with the Echo assistant, project and task counts, and the task composer with workspace, permission, and model controls](docs/images/echoagent-home.png)
 
 ## Quick start
 
-1. Use the 2.0.0 installer for your system architecture or follow the source instructions below.
+1. Download the installer for your system architecture from GitHub Releases or follow the source instructions below.
 2. Open **Settings → Models** and select **Add model**. Enter the service URL, model ID, and any required credentials, then test the connection. You can also use a model provided by your organization. Personal users can configure their own connection.
 3. Select **New task** in the sidebar and choose a model and permission mode. Each standalone task gets its own folder by default. To work with existing files, select their working directory or add the files as attachments.
 4. Send a goal such as “Summarize weekly hours by person from the attached file and create an Excel workbook.” While the task runs, you can answer questions, confirm the plan, and approve tool operations. When it finishes, open the generated file from **Deliverables and progress** at the top right of the session.

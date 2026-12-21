@@ -6,13 +6,13 @@
 
 EchoPilot 是一个开源桌面 Agent 工作台。你可以在实际工作目录中交给 Agent 一项任务，查看计划和工具调用，处理权限请求，在同一会话中检查文件变更与成果。
 
-当前源码版本为 **2.0.0**。桌面发行目标为 Windows x64、macOS Apple Silicon 和 macOS Intel。 [版本配置](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
+当前源码版本为 **2.1.1**。桌面发行目标为 Windows x64、macOS Apple Silicon 和 macOS Intel。 [版本配置](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
 
 ![EchoPilot 新建任务首页，左侧显示 Echo 助理、项目和任务计数，输入框下方可选择工作目录、权限和模型](docs/images/echoagent-home.png)
 
 ## 快速开始
 
-1. 使用与系统架构匹配的 2.0.0 安装包，或按下方步骤从源码启动。
+1. 从 GitHub Releases 下载与系统架构匹配的安装包，或按下方步骤从源码启动。
 2. 在「设置 → 模型」点「添加模型」，填写服务地址、模型 ID 和所需凭据，使用「测试连接」检查配置。也可以选用组织提供的模型。个人使用可直接配置自己的连接。
 3. 点侧栏「新建任务」，选择模型和权限模式。默认创建专属任务文件夹。要处理现有文件时，选择对应工作目录，或在输入框添加所需附件。
 4. 发送目标，例如「从附件中提取每周工时，按人员汇总并生成 Excel」。运行中可答复提问、确认方案和审批工具操作。完成后从会话右上角的「成果与进度」打开生成的文件。

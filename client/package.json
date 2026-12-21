@@ -1,7 +1,7 @@
 {
   "name": "echoagent",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.1",
   "type": "module",
   "description": "EchoPilot — an open-source desktop agent workspace built on Tauri.",
   "scripts": {

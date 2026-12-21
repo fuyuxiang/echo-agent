@@ -144,8 +144,8 @@ async fn desktop_office_permission_is_bound_and_honors_policy() {
                         matches!(r.decision, Decision::Allow),
                         client == ClientType::Desktop
                             && bind
-                            && rule.is_none()
                             && policy == PromptPolicy::Ask
+                            && (rule.is_none() || (yolo && rule == Some(RuleAction::Ask)))
                             && (yolo
                                 || matches!(
                                     name,
