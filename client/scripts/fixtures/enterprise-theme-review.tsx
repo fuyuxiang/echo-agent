@@ -13,7 +13,7 @@ import { ProjectDetailView } from "../../src/components/ProjectDetailView";
 import { useKnowledgeStore } from "../../src/stores/knowledge-store";
 import { useOrgSessionStore } from "../../src/stores/org-session-store";
 import { useProjectsStore, type ProjectMeta } from "../../src/stores/projects-store";
-import type { SkillPackageInspection, SkillCapabilityState } from "../../src/lib/types";
+import type { SkillPackageInspection } from "../../src/lib/types";
 
 const query = new URLSearchParams(location.search);
 const surface = query.get("surface") ?? "skill-import";
@@ -41,16 +41,13 @@ useProjectsStore.setState({ projects: [project] });
 useKnowledgeStore.setState({ sourceCount: 2, defaultSources: ["personal"] });
 useOrgSessionStore.setState({ hydrated: true, session: null });
 
-function inspection(state: SkillCapabilityState, index: number): SkillPackageInspection {
+function inspection(index: number): SkillPackageInspection {
   return {
     sourcePath: `/isolated-review/package-${index}.zip`, name: index ? "团队资料连接" : "报告生成与来源检查",
-    description: "检查本地资料、确认依赖与授权状态，再生成可复核的工作报告。", version: "1.0.0",
+    description: "检查本地资料并生成可复核的工作报告。", version: "1.0.0",
     fileCount: 4, totalBytes: 18000, riskLevel: "medium", alreadyInstalled: false, sourceHash: `review-hash-${index}`,
-    findings: [{ code: "review-command", level: "medium", message: "包含本地执行入口，请先检查脚本及依赖。", path: "scripts/report.py" }],
-    warnings: ["此页仅检查技能包，不会安装或执行内容。"],
-    capability: { declared: true, state, ready: false, capabilities: ["生成文档", "读取资料"], checks: [
-      { kind: state === "missing_dependencies" ? "command" : "connector", key: index ? "team-documents" : "python", status: state === "missing_dependencies" ? "missing" : "configuration_required", message: index ? "需要连接账号并确认授权范围" : "尚未找到要求的本地依赖" },
-    ] },
+    findings: [{ code: "executable-script", level: "medium", message: "包含可执行脚本，安装前应审查源码", path: index ? "scripts/catalog.py" : "scripts/report.py" }],
+    warnings: [],
   };
 }
 
@@ -68,7 +65,7 @@ Object.assign(window, {
         case "plugin:event|unlisten": return;
         case "filesystem_pick_files": return ["/isolated-review/reports.zip"];
         case "filesystem_pick_directory": return "/isolated-review/workspace";
-        case "skills_inspect_packages": return ["missing_dependencies", "configuration_required"].map((state, index) => ({ label: index ? "团队资料连接" : "报告生成", inspection: inspection(state as SkillCapabilityState, index) }));
+        case "skills_inspect_packages": return ["报告生成", "团队资料连接"].map((label, index) => ({ label, inspection: inspection(index) }));
         case "skills_install_package": throw new Error("验收禁止安装真实技能");
         case "mcp_config_path": return "/isolated-review/mcp.json";
         case "mcp_config_read": return { filePath: "/isolated-review/mcp.json", content: config };

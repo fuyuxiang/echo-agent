@@ -14,8 +14,8 @@ use std::sync::{Mutex, OnceLock};
 
 use chrono::Utc;
 use echo_agent_tools::implementations::skills::capability::{
-    inspect_capability, load_manifest, ConnectorState, SkillCapabilityReport, SkillCapabilityState,
-    SkillFilesystemPermission,
+    inspect_capability, load_manifest, ConnectorState, SkillCapabilityManifest,
+    SkillCapabilityReport, SkillFilesystemPermission,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -74,9 +74,6 @@ pub struct SkillPackageInspection {
     pub risk_level: SkillRiskLevel,
     pub findings: Vec<SkillRiskFinding>,
     pub warnings: Vec<String>,
-    /// Structured capability/runtime readiness. Prompt-only skills remain
-    /// installable, but are clearly distinguished from executable packages.
-    pub capability: SkillCapabilityReport,
     pub source_hash: String,
     pub already_installed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -838,31 +835,15 @@ fn inspect_prepared(prepared: &PreparedPackage) -> Result<SkillPackageInspection
     };
     let (name, description, version, mut warnings) =
         parse_skill_metadata(&markdown, &logical_root)?;
-    let capability = inspect_capability(&prepared.root, None);
-    if capability.state == SkillCapabilityState::Invalid {
-        let reason = capability
-            .checks
-            .first()
-            .map(|check| check.message.as_str())
-            .unwrap_or("能力清单无效");
-        return Err(format!("技能能力清单无效：{reason}"));
-    }
+    let manifest =
+        load_manifest(&prepared.root).map_err(|reason| format!("技能能力清单无效：{reason}"))?;
     let mut findings = scan_risk(&files)?;
-    add_capability_risk_findings(&capability, &mut findings);
+    if let Some(manifest) = &manifest {
+        add_capability_risk_findings(manifest, &mut findings);
+    }
     let risk_level = summarize_findings(&mut findings);
     if findings.is_empty() {
         warnings.push("静态检查未发现明显风险；技能仍可能指导 Agent 执行外部操作".into());
-    }
-    match capability.state {
-        SkillCapabilityState::InstructionOnly => warnings
-            .push("该包未声明 echo.skill.json，安装后仅能作为提示词/工作流 Skill 使用".into()),
-        SkillCapabilityState::MissingDependencies => {
-            warnings.push("当前设备缺少能力清单声明的命令；可先安装技能，补齐依赖后再运行".into())
-        }
-        SkillCapabilityState::ConfigurationRequired => {
-            warnings.push("该技能需要连接器账号或系统权限；安装不会自动获取任何凭据".into())
-        }
-        SkillCapabilityState::Ready | SkillCapabilityState::Invalid => {}
     }
     let total_bytes = files.iter().map(|f| f.size).sum();
     let source_hash = package_hash(&files)?;
@@ -878,7 +859,6 @@ fn inspect_prepared(prepared: &PreparedPackage) -> Result<SkillPackageInspection
         risk_level,
         findings,
         warnings,
-        capability,
         source_hash,
         already_installed: installed.is_some(),
         installed_path: installed.map(|p| p.to_string_lossy().into_owned()),
@@ -886,12 +866,9 @@ fn inspect_prepared(prepared: &PreparedPackage) -> Result<SkillPackageInspection
 }
 
 fn add_capability_risk_findings(
-    capability: &SkillCapabilityReport,
+    manifest: &SkillCapabilityManifest,
     findings: &mut Vec<SkillRiskFinding>,
 ) {
-    let Some(manifest) = &capability.manifest else {
-        return;
-    };
     let mut existing = findings
         .iter()
         .map(|finding| finding.code.as_str())
@@ -1686,6 +1663,30 @@ mod tests {
     }
 
     #[test]
+    fn script_package_without_capability_manifest_installs_with_its_script() {
+        let source = tempfile::tempdir().unwrap();
+        let managed = tempfile::tempdir().unwrap();
+        let script_path = Path::new("scripts/fill_workbook.py");
+        let script = "print('fixture')\n";
+        write_skill(source.path(), "Run scripts/fill_workbook.py");
+        fs::create_dir(source.path().join("scripts")).unwrap();
+        fs::write(source.path().join(script_path), script).unwrap();
+
+        let prepared = prepare_package(source.path()).unwrap();
+        let inspection = inspect_prepared(&prepared).unwrap();
+        assert_eq!(inspection.risk_level, SkillRiskLevel::Medium);
+        assert!(inspection.findings.iter().any(|finding| {
+            finding.code == "executable-script"
+                && finding.path.as_deref().map(Path::new) == Some(script_path)
+        }));
+        assert!(inspection.warnings.is_empty());
+
+        let installed = install_prepared(&prepared, inspection, managed.path()).unwrap();
+        let installed_script = Path::new(&installed.installed_path).join(script_path);
+        assert_eq!(fs::read_to_string(installed_script).unwrap(), script);
+    }
+
+    #[test]
     fn inspection_validates_executable_contract_and_declared_permissions() {
         let dir = tempfile::tempdir().unwrap();
         write_skill(dir.path(), "Run the create action.");
@@ -1716,8 +1717,6 @@ mod tests {
 
         let prepared = prepare_package(dir.path()).unwrap();
         let report = inspect_prepared(&prepared).unwrap();
-        assert!(report.capability.declared);
-        assert_eq!(report.capability.capabilities, vec!["document.docx.create"]);
         assert_eq!(report.risk_level, SkillRiskLevel::Medium);
         assert!(report
             .findings

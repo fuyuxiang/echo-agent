@@ -66,29 +66,6 @@ describe("本地 Skills / MCP 完整流程", () => {
         path: "scripts/run.sh",
       }],
       warnings: [],
-      capability: {
-        declared: true,
-        state: "configuration_required",
-        ready: false,
-        capabilities: ["notion.page.create"],
-        checks: [{
-          kind: "connector",
-          key: "notion",
-          status: "configuration_required",
-          message: "Connect an account for Notion",
-        }],
-        manifest: {
-          schemaVersion: 1,
-          capabilities: ["notion.page.create"],
-          requirements: {
-            commands: [],
-            connectors: [{ id: "notion", label: "Notion", accountRequired: true }],
-            osPermissions: [],
-          },
-          permissions: { filesystem: "none", network: [], externalActions: [] },
-          artifacts: [],
-        },
-      },
       sourceHash: "a".repeat(64),
       alreadyInstalled: false,
     };
@@ -105,12 +82,14 @@ describe("本地 Skills / MCP 完整流程", () => {
 
   it("中风险 Skill 先展示报告，不自动安装，确认后才提交", async () => {
     render(<ImportSkillModal onClose={vi.fn()} />);
+    expect(screen.queryByText(/echo\.skill\.json/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByText(/点击选择 Markdown/).closest(".sk-drop")!);
 
     expect(await screen.findByText("中风险")).toBeInTheDocument();
     expect(screen.getByText("包含可执行脚本，安装前应审查源码")).toBeInTheDocument();
-    expect(screen.getByText("待连接/授权")).toBeInTheDocument();
-    expect(screen.getByText("待连接账号：Notion")).toBeInTheDocument();
+    expect(screen.getByText("scripts/run.sh")).toBeInTheDocument();
+    expect(screen.queryByText("执行能力")).not.toBeInTheDocument();
+    expect(screen.queryByText(/echo\.skill\.json/)).not.toBeInTheDocument();
     expect(mocks.install).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "安装技能" }));

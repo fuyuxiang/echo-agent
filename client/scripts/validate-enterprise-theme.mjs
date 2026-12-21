@@ -95,12 +95,11 @@ try {
     await page.getByRole("button", { name: "选择 Markdown 或 ZIP 技能文件", exact: true }).click();
     await page.locator(".sk-risk--medium").first().waitFor();
     for (const detail of await page.locator(".sk-batch-row-detail > summary").all()) await detail.click();
-    await page.locator(".sk-cap-badge--missing_dependencies").waitFor();
-    await page.locator(".sk-cap-badge--configuration_required").waitFor();
+    await page.getByText("scripts/report.py", { exact: true }).waitFor();
+    await page.getByText("scripts/catalog.py", { exact: true }).waitFor();
+    if (!baseline) assert.equal(await page.getByText("执行能力", { exact: true }).count(), 0);
     await page.locator(".sk-batch-row").first().locator(".sk-batch-row-name").scrollIntoViewIfNeeded();
-    await capture("skill-import-expanded", { requiredText: ["中风险", "缺少依赖"] });
-    await page.locator(".sk-cap-badge--configuration_required").scrollIntoViewIfNeeded();
-    await capture("skill-import-configuration", { requiredText: ["待连接/授权"] });
+    await capture("skill-import-expanded", { requiredText: ["中风险", "包含可执行脚本"] });
     // A mounted portal keeps its data and updates with the same ThemeProvider.
     await page.evaluate(() => window.enterpriseThemeReview.setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
     await page.waitForFunction(previous => document.documentElement.dataset.theme !== previous, theme);

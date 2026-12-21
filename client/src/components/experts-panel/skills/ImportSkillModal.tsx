@@ -8,7 +8,6 @@ import {
 } from "@/lib/agent-client";
 import type { SkillPackageInspection, SkillRiskLevel } from "@/lib/types";
 import { useModalFocus } from "@/lib/use-modal-focus";
-import { SkillCapabilityStatus } from "./SkillCapabilityStatus";
 
 const RISK_LABEL: Record<SkillRiskLevel, string> = {
   low: "低风险",
@@ -353,14 +352,9 @@ export function ImportSkillModal({
               <ul className="sk-import-req-list">
                 <li>验证 SKILL.md、文件数量、大小和目录安全</li>
                 <li>自动区分并列技能与技能内嵌套的参考文档</li>
-                <li>检查技能运行所需的程序、依赖、账号和输出要求</li>
                 <li>扫描脚本、敏感文件访问、网络和依赖安装风险</li>
                 <li>记录版本校验信息，便于安全更新和卸载</li>
               </ul>
-              <details className="sk-import-req-details">
-                <summary>查看开发者校验细节</summary>
-                <p>校验 echo.skill.json 的执行入口、依赖、账号和产物契约；生成内容指纹并支持原子更新。</p>
-              </details>
             </div>
           )}
         </div>
@@ -427,7 +421,6 @@ function SkillBatchRow({
           <details className="sk-batch-row-detail">
             <summary>详情</summary>
             <p className="sk-inspection-desc">{inspection.description}</p>
-            <SkillCapabilityStatus report={inspection.capability} />
             {inspection.findings.length > 0 && (
               <div className="sk-findings">
                 {inspection.findings.map((finding, index) => (

@@ -597,8 +597,6 @@ export interface SkillPackageInspection {
   riskLevel: SkillRiskLevel;
   findings: SkillRiskFinding[];
   warnings: string[];
-  /** Absent only when talking to an older backend. */
-  capability?: SkillCapabilityReport;
   sourceHash: string;
   alreadyInstalled: boolean;
   installedPath?: string;

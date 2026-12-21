@@ -11343,9 +11343,6 @@ button.diff__path {
 .sk-import-check input { width: 15px; height: 15px; accent-color: var(--echo-control-accent); }
 .sk-import-req-title { font-size: var(--echo-ui-text-size); font-weight: 600; color: var(--echo-text-strong); margin-bottom: 6px; }
 .sk-import-req-list { margin: 0; padding-left: 18px; font-size: var(--echo-caption-size); line-height: 1.8; color: var(--echo-text-medium); }
-.sk-import-req-details { margin: 8px 0 0 18px; color: var(--echo-text-medium); font-size: var(--echo-caption-size); line-height: 1.6; }
-.sk-import-req-details summary { cursor: pointer; color: var(--echo-text-strong); }
-.sk-import-req-details p { margin: 6px 0 0; }
 .sk-install-error { padding: 9px 11px; border-radius: 8px; background: var(--echo-status-error-soft); color: var(--echo-status-error); font-size: var(--echo-caption-size); line-height: 1.5; }
 .sk-inspection { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--echo-border-default); border-radius: 12px; background: var(--echo-bg-secondary); }
 .sk-inspection-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
