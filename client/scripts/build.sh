@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ===========================================================================
-#  EchoAgent macOS packaging script (bash)
+#  EchoPilot macOS packaging script (bash)
 #
 #  Produces a platform-signed distributable .dmg. Updater archives and
 #  updater signatures are generated later on the controlled release machine.
-#  Public artifacts use EchoAgent-v<VERSION>-darwin-<ARCH>.dmg names.
+#  Public artifacts use EchoPilot-v<VERSION>-darwin-<ARCH>.dmg names.
 #  Builds for the host architecture (Apple Silicon or Intel); Tauri picks
 #  the right target automatically.
 #
@@ -162,10 +162,10 @@ if [[ $BUILD_RC -eq 0 ]]; then
     log_step "Building .dmg (pnpm tauri bundle --bundles dmg --verbose)"
     node scripts/macos-dmg.mjs bundle \
         "$PROJECT_ROOT/src-tauri/target/release/bundle/macos" \
-        "EchoAgent_${APP_VERSION}_${TAURI_DMG_ARCH}.dmg" || BUILD_RC=$?
+        "EchoPilot_${APP_VERSION}_${TAURI_DMG_ARCH}.dmg" || BUILD_RC=$?
     if [[ $BUILD_RC -ne 0 ]]; then
         log_err "Application compilation succeeded, but installer packaging failed."
-        log_info "To diagnose or retry packaging without recompiling: node scripts/macos-dmg.mjs bundle \"$PROJECT_ROOT/src-tauri/target/release/bundle/macos\" \"EchoAgent_${APP_VERSION}_${TAURI_DMG_ARCH}.dmg\""
+        log_info "To diagnose or retry packaging without recompiling: node scripts/macos-dmg.mjs bundle \"$PROJECT_ROOT/src-tauri/target/release/bundle/macos\" \"EchoPilot_${APP_VERSION}_${TAURI_DMG_ARCH}.dmg\""
     fi
 fi
 
@@ -200,8 +200,8 @@ cleanup_dmg_mount() {
 }
 trap 'cleanup_dmg_mount || true' EXIT
 if [[ $BUILD_RC -eq 0 ]]; then
-    DEFAULT_DMG="$BUNDLE_DIR/EchoAgent_${APP_VERSION}_${TAURI_DMG_ARCH}.dmg"
-    CANONICAL_DMG="$BUNDLE_DIR/EchoAgent-v${APP_VERSION}-${RELEASE_TARGET}.dmg"
+    DEFAULT_DMG="$BUNDLE_DIR/EchoPilot_${APP_VERSION}_${TAURI_DMG_ARCH}.dmg"
+    CANONICAL_DMG="$BUNDLE_DIR/EchoPilot-v${APP_VERSION}-${RELEASE_TARGET}.dmg"
 
     if [[ ! -f "$DEFAULT_DMG" ]]; then
         log_err "Expected Tauri DMG not found: $DEFAULT_DMG"
@@ -220,9 +220,9 @@ if [[ $BUILD_RC -eq 0 ]]; then
         exit 1
     fi
     DMG_MOUNTED=1
-    APP_BUNDLE="$DMG_MOUNT_POINT/EchoAgent.app"
+    APP_BUNDLE="$DMG_MOUNT_POINT/EchoPilot.app"
     if [[ ! -d "$APP_BUNDLE" ]]; then
-        log_err "Expected EchoAgent.app not found inside: $DEFAULT_DMG"
+        log_err "Expected EchoPilot.app not found inside: $DEFAULT_DMG"
         exit 1
     fi
     node "$PROJECT_ROOT/scripts/prepare-retrieval-models.mjs" --check --directory "$APP_BUNDLE/Contents/Resources/retrieval-models"

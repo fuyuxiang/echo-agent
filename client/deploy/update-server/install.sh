@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the EchoAgent desktop updater static server on 123.56.188.16.
+# Install the EchoPilot desktop updater static server on 123.56.188.16.
 set -euo pipefail
 
 NGINX_SITE="/etc/nginx/sites-enabled/echo-agent-server-https"
@@ -68,5 +68,5 @@ if ! nginx -t || ! systemctl reload nginx; then
   exit 1
 fi
 
-echo "EchoAgent desktop update server installed."
+echo "EchoPilot desktop update server installed."
 echo "Root: $UPDATE_ROOT"

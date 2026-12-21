@@ -311,7 +311,7 @@ void (async () => {
             const button = document.querySelector('.tool-side-panel .tool-detail .diff__path--clickable');
             const path = button?.textContent?.trim();
             return button && !button.disabled && button.getClientRects().length > 0
-              && path?.startsWith(`${session.cwd}/EchoAgent成果/${agentOfficeTitle}-`)
+              && path?.startsWith(`${session.cwd}/EchoPilot成果/${agentOfficeTitle}-`)
               && path.endsWith('.docx') ? path : null;
           });
           report.agentOffice.receiptPath = officePath;

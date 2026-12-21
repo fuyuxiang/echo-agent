@@ -28,7 +28,7 @@ describe("当前任务的网页侧栏",()=>{
     vi.mocked(client.automationSetPrivateNetwork).mockImplementation(async(id,allowed)=>({...status,sessionId:id,allowPrivateNetwork:allowed}));
     vi.mocked(client.automationPairBrowser).mockImplementation(async id=>{
       vi.mocked(client.automationStatus).mockResolvedValue({...extensionStatus,sessionId:id});
-      return {endpoint:"ws://127.0.0.1:12345/owned-ticket",extensionPath:"/Applications/EchoAgent.app/Contents/Resources/browser-extension",expiresInSeconds:300};
+      return {endpoint:"ws://127.0.0.1:12345/owned-ticket",extensionPath:"/Applications/EchoPilot.app/Contents/Resources/browser-extension",expiresInSeconds:300};
     });
     vi.mocked(client.automationUseIsolatedBrowser).mockImplementation(async id=>({...status,sessionId:id,paused:true,extensionConnected:false}));
   });

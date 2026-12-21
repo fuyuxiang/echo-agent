@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-EchoAgent application code is offered under the AGPL-3.0-only. The application
+EchoPilot application code is offered under the AGPL-3.0-only. The application
 also embeds and distributes third-party components under their respective
 licenses.
 
@@ -16,7 +16,7 @@ licenses.
 - Local license copy: `agent/LICENSE`
 - Bundled dependency notices: `third-party/rust/agent-rendering/NOTICE`
 
-EchoAgent Desktop consumes selected Rust crates from this `echo-agent` source
+EchoPilot Desktop consumes selected Rust crates from this `echo-agent` source
 snapshot as in-process path dependencies. The maintained snapshot uses
 EchoAgent crate names, Rust module names, configuration keys, environment
 variables, protocol identifiers, and user-facing terminology throughout.
@@ -35,7 +35,7 @@ tree and its crate-specific license files.
 - Copyright: Tauri Programme within The Commons Conservancy
 - Local license texts: `third-party/rust/tauri-plugin-updater/LICENSE_MIT`,
   `third-party/rust/tauri-plugin-updater/LICENSE_APACHE-2.0`
-- EchoAgent changes validate durable installation directories and repair invalid
+- EchoPilot changes validate durable installation directories and repair invalid
   legacy installation records and shortcuts. Review template changes whenever
   upgrading the pinned Tauri CLI.
 
@@ -49,7 +49,7 @@ tree and its crate-specific license files.
   `third-party/rust/tauri-plugin-updater/LICENSE_MIT`
 - Local patch and upstream package checksum: `third-party/rust/tauri-plugin-updater/ECHOAGENT_PATCH.md`
 
-EchoAgent adds an opt-in installation method that returns control to the host
+EchoPilot adds an opt-in installation method that returns control to the host
 after starting a Windows installer, so recording and task persistence can finish
 before the desktop application exits. Installer launch failures are returned to
 the host. The default plugin API, update signature checks, TLS/CA validation,

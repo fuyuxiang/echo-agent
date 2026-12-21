@@ -7324,7 +7324,7 @@ async fn send_client_heartbeat(inner: &Arc<OrgInner>) -> Result<(), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let mut payload = json!({"name":format!("Echo Agent ({})",std::env::consts::OS),
+    let mut payload = json!({"name":format!("EchoPilot ({})",std::env::consts::OS),
         "version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,
         "capabilities":["automatic-safety-publication","device-heartbeat-v1","skill-installation-receipts-v1"]});
     if expires_at > now {

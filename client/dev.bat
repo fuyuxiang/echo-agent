@@ -60,7 +60,7 @@ REM was launched from, so double-clicking from Explorer works.
 cd /d "%~dp0"
 
 echo [dev.bat] Starting: pnpm tauri dev
-echo [dev.bat] (Ctrl+C here, or close the EchoAgent window, to stop)
+echo [dev.bat] (Ctrl+C here, or close the EchoPilot window, to stop)
 echo.
 
 pnpm tauri dev

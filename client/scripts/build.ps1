@@ -1,10 +1,10 @@
 #Requires -Version 5.0
 # ===========================================================================
-#  EchoAgent Windows packaging script (PowerShell)
+#  EchoPilot Windows packaging script (PowerShell)
 #
 #  Produces a platform-signed NSIS installer (.exe). Updater signing happens
 #  later on the controlled release machine.
-#  Public artifacts use EchoAgent-v<VERSION>-windows-x86_64-setup.exe.
+#  Public artifacts use EchoPilot-v<VERSION>-windows-x86_64-setup.exe.
 #
 #  Usage:
 #    powershell -ExecutionPolicy Bypass -File scripts/build.ps1
@@ -225,8 +225,8 @@ try {
     if (-not (Test-Path -LiteralPath $bundleDir -PathType Container)) {
         throw "Build completed without the expected NSIS output directory: $bundleDir"
     }
-    $defaultInstaller = Join-Path $bundleDir ("EchoAgent_{0}_x64-setup.exe" -f $appVersion)
-    $canonicalName = "EchoAgent-v{0}-windows-x86_64-setup.exe" -f $appVersion
+    $defaultInstaller = Join-Path $bundleDir ("EchoPilot_{0}_x64-setup.exe" -f $appVersion)
+    $canonicalName = "EchoPilot-v{0}-windows-x86_64-setup.exe" -f $appVersion
     $canonicalInstaller = Join-Path $bundleDir $canonicalName
 
     if (-not (Test-Path -LiteralPath $defaultInstaller -PathType Leaf)) {

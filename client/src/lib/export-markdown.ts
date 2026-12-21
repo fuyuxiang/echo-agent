@@ -48,7 +48,7 @@ export function buildSessionMarkdown(
         && (!options.includeProcess || groups.processParts.length === 0)
       ) continue;
 
-      lines.push("## 🤖 EchoAgent");
+      lines.push("## 🤖 EchoPilot");
       lines.push("");
 
       if (options.includeProcess && groups.processParts.length > 0) {

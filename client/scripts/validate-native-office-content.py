@@ -220,7 +220,7 @@ def main():
         home = (args.home or workspace.parent.parent).resolve(strict=True)
         require(workspace.is_absolute() and workspace.resolve(strict=True) == home / "workspaces" / "default",
                 "Native Office receipt workspace differs from the isolated default workspace")
-        directory = workspace / "EchoAgent成果"
+        directory = workspace / "EchoPilot成果"
         require(directory.is_dir() and not directory.is_symlink() and directory.resolve(strict=True) == directory,
                 "Native Office output directory is not an ordinary workspace child")
         require(len({item.get("path") for item in receipts}) == 5, "Repeated document title replaced an earlier artifact")

@@ -271,7 +271,7 @@ export function physical(home, expected, fixtures, first, report) {
   assert(!projects.some((p) => [...p.conversations, ...p.plans, ...p.tasks].some((item) => item.sessionId === expected.deletedSessionId)), 'Deleted fork still referenced by project');
   assert.equal(JSON.stringify(project.plans), expected.project.initialPlans); assert.equal(JSON.stringify(project.tasks), expected.project.initialTasks);
   const projectFork = sessionFiles(home, expected.projectForkedSessionId), projectHistory = projectFork.history.toString('utf8');
-  assert(projectHistory.includes(`你正在 EchoAgent 项目「${expected.project.name}」中工作。`)
+  assert(projectHistory.includes(`你正在 EchoPilot 项目「${expected.project.name}」中工作。`)
     && projectHistory.includes(expected.markers.project), 'Real project contract was not sent to the fork Runtime/model');
   if (first) assert.equal(projectFork.historySha256, first.projectFork.historySha256, 'Restart changed project fork chat history');
   const fixtureFiles = fixtures.map((f) => ({ format: f.format, path: f.path, sha256: sha(ordinary(f.path, home)) }));

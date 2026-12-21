@@ -238,7 +238,7 @@ async fn resident_reload_child() {
                 prompt.contains("<skill name=\"echo-presentation-outline\""),
                 enabled
             );
-            assert!(prompt.contains("你是 EchoAgent 的汇报 PPT 制作"));
+            assert!(prompt.contains("你是 EchoPilot 的汇报 PPT 制作"));
         }
         assert!(desktop_capabilities::update(BuiltinKind::Skill, packaged_command, false).unwrap());
         refresh_skills_with_tx(&handle.tx).await.unwrap();

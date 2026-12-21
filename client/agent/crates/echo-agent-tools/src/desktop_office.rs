@@ -139,7 +139,7 @@ impl OfficeCall {
                             hash.update(input.to_string());
                         }
                         let suffix = &format!("{:x}", hash.finalize())[..32];
-                        root.join("EchoAgent成果")
+                        root.join("EchoPilot成果")
                             .join(format!("{title}-{suffix}.{format}"))
                     }
                     _ => return None,
@@ -315,7 +315,7 @@ mod tests {
             .output
             .unwrap()
         };
-        assert!(default().starts_with(root.join("EchoAgent成果")));
+        assert!(default().starts_with(root.join("EchoPilot成果")));
         assert_eq!(default(), default());
         let unnamed = |id, args: &Value| {
             OfficeCall::classify("s", &root, target, args, id)

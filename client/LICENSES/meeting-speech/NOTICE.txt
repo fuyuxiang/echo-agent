@@ -1,4 +1,4 @@
-EchoAgent local meeting transcription
+EchoPilot local meeting transcription
 
 X-ASR-zh-en with punctuation, INT8 (sherpa-onnx release 2026-06-03)
 Authors: X-ASR project contributors (GilgameshWind).

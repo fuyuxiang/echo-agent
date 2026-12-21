@@ -2788,7 +2788,7 @@ fn emit_subagent_event(
 fn deny_fs_terminal<T>(response_tx: tokio::sync::oneshot::Sender<acp::Result<T>>) {
     let err = acp::Error::new(
         acp::ErrorCode::MethodNotFound.into(),
-        "EchoAgent does not handle fs/terminal requests".to_string(),
+        "EchoPilot does not handle fs/terminal requests".to_string(),
     );
     let _ = response_tx.send(Err(err));
 }

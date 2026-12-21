@@ -110,9 +110,9 @@ fn check(code: i32) -> Result<(), String> {
 }
 fn api_disabled(process_trusted: bool) -> String {
     if process_trusted {
-        "accessibility_unavailable: this application/provider disabled its AX API; EchoAgent process is still AX-trusted; inspect another provider or a scoped appRef".into()
+        "accessibility_unavailable: this application/provider disabled its AX API; EchoPilot process is still AX-trusted; inspect another provider or a scoped appRef".into()
     } else {
-        "permission_denied: Accessibility permission missing/revoked for this EchoAgent process"
+        "permission_denied: Accessibility permission missing/revoked for this EchoPilot process"
             .into()
     }
 }
@@ -166,7 +166,7 @@ fn settable(e: Raw, key: &str, errors: &mut Vec<String>) -> Result<bool, String>
 }
 fn attr(e: Raw, key: &str) -> Result<Option<Owned>, String> {
     if !unsafe { AXIsProcessTrusted() } {
-        return Err("permission_denied: grant Accessibility to the actual EchoAgent app".into());
+        return Err("permission_denied: grant Accessibility to the actual EchoPilot app".into());
     }
     check_at(
         unsafe {
@@ -967,7 +967,7 @@ impl Native for Backend {
     fn windows(&self, app: Option<&Element>) -> Result<Listing<Element>, String> {
         if !unsafe { AXIsProcessTrusted() } {
             return Err(
-                "permission_denied: grant Accessibility to the actual EchoAgent app".into(),
+                "permission_denied: grant Accessibility to the actual EchoPilot app".into(),
             );
         }
         let mut apps = if let Some(a) = app {

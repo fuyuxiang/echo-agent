@@ -97,7 +97,7 @@ it("fails packaging validation if the bundled Office worker cannot run", async (
 it.each([null, "validate-native-review.mjs", "validate-packaged-desktop.mjs"])("requires both packaged journeys and restores resources (missing runner: %s)", missingRunner => {
   const root = fs.mkdtempSync(path.join(tmpdir(), "echo-package-resource-test-"));
   temporary.push(root);
-  const executable = path.join(root, "EchoAgent.app", "Contents", "MacOS", "echoagent");
+  const executable = path.join(root, "EchoPilot.app", "Contents", "MacOS", "echoagent");
   const output = path.join(root, "diagnostics");
   const resourceNames = ["office/node/bin/node", "office/node/LICENSE", "office/worker.mjs", "office/fonts/NotoSansCJKsc-Regular.otf"];
   function write(file, contents) {
@@ -107,7 +107,7 @@ it.each([null, "validate-native-review.mjs", "validate-packaged-desktop.mjs"])("
   write(executable, "synthetic executable");
   for (const name of resourceNames) {
     write(path.join(root, "src-tauri", "resources", name), name);
-    write(path.join(root, "EchoAgent.app", "Contents", "Resources", name), name);
+    write(path.join(root, "EchoPilot.app", "Contents", "Resources", name), name);
   }
   const scripts = path.join(root, "scripts");
   for (const file of ["validate-packaged-native-review.mjs", "lib/native-review-isolation.mjs"]) {

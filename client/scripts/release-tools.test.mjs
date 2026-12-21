@@ -103,7 +103,7 @@ describe("release version synchronization", () => {
 describe("updater signature metadata", () => {
   it("verifies key ID, file bytes and the trusted comment", () => {
     const root = temporaryDirectory();
-    const artifact = path.join(root, "EchoAgent-v1.2.3-windows-x86_64-setup.exe");
+    const artifact = path.join(root, "EchoPilot-v1.2.3-windows-x86_64-setup.exe");
     const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
     const rawPublicKey = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
     const keyId = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
@@ -196,7 +196,7 @@ function peWithVersion(major, minor, patch) {
 describe("Windows installer version gate", () => {
   it("reads VERSIONINFO and rejects a renamed older installer", () => {
     const root = temporaryDirectory();
-    const installer = path.join(root, "EchoAgent-v1.2.4-windows-x86_64-setup.exe");
+    const installer = path.join(root, "EchoPilot-v1.2.4-windows-x86_64-setup.exe");
     const bytes = peWithVersion(1, 2, 3);
     expect(readPeVersion(bytes)).toEqual([1, 2, 3, 0]);
     fs.writeFileSync(installer, bytes);

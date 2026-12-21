@@ -1,6 +1,6 @@
 ; Derived from Tauri CLI v2.12.4, installer.nsi (MIT OR Apache-2.0).
 ; Copyright 2019-2024 Tauri Programme within The Commons Conservancy.
-; EchoAgent changes: durable paths, recovery of invalid legacy records and links.
+; EchoPilot changes: durable paths, recovery of invalid legacy records and links.
 ; Keep this template aligned with the pinned CLI when upgrading the bundler.
 Unicode true
 ManifestDPIAware true
@@ -44,6 +44,8 @@ ${StrLoc}
 
 !define MANUFACTURER "{{manufacturer}}"
 !define PRODUCTNAME "{{product_name}}"
+; Keep the existing registry identity across the display-name change.
+!define INSTALL_ID "EchoAgent"
 !define VERSION "{{version}}"
 !define VERSIONWITHBUILD "{{version_with_build}}"
 !define HOMEPAGE "{{homepage}}"
@@ -68,9 +70,9 @@ ${StrLoc}
 !define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
 !define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
 !define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
-!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
+!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INSTALL_ID}"
 !define MANUKEY "Software\${MANUFACTURER}"
-!define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
+!define MANUPRODUCTKEY "${MANUKEY}\${INSTALL_ID}"
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
@@ -199,7 +201,7 @@ Page custom PageReinstall PageLeaveReinstall
 ; A WiX installer stores the installation info in registry
 ; using a UUID and so we have to loop through all keys under
 ; `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
-; and check if `DisplayName` and `Publisher` keys match ${PRODUCTNAME} and ${MANUFACTURER}
+; and match the current or previous display name and the original publisher.
 ;
 ; This has a potential issue that there maybe another installation that matches
 ; our ${PRODUCTNAME} and ${MANUFACTURER} but wasn't installed by our WiX installer,
@@ -214,7 +216,10 @@ Function FindWixInstall
     IntOp $0 $0 + 1
     ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "DisplayName"
     ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "Publisher"
-    StrCmp "$R0$R1" "${PRODUCTNAME}${MANUFACTURER}" 0 wix_loop
+    StrCmp $R1 "${MANUFACTURER}" 0 wix_loop
+    StrCmp $R0 "${PRODUCTNAME}" wix_match
+    StrCmp $R0 "${INSTALL_ID}" 0 wix_loop
+  wix_match:
     ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$1" "UninstallString"
     ${StrCase} $R1 $R0 "L"
     ${StrLoc} $R0 $R1 "msiexec" ">"
@@ -802,6 +807,7 @@ Section Install
   ${OrIf} ${Silent}
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
+  Call EchoMigrateBrandedShortcuts
 
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
@@ -931,12 +937,12 @@ Section Uninstall
     DeleteRegKey HKCU "${UNINSTKEY}"
   !endif
 
-  ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
+  ; Removes the original Autostart entry from the HKCU Run key if it exists.
   ; This ensures the program does not launch automatically after uninstallation if it exists.
   ; If it doesn't exist, it does nothing.
   ; We do this when not updating (to preserve the registry value on updates)
   ${If} $UpdateMode <> 1
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${INSTALL_ID}"
   ${EndIf}
 
   ; Delete app data if the checkbox is selected
@@ -983,6 +989,35 @@ Function SkipIfPassive
 FunctionEnd
 Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+
+; Change the name only on links that targeted the previously registered binary.
+; Leave unrelated links alone, including an occupied destination with a different target.
+!macro EchoMigrateBrandedShortcut DIRECTORY
+  !insertmacro IsShortcutTarget "${DIRECTORY}\${INSTALL_ID}.lnk" "$EchoPreviousInstallDir\$EchoPreviousBinaryName"
+  Pop $0
+  ${If} $0 = 1
+    ${IfNot} ${FileExists} "${DIRECTORY}\${PRODUCTNAME}.lnk"
+      CreateShortcut "${DIRECTORY}\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+      !insertmacro SetLnkAppUserModelId "${DIRECTORY}\${PRODUCTNAME}.lnk"
+    ${EndIf}
+    !insertmacro IsShortcutTarget "${DIRECTORY}\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    Pop $0
+    ${If} $0 = 1
+      Delete "${DIRECTORY}\${INSTALL_ID}.lnk"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Function EchoMigrateBrandedShortcuts
+  ${If} $EchoPreviousInstallDir != ""
+  ${AndIf} "${INSTALL_ID}" != "${PRODUCTNAME}"
+    !insertmacro EchoMigrateBrandedShortcut "$SMPROGRAMS"
+    ${If} $AppStartMenuFolder != ""
+      !insertmacro EchoMigrateBrandedShortcut "$SMPROGRAMS\$AppStartMenuFolder"
+    ${EndIf}
+    !insertmacro EchoMigrateBrandedShortcut "$DESKTOP"
+  ${EndIf}
 FunctionEnd
 
 Function CreateOrUpdateStartMenuShortcut

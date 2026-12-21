@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "EchoAgent Browser Control",
+  "name": "EchoPilot Browser Control",
   "version": "1.0.0",
   "minimum_chrome_version": "116",
-  "description": "Pair selected signed-in tabs with one EchoAgent desktop task.",
+  "description": "Pair selected signed-in tabs with one EchoPilot desktop task.",
   "permissions": [
     "debugger",
     "tabs"

@@ -79,10 +79,10 @@ for target in "${TARGETS[@]}"; do
   artifact_name="$(read_manifest "updaterArtifacts.$target")"
   artifact="$ARTIFACTS_DIR/$artifact_name"
   case "$target" in
-    windows-x86_64) expected="EchoAgent-v$VERSION-$target-setup.exe" ;;
-    darwin-aarch64|darwin-x86_64) expected="EchoAgent-v$VERSION-$target.app.tar.gz" ;;
+    windows-x86_64) expected="EchoPilot-v$VERSION-$target-setup.exe" ;;
+    darwin-aarch64|darwin-x86_64) expected="EchoPilot-v$VERSION-$target.app.tar.gz" ;;
   esac
-  [[ "$artifact_name" == "$expected" ]] \
+  [[ "$artifact_name" == "$expected" || "$artifact_name" == "EchoAgent-v${expected#EchoPilot-v}" ]] \
     || die "$target 产物名错误：期望 $expected，实际 $artifact_name"
   [[ -f "$artifact" && -f "$artifact.sig" ]] \
     || die "$target 缺少更新文件或 .sig"
@@ -95,7 +95,7 @@ done
   cd "$ARTIFACTS_DIR"
   shasum -a 256 -c SHA256SUMS >/dev/null
 )
-printf '预检通过：EchoAgent %s，三个平台的命名、哈希和签名元数据均有效。\n' "$VERSION"
+printf '预检通过：EchoPilot %s，三个平台的命名、哈希和签名元数据均有效。\n' "$VERSION"
 if [[ $DRY_RUN -eq 1 ]]; then
   printf 'dry-run 完成，未上传任何文件。\n'
   exit 0
@@ -130,4 +130,4 @@ if [[ $MANDATORY -eq 1 ]]; then REMOTE_MANDATORY="--mandatory"; fi
 ssh "$HOST" \
   "/usr/local/sbin/echoagent-publish-update --version '$VERSION' --batch-dir '$REMOTE_TMP' $REMOTE_NOTES $REMOTE_MANDATORY"
 
-printf 'EchoAgent %s 的三个平台更新已全部发布。\n' "$VERSION"
+printf 'EchoPilot %s 的三个平台更新已全部发布。\n' "$VERSION"

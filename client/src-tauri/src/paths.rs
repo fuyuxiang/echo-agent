@@ -235,7 +235,7 @@ pub fn initialize_runtime_home() -> Result<PathBuf, String> {
     std::env::remove_var(LEGACY_AUTH_PATH_ENV);
 
     fs::create_dir_all(&target)
-        .map_err(|e| format!("create EchoAgent home {}: {e}", target.display()))?;
+        .map_err(|e| format!("create EchoPilot home {}: {e}", target.display()))?;
     harden_private_dir(&target)?;
 
     // Enforce private permissions on existing model configuration at startup.

@@ -228,7 +228,7 @@ for (const phase of ["first-launch", "restart"]) {
         || agentTask.cwd !== firstReport.workspace || !agentTask.answer?.includes('验收成功')) {
         throw new Error(`${phase}: missing actual native Agent Office task evidence`);
       }
-      const directory = join(firstReport.workspace, 'EchoAgent成果');
+      const directory = join(firstReport.workspace, 'EchoPilot成果');
       const agentFiles = readdirSync(directory).filter((name) => name.startsWith('原生Agent办公验收-') && name.endsWith('.docx'));
       if (agentFiles.length !== 1) throw new Error(`${phase}: native Agent did not save one unique requested Word file`);
       const path = realpathSync(join(directory, agentFiles[0]));

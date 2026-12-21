@@ -89,7 +89,7 @@ pub(crate) fn updater_executable() -> Result<std::path::PathBuf, String> {
         .and_then(|path| path.to_str())
         .ok_or("安装目录不是有效的 Windows 路径")?;
     let local = dirs::data_local_dir().ok_or("无法读取当前用户的应用安装目录")?;
-    let default = local.join("EchoAgent");
+    let default = local.join("EchoPilot");
     let mut roots = vec![
         std::env::temp_dir().to_string_lossy().into_owned(),
         local.join("Temp").to_string_lossy().into_owned(),
@@ -136,7 +136,7 @@ mod tests {
     fn target(current: &str) -> String {
         durable_install_dir(
             current,
-            r"C:\Users\用户\AppData\Local\EchoAgent",
+            r"C:\Users\用户\AppData\Local\EchoPilot",
             &[
                 r"C:\Users\用户\AppData\Local\Temp".into(),
                 r"C:\Windows\Temp".into(),
@@ -153,7 +153,7 @@ mod tests {
             r"C:\Windows\TEMP\EchoAgent",
             r"D:\缓存\EchoAgent",
         ] {
-            assert_eq!(target(path), r"C:\Users\用户\AppData\Local\EchoAgent");
+            assert_eq!(target(path), r"C:\Users\用户\AppData\Local\EchoPilot");
         }
     }
     #[test]

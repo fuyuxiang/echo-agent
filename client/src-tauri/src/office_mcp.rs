@@ -501,7 +501,7 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
         .output_path
         .as_deref()
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("EchoAgent成果/{filename}"));
+        .unwrap_or_else(|| format!("EchoPilot成果/{filename}"));
     let lock = creation_lock(session_id)?;
     let _guard = lock.lock().await;
     let destination = creation_destination(&workspace, &requested, &request.format)?;
@@ -904,7 +904,7 @@ mod tests {
                 dunce::simplified(&absolute),
             );
         }
-        assert!(creation_destination(&workspace, "EchoAgent成果/default.xlsx", "xlsx").is_ok());
+        assert!(creation_destination(&workspace, "EchoPilot成果/default.xlsx", "xlsx").is_ok());
         for bad in [
             "../outside.xlsx",
             "output/../../outside.xlsx",

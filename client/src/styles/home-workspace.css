@@ -207,14 +207,6 @@
   .echo-composer__context { flex-basis: 100%; }
   .composer-primary-tools .model-selector__label { max-width: 7rem; }
 }
-/* On home, keep the footer on one row once the composer can hold both groups.
- * The workspace label yields width before the primary actions wrap below. */
-@container composer (min-width: 491px) {
-  .echo-composer--home .echo-composer__context { flex: 1 1 0; flex-wrap: nowrap; }
-  .echo-composer--home .echo-composer__context .echo-composer-meta:not(:has(.echo-composer-meta__workspace-error)) { flex-wrap: nowrap; }
-  .echo-composer--home .echo-composer__context .permission-picker { flex: none; }
-}
-
 /* Main and side conversations share one wrap rule, including model controls.
  * Extra context can grow upward without moving the primary action row. */
 .echo-composer--compact .echo-composer__footer { align-items: flex-end; flex-wrap: nowrap; }

@@ -185,8 +185,8 @@ try {
   await page.goto(`${base}?surface=home&automaticWorkspace=1&state=loading`);
   assert.ok(await page.getByRole("button", {name:"自动工作区：点击为本次任务选择固定目录",exact:true}).isDisabled());
 
-  // Minimum window + widest sidebar + largest text: the long folder label
-  // yields width so the primary actions stay on one footer row.
+  // With a wide sidebar and large text, the expert and long folder must
+  // both stay usable when the footer needs more than one row.
   const tight = await browser.newPage({ viewport: { width: 1024, height: 680 } });
   await tight.addInitScript(() => {
     Object.defineProperty(navigator, "userAgent", { value: `${navigator.userAgent} Macintosh` });
@@ -200,24 +200,41 @@ try {
   await tight.evaluate(() => { document.documentElement.style.fontSize = `${(16 * 18) / 13}px`; });
   await tight.locator(".workspace-picker__trigger").click();
   await tight.waitForFunction(path => document.querySelector(".workspace-picker__trigger")?.getAttribute("data-tip") === `${path}（点击更换）`, tightPath);
+  await tight.evaluate(async () => {
+    const { usePendingExpertStore } = await import("/src/stores/pending-expert-store.ts");
+    usePendingExpertStore.getState().set({
+      expertId: "review",
+      name: "需求评审与跨部门协同交付专家",
+      prompt: "Review the task",
+      description: "Review",
+      source: "local",
+    });
+  });
+  const removeExpert = tight.locator(".echo-composer__expert-badge__remove");
+  await removeExpert.waitFor();
   const tightLayout = await tight.evaluate(() => {
     const box = selector => document.querySelector(selector).getBoundingClientRect();
     const footer = box(".echo-composer__footer");
     const trigger = box(".workspace-picker__trigger");
-    const permission = box(".permission-picker__trigger");
-    const model = box(".model-selector__trigger");
+    const label = box(".workspace-picker__label");
+    const expert = box(".echo-composer__expert-badge");
+    const remove = box(".echo-composer__expert-badge__remove");
     const composer = document.querySelector(".echo-composer");
     return {
       footerHeight: footer.height,
       triggerWidth: trigger.width,
-      sameRow: Math.abs((permission.top + permission.height / 2) - (model.top + model.height / 2)) <= 2,
+      labelVisible: label.width > 0 && label.left >= trigger.left && label.right <= trigger.right,
+      expertRemoveVisible: remove.left >= expert.left && remove.right <= expert.right,
       overflow: document.documentElement.scrollWidth > innerWidth + 1 || composer.scrollWidth > composer.clientWidth + 1,
     };
   });
-  assert.ok(tightLayout.footerHeight <= 40, `Tight footer must stay one row: ${JSON.stringify(tightLayout)}`);
+  assert.ok(tightLayout.footerHeight > 40, `Tight footer should wrap: ${JSON.stringify(tightLayout)}`);
   assert.ok(tightLayout.triggerWidth <= 180, "Long folder label must still cap within 180px");
-  assert.ok(tightLayout.sameRow, `Primary tools must stay on the permission row: ${JSON.stringify(tightLayout)}`);
+  assert.ok(tightLayout.labelVisible, `Folder label must stay visible: ${JSON.stringify(tightLayout)}`);
+  assert.ok(tightLayout.expertRemoveVisible, `Expert remove control must stay visible: ${JSON.stringify(tightLayout)}`);
   assert.equal(tightLayout.overflow, false, "Tight home composer must not overflow");
+  await removeExpert.click({ trial: true });
+  await tight.locator(".workspace-picker__trigger").click({ trial: true });
   assert.deepEqual(tightErrors, []);
   await tight.screenshot({ path: join(output, "home-tight-1024-400-18.png") });
   await tight.close();

@@ -49,11 +49,33 @@ class PublishingTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", [str(MODULE_PATH), *arguments]), redirect_stdout(output), redirect_stderr(output):
             return MODULE.main()
 
+    def test_new_release_preserves_downloads_from_legacy_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stable = self.initialize_root(root)
+            batch = root / "batch"
+            batch.mkdir()
+            for version, product in (("1.2.3", "EchoAgent"), ("1.2.4", "EchoPilot")):
+                for target in MODULE.TARGETS:
+                    artifact = batch / MODULE.artifact_name(version, target, product)
+                    artifact.write_bytes(version.encode())
+                    artifact.with_name(f"{artifact.name}.sig").write_text("A" * 100, encoding="utf-8")
+                self.assertEqual(self.invoke([
+                    "--version", version, "--batch-dir", str(batch), "--root", str(root / "updates"),
+                ]), 0)
+
+            for target in MODULE.TARGETS:
+                manifest_path = stable / "current" / f"{target}.json"
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self.assertTrue(manifest["url"].endswith(f"/{MODULE.artifact_name('1.2.4', target)}"))
+                old_name = MODULE.artifact_name("1.2.3", target, "EchoAgent")
+                self.assertEqual((root / "updates" / "releases" / "1.2.3" / old_name).read_bytes(), b"1.2.3")
+
     def test_same_version_cannot_be_replaced_with_different_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             stable = self.initialize_root(root)
-            artifact = root / "EchoAgent-v1.2.3-windows-x86_64-setup.exe"
+            artifact = root / "EchoPilot-v1.2.3-windows-x86_64-setup.exe"
             signature = root / f"{artifact.name}.sig"
             artifact.write_bytes(b"first")
             signature.write_text("A" * 100, encoding="utf-8")

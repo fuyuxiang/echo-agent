@@ -782,7 +782,7 @@ pub fn run() {
     }
     host_watchdog::consume_restore_marker();
     if let Err(error) = paths::apply_startup_data_home() {
-        eprintln!("EchoAgent 启动参数无效：{error}");
+        eprintln!("EchoPilot 启动参数无效：{error}");
         std::process::exit(2);
     }
     let validation = std::env::var("ECHO_DESKTOP_REVIEW").as_deref() == Ok("1")
@@ -790,12 +790,12 @@ pub fn run() {
     if let Err(error) =
         validate_validation_profile_launch(validation, paths::redirected_data_home().is_some())
     {
-        eprintln!("EchoAgent 无法启动：{error}");
+        eprintln!("EchoPilot 无法启动：{error}");
         std::process::exit(2);
     }
     #[cfg(target_os = "macos")]
     if let Err(error) = ensure_custom_profile_macos_support() {
-        eprintln!("EchoAgent 无法启动：{error}");
+        eprintln!("EchoPilot 无法启动：{error}");
         std::process::exit(2);
     }
     // Keep the non-blocking file writer alive through the whole Tauri event
@@ -1426,7 +1426,7 @@ pub fn run() {
             project_chat::project_conversation_retry,
         ])
         .build(context)
-        .expect("error while building EchoAgent");
+        .expect("error while building EchoPilot");
 
     app.run(|app_handle, event| {
         #[cfg(target_os = "macos")]

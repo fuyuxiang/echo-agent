@@ -60,7 +60,7 @@ fn init_at(directory: &Path) -> Option<tracing_appender::non_blocking::WorkerGua
         .rotation(Rotation::DAILY)
         .filename_prefix("echoagent.log")
         .build(directory)
-        .map_err(|error| eprintln!("无法初始化 EchoAgent 文件日志：{error}"))
+        .map_err(|error| eprintln!("无法初始化 EchoPilot 文件日志：{error}"))
         .ok()?;
     let (file_writer, guard) = tracing_appender::non_blocking(appender);
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {

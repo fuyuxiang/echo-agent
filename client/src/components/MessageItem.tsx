@@ -471,7 +471,7 @@ export const MessageItem = memo(function MessageItem({
     try {
       const heading = markdownText.match(/^#[ \t]+(.+)$/m)?.[1]
         ?? markdownText.split("\n").find((line) => line.trim())?.replace(/^#+\s*/, "");
-      const title = Array.from(heading?.trim() || "EchoAgent 报告").slice(0, 80).join("");
+      const title = Array.from(heading?.trim() || "EchoPilot 报告").slice(0, 80).join("");
       const receipt = await exportDocument(title, markdownText, format, sessionId ?? undefined);
       if (receipt) {
         if (sessionId) setExportedArtifact(registerDocumentArtifact(receipt, sessionId, title, cwd ?? ""));

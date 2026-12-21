@@ -1,4 +1,4 @@
-# EchoAgent Desktop 协作规范
+# EchoPilot Desktop 协作规范
 
 ## Git 与双仓库同步
 

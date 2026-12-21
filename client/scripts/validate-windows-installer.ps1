@@ -14,12 +14,12 @@ $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EchoA
 if ((Test-Path -LiteralPath $productKey) -or (Test-Path -LiteralPath $uninstallKey)) {
     throw 'The runner already has an EchoAgent install record; use a clean runner.'
 }
-$defaultDir = Join-Path $env:LOCALAPPDATA 'EchoAgent'
+$defaultDir = Join-Path $env:LOCALAPPDATA 'EchoPilot'
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ('echo-install-acceptance-' + [guid]::NewGuid())
 $customRoot = Join-Path $env:LOCALAPPDATA ('Echo安装验收 ' + [guid]::NewGuid())
 $customDir = Join-Path $customRoot '新建 工作区\客户端'
-$desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EchoAgent.lnk'
-$menuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'EchoAgent.lnk'
+$desktopLink = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EchoPilot.lnk'
+$menuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'EchoPilot.lnk'
 . (Join-Path $PSScriptRoot 'windows-shortcut.ps1')
 $assertions = 0
 $phase = 'first install'
@@ -63,6 +63,7 @@ function Assert-Install([string]$Directory) {
     $record = (Get-Item -LiteralPath $productKey).GetValue('')
     Assert-True ($record -eq $Directory) "Wrong installation record: $record"
     $metadata = Get-ItemProperty -LiteralPath $uninstallKey
+    Assert-True ($metadata.DisplayName -eq 'EchoPilot') 'Wrong Programs and Features display name'
     Assert-True ($metadata.InstallLocation.Trim('"') -eq $Directory) 'Wrong Programs and Features installation location'
     Assert-True ($metadata.UninstallString -eq ('"' + (Join-Path $Directory 'uninstall.exe') + '"')) 'Wrong uninstaller registration'
     foreach ($link in @($desktopLink, $menuLink)) {
@@ -92,6 +93,19 @@ try {
     New-Item -ItemType Directory -Path $scratch | Out-Null
     Invoke-Installer '/S'
     Assert-Install $defaultDir
+
+    $phase = 'upgrade from the previous display name'
+    Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayName -Value 'EchoAgent'
+    $legacyLinks = foreach ($link in @($desktopLink, $menuLink)) {
+        $legacyLink = Join-Path (Split-Path -Parent $link) 'EchoAgent.lnk'
+        Move-Item -LiteralPath $link -Destination $legacyLink
+        $legacyLink
+    }
+    Invoke-Installer '/S /UPDATE'
+    Assert-Install $defaultDir
+    foreach ($legacyLink in $legacyLinks) {
+        Assert-True (-not (Test-Path -LiteralPath $legacyLink)) "Old shortcut was not migrated: $legacyLink"
+    }
 
     # A deliberately chosen, durable location with Chinese and spaces remains
     # authoritative on subsequent updates. /ARGS must not swallow /D=.

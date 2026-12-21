@@ -496,7 +496,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const authReadyRef = useRef(false);
   const defaultModelIdRef = useRef<string | undefined>();
   const promptedUpdateVersionRef = useRef<string | null>(null);
-  const newSessionPendingRef = useRef(false);
+  const pendingNewSessionSelectionRef = useRef<number | null>(null);
   const selectionGenerationRef = useRef(0);
   const handleProjectNavigation = useCallback(() => { selectionGenerationRef.current += 1; }, []);
   const sessionCatalogGenerationRef = useRef(0);
@@ -1892,12 +1892,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     // Composer also locks its button while this promise is pending, but this
     // app-level guard survives a view remount and protects every programmatic
     // caller from creating duplicate sessions for one submission.
-    if ((!text.trim() && attachments.length === 0) || newSessionPendingRef.current) return false;
+    if ((!text.trim() && attachments.length === 0) || pendingNewSessionSelectionRef.current !== null) return false;
     let modelId = requireConfiguredModel();
     if (!modelId) return false;
     if (!ensureQuotaAllowsSend()) return false;
-    newSessionPendingRef.current = true;
     const creation = captureTaskCreation();
+    pendingNewSessionSelectionRef.current = creation.selection;
     let cwd = newSessionTargetCwd;
     const pendingExpert = usePendingExpertStore.getState().expert;
     let createdSessionId: string | null = null;
@@ -1919,7 +1919,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       bindCreatedTaskKnowledge(sessionId, creation);
       // Creation may outlive the home composer. Keep the admitted task scoped
       // to its own transcript without taking the user away from newer navigation.
-      const foreground = selectionGenerationRef.current === creation.selection;
+      const foreground = selectionGenerationRef.current === pendingNewSessionSelectionRef.current;
       if (foreground) {
         setCurrentModelId(modelId);
         sessionsStore.getState().setCurrent(sessionId);
@@ -1977,7 +1977,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       showToast(`创建会话失败：${error}`, 6000);
       return false;
     } finally {
-      newSessionPendingRef.current = false;
+      pendingNewSessionSelectionRef.current = null;
       setCreatingSession(false);
       setPendingHomeTask(null);
     }
@@ -2574,7 +2574,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   // No agent re-init is needed: spawn_agent_runtime ignores its cwd and every session
   // carries its own cwd at new_session/load_session time.
   const handleSelectWorkspace = (newCwd: string) => {
-    if (newSessionPendingRef.current) return;
+    if (pendingNewSessionSelectionRef.current !== null) return;
     setAutomaticWorkspace(!newCwd);
     taskWorkspaceRequestRef.current = crypto.randomUUID();
     setHomeSendError(null);
@@ -2591,13 +2591,18 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   }, []);
 
   const handleNewSession = () => {
-    selectionGenerationRef.current += 1;
-    // Every explicit "new task" entry point asks the home composer to take
-    // focus; ids stay unique across acknowledgements so a consumed request
-    // cannot match a later one.
-    newTaskRequestSequenceRef.current += 1;
-    setNewTaskRequest(newTaskRequestSequenceRef.current);
-    setPendingHomeTask(null);
+    const pendingSelection = pendingNewSessionSelectionRef.current;
+    if (pendingSelection === selectionGenerationRef.current) return;
+    const selection = ++selectionGenerationRef.current;
+    if (pendingSelection !== null) {
+      // Returning home explicitly brings the pending submission back into view.
+      pendingNewSessionSelectionRef.current = selection;
+      setPendingHomeTask(task => task && { ...task, selection });
+    } else {
+      // Use a fresh request id each time the home composer should take focus.
+      newTaskRequestSequenceRef.current += 1;
+      setNewTaskRequest(newTaskRequestSequenceRef.current);
+    }
     setCapabilityVisit(null);
     setPlaceholderView(null);
     sessionsStore.getState().setCurrent(null);

@@ -664,7 +664,7 @@ export function GeneralSettingsPanel() {
     try {
       const saved = await desktopPreferencesSave(enabled);
       setCloseToTray(saved.closeToTray);
-      setFeedback({ text: enabled ? "已保存。关闭窗口后继续运行。" : "已保存。下次关闭窗口将退出 EchoAgent。", error: false });
+      setFeedback({ text: enabled ? "已保存。关闭窗口后继续运行。" : "已保存。下次关闭窗口将退出 EchoPilot。", error: false });
     } catch (error) {
       setCloseToTray(previous);
       setFeedback({ text: `保存桌面偏好失败：${String(error).replace(/^Error:\s*/, "")}`, error: true });

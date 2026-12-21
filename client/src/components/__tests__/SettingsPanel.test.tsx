@@ -844,7 +844,7 @@ describe("SettingsPanel", () => {
       expect(toggle).not.toBeChecked();
     });
     expect(screen.getByText(/关闭窗口会停止任务和调度/)).toHaveAttribute("role", "status");
-    expect(screen.getByText("已保存。下次关闭窗口将退出 EchoAgent。")).toHaveAttribute("role", "status");
+    expect(screen.getByText("已保存。下次关闭窗口将退出 EchoPilot。")).toHaveAttribute("role", "status");
   });
 
   it("桌面偏好保存失败时回滚后台运行开关", async () => {

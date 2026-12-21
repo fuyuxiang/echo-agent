@@ -1,14 +1,14 @@
-<p align="center"><img src="app-icon.png" width="88" height="88" alt="EchoAgent icon" /></p>
+<p align="center"><img src="app-icon.png" width="88" height="88" alt="EchoPilot icon" /></p>
 
-# EchoAgent
+# EchoPilot
 
 [简体中文](README.md) · [Quick start](#quick-start) · [Capabilities](#capabilities) · [Architecture](#architecture-and-data-flow) · [User guide (Chinese)](docs/README.md)
 
-EchoAgent is an open-source desktop workspace for AI agents. Assign work in a real directory, follow the agent's plan and tool calls, handle approvals, and review file changes and deliverables in the same session. The application installs as **EchoAgent** and displays **EchoPilot** in its desktop interface.
+EchoPilot is an open-source desktop workspace for AI agents. Assign work in a real directory, follow the agent's plan and tool calls, handle approvals, and review file changes and deliverables in the same session.
 
 The source version is **2.0.0**. Desktop distribution targets Windows x64, macOS on Apple Silicon, and macOS on Intel. [Version configuration](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
 
-![EchoAgent home screen with the Echo assistant, project and task counts, and the task composer with workspace, permission, and model controls](docs/images/echoagent-home.png)
+![EchoPilot home screen with the Echo assistant, project and task counts, and the task composer with workspace, permission, and model controls](docs/images/echoagent-home.png)
 
 ## Quick start
 
@@ -57,7 +57,7 @@ First launch prepares the bundled retrieval and speech assets, builds the Office
 | **Knowledge base and memory** | Search local documents using keywords and semantic retrieval and bring relevant passages into answers. Save, inspect, correct, or disable memories scoped to your profile or project. |
 | **Scheduled tasks** | Run tasks on local time and review the result and approvals for each run. The computer and app must be available. Enable background operation in **Settings → General** to return to running or pending tasks from the menu bar or system tray. |
 
-- **Office output** supports Word, PDF, Excel, and PowerPoint. Files go to `EchoAgent成果/` in the task workspace by default. You can also merge, split, and reorder pages in existing PDFs. [Office guide (Chinese)](docs/README.md#办公文档与实时信息)
+- **Office output** supports Word, PDF, Excel, and PowerPoint. Files go to `EchoPilot成果/` in the task workspace by default. You can also merge, split, and reorder pages in existing PDFs. [Office guide (Chinese)](docs/README.md#办公文档与实时信息)
 - **Browser and desktop control** can be enabled in **Settings → Security and permissions**. Describe the target page or application and the action you want. The agent selects Browser Use or Computer Use for the task. Available controls depend on the platform, browser connection, and system permissions. You can pause or take over. [Platform and control guide (Chinese)](docs/README.md#浏览器和电脑操作)
 - **Working directories** are dedicated subdirectories by default. Standalone tasks get a folder under `Tasks/` and projects get a folder under `Projects/` in the default workspace. If you bind an existing directory, the task works in that directory. [Projects, experts, and Skills (Chinese)](docs/README.md#团队项目与-skill)
 

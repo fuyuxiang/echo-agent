@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "EchoAgent",
+  "productName": "EchoPilot",
   "version": "2.0.0",
   "identifier": "com.echoagent.desktop",
   "build": {
@@ -38,6 +38,9 @@
     "externalBin": ["binaries/echo-meeting-speech"],
     "targets": ["msi", "nsis"],
     "windows": {
+      "wix": {
+        "upgradeCode": "e59f59fb-4590-5cc1-b742-300bb8c9c271"
+      },
       "nsis": {
         "installMode": "currentUser",
         "languages": ["SimpChinese", "English"],

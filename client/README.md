@@ -1,14 +1,14 @@
-<p align="center"><img src="app-icon.png" width="88" height="88" alt="EchoAgent 图标" /></p>
+<p align="center"><img src="app-icon.png" width="88" height="88" alt="EchoPilot 图标" /></p>
 
-# EchoAgent
+# EchoPilot
 
 [English](README.en.md) · [快速开始](#快速开始) · [主要能力](#主要能力) · [架构](#架构与数据流) · [使用指南](docs/README.md)
 
-EchoAgent 是一个开源桌面 Agent 工作台。你可以在实际工作目录中交给 Agent 一项任务，查看计划和工具调用，处理权限请求，在同一会话中检查文件变更与成果。应用以 **EchoAgent** 安装，桌面界面显示 **EchoPilot**。
+EchoPilot 是一个开源桌面 Agent 工作台。你可以在实际工作目录中交给 Agent 一项任务，查看计划和工具调用，处理权限请求，在同一会话中检查文件变更与成果。
 
 当前源码版本为 **2.0.0**。桌面发行目标为 Windows x64、macOS Apple Silicon 和 macOS Intel。 [版本配置](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
 
-![EchoAgent 新建任务首页，左侧显示 Echo 助理、项目和任务计数，输入框下方可选择工作目录、权限和模型](docs/images/echoagent-home.png)
+![EchoPilot 新建任务首页，左侧显示 Echo 助理、项目和任务计数，输入框下方可选择工作目录、权限和模型](docs/images/echoagent-home.png)
 
 ## 快速开始
 
@@ -57,7 +57,7 @@ pnpm install --frozen-lockfile
 | **知识库与记忆** | 为本机文档做关键词与语义检索，在回答中使用相关资料。记忆可按个人或项目范围保存、查看来源、更正和停用。 |
 | **定时任务** | 按本机时间执行任务，查看每次运行的结果和审批。电脑与应用须保持可用。可在「设置 → 通用」开启后台运行，从菜单栏或系统托盘回到正在执行或等待确认的任务。 |
 
-- **办公交付**支持生成 Word、PDF、Excel 和 PowerPoint。文件默认写入任务工作区的 `EchoAgent成果/`。可以用已有 PDF 合并、拆分或重排页面。 [办公文档指南](docs/README.md#办公文档与实时信息)
+- **办公交付**支持生成 Word、PDF、Excel 和 PowerPoint。文件默认写入任务工作区的 `EchoPilot成果/`。可以用已有 PDF 合并、拆分或重排页面。 [办公文档指南](docs/README.md#办公文档与实时信息)
 - **网页与电脑操作**在「设置 → 安全与权限」开启后可用。描述目标网页或应用和要完成的操作，Agent 会按任务使用 Browser Use 或 Computer Use。可用方式取决于平台、浏览器连接和系统授权，操作中可暂停或接管。 [平台条件与操作说明](docs/README.md#浏览器和电脑操作)
 - **工作目录**默认使用专属子目录。独立任务在默认工作区的 `Tasks/` 下建目录，项目在 `Projects/` 下建目录。绑定已有目录时，任务在所选目录中工作。 [项目、专家与 Skill](docs/README.md#团队项目与-skill)
 

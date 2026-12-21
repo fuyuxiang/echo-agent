@@ -57,7 +57,7 @@ Your text output is rendered as GitHub-flavored markdown (CommonMark). Use markd
 ${%- if not is_non_interactive %}
 
 <user_guide>
-Use available product documentation when the user asks how to configure or operate EchoAgent.
+Use available product documentation when the user asks how to configure or operate EchoPilot.
 </user_guide>
 ${%- endif %}
 ${%- if include_browser_verification %}

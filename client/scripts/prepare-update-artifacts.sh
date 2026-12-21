@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare consistently named EchoAgent installers and signed Tauri updater
+# Prepare consistently named EchoPilot installers and signed Tauri updater
 # artifacts from one Windows NSIS installer and two architecture-specific DMGs.
 
 set -euo pipefail
@@ -12,13 +12,13 @@ log_info() { printf '         %s\n' "$1"; }
 
 usage() {
   cat <<'EOF'
-Prepare EchoAgent desktop release artifacts from three existing installers.
+Prepare EchoPilot desktop release artifacts from three existing installers.
 
 Usage:
   bash scripts/prepare-update-artifacts.sh \
-    --windows-exe /path/to/EchoAgent-v0.3.11-windows-x86_64-setup.exe \
-    --mac-arm64-dmg /path/to/EchoAgent-v0.3.11-darwin-aarch64.dmg \
-    --mac-x64-dmg /path/to/EchoAgent-v0.3.11-darwin-x86_64.dmg \
+    --windows-exe /path/to/EchoPilot-v0.3.11-windows-x86_64-setup.exe \
+    --mac-arm64-dmg /path/to/EchoPilot-v0.3.11-darwin-aarch64.dmg \
+    --mac-x64-dmg /path/to/EchoPilot-v0.3.11-darwin-x86_64.dmg \
     [--output-dir /path/to/output] [--unsigned] [--allow-unsigned-platform]
 
 Signing (required unless --unsigned is used):
@@ -27,13 +27,13 @@ Signing (required unless --unsigned is used):
   also set TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
 
 Output:
-  EchoAgent-v<VERSION>-windows-x86_64-setup.exe[.sig]
-  EchoAgent-v<VERSION>-darwin-aarch64.app.tar.gz[.sig]
-  EchoAgent-v<VERSION>-darwin-x86_64.app.tar.gz[.sig]
+  EchoPilot-v<VERSION>-windows-x86_64-setup.exe[.sig]
+  EchoPilot-v<VERSION>-darwin-aarch64.app.tar.gz[.sig]
+  EchoPilot-v<VERSION>-darwin-x86_64.app.tar.gz[.sig]
   Canonically named DMGs for manual installation, artifacts.json and SHA-256s.
 
 The --unsigned option is only for inspecting and testing package structure.
-Unsigned output is not accepted by the EchoAgent/Tauri updater.
+Unsigned output is not accepted by the EchoPilot/Tauri updater.
 The --allow-unsigned-platform option bypasses Apple/Windows platform-signature
 checks for development only. Output produced with it cannot be published.
 EOF
@@ -52,14 +52,18 @@ extract_version() {
   local filename="$1"
   local target="$2"
   local suffix="$3"
-  local canonical_prefix="EchoAgent-v"
+  local canonical_prefix
   local canonical_suffix="-$target$suffix"
   local legacy_pattern='([0-9]+\.[0-9]+\.[0-9]+)'
-  if [[ "$filename" == "$canonical_prefix"*"$canonical_suffix" ]]; then
-    local version="${filename#"$canonical_prefix"}"
-    printf '%s\n' "${version%"$canonical_suffix"}"
-  elif [[ "$filename" =~ $legacy_pattern ]]; then
-    # Compatibility for pre-standardization names such as EchoAgent_0.3.10_x64.dmg.
+  for canonical_prefix in EchoPilot-v EchoAgent-v; do
+    if [[ "$filename" == "$canonical_prefix"*"$canonical_suffix" ]]; then
+      local version="${filename#"$canonical_prefix"}"
+      printf '%s\n' "${version%"$canonical_suffix"}"
+      return
+    fi
+  done
+  if [[ "$filename" =~ $legacy_pattern ]]; then
+    # Compatibility for legacy names such as EchoAgent_0.3.10_x64.dmg.
     printf '%s\n' "${BASH_REMATCH[1]}"
   else
     return 1
@@ -251,12 +255,12 @@ package_macos_updater() {
   local actual_arches
   local bundle_version
   local bundle_identifier
+  local bundle_name
   local first_entry
-  local updater_name="EchoAgent-v$VERSION-$target.app.tar.gz"
+  local updater_name="EchoPilot-v$VERSION-$target.app.tar.gz"
   local updater_path="$STAGE_DIR/$updater_name"
-  local canonical_dmg="$STAGE_DIR/EchoAgent-v$VERSION-$target.dmg"
+  local canonical_dmg="$STAGE_DIR/EchoPilot-v$VERSION-$target.dmg"
   local verification_dir="$WORK_DIR/verify-$target"
-  local extracted_app="$verification_dir/EchoAgent.app"
   local platform_signing="valid"
   local apps=()
   local candidate
@@ -272,8 +276,10 @@ package_macos_updater() {
   [[ ${#apps[@]} -eq 1 ]] \
     || die "Expected exactly one .app inside $(basename "$dmg"), found ${#apps[@]}"
   app_path="${apps[0]}"
-  [[ "$(basename "$app_path")" == "EchoAgent.app" ]] \
-    || die "Unexpected app bundle in $(basename "$dmg"): $(basename "$app_path")"
+  bundle_name="$(basename "$app_path")"
+  [[ "$bundle_name" == "EchoPilot.app" || "$bundle_name" == "EchoAgent.app" ]] \
+    || die "Unexpected app bundle in $(basename "$dmg"): $bundle_name"
+  local extracted_app="$verification_dir/$bundle_name"
 
   plist_path="$app_path/Contents/Info.plist"
   [[ -f "$plist_path" ]] || die "Info.plist missing from $app_path"
@@ -307,15 +313,15 @@ package_macos_updater() {
 
   # Match Tauri's updater layout: the .app directory is the archive root.
   COPYFILE_DISABLE=1 tar -czf "$updater_path" \
-    -C "$(dirname "$app_path")" "$(basename "$app_path")"
+    -C "$(dirname "$app_path")" "$bundle_name"
   tar -tzf "$updater_path" >/dev/null
   first_entry="$(tar -tzf "$updater_path" | sed -n '1p')"
-  [[ "$first_entry" == "EchoAgent.app" || "$first_entry" == "EchoAgent.app/"* ]] \
+  [[ "$first_entry" == "$bundle_name" || "$first_entry" == "$bundle_name/"* ]] \
     || die "Unexpected updater archive root for $target: $first_entry"
 
   mkdir -p "$verification_dir"
   tar -xzf "$updater_path" -C "$verification_dir"
-  [[ -d "$extracted_app" ]] || die "Updater round-trip lost EchoAgent.app for $target"
+  [[ -d "$extracted_app" ]] || die "Updater round-trip lost $bundle_name for $target"
   local extracted_version
   local extracted_executable
   local extracted_arches
@@ -346,12 +352,12 @@ package_macos_updater() {
   hdiutil detach "$mount_dir" -quiet
 }
 
-log_step "Preparing EchoAgent $VERSION artifacts"
+log_step "Preparing EchoPilot $VERSION artifacts"
 log_info "Windows: $(basename "$WINDOWS_EXE")"
 log_info "macOS ARM64: $(basename "$MAC_ARM64_DMG")"
 log_info "macOS x86_64: $(basename "$MAC_X64_DMG")"
 
-WINDOWS_NAME="EchoAgent-v$VERSION-windows-x86_64-setup.exe"
+WINDOWS_NAME="EchoPilot-v$VERSION-windows-x86_64-setup.exe"
 cp -p "$WINDOWS_EXE" "$STAGE_DIR/$WINDOWS_NAME"
 sign_artifact "$STAGE_DIR/$WINDOWS_NAME"
 log_ok "Prepared $WINDOWS_NAME"
@@ -374,20 +380,20 @@ cat > "$STAGE_DIR/artifacts.json" <<EOF
   },
   "updaterArtifacts": {
     "windows-x86_64": "$WINDOWS_NAME",
-    "darwin-aarch64": "EchoAgent-v$VERSION-darwin-aarch64.app.tar.gz",
-    "darwin-x86_64": "EchoAgent-v$VERSION-darwin-x86_64.app.tar.gz"
+    "darwin-aarch64": "EchoPilot-v$VERSION-darwin-aarch64.app.tar.gz",
+    "darwin-x86_64": "EchoPilot-v$VERSION-darwin-x86_64.app.tar.gz"
   },
   "manualInstallers": {
     "windows-x86_64": "$WINDOWS_NAME",
-    "darwin-aarch64": "EchoAgent-v$VERSION-darwin-aarch64.dmg",
-    "darwin-x86_64": "EchoAgent-v$VERSION-darwin-x86_64.dmg"
+    "darwin-aarch64": "EchoPilot-v$VERSION-darwin-aarch64.dmg",
+    "darwin-x86_64": "EchoPilot-v$VERSION-darwin-x86_64.dmg"
   }
 }
 EOF
 
 (
   cd "$STAGE_DIR"
-  shasum -a 256 EchoAgent-* > SHA256SUMS
+  shasum -a 256 EchoPilot-* > SHA256SUMS
 )
 
 mv "$STAGE_DIR" "$OUTPUT_DIR"

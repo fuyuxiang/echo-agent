@@ -72,7 +72,7 @@ async function checkedWorkspace(home, request) {
   if (cwd !== join(canonicalHome, 'workspaces', 'default')) {
     throw new Error('Native Office review workspace differs from the isolated default workspace');
   }
-  return { home: canonicalHome, cwd, directory: join(cwd, 'EchoAgent成果') };
+  return { home: canonicalHome, cwd, directory: join(cwd, 'EchoPilot成果') };
 }
 
 function checkedReceipt(value) {

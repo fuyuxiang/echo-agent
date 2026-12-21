@@ -185,7 +185,9 @@ impl Reader {
                     .and_then(|meta| meta.get("displayText"))
                     .and_then(Value::as_str);
                 let visible = display.unwrap_or_else(|| {
-                    if role == "user" && block.text.starts_with("你是 EchoAgent 的个人助理。")
+                    if role == "user"
+                        && (block.text.starts_with("你是 EchoPilot 的个人助理。")
+                            || block.text.starts_with("你是 EchoAgent 的个人助理。"))
                     {
                         block
                             .text
@@ -262,6 +264,20 @@ pub(super) fn model_context(messages: &[Message]) -> Option<String> {
 mod tests {
     use super::*;
     use agent_client_protocol::{ContentChunk, TextContent};
+
+    #[test]
+    fn restores_user_text_from_both_branded_prompt_versions() {
+        for product in ["EchoAgent", "EchoPilot"] {
+            let mut reader = Reader::default();
+            let prompt = format!("你是 {product} 的个人助理。\n\n用户消息：我的原话");
+            reader.consume(ReplayedUpdate::Acp(
+                SessionUpdate::UserMessageChunk(ContentChunk::new(prompt.into())),
+                None,
+            ));
+            reader.finish();
+            assert_eq!(reader.messages[0].text, "我的原话");
+        }
+    }
 
     #[test]
     fn restores_display_text_streams_and_failure_from_the_original_journal() {

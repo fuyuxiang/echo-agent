@@ -10,7 +10,7 @@ import { bundleDmg, createStagingImage, detachImage, mountedImages, rememberAtta
 function fixture(t) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "echo dmg's test-")));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const image = join(directory, 'rw.123.EchoAgent_0.3.11_x64.dmg');
+  const image = join(directory, 'rw.123.EchoPilot_0.3.11_x64.dmg');
   writeFileSync(image, 'temporary disk image');
   const entity = { 'dev-entry': '/dev/disk42', 'mount-point': '/Volumes/echo-dmg-test' };
   const mounted = { 'image-path': image, 'system-entities': [entity] };
@@ -53,8 +53,8 @@ for (const entry of ['direct', 'directory link', 'file link']) {
 
 test('disk image creation retries busy errors and discards partial images before publishing', t => {
   const { directory } = fixture(t);
-  const image = join(directory, 'rw.124.EchoAgent_0.3.11_x64.dmg');
-  const args = ['create', '-srcfolder', join(directory, 'EchoAgent.app'), '-format', 'UDRW', image];
+  const image = join(directory, 'rw.124.EchoPilot_0.3.11_x64.dmg');
+  const args = ['create', '-srcfolder', join(directory, 'EchoPilot.app'), '-format', 'UDRW', image];
   const delays = [], messages = [];
   let calls = 0, scratch;
   const status = createStagingImage(args, image, {
@@ -85,7 +85,7 @@ test('disk image creation retries busy errors and discards partial images before
 
 test('disk image creation preserves permanent failures and caps repeated contention', t => {
   const { directory } = fixture(t);
-  const image = join(directory, 'rw.124.EchoAgent_0.3.11_x64.dmg');
+  const image = join(directory, 'rw.124.EchoPilot_0.3.11_x64.dmg');
   for (const [result, expectedDelays] of [
     [{ status: 7, output: 'hdiutil: create failed - No space left on device' }, []],
     [{ status: 1, output: 'hdiutil: create failed - Resource busy' }, [2000, 4000, 8000, 16000]],
@@ -110,7 +110,7 @@ test('disk image creation preserves existing or concurrently created staging pat
   }), /Disk image already exists/);
   assert.equal(readFileSync(image, 'utf8'), 'temporary disk image');
 
-  const concurrent = join(directory, 'rw.124.EchoAgent_0.3.11_x64.dmg');
+  const concurrent = join(directory, 'rw.124.EchoPilot_0.3.11_x64.dmg');
   let scratch;
   assert.throws(() => createStagingImage(['create', concurrent], concurrent, {
     run: args => {
@@ -208,14 +208,14 @@ test('unreadable inventory fails closed, while already detached and deleted imag
 
 test('ownership records only regular staging images inside this build directory', t => {
   const { directory, image } = fixture(t);
-  const state = {}, name = 'EchoAgent_0.3.11_x64.dmg';
+  const state = {}, name = 'EchoPilot_0.3.11_x64.dmg';
   rememberAttachment(['attach', image], '/dev/disk42\tGUID_partition_scheme\n/dev/disk42s1\tApple_HFS\n', state, directory, name);
   assert.deepEqual(state, { '/dev/disk42': image, '/dev/disk42s1': image });
   for (const [path, dir, expected] of [[image, tmpdir(), name], [image, directory, 'another.dmg']]) {
     const rejected = {}; rememberAttachment(['attach', path], '/dev/disk99\tApple_HFS\n', rejected, dir, expected);
     assert.deepEqual(rejected, {});
   }
-  const link = join(directory, 'rw.999.EchoAgent_0.3.11_x64.dmg');
+  const link = join(directory, 'rw.999.EchoPilot_0.3.11_x64.dmg');
   try { symlinkSync(image, link); } catch (error) {
     if (process.platform === 'win32' && error.code === 'EPERM') return;
     throw error;
@@ -239,7 +239,7 @@ test('verification mount paths are compared canonically, including symlinked tem
 test('cleanup failure cannot turn a failed bundle into success or conceal a leaked mount', t => {
   const { directory, image } = fixture(t);
   for (const status of [0, 7]) {
-    assert.equal(bundleDmg(directory, 'EchoAgent_0.3.11_x64.dmg', {
+    assert.equal(bundleDmg(directory, 'EchoPilot_0.3.11_x64.dmg', {
       run: (_command, _args, options) => {
         writeFileSync(options.env.ECHO_DMG_STATE, JSON.stringify({ devices: { '/dev/disk42': image }, failedImages: [] }));
         return { status };
@@ -252,7 +252,7 @@ test('bundling scopes its utility shim, preserves failures, cleans up and never 
   const { directory, image } = fixture(t);
   for (const status of [0, 7]) {
     let shimDir, cleaned = 0;
-    assert.equal(bundleDmg(directory, 'EchoAgent_0.3.11_x64.dmg', {
+    assert.equal(bundleDmg(directory, 'EchoPilot_0.3.11_x64.dmg', {
       run: (command, args, options) => {
         assert.equal(command, 'pnpm');
         assert.deepEqual(args, ['tauri', 'bundle', '--bundles', 'dmg', '--verbose']);
@@ -271,7 +271,7 @@ test('bundling scopes its utility shim, preserves failures, cleans up and never 
 test('bundle cleanup does not restart an exhausted detach retry loop or retry each partition', t => {
   const { directory, image } = fixture(t);
   let calls = 0;
-  assert.equal(bundleDmg(directory, 'EchoAgent_0.3.11_x64.dmg', {
+  assert.equal(bundleDmg(directory, 'EchoPilot_0.3.11_x64.dmg', {
     run: (_command, _args, options) => {
       writeFileSync(options.env.ECHO_DMG_STATE, JSON.stringify({
         devices: { '/dev/disk42': image, '/dev/disk42s1': image }, failedImages: [image],

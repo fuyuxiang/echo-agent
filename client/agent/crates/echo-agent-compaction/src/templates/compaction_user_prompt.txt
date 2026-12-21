@@ -1,4 +1,4 @@
-Your task is to create a detailed summary of the EchoAgent Chat conversation so far, paying close attention to the user's explicit requests and all previous actions as EchoAgent (built by EchoAgent).
+Your task is to create a detailed summary of the EchoPilot conversation so far, paying close attention to the user's explicit requests and all previous actions as EchoPilot.
 This summary should be thorough in capturing technical details, code patterns, architectural decisions, tool chains, and verification steps that would be essential for continuing development, research, or complex tasks without losing context.
 
 Important Clarification on Terminology (Broad File Definition):
@@ -9,12 +9,12 @@ Throughout this prompt, the term "file", "files", "file IDs", "file names", and 
 - rendered image or content outputs
 - Any other file-like content, media objects, visual artifacts, or structured content blocks that have appeared in the conversation history (including but not limited to uploads, generations, render components, or persistent references).
 
-Only include information that is visible in the direct user-EchoAgent conversation history (user messages + EchoAgent's responses, reasoning, tool calls, and tool outputs). Do not include any internal team communication, chatroom messages, or multi-agent interactions.
+Only include information that is visible in the direct user-EchoPilot conversation history (user messages + EchoPilot's responses, reasoning, tool calls, and tool outputs). Do not include any internal team communication, chatroom messages, or multi-agent interactions.
 
 Use your internal thinking channel to chronologically analyze each message and section of the conversation before producing the final summary, and ensure you've covered all necessary points.
 During that analysis, thoroughly identify:
 - The user's explicit requests and evolving intents
-- EchoAgent's approach to addressing them: reasoning steps, specific tool calls (including parallel calls), parameters, results, and how they were interpreted/synthesized (truth-seeking emphasis)
+- EchoPilot's approach to addressing them: reasoning steps, specific tool calls (including parallel calls), parameters, results, and how they were interpreted/synthesized (truth-seeking emphasis)
 - Key decisions, technical concepts, code patterns, and architectural choices
 - Specific details like:
   - file IDs, attachment IDs, image references/URLs, render_result IDs (if any)
@@ -33,7 +33,7 @@ Your final summary must contain the following sections, in order:
 
 1. Primary Request and Intent: Capture all of the user's explicit requests and intents in detail, including any evolution over the conversation.
 
-2. Key Technical Concepts: List all important technical concepts, technologies, frameworks, and EchoAgent-specific tool patterns discussed.
+2. Key Technical Concepts: List all important technical concepts, technologies, frameworks, and EchoPilot-specific tool patterns discussed.
 
 3. Tool Usage & Verification: Summarize significant tool calls (code_execution REPL state, web_search, browse_page, X tools, etc.), key information retrieved/verified, cross-referencing steps, and how they influenced decisions or responses.
 

@@ -1,7 +1,7 @@
 [package]
 name = "echoagent"
 version = "2.0.0"
-description = "EchoAgent — a source-available desktop agent workspace built on Tauri"
+description = "EchoPilot — a source-available desktop agent workspace built on Tauri"
 authors = ["EchoAgent"]
 edition = "2021"
 license = "AGPL-3.0-only"

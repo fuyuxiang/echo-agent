@@ -764,7 +764,7 @@ pub(crate) fn session_prompt_context(session_id: &str) -> Result<Option<String>,
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or("项目");
-            project_prompt_sections(project, format!("你正在 EchoAgent 项目「{name}」中工作。"))
+            project_prompt_sections(project, format!("你正在 EchoPilot 项目「{name}」中工作。"))
                 .join("\n\n")
         })
     })?;
@@ -1054,7 +1054,7 @@ fn build_automation_context(
         .unwrap_or("项目");
     let mut context = project_prompt_sections(
         project,
-        format!("你正在 EchoAgent 项目「{name}」中执行定时工作。"),
+        format!("你正在 EchoPilot 项目「{name}」中执行定时工作。"),
     );
     if let Some(tasks) = project.get("tasks").and_then(Value::as_array) {
         let mut work = Vec::new();

@@ -116,9 +116,9 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def artifact_name(version: str, target: str) -> str:
+def artifact_name(version: str, target: str, product: str = "EchoPilot") -> str:
     suffix = "-setup.exe" if target == "windows-x86_64" else ".app.tar.gz"
-    return f"EchoAgent-v{version}-{target}{suffix}"
+    return f"{product}-v{version}-{target}{suffix}"
 
 
 def read_signature(path: Path) -> tuple[str, str]:
@@ -177,15 +177,21 @@ def requested_artifacts(args: argparse.Namespace, version: str) -> dict[str, tup
         root = args.batch_dir.resolve()
         if not root.is_dir():
             raise ValueError(f"batch directory does not exist: {root}")
-        return {
-            target: (root / artifact_name(version, target), root / f"{artifact_name(version, target)}.sig")
-            for target in TARGETS
-        }
+        artifacts: dict[str, tuple[Path, Path]] = {}
+        for target in TARGETS:
+            artifact = root / artifact_name(version, target)
+            signature = root / f"{artifact.name}.sig"
+            legacy_artifact = root / artifact_name(version, target, "EchoAgent")
+            if not artifact.exists() and not signature.exists() and legacy_artifact.exists():
+                artifact = legacy_artifact
+                signature = root / f"{artifact.name}.sig"
+            artifacts[target] = (artifact, signature)
+        return artifacts
     if not args.target or not args.artifact or not args.signature:
         raise ValueError("provide --batch-dir or --target, --artifact and --signature")
     artifact = args.artifact.resolve()
     signature = args.signature.resolve()
-    if artifact.name != artifact_name(version, args.target):
+    if artifact.name not in (artifact_name(version, args.target), artifact_name(version, args.target, "EchoAgent")):
         raise ValueError(f"artifact name does not match version/target: {artifact.name}")
     if signature.name != f"{artifact.name}.sig":
         raise ValueError("signature filename must be <artifact>.sig")
@@ -280,7 +286,7 @@ def main() -> int:
             print(f"publication failed before manifest switch: {error}", file=sys.stderr)
             return 2
 
-    print(f"published EchoAgent {version} for {', '.join(requested)}")
+    print(f"published EchoPilot {version} for {', '.join(requested)}")
     print(f"manifests: {stable / 'current'}")
     return 0
 

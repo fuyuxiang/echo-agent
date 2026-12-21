@@ -29,6 +29,7 @@ try {
     const saved = await page.evaluate(() => window.exportReview.saves[0]);
     assert.equal(saved.extension, "html");
     assert.match(saved.suggestedName, /\.html$/);
+    assert.match(saved.content, /🤖 EchoPilot/);
     assert.doesNotMatch(saved.content, /默认隐藏的内部过程/);
     assert.match(saved.content, /data:font\/woff2;base64,/);
     const file = join(output, `会话导出-${theme}.html`);

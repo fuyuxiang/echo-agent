@@ -45,7 +45,10 @@ export function ensureOfficeNodeWritable(projectRoot, stagedNode, platform = pro
 export function clearRetiredResourceCopies(projectRoot) {
   const resources = [join(projectRoot, "src-tauri", "resources")];
   for (const profile of outputProfiles(projectRoot)) {
-    resources.push(profile, join(profile, "bundle", "macos", "EchoAgent.app", "Contents", "Resources"));
+    resources.push(profile);
+    for (const bundle of ["EchoPilot.app", "EchoAgent.app"]) {
+      resources.push(join(profile, "bundle", "macos", bundle, "Contents", "Resources"));
+    }
   }
   for (const root of resources) {
     const payload = join(root, "theia");

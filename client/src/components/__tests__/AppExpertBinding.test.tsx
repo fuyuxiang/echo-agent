@@ -119,13 +119,14 @@ describe("expert task persistent binding admission", () => {
     expect(client.agentSend).toHaveBeenCalledTimes(1);
   });
 
-  it("先展示首页提交的内容，宿主确认后只发送一次", async () => {
+  it("创建中再次点新建任务保留等待预览，宿主确认后只发送一次", async () => {
     let finishWorkspace!: (cwd: string) => void;
     vi.mocked(client.agentPrepareTaskWorkspace).mockImplementationOnce(() => new Promise(resolve => { finishWorkspace = resolve; }));
     await start();
     const send = screen.getByRole("button", { name: "发送专家任务" });
     fireEvent.click(send);
     fireEvent.click(send);
+    fireEvent.click(screen.getByRole("button", { name: "返回首页新建" }));
     expect(screen.getByText("my unsent task", { selector: '[role="status"]' })).toBeVisible();
     expect(client.agentPrepareTaskWorkspace).toHaveBeenCalledTimes(1);
     expect(client.agentNewSession).not.toHaveBeenCalled();
@@ -217,6 +218,25 @@ describe("expert task persistent binding admission", () => {
     expect(useSessionsStore.getState().currentSessionId).toBe("history-A");
     expect(useSessionStore.getState().sessionId).toBe("history-A");
     expect(useSessionStore.getState().transcripts["late-new-session"].messages.some(message => message.parts.some(part => part.kind === "text" && part.text === "my unsent task"))).toBe(true);
+  });
+  it("创建中从历史会话点新建任务会回到等待预览", async () => {
+    let complete!: (id: string) => void;
+    vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    vi.mocked(sessionCatalog).mockResolvedValue([{ sessionId: "history-A", title: "History", cwd: "/workspace/A", currentModelId: "model-a" }]);
+    await start();
+    fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
+    await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "打开历史 A" }));
+    await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("history-A"));
+
+    fireEvent.click(screen.getByRole("button", { name: "返回首页新建" }));
+    expect(screen.getByText("my unsent task", { selector: '[role="status"]' })).toBeVisible();
+    expect(client.agentSend).not.toHaveBeenCalled();
+
+    await act(async () => { complete("resumed-task"); });
+    await screen.findByText("已进入会话");
+    expect(useSessionsStore.getState().currentSessionId).toBe("resumed-task");
+    expect(client.agentSend).toHaveBeenCalledExactlyOnceWith("resumed-task", "my unsent task", [], "my unsent task", expect.any(String));
   });
   it("waits for the native binding ACK before showing the task or sending its persona", async () => {
     let resolve!: (value:boolean)=>void;

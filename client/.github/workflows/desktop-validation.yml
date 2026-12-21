@@ -183,10 +183,10 @@ jobs:
         run: |
           mount_point="$RUNNER_TEMP/echoagent-validation"
           mkdir -p "$mount_point"
-          dmg="src-tauri/target/release/bundle/dmg/EchoAgent-v$(node scripts/release-version.mjs check)-${{ matrix.target }}.dmg"
+          dmg="src-tauri/target/release/bundle/dmg/EchoPilot-v$(node scripts/release-version.mjs check)-${{ matrix.target }}.dmg"
           trap 'node scripts/macos-dmg.mjs detach "$dmg" "$mount_point" || true' EXIT
           hdiutil attach -readonly -nobrowse -quiet -mountpoint "$mount_point" "$dmg"
-          node scripts/validate-packaged-desktop.mjs "$mount_point/EchoAgent.app/Contents/MacOS/echoagent"
+          node scripts/validate-packaged-desktop.mjs "$mount_point/EchoPilot.app/Contents/MacOS/echoagent"
       - name: Verify Windows install paths, repair, shortcuts and native IPC
         if: runner.os == 'Windows'
         env:
@@ -195,7 +195,7 @@ jobs:
         shell: pwsh
         run: |
           $version = node scripts/release-version.mjs check
-          $installer = Get-Item "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/EchoAgent-v$version-windows-x86_64-setup.exe"
+          $installer = Get-Item "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/EchoPilot-v$version-windows-x86_64-setup.exe"
           node scripts/inspect-windows-installer.mjs $installer.FullName $version
           if ($LASTEXITCODE -ne 0) { throw 'Windows installer embedded version check failed' }
           ./scripts/validate-windows-installer.ps1 -Installer $installer.FullName
