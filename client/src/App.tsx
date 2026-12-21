@@ -2068,7 +2068,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   ): Promise<boolean> => {
     if (!text.trim() && attachments.length === 0 && !draftReplyQuotes?.length && !queueItemId) return false;
     if (!currentSessionId) return handleSendNew(text, attachments);
-    const sessionId = currentSessionId;
+    let sessionId = currentSessionId;
     if (assistantScope && !assistantScope.historyOnly && !attachments.length && !queueItemId && !promptTextOverride && !draftReplyQuotes?.length) {
       const command = text.trim().replace(/[。！？!?]+$/u, "");
       const action = command.replace(/^(?:请)?(?:帮我|我想|我要|怎么|如何)?/, "");
@@ -2146,11 +2146,25 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       replyQuotes = claimed.replyQuotes;
       queuedDocument = claimed.documentEdit;
     }
-    preparingProjectTurns.current.add(sessionId);
+    const initialSessionId = sessionId;
+    preparingProjectTurns.current.add(initialSessionId);
     const retry = () => {
       if (queuePromptId) useMessageQueueStore.getState().settleSending(sessionId, "retry", queuePromptId);
     };
     try {
+      if (assistantScope && !assistantScope.historyOnly && !queueItemId && isTauriAvailable()) {
+        const session = await assistantOpen();
+        if (!isCurrentRuntime() || sessionStore.getState().sessionId !== initialSessionId) return false;
+        if (session.sessionId !== initialSessionId) {
+          sessionsStore.getState().upsert({ ...session, assistantConversation: true });
+          await handleSelectSession(session.sessionId, session.cwd, false, true);
+          if (!isCurrentRuntime() || sessionStore.getState().sessionId !== session.sessionId) return false;
+          sessionId = session.sessionId;
+          preparingProjectTurns.current.add(sessionId);
+          replyQuotes = undefined;
+          promptTextOverride = undefined;
+        }
+      }
       const cwd = findSessionSummary(sessionId)?.cwd;
       if (cwd && (isTauriAvailable() || historyOnlySession.current === sessionId)) {
         const workspace = await agentSessionWorkspaceStatus(sessionId, cwd);
@@ -2225,6 +2239,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (findSessionSummary(sessionId)) sessionsStore.getState().upsert({ sessionId, status: "failed" });
       return false;
     } finally {
+      preparingProjectTurns.current.delete(initialSessionId);
       preparingProjectTurns.current.delete(sessionId);
     }
   };

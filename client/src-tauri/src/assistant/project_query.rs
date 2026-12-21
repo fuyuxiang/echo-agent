@@ -5,15 +5,14 @@ use std::{
 
 use futures::{stream, StreamExt};
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
-use super::{conversation_for_operation, conversation_scope_current, list_local_tasks};
+use super::{check_catalog_audience, conversation_for_operation, list_local_tasks};
 use crate::{
-    org::{self, AssistantProjectReader},
+    org::{AssistantProjectReader, ProjectSessionBinding},
     projects::{local_project_chat_task, read_project_catalog},
     sessions::SessionSummary,
-    shell_fs::FilesystemAccess,
-    weixin::{self, ProjectReplySource},
+    weixin,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -98,104 +97,72 @@ impl ProjectQuery {
         audience: Option<&str>,
     ) -> Result<String, String> {
         let scope = conversation_for_operation(session_id, audience)?;
-        if !conversation_scope_current(app, &scope).await? {
-            return Err("微信或组织项目范围已变化，无法查询项目".into());
+        check_catalog_audience(&scope)?;
+        let (projects, incomplete) = self.catalog(app).await?;
+        let (reply, displayed) = self.format(&projects, incomplete);
+        if scope.audience != "local" {
+            let team_sources = projects[..displayed]
+                .iter()
+                .filter_map(|project| project.team_source.clone())
+                .collect();
+            weixin::scope_project_reply(app, session_id, prompt_id, &scope.audience, team_sources, true)?;
         }
+        Ok(reply)
+    }
 
-        let weixin = scope.audience != "local";
-        let workspaces = weixin
-            .then(|| weixin::assistant_workspaces(&scope.audience))
-            .transpose()?;
-        let sessions = if weixin {
-            weixin::assistant_sessions(app, &scope.audience)?
-        } else {
-            list_local_tasks(app, true)?
-        };
+    async fn catalog(&self, app: &AppHandle) -> Result<(Vec<ProjectOverview>, bool), String> {
+        let sessions = list_local_tasks(app, true)?;
         let sessions: HashMap<_, _> = sessions
             .iter()
             .map(|task| (task.session_id.as_str(), task))
             .collect();
-        let access = app.state::<FilesystemAccess>();
         let reader = AssistantProjectReader::current(app).await;
         let account = reader.as_ref().map(AssistantProjectReader::account_id);
         let mut projects: Vec<_> = read_project_catalog()?
             .into_iter()
             .filter(|project| self.matches(project))
-            .filter_map(|project| {
-                let full_workspace = workspaces.as_ref().is_none_or(|roots| {
-                    project["cwd"].as_str().is_some_and(|cwd| {
-                        access.require_workspace(cwd).is_ok_and(|path| {
-                            roots.iter().any(|root| path == std::path::Path::new(root))
-                        })
-                    })
-                });
-                personal_project(&project, &sessions, full_workspace, weixin, account)
-            })
+            .filter_map(|project| personal_project(&project, &sessions, account))
             .collect();
 
         let mut incomplete = false;
         if let Some(reader) = reader {
-            let mut grants = HashMap::<String, Vec<ProjectReplySource>>::new();
-            if weixin {
-                for id in sessions.keys() {
-                    if let Ok(Some(binding)) = org::project_binding(id) {
-                        if binding.account_id == reader.account_id() {
-                            grants.entry(binding.project_id.clone()).or_default().push(
-                                ProjectReplySource {
-                                    session_id: (*id).into(),
-                                    binding,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-            if !weixin || !grants.is_empty() {
-                match reader.list().await {
-                    Ok(list) => {
-                        let ids: Vec<_> = list
-                            .iter()
-                            .filter(|project| self.matches(project))
-                            .filter_map(|project| project["id"].as_str())
-                            .filter(|id| !weixin || grants.contains_key(*id))
-                            .map(str::to_owned)
-                            .collect();
-                        let reader = &reader;
-                        let mut snapshots = stream::iter(
-                            ids.into_iter()
-                                .map(|id| async move { reader.snapshot(&id).await }),
-                        )
-                        .buffered(4);
-                        while let Some(snapshot) = snapshots.next().await {
-                            match snapshot {
-                                Ok(snapshot) => {
-                                    let sources =
-                                        grants.get(snapshot["id"].as_str().unwrap_or_default());
-                                    if let Some(project) =
-                                        team_project(&snapshot, sources.map(Vec::as_slice))
-                                    {
-                                        merge_team_project(&mut projects, project);
-                                    }
+            match reader.list().await {
+                Ok(list) => {
+                    let ids: Vec<_> = list
+                        .iter()
+                        .filter(|project| self.matches(project))
+                        .filter_map(|project| project["id"].as_str().map(str::to_owned))
+                        .collect();
+                    let reader = &reader;
+                    let mut snapshots = stream::iter(
+                        ids.into_iter()
+                            .map(|id| async move { reader.snapshot(&id).await }),
+                    )
+                    .buffered(4);
+                    while let Some(snapshot) = snapshots.next().await {
+                        match snapshot {
+                            Ok(snapshot) => {
+                                if let Some(project) = team_project(&snapshot, reader.account_id()) {
+                                    merge_team_project(&mut projects, project);
                                 }
-                                Err(_) => incomplete = true,
                             }
+                            Err(_) => incomplete = true,
                         }
                     }
-                    Err(_) => incomplete = true,
                 }
-                reader.check_current().await?;
+                Err(_) => incomplete = true,
+            }
+            if reader.check_current().await.is_err() {
+                // Rebuild from local originals if the account changed during the query.
+                projects = read_project_catalog()?
+                    .into_iter()
+                    .filter(|project| self.matches(project))
+                    .filter_map(|project| personal_project(&project, &sessions, None))
+                    .collect();
+                incomplete = true;
             }
         }
-
-        let (reply, displayed) = self.format(&projects, incomplete);
-        if weixin {
-            let team_sources = projects[..displayed]
-                .iter()
-                .flat_map(|project| project.sources.iter().cloned())
-                .collect();
-            weixin::scope_project_reply(app, session_id, prompt_id, &scope.audience, team_sources)?;
-        }
-        Ok(reply)
+        Ok((projects, incomplete))
     }
 
     fn format(&self, projects: &[ProjectOverview], incomplete: bool) -> (String, usize) {
@@ -261,12 +228,23 @@ impl ProjectQuery {
     }
 }
 
+pub(super) async fn catalog_metadata(app: &AppHandle) -> Result<(Value, Vec<ProjectSessionBinding>), String> {
+    let query = ProjectQuery { target: None, view: ProjectView::Overview };
+    let (projects, incomplete) = query.catalog(app).await?;
+    let sources = projects.iter().filter_map(|project| project.team_source.clone()).collect();
+    let projects: Vec<_> = projects.into_iter().map(|project| {
+        serde_json::json!({"id":project.id, "name":project.name, "scope":project.scope})
+    }).collect();
+    Ok((serde_json::json!({"projects":projects, "incomplete":incomplete}), sources))
+}
+
 struct ProjectOverview {
+    id: Option<String>,
     name: String,
     scope: &'static str,
     team_id: Option<String>,
     tasks: Vec<ProjectWorkItem>,
-    sources: Vec<ProjectReplySource>,
+    team_source: Option<ProjectSessionBinding>,
 }
 
 impl ProjectOverview {
@@ -331,8 +309,6 @@ fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 fn personal_project(
     project: &Value,
     sessions: &HashMap<&str, &SessionSummary>,
-    full_workspace: bool,
-    weixin: bool,
     account: Option<&str>,
 ) -> Option<ProjectOverview> {
     if !project["originShared"].is_null() {
@@ -343,7 +319,6 @@ fn personal_project(
         let id = project["sharedProjects"][account].as_str()?;
         (project["deletedSharedProjects"][account].as_str() != Some(id)).then_some(id)
     });
-    let mut has_visible_session = false;
     let mut seen = HashSet::new();
     for (collection, entry) in ["tasks", "plans", "conversations"]
         .into_iter()
@@ -360,11 +335,9 @@ fn personal_project(
         let summary = id.and_then(|id| sessions.get(id)).copied();
         if summary.is_some_and(|summary| summary.archived == Some(true))
             || summary.is_none() && (entry["sessionArchived"] == true || entry["archived"] == true)
-            || weixin && (id.is_some() && summary.is_none() || id.is_none() && !full_workspace)
         {
             continue;
         }
-        has_visible_session |= summary.is_some();
         let title = if collection == "conversations" {
             summary
                 .map(|summary| summary.title.as_str())
@@ -393,9 +366,6 @@ fn personal_project(
             }),
         });
     }
-    if weixin && !full_workspace && !has_visible_session {
-        return None;
-    }
     // Older mirrors can carry a previous organization's project name without a local workspace.
     if tasks.is_empty()
         && project["cwd"].as_str().is_none()
@@ -410,15 +380,12 @@ fn personal_project(
         return None;
     }
     Some(ProjectOverview {
+        id: project["id"].as_str().map(str::to_owned),
         name: project["name"].as_str()?.into(),
-        scope: if weixin {
-            "个人项目，仅已授权任务"
-        } else {
-            "个人项目"
-        },
+        scope: "个人项目",
         tasks,
         team_id: team_id.map(str::to_owned),
-        sources: Vec::new(),
+        team_source: None,
     })
 }
 
@@ -454,57 +421,38 @@ fn personal_state(task: &Value, has_session: bool, session: Option<&SessionSumma
     }
 }
 
-fn team_project(project: &Value, grants: Option<&[ProjectReplySource]>) -> Option<ProjectOverview> {
-    let mut sources = Vec::new();
+fn team_project(project: &Value, account_id: &str) -> Option<ProjectOverview> {
+    let project_id = project["id"].as_str()?.to_owned();
     let tasks = project["tasks"]
         .as_array()?
         .iter()
-        .filter_map(|task| {
-            if let Some(grants) = grants {
-                let id = task["id"].as_str()?;
-                let source = grants
-                    .iter()
-                    .find(|source| source.binding.task_id.as_deref() == Some(id))?;
-                sources.push(source.clone());
-            }
-            Some(ProjectWorkItem {
-                title: task["title"].as_str().unwrap_or("未命名任务").into(),
-                state: match task["status"].as_str() {
-                    Some("pending") => WorkState::Pending,
-                    Some("in_progress") => WorkState::Running,
-                    Some("blocked") => WorkState::Blocked,
-                    Some("review") => WorkState::Review,
-                    Some("accepted") => WorkState::Accepted,
-                    _ => WorkState::Unknown,
-                },
-                detail: (task["status"] == "blocked")
-                    .then(|| task["reviewNote"].as_str().map(str::to_owned))
-                    .flatten(),
-                team_task_id: task["id"].as_str().map(str::to_owned),
-            })
+        .map(|task| ProjectWorkItem {
+            title: task["title"].as_str().unwrap_or("未命名任务").into(),
+            state: match task["status"].as_str() {
+                Some("pending") => WorkState::Pending,
+                Some("in_progress") => WorkState::Running,
+                Some("blocked") => WorkState::Blocked,
+                Some("review") => WorkState::Review,
+                Some("accepted") => WorkState::Accepted,
+                _ => WorkState::Unknown,
+            },
+            detail: (task["status"] == "blocked")
+                .then(|| task["reviewNote"].as_str().map(str::to_owned))
+                .flatten(),
+            team_task_id: task["id"].as_str().map(str::to_owned),
         })
         .collect();
-    // A shared project-level conversation authorizes the project name, not unrelated team tasks.
-    if let Some(grants) = grants {
-        if sources.is_empty() {
-            sources.push(
-                grants
-                    .iter()
-                    .find(|source| source.binding.task_id.is_none())?
-                    .clone(),
-            );
-        }
-    }
     Some(ProjectOverview {
+        id: Some(project_id.clone()),
         name: project["name"].as_str()?.into(),
-        scope: if grants.is_some() {
-            "团队项目，仅已授权任务"
-        } else {
-            "团队项目"
-        },
+        scope: "团队项目",
         tasks,
-        team_id: project["id"].as_str().map(str::to_owned),
-        sources,
+        team_id: Some(project_id.clone()),
+        team_source: Some(ProjectSessionBinding {
+            account_id: account_id.into(),
+            project_id,
+            task_id: None,
+        }),
     })
 }
 
@@ -526,7 +474,7 @@ fn merge_team_project(projects: &mut Vec<ProjectOverview>, team: ProjectOverview
                 .is_none_or(|id| !shared_tasks.contains(id))
         });
         local.tasks.extend(team.tasks);
-        local.sources = team.sources;
+        local.team_source = team.team_source;
         local.scope = team.scope;
     } else {
         projects.push(team);
@@ -557,8 +505,6 @@ mod tests {
                 ]
             }),
             &HashMap::new(),
-            true,
-            false,
             None,
         )
         .unwrap()];
@@ -586,56 +532,63 @@ mod tests {
     }
 
     #[test]
-    fn weixin_personal_project_keeps_individual_and_workspace_grants_distinct() {
+    fn empty_project_is_visible_in_the_echo_catalog() {
+        let query = ProjectQuery::parse("帮我查查有哪些项目").unwrap();
+        let project = personal_project(
+            &json!({"name":"123", "cwd":"/work/123", "tasks":[], "conversations":[]}),
+            &HashMap::new(),
+            None,
+        )
+        .unwrap();
+        let (reply, count) = query.format(&[project], false);
+        assert_eq!(count, 1);
+        assert!(reply.contains("**123**（个人项目）"));
+        assert!(reply.contains("已验收 0/0 项"));
+    }
+
+    #[test]
+    fn personal_catalog_includes_local_work_items_and_omits_team_mirrors() {
         let session: SessionSummary = serde_json::from_value(json!({
-            "sessionId":"allowed", "title":"已授权任务", "cwd":"/work", "permissionMode":"ask", "status":"awaiting_answer"
+            "sessionId":"local", "title":"项目任务", "cwd":"/work", "permissionMode":"ask", "status":"awaiting_answer"
         })).unwrap();
         let project = json!({"name":"月报", "tasks":[
-            {"sessionId":"allowed", "title":"已授权任务"},
-            {"sessionId":"private", "title":"其他目录任务"},
+            {"sessionId":"local", "title":"项目任务"},
             {"title":"还未分配会话的待办", "status":"pending"},
             {"title":"旧团队缓存", "originShared":{"account":"other", "projectId":"remote"}}
         ], "legacyPlans":[{"title":"已经迁移的历史副本"}]});
-        let sessions = HashMap::from([("allowed", &session)]);
-        let single = personal_project(&project, &sessions, false, true, None).unwrap();
-        assert_eq!(single.tasks.len(), 1);
-        assert_eq!(single.tasks[0].state, WorkState::Attention);
-        let workspace = personal_project(&project, &sessions, true, true, None).unwrap();
-        let titles: Vec<_> = workspace
+        let sessions = HashMap::from([("local", &session)]);
+        let project = personal_project(&project, &sessions, None).unwrap();
+        assert_eq!(project.tasks[0].state, WorkState::Attention);
+        let titles: Vec<_> = project
             .tasks
             .iter()
             .map(|task| task.title.as_str())
             .collect();
-        assert_eq!(titles, ["已授权任务", "还未分配会话的待办"]);
-        assert!(personal_project(&project, &HashMap::new(), false, true, None).is_none());
+        assert_eq!(titles, ["项目任务", "还未分配会话的待办"]);
+        assert!(project.team_source.is_none());
     }
 
     #[test]
-    fn weixin_team_projection_excludes_unshared_rows_and_their_counts() {
-        let snapshot = json!({"name":"发布准备", "tasks":[
-            {"id":"shared-task", "title":"发布说明", "status":"blocked", "reviewNote":"等待版本号"},
-            {"id":"private-task", "title":"未交接的计划", "status":"accepted"}
+    fn team_catalog_keeps_the_account_and_project_needed_to_check_delivery() {
+        let snapshot = json!({"id":"launch", "name":"发布准备", "tasks":[
+            {"id":"release-note", "title":"发布说明", "status":"blocked", "reviewNote":"等待版本号"},
+            {"id":"release-plan", "title":"发布计划", "status":"accepted"}
         ]});
-        let source = ProjectReplySource {
-            session_id: "shared-session".into(),
-            binding: org::ProjectSessionBinding {
+        let project = team_project(&snapshot, "team").unwrap();
+        assert_eq!(project.tasks.len(), 2);
+        assert_eq!(project.count(WorkState::Accepted), 1);
+        assert_eq!(
+            project.team_source,
+            Some(ProjectSessionBinding {
                 account_id: "team".into(),
                 project_id: "launch".into(),
-                task_id: Some("shared-task".into()),
-            },
-        };
-        let desktop = team_project(&snapshot, None).unwrap();
-        assert_eq!(desktop.count(WorkState::Accepted), 1);
-        let phone = team_project(&snapshot, Some(&[source])).unwrap();
-        assert_eq!(phone.tasks.len(), 1);
-        assert_eq!(phone.count(WorkState::Accepted), 0);
-        assert_eq!(phone.sources.len(), 1);
+                task_id: None,
+            }),
+        );
         let (reply, _) = ProjectQuery::parse("哪些项目有阻塞")
             .unwrap()
-            .format(&[phone], false);
+            .format(&[project], false);
         assert!(reply.contains("发布说明（有阻塞） · 等待版本号"));
-        assert!(!reply.contains("未交接的计划"));
-        assert!(team_project(&snapshot, Some(&[])).is_none());
     }
 
     #[test]
@@ -648,14 +601,13 @@ mod tests {
         let snapshot = json!({"id":"launch", "name":"发布准备", "tasks":[
             {"id":"shared-task", "title":"团队验收", "status":"accepted"}
         ]});
-        let mut projects =
-            vec![personal_project(&personal, &HashMap::new(), true, false, Some("team")).unwrap()];
-        merge_team_project(&mut projects, team_project(&snapshot, None).unwrap());
+        let mut projects = vec![personal_project(&personal, &HashMap::new(), Some("team")).unwrap()];
+        merge_team_project(&mut projects, team_project(&snapshot, "team").unwrap());
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].tasks.len(), 2);
         assert_eq!(projects[0].count(WorkState::Accepted), 1);
-        let other =
-            personal_project(&personal, &HashMap::new(), true, false, Some("other")).unwrap();
+        assert!(projects[0].team_source.is_some());
+        let other = personal_project(&personal, &HashMap::new(), Some("other")).unwrap();
         assert!(other.team_id.is_none());
     }
 }

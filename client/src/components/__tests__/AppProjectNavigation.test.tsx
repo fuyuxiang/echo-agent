@@ -46,6 +46,7 @@ vi.mock("@/components/ChatView", async () => {
     {props.introduction}
     <output data-testid="chat-model">{props.apiReady ? props.modelId : props.setupHint}</output>
     <button onClick={() => void props.onSend("微信连接", [])}>发送微信连接指令</button>
+    <button onClick={() => void props.onSend("帮我查查有哪些项目", [])}>查询 Echo 项目</button>
     <output data-testid="composer-state">{props.draftOnly ? "只读" : "可编辑"}</output>
   </> };
 });
@@ -162,6 +163,35 @@ it.each([false, true])("Echo 连接微信=%s 时沿用会话界面，不轮询�
   expect(screen.queryByRole("region", { name: "待确认的助理操作" })).toBeNull();
   expect(vi.mocked(invoke).mock.calls.some(([command]) =>
     ["assistant_actions", "assistant_files", "assistant_activity"].includes(String(command)))).toBe(false);
+});
+
+it("Echo 历史权限变化时，在新会话发送普通查询", async () => {
+  const previous = { sessionId: "assistant-previous", cwd: "/workspace/Assistant/previous", title: "Echo", currentModelId: "model-a" };
+  const current = { sessionId: "assistant-current", cwd: "/workspace/Assistant/current", title: "Echo", currentModelId: "model-a" };
+  const scope = { historyOnly: false, weixinConnected: true };
+  vi.mocked(sessionCatalog).mockResolvedValue([previous, current]);
+  vi.mocked(client.agentSend).mockClear();
+  const open = vi.fn().mockResolvedValueOnce({ ...previous, ...scope }).mockResolvedValue({ ...current, ...scope });
+  const invokeOther = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "assistant_session_scope") return scope;
+    if (command === "assistant_open") return open();
+    if (command === "assistant_preferences") return { ...defaultAssistantPreferences, configured: true };
+    if (command === "agent_session_workspace_status") return { status: "ready", loaded: true };
+    return invokeOther?.(command, args) ?? null;
+  });
+  await start();
+  fireEvent.click(screen.getByRole("button", { name: "打开我的助理" }));
+  await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe(previous.sessionId));
+  await waitFor(() => expect(screen.getByTestId("chat-model")).toHaveTextContent("model-a"));
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "查询 Echo 项目" }));
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalled());
+    expect(vi.mocked(client.agentSend).mock.calls.map(([sessionId]) => sessionId)).toEqual([current.sessionId]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("快速连点 Echo 只打开一次，选中时不重放历史，离开后回到原会话", async () => {

@@ -5,7 +5,7 @@ mod legacy_chat;
 mod project_query;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -173,6 +173,8 @@ struct Conversation {
     session_id: Option<String>,
     #[serde(default)]
     shared_project_sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    catalog_sources: Vec<crate::org::ProjectSessionBinding>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -231,6 +233,73 @@ fn store_path() -> PathBuf {
 
 fn read_store() -> Result<Store, String> {
     read_at(&store_path())
+}
+
+const ACCOUNT_NOTICE: &str = "echo-account";
+
+pub(crate) fn adopt_bound_account_state(audience: &str) -> Result<(), String> {
+    let store = read_store()?;
+    if !store.memories.iter().any(|entry| entry.audience == audience)
+        && !store.watches.iter().any(|entry| entry.audience == audience)
+        && !store.file_watches.iter().any(|entry| entry.audience == audience)
+        && !store.schedules.iter().any(|entry| entry.audience == audience)
+        && !store.ignored_discoveries.iter().any(|(owner, _)| owner == audience)
+    {
+        return Ok(());
+    }
+    update(|store| {
+        merge_bound_account_state(store, audience);
+        Ok(())
+    })
+}
+
+fn merge_bound_account_state(store: &mut Store, audience: &str) {
+    fn merge<T, K: std::hash::Hash + Eq>(
+        entries: &mut Vec<T>,
+        audience: &str,
+        owner: impl Fn(&mut T) -> &mut String,
+        key: impl Fn(&T) -> K,
+    ) {
+        let mut seen = HashSet::new();
+        entries.reverse();
+        entries.retain_mut(|entry| {
+            let origin = owner(entry);
+            if origin == audience {
+                *origin = "local".into();
+            }
+            origin != "local" || seen.insert(key(entry))
+        });
+        entries.reverse();
+    }
+    merge(&mut store.memories, audience, |entry| &mut entry.audience, |entry| entry.key.clone());
+    merge(&mut store.watches, audience, |entry| &mut entry.audience, |entry| entry.session_id.clone());
+    merge(&mut store.file_watches, audience, |entry| &mut entry.audience, |entry| {
+        (entry.session_id.clone(), entry.relative_path.clone())
+    });
+    for schedule in &mut store.schedules {
+        if schedule.audience == audience {
+            schedule.audience = "local".into();
+        }
+    }
+    let mut days: HashMap<String, Option<String>> = HashMap::new();
+    store.schedules.retain_mut(|schedule| {
+        if schedule.audience != "local" {
+            return true;
+        }
+        if let Some(day) = days.get_mut(&schedule.time) {
+            if schedule.last_day.as_ref() > day.as_ref() {
+                *day = schedule.last_day.clone();
+            }
+            false
+        } else {
+            days.insert(schedule.time.clone(), schedule.last_day.clone());
+            true
+        }
+    });
+    for schedule in store.schedules.iter_mut().filter(|entry| entry.audience == "local") {
+        schedule.last_day = days.remove(&schedule.time).flatten();
+    }
+    merge(&mut store.ignored_discoveries, audience, |entry| &mut entry.0, |entry| entry.1.clone());
 }
 
 fn read_at(path: &Path) -> Result<Store, String> {
@@ -471,6 +540,9 @@ pub(crate) async fn open(app: &AppHandle) -> Result<SessionSummary, String> {
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await;
+    if let Ok(Some(audience)) = crate::weixin::assistant_audience() {
+        adopt_bound_account_state(&audience)?;
+    }
     // Keep the desktop session stable across binding changes. The earlier
     // conversations still provide their original transcripts to the timeline.
     let pending = loop {
@@ -479,16 +551,26 @@ pub(crate) async fn open(app: &AppHandle) -> Result<SessionSummary, String> {
         let Some(session) = scope.session_id.as_deref() else {
             break Some(scope);
         };
-        if let Some(summary) = crate::sessions::find_session_summary(session)?
-            .filter(|summary| !summary.hidden && summary.archived != Some(true))
-        {
-            return Ok(summary);
+        let summary = crate::sessions::find_session_summary(session)?
+            .filter(|summary| !summary.hidden && summary.archived != Some(true));
+        let history_allowed = history_access_current(app, &scope).await;
+        if let Some(summary) = summary {
+            if history_allowed {
+                return Ok(summary);
+            }
+            if has_live_prompt(session) {
+                return Err("Echo 正在结束上一轮，请稍后重试".into());
+            }
         }
         update(|store| {
             if let Some(previous) = store.conversations.iter_mut().find(|item| {
                 item.audience == "local" && item.session_id.as_deref() == Some(session)
             }) {
-                previous.audience = format!("retired-local:{session}");
+                previous.audience = if history_allowed {
+                    format!("retired-local:{session}")
+                } else {
+                    format!("retired-restricted:{session}")
+                };
             }
             Ok(())
         })?;
@@ -514,6 +596,7 @@ pub(crate) async fn open(app: &AppHandle) -> Result<SessionSummary, String> {
                 cwd: cwd.clone(),
                 session_id: None,
                 shared_project_sources: Vec::new(),
+                catalog_sources: Vec::new(),
             });
             Ok(())
         })?;
@@ -552,18 +635,38 @@ pub(crate) async fn open(app: &AppHandle) -> Result<SessionSummary, String> {
     crate::sessions::find_session_summary(&id)?.ok_or_else(|| "助理会话尚未保存，请重新打开".into())
 }
 
-pub(crate) fn prompt_context(session_id: &str, audience: Option<&str>) -> Result<Value, String> {
+pub(crate) async fn prompt_context(
+    app: &AppHandle,
+    session_id: &str,
+    audience: Option<&str>,
+) -> Result<Value, String> {
     let preferences = assistant_preferences()?;
     let style = match preferences.style {
         ReplyStyle::Default => "默认",
         ReplyStyle::Concise => "简洁，先给结论",
         ReplyStyle::Detailed => "详细，提供必要背景",
     };
-    let recent_updates: Vec<_> = conversation_chat_updates(session_id, read_store()?.chat_updates, 6, false)?
+    let updates = conversation_chat_updates(session_id, read_store()?.chat_updates, 6, false)?;
+    let recent_updates: Vec<_> = readable_updates(app, updates).await
         .into_iter().rev()
         .take(6)
-        .map(|entry| json!({"message": entry.body, "sourceTask": entry.source_session, "relatedTask": entry.related_session, "at": entry.at}))
-        .collect();
+        .map(|mut entry| {
+            for source in entry.source_session.iter().chain(&entry.related_session) {
+                if crate::org::project_binding(source)?.is_some() {
+                    remember_project_source(session_id, source)?;
+                }
+            }
+            if let (Some(audience), Some(source)) = (audience, &entry.source_session) {
+                if entry.id.starts_with("file-")
+                    && !crate::weixin::assistant_authorization(audience)
+                        .is_ok_and(|auth| auth.check_session(app, source).is_ok())
+                {
+                    entry.body = "你关注的任务有更新。".into();
+                }
+            }
+            Ok(json!({"message": entry.body, "sourceTask": entry.source_session, "relatedTask": entry.related_session, "at": entry.at}))
+        })
+        .collect::<Result<_, String>>()?;
     Ok(json!({
         "recentProactiveMessages": recent_updates,
         "name": if preferences.name.is_empty() { "Echo" } else { &preferences.name },
@@ -571,7 +674,7 @@ pub(crate) fn prompt_context(session_id: &str, audience: Option<&str>) -> Result
         "style": style,
         "instructions": preferences.instructions,
         "proactive": preferences.proactive,
-        "rememberedPreferences": memory_values(audience.unwrap_or("local"))?,
+        "rememberedPreferences": memory_values()?,
     }))
 }
 
@@ -587,31 +690,55 @@ fn previous_conversations(store: &Store, session_id: &str) -> Vec<Conversation> 
 
 #[tauri::command]
 pub(crate) async fn assistant_legacy_messages(
+    app: AppHandle,
     session_id: String,
 ) -> Result<Vec<legacy_chat::Message>, String> {
+    let sources = accessible_legacy_conversations(&app, &session_id, None).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        legacy_chat::load(previous_conversations(&read_store()?, &session_id))
+        legacy_chat::load(sources)
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
 pub(crate) async fn legacy_prompt_context(
+    app: &AppHandle,
     session_id: &str,
     audience: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let mut sources = previous_conversations(&read_store()?, session_id);
-    if let Some(audience) = audience {
-        sources.retain(|entry| {
-            entry.audience == audience || entry.audience == "local"
-                || entry.audience.starts_with("retired-local:")
-        });
+    let sources = accessible_legacy_conversations(app, session_id, audience).await?;
+    let task_sources = sources.iter().flat_map(|entry| entry.shared_project_sources.iter());
+    for source in task_sources {
+        remember_project_source(session_id, source)?;
+    }
+    let catalog_sources: Vec<_> = sources.iter().flat_map(|entry| entry.catalog_sources.clone()).collect();
+    if !catalog_sources.is_empty() {
+        save_catalog_sources(session_id, catalog_sources)?;
     }
     tauri::async_runtime::spawn_blocking(move || {
         legacy_chat::load(sources).map(|messages| legacy_chat::model_context(&messages))
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+async fn accessible_legacy_conversations(
+    app: &AppHandle,
+    session_id: &str,
+    audience: Option<&str>,
+) -> Result<Vec<Conversation>, String> {
+    let mut result = Vec::new();
+    for entry in previous_conversations(&read_store()?, session_id) {
+        let allowed = audience.is_none_or(|audience| {
+            entry.audience == audience || entry.audience.starts_with("retired-local:")
+        });
+        if allowed && !entry.audience.starts_with("retired-restricted:")
+            && history_access_current(app, &entry).await
+        {
+            result.push(entry);
+        }
+    }
+    Ok(result)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1042,6 +1169,45 @@ async fn authorized_project_tasks(
     Ok(allowed)
 }
 
+pub(crate) struct CatalogTask {
+    pub(crate) summary: SessionSummary,
+    pub(crate) project: Option<crate::org::ProjectSessionBinding>,
+}
+
+pub(crate) async fn catalog_tasks(app: &AppHandle, archived: bool) -> Result<Vec<CatalogTask>, String> {
+    let reader = crate::org::AssistantProjectReader::current(app).await;
+    let mut snapshots = HashMap::new();
+    let mut results = Vec::new();
+    for summary in list_local_tasks(app, archived)? {
+        if (summary.archived == Some(true)) != archived {
+            continue;
+        }
+        let Ok(project) = crate::org::project_binding(&summary.session_id) else {
+            continue;
+        };
+        if let Some(binding) = &project {
+            let Some(reader) = &reader else { continue };
+            if !reader.can_read(binding, &mut snapshots).await {
+                continue;
+            }
+        }
+        results.push(CatalogTask { summary, project });
+    }
+    if let Some(reader) = reader {
+        if reader.check_current().await.is_err() {
+            results.retain(|task| task.project.is_none());
+        }
+    }
+    Ok(results)
+}
+
+async fn catalog_task(app: &AppHandle, id: &str) -> Result<CatalogTask, String> {
+    catalog_tasks(app, false).await?
+        .into_iter()
+        .find(|entry| entry.summary.session_id == id)
+        .ok_or_else(|| "找不到可查看的任务".into())
+}
+
 async fn target_task(
     app: &AppHandle,
     scope: &Conversation,
@@ -1059,7 +1225,7 @@ async fn target_task(
         crate::weixin::assistant_authorization(&scope.audience)?.check_session(app, session_id)?;
     }
     if crate::org::require_assistant_task_access(app, session_id).await? {
-        remember_project_source(scope, session_id)?;
+        remember_project_source(scope.session_id.as_deref().ok_or("助理会话已失效")?, session_id)?;
     }
     Ok(task)
 }
@@ -1720,39 +1886,38 @@ async fn execute_action(
             Ok("任务置顶状态已更新".into())
         }
         Action::Watch { target, recurring } => {
-            let task = target_task(app, scope, &target).await?;
+            let task = catalog_task(app, &target).await?;
             update(|store| {
-                if store.watches.len() >= 100 {
+                store.watches.retain(|watch| {
+                    !(watch.session_id == target && watch.audience == "local")
+                });
+                if store.watches.iter().filter(|watch| watch.audience == "local").count() >= 100 {
                     return Err("关注数量已达上限".into());
                 }
-                store.watches.retain(|watch| {
-                    !(watch.session_id == target && watch.audience == scope.audience)
-                });
                 store
                     .ignored_discoveries
-                    .retain(|(audience, id)| audience != &scope.audience || id != &target);
+                    .retain(|(audience, id)| audience != "local" || id != &target);
                 store.watches.push(Watch {
                     id: Uuid::now_v7().to_string(),
                     session_id: target,
-                    audience: scope.audience.clone(),
+                    audience: "local".into(),
                     recurring,
                     last_prompt_id: None,
                 });
                 Ok(())
             })?;
-            Ok(format!("已关注《{}》", task.title))
+            Ok(format!("已关注《{}》", task.summary.title))
         }
         Action::Unwatch { target } => {
-            target_task(app, scope, &target).await?;
             let cancelled = update(|store| {
                 store.watches.retain(|watch| {
-                    !(watch.session_id == target && watch.audience == scope.audience)
+                    !(watch.session_id == target && watch.audience == "local")
                 });
                 let cancelled: HashSet<_> = store
                     .notices
                     .iter()
                     .filter(|notice| {
-                        notice.audience == scope.audience
+                        is_account_notice(notice, &scope.audience)
                             && (notice.source_session.as_ref() == Some(&target)
                                 || notice.related_session.as_ref() == Some(&target))
                     })
@@ -1763,13 +1928,13 @@ async fn execute_action(
                     .retain(|notice| !cancelled.contains(&notice.id));
                 store
                     .file_watches
-                    .retain(|watch| watch.audience != scope.audience || watch.session_id != target);
+                    .retain(|watch| watch.audience != "local" || watch.session_id != target);
                 let cancelled = cancel_updates(store, |entry| {
                     entry.session_id == scope.session_id.as_deref().unwrap_or_default()
                         && (entry.source_session.as_ref() == Some(&target)
                             || entry.related_session.as_ref() == Some(&target))
                 });
-                let key = (scope.audience.clone(), target);
+                let key = ("local".into(), target);
                 if !store.ignored_discoveries.contains(&key) {
                     if store.ignored_discoveries.len() >= 200 {
                         store.ignored_discoveries.remove(0);
@@ -1786,18 +1951,18 @@ async fn execute_action(
             let (digest, text_excerpt) = file_watch_version(app, &task, &path)?;
             update(|store| {
                 if store.file_watches.iter().any(|watch| {
-                    watch.audience == scope.audience
+                    watch.audience == "local"
                         && watch.session_id == target
                         && watch.relative_path == path
                 }) {
                     return Ok(());
                 }
-                if store.file_watches.len() >= 20 {
+                if store.file_watches.iter().filter(|watch| watch.audience == "local").count() >= 20 {
                     return Err("已达到文件关注数量上限".into());
                 }
                 store.file_watches.push(FileWatch {
                     id: Uuid::now_v7().to_string(),
-                    audience: scope.audience.clone(),
+                    audience: "local".into(),
                     session_id: target,
                     relative_path: path.clone(),
                     digest,
@@ -1811,10 +1976,10 @@ async fn execute_action(
             let cancelled = update(|store| {
                 store
                     .file_watches
-                    .retain(|watch| watch.id != watch_id || watch.audience != scope.audience);
+                    .retain(|watch| watch.id != watch_id || watch.audience != "local");
                 let prefix = format!("file-{watch_id}-");
                 store.notices.retain(|notice| {
-                    notice.audience != scope.audience || !notice.id.starts_with(&prefix)
+                    !is_account_notice(notice, &scope.audience) || !notice.id.starts_with(&prefix)
                 });
                 Ok(cancel_updates(store, |entry| {
                     Some(entry.session_id.as_str()) == scope.session_id.as_deref()
@@ -1830,12 +1995,15 @@ async fn execute_action(
             let schedule_id = Uuid::now_v7().to_string();
             let memo = when.format("%H:%M").to_string();
             update(|store| {
-                if store.schedules.len() >= 40 {
+                if store.schedules.iter().any(|entry| entry.audience == "local" && entry.time == memo) {
+                    return Ok(());
+                }
+                if store.schedules.iter().filter(|entry| entry.audience == "local").count() >= 40 {
                     return Err("定时汇总数量已达上限".into());
                 }
                 store.schedules.push(DigestSchedule {
                     id: schedule_id.clone(),
-                    audience: scope.audience.clone(),
+                    audience: "local".into(),
                     time: memo.clone(),
                     last_day: chrono::Local::now()
                         .date_naive()
@@ -1847,16 +2015,19 @@ async fn execute_action(
             Ok(format!("已设置每天 {memo}（本机时间）汇报任务"))
         }
         Action::Unschedule { schedule_id } => {
-            update(|store| {
+            let cancelled = update(|store| {
                 let count = store.schedules.len();
                 store
                     .schedules
-                    .retain(|entry| entry.id != schedule_id || entry.audience != scope.audience);
+                    .retain(|entry| entry.id != schedule_id || entry.audience != "local");
                 if count == store.schedules.len() {
                     return Err("未找到这项定时汇总".into());
                 }
-                Ok(())
+                let prefix = format!("digest-{schedule_id}-");
+                store.notices.retain(|notice| !notice.id.starts_with(&prefix));
+                Ok(cancel_updates(store, |entry| entry.id.starts_with(&prefix)))
             })?;
+            settle_cancelled_updates(app, &cancelled);
             Ok("已取消定时汇总".into())
         }
         Action::LinkProject { target, project_id } => {
@@ -1880,12 +2051,12 @@ async fn execute_action(
             update(|store| {
                 store
                     .memories
-                    .retain(|item| item.audience != scope.audience || item.key != key);
-                if store.memories.len() >= 128 {
+                    .retain(|item| item.audience != "local" || item.key != key);
+                if store.memories.iter().filter(|item| item.audience == "local").count() >= 128 {
                     return Err("助理记忆数量已达上限".into());
                 }
                 store.memories.push(Memory {
-                    audience: scope.audience.clone(),
+                    audience: "local".into(),
                     key,
                     value,
                 });
@@ -1897,7 +2068,7 @@ async fn execute_action(
             update(|store| {
                 store
                     .memories
-                    .retain(|item| item.audience != scope.audience || item.key != key);
+                    .retain(|item| item.audience != "local" || item.key != key);
                 Ok(())
             })?;
             Ok("已移除这条助理记忆".into())
@@ -2209,17 +2380,13 @@ async fn action_details(
             target,
             String::new(),
         ),
-        Action::Watch { target, recurring } => (
-            "关注任务",
-            target,
-            if *recurring {
-                "持续关注"
-            } else {
-                "下次结束时提醒"
-            }
-            .into(),
-        ),
-        Action::Unwatch { target } => ("取消关注", target, String::new()),
+        Action::Watch { target, recurring } => {
+            let task = catalog_task(app, target).await?;
+            track_catalog_sources(app, scope, task.project.into_iter().collect())?;
+            let detail = if *recurring { "持续关注" } else { "下次结束时提醒" };
+            return Ok(("关注任务".into(), format!("《{}》{detail}", task.summary.title)));
+        }
+        Action::Unwatch { target } => return Ok(("取消关注".into(), format!("任务编号 {target}"))),
         Action::WatchFile { target, path } => {
             let task = target_task(app, scope, target).await?;
             file_watch_path(app, &task, path)?;
@@ -2229,12 +2396,12 @@ async fn action_details(
             ));
         }
         Action::UnwatchFile { watch_id } => {
-            let file = read_store()?
+            let _file = read_store()?
                 .file_watches
                 .into_iter()
-                .find(|watch| watch.id == *watch_id && watch.audience == scope.audience)
+                .find(|watch| watch.id == *watch_id && watch.audience == "local")
                 .ok_or("未找到这项文件关注")?;
-            return Ok(("停止关注文件".into(), file.relative_path));
+            return Ok(("停止关注文件".into(), format!("关注编号 {watch_id}")));
         }
         Action::Schedule { time } => {
             if time.is_empty() || !check_clock(time) {
@@ -2249,7 +2416,7 @@ async fn action_details(
             let schedule = read_store()?
                 .schedules
                 .into_iter()
-                .find(|entry| entry.id == *schedule_id && entry.audience == scope.audience)
+                .find(|entry| entry.id == *schedule_id && entry.audience == "local")
                 .ok_or("未找到这项定时汇总")?;
             return Ok(("取消定时汇总".into(), format!("每天 {}", schedule.time)));
         }
@@ -2321,6 +2488,7 @@ impl ReadQuery {
             .map(Self)
     }
 
+    /// Both entry points read the desktop account catalog. The audience scopes reply delivery.
     pub(crate) async fn reply(
         self,
         app: &AppHandle,
@@ -2329,7 +2497,7 @@ impl ReadQuery {
         audience: Option<&str>,
     ) -> Result<String, String> {
         match self.0 {
-            ReadQueryKind::Tasks(query) => query.reply(app, session_id, audience).await,
+            ReadQueryKind::Tasks(query) => query.reply(app, session_id, prompt_id, audience).await,
             ReadQueryKind::Projects(query) => {
                 query.reply(app, session_id, prompt_id, audience).await
             }
@@ -2341,6 +2509,7 @@ impl ReadQuery {
 enum TaskListQuery {
     All,
     Running,
+    Archived,
 }
 
 impl TaskListQuery {
@@ -2350,6 +2519,7 @@ impl TaskListQuery {
                 r"^(?:请)?(?:帮我)?(?:看一下|看看|查一下|查查|查询一下|查询|列出|告诉我)?",
                 r"(?:现在|当前|目前)?(?:(?:还有|有)?哪些任务(?<running>(?:还在|正在|在)?(?:执行|运行)(?:中)?)?",
                 r"|(?<running_prefix>(?:正在|在)(?:执行|运行)(?:中)?的任务)(?:有哪些)?",
+                r"|(?<archived>有哪些(?:已)?归档(?:的)?任务|(?:已)?归档(?:的)?任务(?:有哪些|列表|清单))",
                 r"|(?:任务列表|任务清单|任务和状态))$"
             ))
             .expect("valid task list question pattern")
@@ -2360,7 +2530,9 @@ impl TaskListQuery {
             .trim_end();
         let groups = TASK_QUERY.captures(question)?;
         Some(
-            if groups
+            if groups.name("archived").is_some() {
+                Self::Archived
+            } else if groups
                 .name("running")
                 .or_else(|| groups.name("running_prefix"))
                 .is_some()
@@ -2376,41 +2548,39 @@ impl TaskListQuery {
         self,
         app: &AppHandle,
         session_id: &str,
+        prompt_id: &str,
         audience: Option<&str>,
     ) -> Result<String, String> {
         let scope = conversation_for_operation(session_id, audience)?;
-        if !conversation_scope_current(app, &scope).await? {
-            return Err("微信或组织项目范围已变化，无法查询任务".into());
-        }
-        let mut tasks = list_tasks(app, &scope.audience).await?;
+        check_catalog_audience(&scope)?;
+        let mut tasks = catalog_tasks(app, self == Self::Archived).await?;
         if self == Self::Running {
-            tasks.retain(|task| task.status.as_deref() == Some("working"));
+            tasks.retain(|task| task.summary.status.as_deref() == Some("working"));
         }
-        let (reply, shown) = self.format(&tasks);
+        let summaries: Vec<_> = tasks.iter().map(|task| &task.summary).collect();
+        let (reply, shown) = self.format(summaries);
         if scope.audience != "local" {
-            for task in &tasks[..shown] {
-                if crate::org::require_assistant_task_access(app, &task.session_id).await? {
-                    remember_project_source(&scope, &task.session_id)?;
-                }
-            }
-            crate::weixin::assistant_authorization(&scope.audience)?;
+            let projects = tasks.into_iter().take(shown).filter_map(|task| task.project).collect();
+            crate::weixin::scope_project_reply(app, session_id, prompt_id, &scope.audience, projects, true)?;
         }
         Ok(reply)
     }
 
-    fn format(self, tasks: &[SessionSummary]) -> (String, usize) {
+    fn format(self, tasks: Vec<&SessionSummary>) -> (String, usize) {
         use std::fmt::Write;
 
         if tasks.is_empty() {
             let empty = match self {
                 Self::All => "当前没有可查看的任务。",
                 Self::Running => "当前可查看的任务中没有正在执行的任务。",
+                Self::Archived => "当前没有可查看的归档任务。",
             };
             return (empty.into(), 0);
         }
         let kind = match self {
             Self::All => "可查看的任务",
             Self::Running => "正在执行的任务",
+            Self::Archived => "归档任务",
         };
         let mut reply = format!("{kind}共 {} 个。\n", tasks.len());
         for (index, task) in tasks.iter().enumerate() {
@@ -2464,57 +2634,42 @@ async fn task_context(
         return Ok(json!({"workspaces": roots}));
     }
     if args.get("watches").and_then(Value::as_bool) == Some(true) {
-        let watches = read_store()?
-            .watches
+        let catalogue = catalog_tasks(app, false).await?;
+        let known: HashSet<_> = catalogue.iter().map(|task| task.summary.session_id.as_str()).collect();
+        let store = read_store()?;
+        let watches = store.watches
             .into_iter()
-            .filter(|watch| watch.audience == scope.audience)
+            .filter(|watch| watch.audience == "local" && known.contains(watch.session_id.as_str()))
             .collect::<Vec<_>>();
-        let file_watches: Vec<_> = read_store()?.file_watches.into_iter()
-            .filter(|watch| watch.audience == scope.audience)
+        let file_watches: Vec<_> = store.file_watches.into_iter()
+            .filter(|watch| watch.audience == "local" && known.contains(watch.session_id.as_str()))
             .map(|watch| json!({"watchId": watch.id, "taskId": watch.session_id, "path": watch.relative_path}))
             .collect();
+        let sources = catalogue.iter()
+            .filter(|task| watches.iter().any(|watch| watch.session_id == task.summary.session_id)
+                || file_watches.iter().any(|watch| watch["taskId"] == task.summary.session_id))
+            .filter_map(|task| task.project.clone())
+            .collect();
+        track_catalog_sources(app, scope, sources)?;
         return Ok(json!({"watches": watches, "fileWatches": file_watches}));
     }
     if args.get("schedules").and_then(Value::as_bool) == Some(true) {
         let schedules = read_store()?
             .schedules
             .into_iter()
-            .filter(|entry| entry.audience == scope.audience)
+            .filter(|entry| entry.audience == "local")
             .collect::<Vec<_>>();
         return Ok(json!({"schedules": schedules}));
     }
     if args.get("memories").and_then(Value::as_bool) == Some(true) {
-        return Ok(json!({"memories": memory_values(&scope.audience)?}));
+        return Ok(json!({"memories": memory_values()?}));
     }
     if args.get("projects").and_then(Value::as_bool) == Some(true) {
-        let visible = if scope.audience == "local" {
-            None
-        } else {
-            Some(
-                list_tasks(app, &scope.audience)
-                    .await?
-                    .into_iter()
-                    .filter_map(|task| task.project_id)
-                    .collect::<std::collections::HashSet<_>>(),
-            )
-        };
-        let projects = crate::projects::projects_load()?
-            .into_iter()
-            .filter_map(|project| {
-                let id = project.get("id")?.as_str()?;
-                visible
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(id))
-                    .then(|| json!({"id":id,"name":project.get("name")}))
-            })
-            .collect::<Vec<_>>();
-        return Ok(json!({"projects":projects}));
+        let (projects, sources) = project_query::catalog_metadata(app).await?;
+        track_catalog_sources(app, scope, sources)?;
+        return Ok(projects);
     }
-    let tasks = if args.get("archived").and_then(Value::as_bool) == Some(true) {
-        archived_tasks(app, &scope.audience).await?
-    } else {
-        list_tasks(app, &scope.audience).await?
-    };
+    let tasks = catalog_tasks(app, args["archived"] == true).await?;
     let query = args
         .get("query")
         .and_then(Value::as_str)
@@ -2557,7 +2712,9 @@ async fn task_context(
         None
     };
     let mut results = Vec::new();
-    for task in tasks.into_iter().filter(|task| {
+    let mut sources = Vec::new();
+    for CatalogTask { summary: task, project } in tasks.into_iter().filter(|entry| {
+        let task = &entry.summary;
         target.is_none_or(|id| id == task.session_id)
             && status.is_none_or(|status| {
                 if status == "waiting" {
@@ -2571,9 +2728,10 @@ async fn task_context(
             })
     }) {
         let hit = hits.iter().find(|hit| hit.session_id == task.session_id);
-        let snippet = if scope.audience == "local" {
-            hit.and_then(|hit| hit.snippet.clone())
-        } else if hit.is_some() {
+        let can_read_transcript = project.is_none()
+            || ((hit.is_some() || target.is_some())
+                && crate::org::require_assistant_task_access(app, &task.session_id).await.is_ok());
+        let snippet = if can_read_transcript && hit.is_some() {
             crate::sessions::public_task_reply(&task.session_id, &task.cwd, Some(query))
                 .ok()
                 .flatten()
@@ -2583,25 +2741,21 @@ async fn task_context(
         if !query.is_empty()
             && !task.title.to_lowercase().contains(&needle)
             && !task.cwd.to_lowercase().contains(&needle)
-            && !(if scope.audience == "local" {
-                hit.is_some()
-            } else {
-                snippet.is_some()
-            })
+            && snippet.is_none()
         {
             continue;
         }
-        if scope.audience != "local"
-            && crate::org::require_assistant_task_access(app, &task.session_id).await?
-        {
-            remember_project_source(scope, &task.session_id)?;
+        if project.is_some() && can_read_transcript && (snippet.is_some() || target.is_some()) {
+            remember_project_source(scope.session_id.as_deref().ok_or("助理会话已失效")?, &task.session_id)?;
         }
+        sources.extend(project);
         let interactions = suite.as_ref().map(|suite| json!({
             "permissions": suite.permissions.iter().filter(|entry| entry.session_id == task.session_id).count(),
             "questions": suite.questions.iter().filter(|entry| entry.session_id == task.session_id).count(),
             "plans": suite.plan_approvals.iter().filter(|entry| entry.session_id == task.session_id).count(),
         }));
         let latest_reply = target
+            .filter(|_| can_read_transcript)
             .map(|_| crate::sessions::public_task_reply(&task.session_id, &task.cwd, None))
             .transpose();
         let (latest_reply, history_error) = match latest_reply {
@@ -2616,7 +2770,38 @@ async fn task_context(
             break;
         }
     }
+    track_catalog_sources(app, scope, sources)?;
     Ok(json!({"tasks": results}))
+}
+
+fn track_catalog_sources(
+    app: &AppHandle,
+    scope: &Conversation,
+    sources: Vec<crate::org::ProjectSessionBinding>,
+) -> Result<(), String> {
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let session = scope.session_id.as_deref().ok_or("助理会话已失效")?;
+    if scope.audience != "local" {
+        let prompt = live_prompt(session).ok_or("当前回合已结束")?;
+        crate::weixin::scope_project_reply(app, session, &prompt, &scope.audience, sources.clone(), false)?;
+    }
+    save_catalog_sources(session, sources)
+}
+
+fn save_catalog_sources(session: &str, sources: Vec<crate::org::ProjectSessionBinding>) -> Result<(), String> {
+    update(|store| {
+        let conversation = store.conversations.iter_mut()
+            .find(|entry| entry.session_id.as_deref() == Some(session))
+            .ok_or("助理会话已失效")?;
+        for source in sources {
+            if !conversation.catalog_sources.contains(&source) {
+                conversation.catalog_sources.push(source);
+            }
+        }
+        Ok(())
+    })
 }
 
 async fn make_audio(
@@ -2746,6 +2931,10 @@ struct Notice {
     related_session: Option<String>,
 }
 
+fn is_account_notice(notice: &Notice, audience: &str) -> bool {
+    notice.audience == ACCOUNT_NOTICE || notice.audience == "local" || notice.audience == audience
+}
+
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum ChatDelivery {
@@ -2847,10 +3036,11 @@ pub(crate) fn chat_foreground(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub(crate) async fn assistant_chat_updates(
+    app: AppHandle,
     session_id: String,
     mark_read: bool,
 ) -> Result<Vec<ChatUpdate>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let entries = tauri::async_runtime::spawn_blocking(move || {
         let snapshot = read_store()?;
         let mut ids: Vec<_> = previous_conversations(&snapshot, &session_id).into_iter()
             .filter_map(|entry| entry.session_id).collect();
@@ -2881,10 +3071,47 @@ pub(crate) async fn assistant_chat_updates(
             entries.extend(conversation_chat_updates(id, active.clone(), -1, mark_read)?);
         }
         entries.sort_by(|a, b| a.at.cmp(&b.at));
-        Ok(entries)
+        Ok::<_, String>(entries)
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())??;
+    Ok(readable_updates(&app, entries).await)
+}
+
+async fn readable_updates(app: &AppHandle, entries: Vec<ChatUpdate>) -> Vec<ChatUpdate> {
+    let reader = crate::org::AssistantProjectReader::current(app).await;
+    let mut snapshots = HashMap::new();
+    let mut visible = Vec::new();
+    for entry in entries {
+        let mut contains_team_content = false;
+        let mut allowed = true;
+        for session in entry.source_session.iter().chain(&entry.related_session) {
+            match crate::org::project_binding(session) {
+                Ok(Some(binding)) => {
+                    contains_team_content = true;
+                    let Some(reader) = &reader else { allowed = false; break };
+                    if !reader.can_read(&binding, &mut snapshots).await
+                        || snapshots[&binding.project_id].as_ref().is_none_or(|project| project["role"] == "viewer")
+                    {
+                        allowed = false;
+                        break;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => { allowed = false; break; }
+            }
+        }
+        if allowed {
+            visible.push((entry, contains_team_content));
+        }
+    }
+    let account_changed = match reader {
+        Some(reader) => reader.check_current().await.is_err(),
+        None => false,
+    };
+    visible.into_iter()
+        .filter_map(|(entry, team)| (!account_changed || !team).then_some(entry))
+        .collect()
 }
 
 #[tauri::command]
@@ -2894,6 +3121,7 @@ pub(crate) fn assistant_unread_count() -> Result<usize, String> {
         return Ok(0);
     };
     let mut ids: Vec<_> = previous_conversations(&snapshot, session).into_iter()
+        .filter(|entry| !entry.audience.starts_with("retired-restricted:"))
         .filter_map(|entry| entry.session_id).collect();
     ids.push(session.into());
     let active: std::collections::HashMap<_, _> = snapshot
@@ -3163,10 +3391,10 @@ pub(crate) fn observe_completion(
                 && watch.last_prompt_id.as_deref() != Some(&complete.prompt_id)
         }) {
             watch.last_prompt_id = Some(complete.prompt_id.clone());
-            if owner.as_ref() != Some(&watch.audience) {
+            if owner.is_none() && watch.audience == "local" {
                 store.notices.push(Notice {
                     id: Uuid::now_v7().to_string(),
-                    audience: watch.audience.clone(),
+                    audience: ACCOUNT_NOTICE.into(),
                     source_session: Some(complete.session_id.clone()),
                     body: body.clone(),
                     related_session: None,
@@ -3175,7 +3403,7 @@ pub(crate) fn observe_completion(
         }
         store
             .watches
-            .retain(|watch| watch.recurring || watch.session_id != complete.session_id);
+            .retain(|watch| watch.audience != "local" || watch.recurring || watch.session_id != complete.session_id);
         Ok(())
     });
     if let Err(error) = result {
@@ -3235,9 +3463,9 @@ pub(crate) async fn observe_project_result(
         || snapshot
             .watches
             .iter()
-            .any(|watch| watch.audience == audience && watch.session_id == session_id)
+            .any(|watch| watch.audience == "local" && watch.session_id == session_id)
         || snapshot.notices.iter().any(|notice| {
-            notice.audience == audience && notice.source_session.as_deref() == Some(session_id)
+            is_account_notice(notice, &audience) && notice.source_session.as_deref() == Some(session_id)
         })
     {
         return Ok(());
@@ -3251,7 +3479,7 @@ pub(crate) async fn observe_project_result(
         snapshot
             .ignored_discoveries
             .iter()
-            .any(|(scope, target)| scope == &audience && target == id)
+            .any(|(scope, target)| scope == "local" && target == id)
     };
     let Some(target) = tasks
         .iter()
@@ -3278,7 +3506,7 @@ pub(crate) async fn observe_project_result(
     update(|store| {
         if store.preferences.proactive != ProactiveMode::On
             || store.ignored_discoveries.iter().any(|(scope, id)| {
-                scope == &audience && (id == session_id || id == &target.session_id)
+                scope == "local" && (id == session_id || id == &target.session_id)
             })
             || store.discovery_receipts.iter().any(|item| {
                 item.audience == audience
@@ -3311,8 +3539,8 @@ fn interaction_audiences(store: &Store, session_id: &str) -> HashSet<String> {
     let mut audiences: HashSet<_> = store
         .watches
         .iter()
-        .filter(|watch| watch.session_id == session_id)
-        .map(|watch| watch.audience.clone())
+        .filter(|watch| watch.session_id == session_id && watch.audience == "local")
+        .map(|_| ACCOUNT_NOTICE.into())
         .collect();
     for action in &store.actions {
         if matches!(&action.progress, ActionProgress::Sending { dispatch, .. } if dispatch.target == session_id)
@@ -3449,17 +3677,15 @@ fn file_watch_version(
 }
 
 async fn check_file_watches(app: &AppHandle, watches: Vec<FileWatch>) -> Result<(), String> {
-    for watch in watches {
-        let Some(session) = current_session(&watch.audience)? else {
+    let catalogue = catalog_tasks(app, false).await?;
+    for watch in watches.into_iter().filter(|watch| watch.audience == "local") {
+        let Some(task) = catalogue.iter().find(|entry| entry.summary.session_id == watch.session_id) else {
             continue;
         };
-        let Ok(scope) = conversation_for_operation(&session, Some(&watch.audience)) else {
+        if crate::org::require_assistant_task_access(app, &watch.session_id).await.is_err() {
             continue;
-        };
-        let Ok(task) = target_task(app, &scope, &watch.session_id).await else {
-            continue;
-        };
-        let Ok((digest, text_excerpt)) = file_watch_version(app, &task, &watch.relative_path)
+        }
+        let Ok((digest, text_excerpt)) = file_watch_version(app, &task.summary, &watch.relative_path)
         else {
             continue;
         };
@@ -3493,7 +3719,7 @@ async fn check_file_watches(app: &AppHandle, watches: Vec<FileWatch>) -> Result<
                 .retain(|notice| !notice.id.starts_with(&prefix));
             store.notices.push(Notice {
                 id: format!("{prefix}{}", Uuid::now_v7()),
-                audience: watch.audience,
+                audience: ACCOUNT_NOTICE.into(),
                 source_session: Some(watch.session_id),
                 related_session: None,
                 body,
@@ -3505,6 +3731,10 @@ async fn check_file_watches(app: &AppHandle, watches: Vec<FileWatch>) -> Result<
 }
 
 async fn tick(app: &AppHandle) -> Result<(), String> {
+    let bound_audience = crate::weixin::assistant_audience().ok().flatten();
+    if let Some(audience) = &bound_audience {
+        adopt_bound_account_state(audience)?;
+    }
     let snapshot = read_store()?;
     if snapshot.preferences.proactive != ProactiveMode::Off && !snapshot.file_watches.is_empty() {
         check_file_watches(app, snapshot.file_watches).await?;
@@ -3515,19 +3745,19 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
     for schedule in snapshot
         .schedules
         .into_iter()
-        .filter(|_| snapshot.preferences.proactive != ProactiveMode::Off)
+        .filter(|entry| entry.audience == "local" && snapshot.preferences.proactive != ProactiveMode::Off)
     {
         if schedule.last_day.as_ref() == Some(&today) || time < schedule.time {
             continue;
         }
-        let Ok(tasks) = list_tasks(app, &schedule.audience).await else {
+        let Ok(tasks) = catalog_tasks(app, false).await else {
             continue;
         };
         let total = tasks.len();
         let mut counts = std::collections::BTreeMap::new();
         for task in tasks {
             *counts
-                .entry(task.status.unwrap_or_else(|| "unknown".into()))
+                .entry(task.summary.status.unwrap_or_else(|| "unknown".into()))
                 .or_insert(0) += 1;
         }
         let count = |key: &str| counts.get(key).copied().unwrap_or(0);
@@ -3548,8 +3778,8 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
                 live.last_day = Some(today.clone());
                 {
                     store.notices.push(Notice {
-                        id: Uuid::now_v7().to_string(),
-                        audience: schedule.audience,
+                        id: format!("digest-{}-{today}", schedule.id),
+                        audience: ACCOUNT_NOTICE.into(),
                         source_session: None,
                         body,
                         related_session: None,
@@ -3559,7 +3789,18 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
             Ok(())
         })?;
     }
-    for notice in next_notices()? {
+    for mut notice in next_notices()? {
+        let shared = notice.audience == ACCOUNT_NOTICE;
+        if shared {
+            notice.audience = bound_audience.clone().unwrap_or_else(|| "local".into());
+            if let (Some(audience), Some(session)) = (&bound_audience, &notice.source_session) {
+                if !crate::weixin::assistant_authorization(audience)
+                    .is_ok_and(|auth| auth.check_session(app, session).is_ok())
+                {
+                    notice.body = "你关注的任务有更新。".into();
+                }
+            }
+        }
         let prefs = &snapshot.preferences;
         if prefs.proactive == ProactiveMode::Off
             || (notice.related_session.is_some() && prefs.proactive != ProactiveMode::On)
@@ -3568,24 +3809,9 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
             continue;
         }
         if let Some(target) = notice.related_session.as_deref() {
-            let destination = current_session(&notice.audience)?;
-            let Some(scope) = destination
-                .as_deref()
-                .map(conversation)
-                .transpose()?
-                .flatten()
-            else {
-                delete_notice(&notice.id)?;
-                continue;
-            };
-            let target_open = target_task(app, &scope, target)
-                .await
-                .is_ok_and(|task| task_is_open(&task));
-            let source_allowed = match notice.source_session.as_deref() {
-                Some(source) => target_task(app, &scope, source).await.is_ok(),
-                None => false,
-            };
-            if !target_open || !source_allowed {
+            let target_open = crate::sessions::find_session_summary(target)?
+                .is_some_and(|task| !task.hidden && task.archived != Some(true) && task_is_open(&task));
+            if !target_open || crate::org::require_assistant_task_access(app, target).await.is_err() {
                 delete_notice(&notice.id)?;
                 continue;
             }
@@ -3647,7 +3873,7 @@ async fn tick(app: &AppHandle) -> Result<(), String> {
             {
                 continue;
             }
-            if remote
+            if remote && !shared
                 && crate::weixin::assistant_authorization(&notice.audience)
                     .is_ok_and(|authorization| authorization.check_session(app, id).is_err())
             {
@@ -3683,7 +3909,7 @@ async fn deliver_notice(app: &AppHandle, notice: Notice, message: String) -> Res
     let Some(session) = current_session(&notice.audience)? else {
         return Ok(());
     };
-    if check_conversation_access(app, &session).await.is_err() {
+    if check_read_access(&session, Some(&notice.audience)).is_err() {
         return delete_notice(&notice.id);
     }
     let foreground = chat_foreground(app);
@@ -3709,7 +3935,7 @@ async fn deliver_notice(app: &AppHandle, notice: Notice, message: String) -> Res
             session_id: session,
             source_session: notice.source_session.clone(),
             related_session: notice.related_session.clone(),
-            body: message,
+            body: message.clone(),
             at: chrono::Utc::now().to_rfc3339(),
             delivery: if notice.audience != "local" && !foreground {
                 ChatDelivery::Waiting
@@ -3730,11 +3956,16 @@ async fn deliver_notice(app: &AppHandle, notice: Notice, message: String) -> Res
     if entry.delivery != ChatDelivery::Waiting {
         return delete_notice(&notice.id);
     }
+    let projects = notice.source_session.iter().chain(&notice.related_session)
+        .map(|session| crate::org::project_binding(session))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter().flatten().collect();
     let result = crate::weixin::notify_assistant(
         &notice.audience,
         &notice.id,
         Some(&entry.session_id),
-        &entry.body,
+        &message,
+        Some(projects),
     )
     .await;
     update(|store| {
@@ -3976,11 +4207,11 @@ struct Memory {
     value: String,
 }
 
-fn memory_values(audience: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+fn memory_values() -> Result<std::collections::BTreeMap<String, String>, String> {
     Ok(read_store()?
         .memories
         .into_iter()
-        .filter(|item| item.audience == audience)
+        .filter(|item| item.audience == "local")
         .rev()
         .take(16)
         .map(|item| (item.key, item.value))
@@ -4073,13 +4304,18 @@ fn conversation_for_operation(
     let scope = active_conversation(&store)
         .filter(|scope| scope.session_id.as_deref() == Some(session_id))
         .ok_or("请从侧栏打开当前的 Echo 对话")?;
-    let mut scope = with_audience(scope.clone(), audience);
+    Ok(with_audience(scope.clone(), audience))
+}
+
+fn check_catalog_audience(scope: &Conversation) -> Result<(), String> {
     if scope.audience != "local" {
-        for entry in store.conversations.iter().filter(|entry| entry.audience == scope.audience) {
-            scope.shared_project_sources.extend(entry.shared_project_sources.iter().cloned());
-        }
+        crate::weixin::assistant_authorization(&scope.audience)?;
     }
-    Ok(scope)
+    Ok(())
+}
+
+pub(crate) fn check_read_access(session_id: &str, audience: Option<&str>) -> Result<(), String> {
+    check_catalog_audience(&conversation_for_operation(session_id, audience)?)
 }
 
 pub(crate) async fn check_send_access(
@@ -4110,29 +4346,40 @@ pub(crate) async fn check_weixin_delivery(
 }
 
 async fn conversation_scope_current(app: &AppHandle, scope: &Conversation) -> Result<bool, String> {
-    if scope.audience == "local" {
-        return Ok(true);
-    }
-    if crate::weixin::assistant_audience()?.as_deref() != Some(&scope.audience) {
-        return Ok(false);
-    }
-    for source in &scope.shared_project_sources {
-        if !crate::org::assistant_project_source_access(app, source).await? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    check_catalog_audience(scope)?;
+    Ok(history_access_current(app, scope).await)
 }
 
-fn remember_project_source(scope: &Conversation, source: &str) -> Result<(), String> {
-    if scope.shared_project_sources.iter().any(|id| id == source) {
+async fn history_access_current(app: &AppHandle, scope: &Conversation) -> bool {
+    for source in &scope.shared_project_sources {
+        if !crate::org::assistant_project_source_access(app, source).await.unwrap_or(false) {
+            return false;
+        }
+    }
+    if scope.catalog_sources.is_empty() {
+        return true;
+    }
+    let Some(reader) = crate::org::AssistantProjectReader::current(app).await else {
+        return false;
+    };
+    let mut snapshots = HashMap::new();
+    for source in &scope.catalog_sources {
+        if !reader.can_read(source, &mut snapshots).await {
+            return false;
+        }
+    }
+    reader.check_current().await.is_ok()
+}
+
+fn remember_project_source(session: &str, source: &str) -> Result<(), String> {
+    if conversation(session)?.is_some_and(|entry| entry.shared_project_sources.iter().any(|id| id == source)) {
         return Ok(());
     }
     update(|store| {
         let live = store
             .conversations
             .iter_mut()
-            .find(|entry| entry.session_id == scope.session_id)
+            .find(|entry| entry.session_id.as_deref() == Some(session))
             .ok_or("助理组织范围已变化")?;
         if !live.shared_project_sources.iter().any(|id| id == source) {
             if live.shared_project_sources.len() >= 256 {
@@ -4243,20 +4490,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verified_binding_adopts_account_state_once_and_keeps_unrelated_records_separate() {
+        let mut store: Store = serde_json::from_value(json!({
+            "memories": [
+                {"audience":"local", "key":"name", "value":"old"},
+                {"audience":"bound", "key":"name", "value":"current"},
+                {"audience":"other", "key":"name", "value":"unrelated"}
+            ],
+            "watches": [
+                {"id":"desktop", "sessionId":"task", "audience":"local", "recurring":false},
+                {"id":"phone", "sessionId":"task", "audience":"bound", "recurring":true}
+            ],
+            "fileWatches": [
+                {"id":"file", "audience":"bound", "sessionId":"task", "relativePath":"notes.md",
+                 "digest":"before", "textExcerpt":""}
+            ],
+            "schedules": [
+                {"id":"desktop", "audience":"local", "time":"09:00"},
+                {"id":"phone", "audience":"bound", "time":"09:00", "lastDay":"2026-12-21"},
+                {"id":"other", "audience":"other", "time":"09:00"}
+            ],
+            "ignoredDiscoveries": [["local", "task"], ["bound", "task"]]
+        })).unwrap();
+        merge_bound_account_state(&mut store, "bound");
+        let migrated = serde_json::to_value(&store).unwrap();
+        merge_bound_account_state(&mut store, "bound");
+        assert_eq!(serde_json::to_value(&store).unwrap(), migrated);
+        assert_eq!(store.memories.iter().find(|entry| entry.audience == "local").unwrap().value, "current");
+        assert_eq!(store.memories.iter().find(|entry| entry.audience == "other").unwrap().value, "unrelated");
+        assert_eq!(store.watches.len(), 1);
+        assert!(store.watches[0].recurring);
+        assert_eq!(store.file_watches[0].audience, "local");
+        assert_eq!(store.schedules.len(), 2);
+        assert_eq!(store.schedules[0].last_day.as_deref(), Some("2026-12-21"));
+        assert_eq!(store.ignored_discoveries, [("local".to_owned(), "task".to_owned())]);
+    }
+
+    #[test]
     fn running_task_lookup_only_matches_direct_status_questions() {
         let query = TaskListQuery::parse("帮我看看有哪些任务").unwrap();
         assert_eq!(query, TaskListQuery::All);
+        assert_eq!(TaskListQuery::parse("帮我查查有哪些任务"), Some(query));
+        assert_eq!(TaskListQuery::parse("帮我查查有哪些已归档的任务"), Some(TaskListQuery::Archived));
+        assert_eq!(TaskListQuery::parse("归档任务"), None);
         let tasks: Vec<SessionSummary> = serde_json::from_value(json!([
             {"sessionId":"one", "title":"月报整理", "cwd":"/work", "permissionMode":"ask", "status":"working"},
             {"sessionId":"two", "title":"上传归档", "cwd":"/work", "permissionMode":"ask", "status":"completed"},
             {"sessionId":"three", "title":"复核数据", "cwd":"/work", "permissionMode":"ask", "status":"awaiting_permission"},
             {"sessionId":"four", "title":"旧任务", "cwd":"/work", "permissionMode":"ask"}
         ])).unwrap();
-        assert_eq!(query.format(&tasks), (
+        assert_eq!(query.format(tasks.iter().collect()), (
             "可查看的任务共 4 个。\n\n- 月报整理（执行中）\n- 上传归档（已完成）\n- 复核数据（等待权限审批）\n- 旧任务（状态未知）".into(),
             4
         ));
-        assert_eq!(query.format(&[]), ("当前没有可查看的任务。".into(), 0));
+        assert_eq!(query.format(Vec::new()), ("当前没有可查看的任务。".into(), 0));
         for text in [
             "帮我看看有哪些任务在执行？",
             "请帮我查一下当前有哪些任务正在运行？",

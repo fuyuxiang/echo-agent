@@ -2686,6 +2686,28 @@ impl AssistantProjectReader {
         Ok(project)
     }
 
+    pub(crate) async fn can_read(
+        &self,
+        binding: &ProjectSessionBinding,
+        snapshots: &mut std::collections::HashMap<String, Option<Value>>,
+    ) -> bool {
+        if binding.account_id != self.account_id() {
+            return false;
+        }
+        if !snapshots.contains_key(&binding.project_id) {
+            snapshots.insert(
+                binding.project_id.clone(),
+                self.snapshot(&binding.project_id).await.ok(),
+            );
+        }
+        snapshots[&binding.project_id].as_ref().is_some_and(|project| {
+            binding.task_id.as_ref().is_none_or(|id| {
+                project["tasks"].as_array()
+                    .is_some_and(|tasks| tasks.iter().any(|task| task["id"] == *id))
+            })
+        })
+    }
+
     async fn read(&self, action: &str, id: Option<&str>) -> Result<Value, String> {
         let (method, path) = project_request_route(action, id, None)?;
         project_response(&self.inner, method, &path, None, &self.context)
@@ -7478,6 +7500,27 @@ pub(crate) async fn backup_test_org(url: &str) -> (OrgState, String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn echo_catalog_skips_revoked_projects_and_tasks_without_affecting_other_projects() {
+        let reader = AssistantProjectReader {
+            inner: OrgState::default().inner,
+            context: AccountContext { account_id: "current".into(), generation: 0 },
+        };
+        let mut snapshots = std::collections::HashMap::from([
+            ("active".into(), Some(json!({"role":"viewer", "tasks":[{"id":"visible"}]}))),
+            ("revoked".into(), None),
+        ]);
+        let binding = |account: &str, project: &str, task: Option<&str>| ProjectSessionBinding {
+            account_id: account.into(),
+            project_id: project.into(),
+            task_id: task.map(str::to_owned),
+        };
+        assert!(!reader.can_read(&binding("current", "revoked", None), &mut snapshots).await);
+        assert!(!reader.can_read(&binding("previous", "active", None), &mut snapshots).await);
+        assert!(!reader.can_read(&binding("current", "active", Some("deleted")), &mut snapshots).await);
+        assert!(reader.can_read(&binding("current", "active", Some("visible")), &mut snapshots).await);
+    }
+
     use super::*;
 
     #[test]
