@@ -3603,7 +3603,11 @@ impl SessionActor {
                 });
                 request.tool_choice = None;
             }
+            // A report or exact lookup replaces the entire request. Its
+            // usage is billable but cannot calibrate the retained history.
+            let mut used_conversation = true;
             if let Some(text) = automation_mode.report_text() {
+                used_conversation = false;
                 use echo_agent_sampling_types::ConversationItem;
                 request.items = vec![
                     ConversationItem::system(
@@ -3617,6 +3621,7 @@ impl SessionActor {
             }
             let active_lookup = exact_lookup.clone();
             if let (Some(query), Some(lookup)) = (exact_memory_query, active_lookup.as_ref()) {
+                used_conversation = false;
                 query.isolate_request(&mut request, lookup.clone());
             }
             request.max_output_tokens = self
@@ -3861,11 +3866,6 @@ impl SessionActor {
                     "tokens_per_sec": tokens_per_sec,
                 })),
             );
-            if let Some(usage) = response.usage.as_ref() {
-                self.chat_state_handle
-                    .record_token_usage(u64::from(usage.total_tokens));
-                self.send_available_commands_update().await;
-            }
             turn_span_totals.record(&tracing::Span::current(), &response);
             let _ = self.compaction.auto_compact_suppressed.compare_exchange(
                 crate::session::compaction_config::SUPPRESS_UNTIL_SUCCESS,
@@ -3895,7 +3895,10 @@ impl SessionActor {
                     },
                 );
             }
-            self.record_response_token_usage(&response, Some(model_duration_ms));
+            self.record_response_token_usage(&response, Some(model_duration_ms), used_conversation);
+            if response.usage.is_some() {
+                self.send_available_commands_update().await;
+            }
             let response_completed = self.response_completed_update(&response);
             if let Some(mut pt) = prompt_timing.take() {
                 pt.record_stream_latency(
@@ -4015,7 +4018,7 @@ impl SessionActor {
             let turn_refused =
                 stop_reason == Some(echo_agent_sampling_types::StopReason::ContentFilter);
             let refusal_explanation = response.stop_message.clone();
-            let usage_reported = response.usage.is_some();
+            let usage_reported = used_conversation && response.usage.is_some();
             let structured_output = structured_output_validator.as_ref().and_then(|validator| {
                 match tool_calls.as_slice() {
                     [] => Some(validate_structured_output(

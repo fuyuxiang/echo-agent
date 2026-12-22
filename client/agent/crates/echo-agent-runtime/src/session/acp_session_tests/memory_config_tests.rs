@@ -1,6 +1,6 @@
 use super::support::*;
 use super::*;
-use crate::session::memory::MemorySearchSource;
+use crate::session::memory::{MemorySearchSource, pending::RecoveryScope};
 use echo_agent_paths::AbsPathBuf;
 use echo_agent_workspace::file_system::MockFs;
 use echo_agent_workspace::permission::PermissionHandle;
@@ -807,6 +807,7 @@ async fn pre_compaction_checkpoint_keeps_trigger_without_model_flush() {
                 Some(config),
             )
             .await;
+            let actor = Arc::new(actor);
             let dir = tempfile::tempdir().unwrap();
             let storage = crate::session::memory::MemoryStorage::with_paths(
                 dir.path().join("global"),
@@ -834,14 +835,240 @@ async fn pre_compaction_checkpoint_keeps_trigger_without_model_flush() {
             );
 
             let pending_dir = dir.path().join("workspace").join("pending");
-            let entries: Vec<_> = std::fs::read_dir(&pending_dir)
-                .unwrap()
-                .flatten()
-                .collect();
+            let entries: Vec<_> = std::fs::read_dir(&pending_dir).unwrap().flatten().collect();
             assert_eq!(entries.len(), 1);
             let job: crate::session::memory::pending::PendingMemory =
                 serde_json::from_slice(&std::fs::read(entries[0].path()).unwrap()).unwrap();
             assert_eq!(job.trigger.as_deref(), Some("pre_compaction"));
         })
         .await;
+}
+
+async fn recovery_actor(root: &std::path::Path, id: &str) -> Arc<SessionActor> {
+    let mut config = crate::config::MemoryConfig::default();
+    config.enabled = true;
+    config.flush.idle_timeout_secs = None;
+    let mut actor = create_test_actor_with_memory(
+        90_000,
+        100_000,
+        85,
+        mpsc::unbounded_channel().0,
+        mpsc::unbounded_channel().0,
+        Some(config),
+    )
+    .await;
+    actor.session_info.id = acp::SessionId::new(id.to_string());
+    *actor.memory.storage.borrow_mut() = Some(crate::session::memory::MemoryStorage::with_paths(
+        root.join("global"),
+        root.join("workspace"),
+    ));
+    actor.register_memory_source();
+    Arc::new(actor)
+}
+
+fn pending_count(root: &std::path::Path) -> usize {
+    std::fs::read_dir(root.join("workspace/pending"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|s| s == "json"))
+        .count()
+}
+
+#[tokio::test]
+async fn live_source_owns_its_queue_and_receipts_survive_takeover() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let root = tempfile::tempdir().unwrap();
+            let a = recovery_actor(root.path(), "a").await;
+            let b = recovery_actor(root.path(), "b").await;
+            let token = b.memory.jobs.begin_recovery().unwrap();
+            let calls = std::cell::Cell::new(0);
+            let extract = |job: crate::session::memory::pending::PendingMemory| {
+                assert_eq!(job.source_id, "a");
+                calls.set(calls.get() + 1);
+                std::future::ready(true)
+            };
+            let checkpoint = |actor: Arc<SessionActor>| async move {
+                actor
+                    .chat_state_handle
+                    .push_user_message(ConversationItem::user("remember the source"));
+                actor.checkpoint_memory_extraction().await.unwrap();
+            };
+            checkpoint(a.clone()).await;
+            b.recover_pending_memories_with(&token, RecoveryScope::Idle, extract)
+                .await;
+            assert_eq!(calls.get(), 0);
+            assert_eq!(pending_count(root.path()), 1);
+
+            // The actor may still be retained by a detached hook after shutdown.
+            a.memory.jobs.end_session();
+            b.recover_pending_memories_with(&token, RecoveryScope::Idle, extract)
+                .await;
+            assert_eq!(calls.get(), 1);
+            let resumed = recovery_actor(root.path(), "a").await;
+            checkpoint(resumed.clone()).await;
+            assert_eq!(
+                pending_count(root.path()),
+                0,
+                "do not recreate a consumed snapshot"
+            );
+            let other = tempfile::tempdir().unwrap();
+            checkpoint(recovery_actor(other.path(), "a").await).await;
+            assert_eq!(
+                pending_count(other.path()),
+                1,
+                "receipts must be workspace-local"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn recovery_stops_between_jobs_and_invalidates_a_queued_tick() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let actor = recovery_actor(dir.path(), "two-turns").await;
+            for message in ["first request", "second request"] {
+                actor
+                    .chat_state_handle
+                    .push_user_message(ConversationItem::user(message));
+                actor.checkpoint_memory_extraction().await.unwrap();
+            }
+            let token = actor.memory.jobs.begin_recovery().unwrap();
+            assert!(actor.memory.jobs.begin_recovery().is_none());
+            let calls = std::cell::Cell::new(0);
+            let extract = |_| {
+                calls.set(calls.get() + 1);
+                actor.pending_interjections.push(PendingInterjection {
+                    scope: None,
+                    text: "new input".into(),
+                    attachments: vec![],
+                });
+                std::future::ready(true)
+            };
+            actor
+                .recover_pending_memories_with(&token, RecoveryScope::Idle, extract)
+                .await;
+            assert_eq!(calls.get(), 1);
+            assert!(token.is_cancelled());
+            assert_eq!(pending_count(dir.path()), 1);
+            drop(token);
+            actor.pending_interjections.clear();
+            let token = actor.memory.jobs.begin_recovery().unwrap();
+            actor.memory.jobs.interrupt_recovery();
+            actor
+                .recover_pending_memories_with(&token, RecoveryScope::Idle, extract)
+                .await;
+            assert_eq!(
+                calls.get(),
+                1,
+                "old tick cannot start work in the next quiet period"
+            );
+            drop(token);
+            let token = actor.memory.jobs.begin_recovery().unwrap();
+            actor
+                .recover_pending_memories_with(&token, RecoveryScope::Idle, extract)
+                .await;
+            assert_eq!(calls.get(), 2);
+            assert_eq!(pending_count(dir.path()), 0);
+        })
+        .await;
+}
+
+#[test]
+fn memory_flush_telemetry_recognizes_both_compaction_paths() {
+    use echo_agent_telemetry::events::MemoryFlushTrigger;
+    for trigger in ["pre_compaction", "pre_compact_on_error"] {
+        assert!(matches!(
+            memory_flush_trigger(trigger),
+            MemoryFlushTrigger::PreCompaction
+        ));
+    }
+    assert!(matches!(
+        memory_flush_trigger("user_requested"),
+        MemoryFlushTrigger::UserRequested
+    ));
+}
+
+#[tokio::test]
+async fn disabled_idle_timer_drains_only_through_compaction_and_retries_interrupted_inference() {
+    use std::sync::atomic::Ordering;
+    use tokio::time::{sleep, timeout};
+    let local = tokio::task::LocalSet::new();
+    local.run_until(async {
+        // Hold each local response until the test explicitly releases it.
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move |body: String| {
+                let requests = requests.clone();
+                async move {
+                    let (respond, ready) = tokio::sync::oneshot::channel::<()>();
+                    requests.send((body, respond)).unwrap();
+                    let _ = ready.await;
+                    ([("content-type","text/event-stream")], concat!(
+                        "data: {\"id\":\"test\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"test\",",
+                        "\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"{\\\"memories\\\":[]}\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"test\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"test\",",
+                        "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let actor = recovery_actor(dir.path(), "compact").await;
+        let chat = &actor.chat_state_handle;
+        let mut cfg = chat.get_sampling_config().await.unwrap();
+        cfg.base_url = url;
+        chat.update_sampling_config(cfg);
+        let mut credentials = chat.get_credentials().await;
+        credentials.api_key = Some("fixture".into());
+        chat.update_credentials(credentials);
+
+        let (_cancel, scope) = actor.compaction.cancel.enter();
+        chat.push_user_message(ConversationItem::user("before compact"));
+        for _ in 0..2 {
+            let snapshot = actor.snapshot_memory_flush_state().await;
+            assert!(actor.checkpoint_memory_flush_snapshot(snapshot, "pre_compaction").await.unwrap());
+        }
+        chat.push_user_message(ConversationItem::user("ordinary later turn"));
+        actor.checkpoint_memory_extraction().await.unwrap();
+        assert_eq!(pending_count(dir.path()), 2);
+        assert!(timeout(Duration::from_millis(1200), received.recv()).await.is_err(),
+            "the compact scope still owns the history");
+        drop(scope);
+        let (request, first) = timeout(Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
+        assert!(request.contains("before compact"));
+        assert!(!request.contains("ordinary later turn"));
+
+        actor.state.lock().await.running_task = Some(running_task_stub("new input"));
+        actor.memory.jobs.interrupt_recovery();
+        assert!(actor.check_auto_compact_needed().await.is_some(),
+            "an automatic extraction must not block the new turn's compaction");
+        timeout(Duration::from_secs(3), async {
+            while actor.memory.is_flushing.load(Ordering::Relaxed) {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        drop(first);
+        assert_eq!(pending_count(dir.path()), 2);
+        actor.state.lock().await.running_task = None;
+        let (_, second) = timeout(Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
+        second.send(()).unwrap();
+        timeout(Duration::from_secs(5), async {
+            while actor.memory.jobs.pending_compaction.borrow().is_some() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(pending_count(dir.path()), 1);
+        assert_eq!(actor.memory.flush_count.load(Ordering::Relaxed), 1);
+        assert_eq!(actor.memory.flush_error_count.load(Ordering::Relaxed), 0);
+        assert!(timeout(Duration::from_millis(1200), received.recv()).await.is_err());
+        server.abort();
+    }).await;
 }

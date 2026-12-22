@@ -10,10 +10,7 @@ use crate::image_budget::{ImageBudgetOutcome, apply_image_budget};
 use crate::types::PruningConfig;
 
 /// Placeholder inserted when a tool result is hard-cleared.
-///
-/// `pub(super)` so that `mutations.rs` can use the same string when it
-/// hard-clears tool results in the retained in-memory conversation.
-pub(super) const HARD_CLEAR_PLACEHOLDER: &str = "[Tool result omitted — too old]";
+const HARD_CLEAR_PLACEHOLDER: &str = "[Tool result omitted — too old]";
 
 /// Separator inserted between head and tail in soft-trimmed results.
 const SOFT_TRIM_SEPARATOR: &str = "\n\n[…trimmed…]\n\n";
@@ -44,10 +41,13 @@ impl ChatStateActor {
         conv_id: String,
         req_id: String,
     ) -> ConversationRequest {
+        // The provider saw the pruned copy. Estimate the cost of sending the
+        // full history again only for this decision, leaving usage untouched.
         let needs_prune = should_prune(
             self.state
                 .total_tokens
-                .saturating_add(self.state.estimated_tokens_since_model),
+                .saturating_add(self.state.estimated_tokens_since_model)
+                .saturating_add(self.state.pruning_savings.reported),
             self.state.sampling_config.context_window,
         );
         let mut memory_reminder = memory_reminder;
@@ -84,9 +84,12 @@ impl ChatStateActor {
                 body_bytes_after,
             });
         }
-        if needs_prune {
-            prune_conversation(&mut items, &self.pruning_config);
-        }
+        self.state.pruning_savings.request = if needs_prune {
+            let stats = prune_conversation(&mut items, &self.pruning_config, PruneTarget::Request);
+            stats.bytes_freed as u64 / echo_agent_token_estimation::BYTES_PER_TOKEN
+        } else {
+            0
+        };
         if !persist_memory_reminder {
             if let Some(ConversationItem::System(system)) = items.first_mut() {
                 if let Some(start) = system.content.find(MEMORY_CONTEXT_OPEN_TAG) {
@@ -141,7 +144,7 @@ pub(crate) fn should_prune(total_tokens: u64, context_window: std::num::NonZeroU
     total_tokens > context_window.get() / 2
 }
 
-pub(super) fn advances_tool_result_age(item: &ConversationItem) -> bool {
+fn advances_tool_result_age(item: &ConversationItem) -> bool {
     matches!(item, ConversationItem::User(user)
         if user.prompt_index.is_some()
             || user.synthetic_reason.as_ref().is_some_and(|reason| reason.starts_prompt_turn())
@@ -158,7 +161,7 @@ fn is_tool_round_boundary(item: &ConversationItem) -> bool {
 /// Parallel calls in one assistant item share a single round, and a tool-call
 /// batch following a user prompt counts that prompt only once. Reminders and
 /// interjections belong to their admitting turn and do not advance age.
-pub(super) fn visit_tool_results_with_age(
+fn visit_tool_results_with_age(
     conversation: &mut [ConversationItem],
     mut visit: impl FnMut(&mut ToolResultItem, usize),
 ) {
@@ -180,39 +183,54 @@ pub(super) fn visit_tool_results_with_age(
     }
 }
 
-/// Prune old, large tool results from the conversation in place.
-///
-/// Tool results are aged by activity rounds: user prompts without a tool-call
-/// batch and tool-call batches (one per assistant item). Reminders and
-/// interjections belong to their admitting turn.
-pub(crate) fn prune_conversation(conversation: &mut [ConversationItem], config: &PruningConfig) {
+pub(super) enum PruneTarget {
+    Request,
+    Retained,
+}
+
+#[derive(Default)]
+pub(super) struct PruneStats {
+    pub changed: usize,
+    pub bytes_freed: usize,
+}
+
+/// Both histories protect the most recent activity rounds, even if the
+/// configured hard-clear age is shorter. Only request copies are soft-trimmed.
+pub(super) fn prune_conversation(
+    conversation: &mut [ConversationItem],
+    config: &PruningConfig,
+    target: PruneTarget,
+) -> PruneStats {
+    let mut stats = PruneStats::default();
     if !config.enabled {
-        return;
+        return stats;
     }
 
     visit_tool_results_with_age(conversation, |tool_result, age| {
-        // Never prune recent turns.
         if age < config.keep_last_n_turns {
             return;
         }
 
-        // Hard clear: very old tool results → replace entirely.
+        let content = &mut tool_result.content;
+        let before = content.len();
         if age >= config.hard_clear_age_turns {
-            if tool_result.content.as_ref() != HARD_CLEAR_PLACEHOLDER {
-                tool_result.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
+            if content.as_ref() == HARD_CLEAR_PLACEHOLDER {
+                return;
             }
+            *content = HARD_CLEAR_PLACEHOLDER.into();
+        } else if matches!(target, PruneTarget::Request)
+            && content.chars().count() > config.soft_trim_threshold
+        {
+            let head = safe_char_slice(content, 0, config.soft_trim_head);
+            let tail = safe_char_slice_tail(content, config.soft_trim_tail);
+            *content = format!("{head}{SOFT_TRIM_SEPARATOR}{tail}").into();
+        } else {
             return;
         }
-
-        // Soft trim: large tool results → keep head + tail.
-        let content_len = tool_result.content.chars().count();
-        if content_len > config.soft_trim_threshold {
-            let head = safe_char_slice(&tool_result.content, 0, config.soft_trim_head);
-            let tail = safe_char_slice_tail(&tool_result.content, config.soft_trim_tail);
-            tool_result.content =
-                std::sync::Arc::<str>::from(format!("{head}{SOFT_TRIM_SEPARATOR}{tail}"));
-        }
+        stats.changed += 1;
+        stats.bytes_freed += before.saturating_sub(content.len());
     });
+    stats
 }
 
 // ============================================================================
@@ -306,7 +324,7 @@ mod tests {
             enabled: false,
             ..Default::default()
         };
-        prune_conversation(&mut conv, &config);
+        prune_conversation(&mut conv, &config, PruneTarget::Request);
         if let ConversationItem::ToolResult(ref tr) = conv[0] {
             assert_eq!(tr.content.len(), 10_000);
         }
@@ -332,6 +350,7 @@ mod tests {
                 hard_clear_age_turns: 1,
                 ..Default::default()
             },
+            PruneTarget::Request,
         );
         let ConversationItem::ToolResult(old) = &conversation[1] else {
             panic!("expected tool result");
@@ -373,6 +392,7 @@ mod tests {
                 soft_trim_threshold: 4_000,
                 ..Default::default()
             },
+            PruneTarget::Request,
         );
         let contents: Vec<_> = conversation
             .iter()
@@ -406,11 +426,17 @@ mod tests {
                 soft_trim_threshold: 4_000,
                 ..Default::default()
             },
+            PruneTarget::Request,
         );
         let (a, b, next) = match conversation.as_slice() {
-            [_, _, ConversationItem::ToolResult(a), ConversationItem::ToolResult(b), _, ConversationItem::ToolResult(next)] => {
-                (&a.content, &b.content, &next.content)
-            }
+            [
+                _,
+                _,
+                ConversationItem::ToolResult(a),
+                ConversationItem::ToolResult(b),
+                _,
+                ConversationItem::ToolResult(next),
+            ] => (&a.content, &b.content, &next.content),
             other => panic!("unexpected conversation: {other:?}"),
         };
         assert!(a.contains("[…trimmed…]"));
@@ -440,6 +466,7 @@ mod tests {
                 soft_trim_threshold: 4_000,
                 ..Default::default()
             },
+            PruneTarget::Request,
         );
         let ConversationItem::ToolResult(old) = &conversation[2] else {
             panic!("expected old tool result");

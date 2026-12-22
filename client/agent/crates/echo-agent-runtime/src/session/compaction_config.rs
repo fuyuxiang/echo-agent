@@ -95,14 +95,18 @@ impl CompactCancelGate {
         self.holders.fetch_sub(1, Ordering::AcqRel);
     }
 
+    pub(crate) fn in_flight(&self) -> bool {
+        self.holders.load(Ordering::Acquire) > 0
+    }
+
     pub(crate) fn request_cancel(&self) {
-        if self.holders.load(Ordering::Acquire) > 0 {
+        if self.in_flight() {
             self.token.borrow().cancel();
         }
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.holders.load(Ordering::Acquire) > 0 && self.token.borrow().is_cancelled()
+        self.in_flight() && self.token.borrow().is_cancelled()
     }
 }
 

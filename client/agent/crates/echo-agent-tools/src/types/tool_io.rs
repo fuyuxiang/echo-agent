@@ -169,6 +169,7 @@ mod tests {
             command: "ls".into(),
             timeout: None,
             description: "list files".into(),
+            block_until_ms: None,
             is_background: false,
         })
         .try_into();

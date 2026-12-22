@@ -7,7 +7,7 @@ import { ResourceDescription, ResourceIcon, ResourceList, ResourceMenu, Resource
  *
  * 插件来源：~/.echo-agent/plugins/、项目 .echo-agent/plugins/ 及已配置的本地目录。
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   PuzzlePieceIcon,
   RefreshCwIcon,
@@ -18,6 +18,7 @@ import {
 } from "@/foundation/components/Icon/icons";
 import { pluginsAction, pluginsList, pluginsOpenSource } from "@/lib/agent-client";
 import { ensureSession } from "@/lib/ensure-session";
+import { SessionWorkspaceContext } from "@/lib/use-session-workspace";
 import { useAppDialog } from "./AppDialog";
 import type { PluginEntry } from "@/lib/types";
 import { CapabilityEmptyState, CapabilityError, CapabilityPage } from "./experts-panel/shared/CapabilityPage";
@@ -29,6 +30,7 @@ interface PluginsPanelProps {
 }
 
 export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
+  const { recoverSession } = useContext(SessionWorkspaceContext);
   const [plugins, setPlugins] = useState<PluginEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -100,7 +102,7 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
       const start = scope.current;
       setBusy(pluginId);
       try {
-        const targetSession = sessionId ?? await ensureSession();
+        const targetSession = sessionId ?? await (recoverSession ?? ensureSession)();
         const active = () => mounted.current && (scope.current.epoch === start.epoch || (!start.id && scope.current.epoch === start.epoch + 1 && currentSession.current === targetSession));
         if (!active()) return;
         await pluginsAction(targetSession, {
@@ -119,7 +121,7 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
         setBusy(null);
       }
     },
-    [sessionId, onToast, loadSnapshot],
+    [sessionId, recoverSession, onToast, loadSnapshot],
   );
 
   const removePlugin = (plugin: PluginEntry) => {
@@ -134,7 +136,7 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
         actionInFlight.current = true; setBusy(plugin.id ?? plugin.name);
         const start = scope.current;
         try {
-          const target = sessionId ?? await ensureSession();
+          const target = sessionId ?? await (recoverSession ?? ensureSession)();
           const active = () => mounted.current && (scope.current.epoch === start.epoch || (!start.id && scope.current.epoch === start.epoch + 1 && currentSession.current === target));
           if (!active()) return;
           if (!applied) {

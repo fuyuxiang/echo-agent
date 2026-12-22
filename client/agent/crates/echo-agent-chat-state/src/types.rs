@@ -40,6 +40,10 @@ pub struct ChatStateSnapshot {
     /// `0` means unknown (pre-field snapshot); restore re-estimates instead.
     #[serde(default)]
     pub estimate_at_last_response: u64,
+    /// Request-only savings associated with the reported total. Never
+    /// persisted as usage or applied to the auto-compaction budget.
+    #[serde(default)]
+    pub reported_pruning_savings: Option<u64>,
     /// File paths the agent has edited.
     pub agent_edited_paths: BTreeSet<String>,
     /// Cached prompt texts for rewind preview.
@@ -192,6 +196,7 @@ mod tests {
             prompt_index: 0,
             total_tokens: 0,
             estimate_at_last_response: 0,
+            reported_pruning_savings: Some(0),
             agent_edited_paths: BTreeSet::new(),
             prompt_texts: vec![],
             stream_start_ms: None,
@@ -239,6 +244,7 @@ mod tests {
             prompt_index: 5,
             total_tokens: 1234,
             estimate_at_last_response: 900,
+            reported_pruning_savings: Some(75),
             agent_edited_paths: BTreeSet::from([
                 "src/main.rs".to_string(),
                 "src/lib.rs".to_string(),
@@ -255,6 +261,7 @@ mod tests {
 
         assert_eq!(deserialized.prompt_index, 5);
         assert_eq!(deserialized.total_tokens, 1234);
+        assert_eq!(deserialized.reported_pruning_savings, Some(75));
         assert_eq!(deserialized.conversation.len(), 3);
         assert_eq!(deserialized.agent_edited_paths.len(), 2);
         assert_eq!(deserialized.prompt_texts.len(), 2);

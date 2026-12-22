@@ -162,6 +162,34 @@ describe("assistant message actions", () => {
     expect(actions).toHaveClass("msg__actions--footer", "msg__actions--latest");
   });
 
+  it.each(["提炼技能", "导出回复"])("仅在点击%s时恢复工作区，恢复失败后可以重试", async action => {
+    const documents = await import("@/lib/document-export");
+    const exportSpy = vi.spyOn(documents, "exportDocument").mockResolvedValue(null);
+    const onExtractSkill = vi.fn(), onToast = vi.fn();
+    let restored!: () => void;
+    const ensureWorkspace = vi.fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("工作目录暂时不可用"))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { restored = resolve; }));
+    const trigger = () => fireEvent.click(action === "提炼技能"
+      ? screen.getByRole("button", { name: "从任务提炼技能" })
+      : within(openReplyExportMenu()).getByRole("menuitem", { name: "导出为Word" }));
+    try {
+      renderMessage(completedMessage, { sessionId: "history", ensureWorkspace, onExtractSkill, onToast });
+      expect(ensureWorkspace).not.toHaveBeenCalled();
+      trigger();
+      await waitFor(() => expect(onToast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("工作目录暂时不可用")));
+      trigger();
+      expect(ensureWorkspace).toHaveBeenCalledTimes(2);
+      expect(onExtractSkill).not.toHaveBeenCalled();
+      expect(exportSpy).not.toHaveBeenCalled();
+      await act(async () => { restored(); });
+      if (action === "提炼技能") expect(onExtractSkill).toHaveBeenCalledOnce();
+      else expect(exportSpy).toHaveBeenCalledExactlyOnceWith("**第一段**", "**第一段**\n\n第二段", "docx", "history");
+    } finally {
+      exportSpy.mockRestore();
+    }
+  });
+
   it("Markdown 保存正式回复源码并排除中间过程，取消后可以重试", async () => {
     const documents = await import("@/lib/document-export");
     const exportSpy = vi.spyOn(documents, "exportDocument").mockResolvedValue(null);

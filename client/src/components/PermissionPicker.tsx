@@ -6,7 +6,7 @@ import { desktopPermissionModeSet, permissionModeGet, permissionModeSet, type Pe
 import { groupPermissionModeGet, groupPermissionModeSet } from "@/features/groups/group-client";
 import { useAnchoredFloating } from "@/lib/use-anchored-floating";
 import { useModalFocus } from "@/lib/use-modal-focus";
-import { applyTaskPermissionResult, permissionModeStatusFromEvent, projectPermissionUnavailableReason, usePermissionModeStore } from "@/stores/permission-mode-store";
+import { applyTaskPermissionResult, permissionModeStatusFromEvent, projectPermissionUnavailableReason, syncPendingTaskPermission, usePermissionModeStore } from "@/stores/permission-mode-store";
 
 const MODES = [
   { id: "ask", label: "请求批准", desc: "编辑外部文件和使用互联网时始终询问", icon: Hand },
@@ -22,7 +22,7 @@ const FULL_ACCESS_DETAILS = [
 ];
 
 export function PermissionPicker({
-  onToast, triggerLabel, compact = false, sessionId, groupId, groupPermissionMode, disabled = false, inheritTaskDefault = false,
+  onToast, triggerLabel, compact = false, sessionId, groupId, groupPermissionMode, disabled = false, deferred = false, inheritTaskDefault = false,
 }: {
   onToast?: (msg: string) => void;
   triggerLabel?: string;
@@ -31,10 +31,12 @@ export function PermissionPicker({
   groupId?: string;
   groupPermissionMode?: PermissionMode;
   disabled?: boolean;
+  deferred?: boolean;
   inheritTaskDefault?: boolean;
   showLockedAsText?: boolean;
 }) {
   const saved = usePermissionModeStore(state => sessionId ? state.statuses[sessionId] : state.capabilityStatus);
+  const pending = usePermissionModeStore(state => sessionId && !groupId ? state.pending[sessionId] : undefined);
   const [groupStatus, setGroupStatus] = useState<PermissionModeStatus>();
   const status = groupId ? groupStatus : saved;
   // Native policy broadcasts use the default envelope. Only policy changes
@@ -52,7 +54,8 @@ export function PermissionPicker({
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<PermissionModeStatus>();
   const confirm = !!confirmation;
-  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const busy = saving || pending?.syncing === true;
   const [error, setError] = useState<string>();
   const menuError = error ?? (status?.runtimeSyncState === "failed" ? status.runtimeSyncError : undefined);
   const writing = useRef<symbol | null>(null);
@@ -60,7 +63,7 @@ export function PermissionPicker({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const id = useId();
-  const current = MODES.find(mode => mode.id === status?.permissionMode) ?? MODES[0];
+  const current = MODES.find(mode => mode.id === (pending?.mode ?? status?.permissionMode)) ?? MODES[0];
   const unavailable = status && projectPermissionUnavailableReason(status);
   const { style } = useAnchoredFloating(trigger, menu, open, {
     preferredPlacement: "top", align: "start", width: "content", maxWidth: 280, estimatedHeight: 232, maxHeight: 280,
@@ -73,7 +76,7 @@ export function PermissionPicker({
   useLayoutEffect(() => {
     setGroupStatus(undefined);
     setReadFailed(false);
-    setBusy(false);
+    setSaving(false);
     setOpen(false);
     setConfirmation(undefined);
     setError(undefined);
@@ -119,17 +122,24 @@ export function PermissionPicker({
   }, [open]);
 
   const save = async (mode: PermissionMode, confirmed = false) => {
-    if (writing.current || !status || disabled) return;
+    if (writing.current || !status || disabled || busy) return;
     // An explicit re-selection in a historical task also remembers its mode.
     const operation = Symbol();
     writing.current = operation;
     const expectedRevision = (confirmation ?? status).modeRevision;
-    setBusy(true);
+    setSaving(true);
     setError(undefined);
     try {
       if (groupId) {
         const result = await groupPermissionModeSet(groupId, mode, confirmed);
         if (writing.current === operation) setGroupStatus(result);
+      } else if (sessionId && deferred) {
+        const store = usePermissionModeStore.getState();
+        if (store.pending[sessionId]?.syncing) return;
+        store.setPending(sessionId, { mode, confirmed, expectedRevision });
+      } else if (sessionId && pending) {
+        // Another action may have restored the workspace before the next send.
+        await syncPendingTaskPermission(sessionId, { mode, confirmed, expectedRevision });
       } else if (sessionId) {
         const result = await permissionModeSet(sessionId, mode, confirmed, expectedRevision);
         applyTaskPermissionResult(sessionId, result);
@@ -148,7 +158,7 @@ export function PermissionPicker({
     } finally {
       if (writing.current === operation) {
         writing.current = null;
-        setBusy(false);
+        setSaving(false);
       }
     }
   };
@@ -180,14 +190,14 @@ export function PermissionPicker({
       <button ref={trigger} type="button" disabled={disabled}
         className="echo-composer-meta__btn permission-picker__trigger" data-mode-id={current.id}
         aria-label={triggerLabel ?? (groupId ? `专家团权限：${current.label}` : current.label)}
-        title={status?.lockedReason ?? current.desc} aria-haspopup="menu" aria-expanded={open}
+        title={status?.lockedReason ?? (pending ? "下次发送时同步权限" : current.desc)} aria-haspopup="menu" aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => { setError(undefined); setOpen(!open); }}
         onKeyDown={event => {
           if (["ArrowUp", "ArrowDown"].includes(event.key)) { event.preventDefault(); setOpen(true); }
         }}>
         {currentIcon}
-        {!compact && <span className="permission-picker__label">{triggerLabel ?? current.label}</span>}
+        {!compact && <span className="permission-picker__label">{triggerLabel ?? current.label}{pending && "（待生效）"}</span>}
         {!compact && <ChevronDownIcon size="sm" />}
       </button>
       {open && createPortal(
@@ -206,6 +216,11 @@ export function PermissionPicker({
           }}>
           {menuError && <div className="permission-picker__status" role="alert">{menuError}</div>}
           {status?.lockedReason && <div className="permission-picker__status" role="status">{status.lockedReason}</div>}
+          {pending && sessionId && <div className="permission-picker__status">
+            下次发送时同步此权限，并更新新任务默认权限。
+            <button type="button" className="permission-picker__retry" disabled={busy}
+              onClick={() => usePermissionModeStore.getState().setPending(sessionId)}>取消待生效设置</button>
+          </div>}
           {(sessionId || groupId ? readFailed : readState?.phase === "failed") && <button type="button" onClick={refresh}>重试读取权限</button>}
           <div className="permission-picker__modes">
             {MODES.map(item => {
@@ -240,7 +255,7 @@ export function PermissionPicker({
           <ul>{FULL_ACCESS_DETAILS.map(({ icon: Icon, title, text }) =>
             <li key={title}><Icon size={19} aria-hidden="true" /><div><strong>{title}</strong><p>{text}</p></div></li>,
           )}</ul>
-          <p id={`${id}-scope`}>{groupId ? "此设置对本专家团的协调员与全部成员生效。" : sessionId
+          <p id={`${id}-scope`}>{sessionId && !groupId && deferred && "下次发送时生效。"}{groupId ? "此设置对本专家团的协调员与全部成员生效。" : sessionId
             ? "当前任务的待审批操作将重新检查，符合条件的操作会自动执行。新任务也将默认使用完全访问权限，其他已有任务不受影响。"
             : "新任务将默认使用完全访问权限，重启后继续生效。已有任务不受影响。"}</p>
           {error && <p role="alert">{error}</p>}

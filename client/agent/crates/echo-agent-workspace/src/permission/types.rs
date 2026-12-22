@@ -713,6 +713,7 @@ mod tests {
             command: "cargo test".into(),
             timeout: None,
             description: "run tests".into(),
+            block_until_ms: None,
             is_background: false,
         });
         let access = AccessKind::from(&input);

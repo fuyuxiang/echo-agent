@@ -37,17 +37,8 @@ const DEFAULT_MAX_MATCHES: usize = 1000;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_STDERR_BYTES: usize = 256_000;
 
-fn build_ripgrep_command(root: &Path, params: &ContentSearchParams) -> anyhow::Result<Command> {
-    let rg_path = crate::util::ripgrep::rg_path().map_err(|error| {
-        anyhow::anyhow!(
-            "{}",
-            echo_agent_tools::implementations::echo_agent_build::grep::ripgrep::unavailable_message(
-                &error
-            )
-        )
-    })?;
-
-    let mut cmd = Command::new(&rg_path);
+fn build_ripgrep_command(rg_path: &Path, root: &Path, params: &ContentSearchParams) -> Command {
+    let mut cmd = Command::new(rg_path);
     cmd.current_dir(root);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -82,7 +73,7 @@ fn build_ripgrep_command(root: &Path, params: &ContentSearchParams) -> anyhow::R
     cmd.arg("-e").arg(&params.pattern);
     cmd.arg(".");
 
-    Ok(cmd)
+    cmd
 }
 
 fn extract_match_positions(data: &serde_json::Value) -> (Option<usize>, Option<usize>) {
@@ -148,16 +139,12 @@ where
     let max_files = params.max_files.unwrap_or(DEFAULT_MAX_FILES);
     let max_matches = params.max_matches.unwrap_or(DEFAULT_MAX_MATCHES);
 
-    let mut cmd = build_ripgrep_command(root, params)?;
     #[allow(clippy::disallowed_methods)] // waited on below; killed on drop (cancellation)
-    let mut child = cmd.spawn().map_err(|error| {
-        anyhow::anyhow!(
-            "{}",
-            echo_agent_tools::implementations::echo_agent_build::grep::ripgrep::unavailable_message(
-                &error
-            )
+    let (mut child, _candidate) =
+        echo_agent_tools::implementations::echo_agent_build::grep::ripgrep::spawn_rg_with_fallback(
+            |rg_path| build_ripgrep_command(rg_path, root, params),
         )
-    })?;
+        .map_err(|error| anyhow::anyhow!("{}", error.user_message()))?;
 
     let stdout = child
         .stdout
@@ -372,10 +359,11 @@ mod tests {
             pattern: "needle".to_string(),
             ..Default::default()
         };
-        let mut cmd = build_ripgrep_command(tmp.path(), &params).expect("build rg command");
-        // rg is hermetic under Bazel and on PATH locally; spawn failure is a real bug.
-        #[allow(clippy::disallowed_methods)] // test child, killed on drop below
-        let mut child = cmd.spawn().expect("spawn rg");
+        let (mut child, _) =
+            echo_agent_tools::implementations::echo_agent_build::grep::ripgrep::spawn_rg_with_fallback(
+                |path| build_ripgrep_command(path, tmp.path(), &params),
+            )
+            .expect("spawn rg");
         let pid = child.id().expect("child pid");
 
         // Hold the read end open (no EPIPE death) and drop the child mid-run.

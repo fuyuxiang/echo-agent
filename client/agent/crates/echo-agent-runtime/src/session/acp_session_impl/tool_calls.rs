@@ -3977,6 +3977,7 @@ mod plan_mode_edit_gate_tests {
                     command: "echo hi > /tmp/f".into(),
                     timeout: None,
                     description: "write via bash".into(),
+                    block_until_ms: None,
                     is_background: false,
                 })
             ),

@@ -1713,12 +1713,15 @@ impl SessionActor {
         &self,
         response: &ConversationResponse,
         api_duration_ms: Option<u64>,
+        used_conversation: bool,
     ) {
         if let Some(ref u) = response.usage {
             self.tool_context
                 .record_task_model_output(u64::from(u.completion_tokens));
-            self.chat_state_handle
-                .record_token_usage(u64::from(u.total_tokens));
+            if used_conversation {
+                self.chat_state_handle
+                    .record_token_usage(u64::from(u.total_tokens));
+            }
             self.chat_state_handle.record_last_turn_usage(u.clone());
             self.chat_state_handle.record_model_call_usage(
                 response.assistant().and_then(|a| a.model_id.clone()),

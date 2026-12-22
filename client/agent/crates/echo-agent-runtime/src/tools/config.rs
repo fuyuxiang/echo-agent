@@ -32,6 +32,10 @@ pub struct BashToolConfig {
     /// (milliseconds). `None` → server default 15s; `Some(0)` → no short budget
     /// (auto-bg only at model/default timeout).
     pub foreground_block_budget_ms: Option<u64>,
+    /// Cap explicit per-command foreground waits (ms). Default 5 minutes.
+    /// Zero leaves only the command timeout as a cap. Does not change the
+    /// session's wait budget when the caller omits `block_until_ms`.
+    pub max_block_until_ms: Option<u64>,
     /// Whether to allow a background `&` operator in foreground commands
     /// (default: `true`). Resolution: config.toml (this) > remote settings > `true`.
     pub allow_background_operator: Option<bool>,
@@ -71,6 +75,9 @@ impl BashToolConfig {
         map.insert("auto_background_on_timeout".into(), auto_bg.into());
         if let Some(ms) = self.foreground_block_budget_ms {
             map.insert("foreground_block_budget_ms".into(), ms.into());
+        }
+        if let Some(ms) = self.max_block_until_ms {
+            map.insert("max_block_until_ms".into(), ms.into());
         }
         let allow_bg_op = self
             .allow_background_operator
@@ -727,6 +734,25 @@ mod tests {
             fg_budget(&local.to_bash_params_json(None, None)).is_none(),
             "unset budget must not be sent (server keeps 15s default)"
         );
+    }
+
+    #[test]
+    fn per_call_wait_cap_round_trips_independently_of_session_budget() {
+        for cap in [None, Some(0), Some(45_000)] {
+            let local: BashToolConfig = serde_json::from_value(serde_json::json!({
+                "max_block_until_ms": cap,
+                "foreground_block_budget_ms": 2000,
+            }))
+            .unwrap();
+            let params = local.to_bash_params_json(None, None);
+            assert_eq!(
+                params
+                    .get("max_block_until_ms")
+                    .map(|v| v.as_u64().unwrap()),
+                cap
+            );
+            assert_eq!(fg_budget(&params), Some(2000));
+        }
     }
 
     #[test]

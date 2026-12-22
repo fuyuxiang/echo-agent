@@ -1,6 +1,6 @@
 import { Select } from "@/components/Select";
 import { ResourceIcon, ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import {
   XCloseIcon, SearchIcon, ConfigureIcon, McpIcon, RefreshCwIcon, ChevronDownIcon, EditToolIcon,
 } from "@/foundation/components/Icon/icons";
@@ -8,6 +8,7 @@ import {
   mcpAuthTrigger, mcpDelete, mcpList, mcpSetup, mcpToggle, mcpToggleTool, onMcpStatusEvent,
 } from "@/lib/agent-client";
 import { ensureSession } from "@/lib/ensure-session";
+import { SessionWorkspaceContext } from "@/lib/use-session-workspace";
 import { useSessionStore } from "@/stores/session-store";
 import type { McpServerEntry } from "@/lib/types";
 import { McpConfigEditor } from "./McpConfigEditor";
@@ -44,16 +45,18 @@ export function McpModal({
   const authInFlight = useRef(false);
   const mounted = useRef(true);
   const dialogRef = useModalFocus<HTMLDivElement>(!embedded, onClose);
-  const activeSessionId = useSessionStore((state) => state.sessionId);
+  const { recoverSession } = useContext(SessionWorkspaceContext);
+  const focusedSessionId = useSessionStore((state) => state.sessionId);
+  const activeSessionId = recoverSession ? null : focusedSessionId;
   const { requestConfirmation, dialog } = useAppDialog(activeSessionId);
   const reloadGeneration = useRef(0);
 
-  const reload = useCallback(async (refresh = false) => {
+  const reload = useCallback(async (refresh = false, target = activeSessionId) => {
     const generation = ++reloadGeneration.current;
     refresh ? setRefreshing(true) : setLoading(true);
     setError("");
     try {
-      const next = await mcpList(activeSessionId ?? undefined, refresh);
+      const next = await mcpList(target ?? undefined, refresh);
       if (reloadGeneration.current === generation) setServers(next);
     } catch (e) {
       if (reloadGeneration.current !== generation) return;
@@ -108,9 +111,9 @@ export function McpModal({
     authInFlight.current = true;
     setAuthError(null);
     setMutating(`auth:${server.name}`);
-    let targetSession = activeSessionId;
+    let targetSession = focusedSessionId;
     try {
-      const sessionId = activeSessionId ?? await ensureSession();
+      const sessionId = activeSessionId ?? await (recoverSession ?? ensureSession)();
       targetSession = sessionId;
       if (!mounted.current) return;
       if (useSessionStore.getState().sessionId !== sessionId) throw new Error("活动会话已改变，请在当前会话重试授权");
@@ -221,10 +224,10 @@ export function McpModal({
     }
     setMutating(`setup:${server.name}`);
     try {
-      const sessionId = activeSessionId ?? await ensureSession();
+      const sessionId = activeSessionId ?? await (recoverSession ?? ensureSession)();
       await mcpSetup(sessionId, server.name, values);
 
-      await reload(true);
+      await reload(true, sessionId);
     } catch (e) {
       onToast?.(`配置失败：${String(e).replace(/^Error:\s*/, "")}`);
     } finally {

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { PermissionMode, PermissionModeStatus } from "@/lib/agent-client";
-import { usePermissionModeStore } from "@/stores/permission-mode-store";
+import { syncPendingTaskPermission, usePermissionModeStore } from "@/stores/permission-mode-store";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { PermissionPicker } from "../PermissionPicker";
 
@@ -38,12 +38,13 @@ function status(mode: PermissionMode = "ask", overrides: Partial<PermissionModeS
 
 describe("desktop permission mode", () => {
   beforeEach(() => {
-    usePermissionModeStore.setState({ capabilityStatus: null, projectPermissionRead: null, statuses: {} });
+    usePermissionModeStore.setState({ capabilityStatus: null, projectPermissionRead: null, statuses: {}, pending: {} });
     useSessionsStore.setState(useSessionsStore.getInitialState());
     mocks.read.mockReset().mockImplementation(async sessionId => status("ask", { sessionId }));
     mocks.write.mockReset().mockImplementation(async mode => status(mode));
     mocks.taskWrite.mockReset().mockImplementation(async (sessionId, mode) => ({
-      ...status(mode, { sessionId, modeRevision: 2 }),
+      ...status(mode, { sessionId, modeRevision: 2, runtimeSyncState: "synced" }),
+      runtimeSynced: true,
       defaultStatus: status(mode, { modeRevision: 2 }),
     }));
     mocks.groupRead.mockReset().mockResolvedValue(status("auto"));
@@ -83,6 +84,88 @@ describe("desktop permission mode", () => {
     await user.click(screen.getByRole("menuitemradio", { name: /^请求批准/ }));
     expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("old-task", "ask", false, 1);
     expect(usePermissionModeStore.getState().capabilityStatus?.permissionMode).toBe("ask");
+  });
+
+  it("keeps a confirmed history-only choice local to its task until attachment", async () => {
+    const user = userEvent.setup();
+    const view = render(<PermissionPicker sessionId="history" deferred />);
+    await user.click(screen.getByRole("button", { name: "请求批准" }));
+    await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("下次发送时生效");
+    expect(usePermissionModeStore.getState().pending.history).toBeUndefined();
+    await user.click(screen.getByRole("button", { name: "开启完全访问" }));
+    expect(screen.getByText("完全访问权限（待生效）")).toBeVisible();
+    expect(usePermissionModeStore.getState().statuses.history.permissionMode).toBe("ask");
+    expect(usePermissionModeStore.getState().capabilityStatus).toBeNull();
+    view.rerender(<PermissionPicker sessionId="other" />);
+    expect(screen.getByRole("button", { name: "请求批准" })).toBeVisible();
+    await syncPendingTaskPermission("other");
+    expect(mocks.taskWrite).not.toHaveBeenCalled();
+    expect(mocks.write).not.toHaveBeenCalled();
+    await act(() => syncPendingTaskPermission("history"));
+    await syncPendingTaskPermission("history");
+    expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("history", "always-approve", true, 1);
+    expect(usePermissionModeStore.getState().statuses.history.permissionMode).toBe("always-approve");
+    expect(usePermissionModeStore.getState().pending.history).toBeUndefined();
+  });
+
+  it("replaces an earlier pending choice when the workspace has already been restored", async () => {
+    const user = userEvent.setup();
+    const view = render(<PermissionPicker sessionId="history" deferred />);
+    await user.click(screen.getByRole("button", { name: "请求批准" }));
+    await user.click(screen.getByRole("menuitemradio", { name: /^帮我批准/ }));
+    view.rerender(<PermissionPicker sessionId="history" />);
+    await user.click(screen.getByRole("button", { name: "帮我批准" }));
+    await user.click(screen.getByRole("menuitemradio", { name: /^请求批准/ }));
+    await syncPendingTaskPermission("history");
+    expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("history", "ask", false, 1);
+    expect(usePermissionModeStore.getState().pending.history).toBeUndefined();
+  });
+
+  it("blocks dispatch on a failed sync and never substitutes the live mode silently", async () => {
+    const store = usePermissionModeStore.getState();
+    store.setPending("history", { mode: "ask", confirmed: false, expectedRevision: 1 });
+    mocks.taskWrite.mockRejectedValueOnce(new Error("任务权限已变化，请重新确认"))
+      .mockResolvedValueOnce({ ...status("always-approve", { sessionId: "history" }), runtimeSynced: false });
+    await expect(syncPendingTaskPermission("history")).rejects.toThrow("任务权限已变化");
+    await expect(syncPendingTaskPermission("history")).rejects.toThrow("任务权限尚未生效");
+    expect(usePermissionModeStore.getState().pending.history.mode).toBe("ask");
+    store.clearSession("history");
+    expect(usePermissionModeStore.getState().pending.history).toBeUndefined();
+  });
+
+  it("never retries a failed live full-access confirmation as a pending choice", async () => {
+    const user = userEvent.setup();
+    usePermissionModeStore.getState().setPending("history", { mode: "auto", confirmed: false, expectedRevision: 1 });
+    mocks.taskWrite.mockRejectedValueOnce(new Error("未保存权限"));
+    render(<PermissionPicker sessionId="history" />);
+    await user.click(screen.getByRole("button", { name: "帮我批准" }));
+    await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
+    await user.click(screen.getByRole("button", { name: "开启完全访问" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("未保存权限");
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await syncPendingTaskPermission("history");
+    expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("history", "always-approve", true, 1);
+    expect(screen.getByRole("button", { name: "请求批准" })).toBeVisible();
+  });
+
+  it("locks pending changes while the backend acknowledges them", async () => {
+    const user = userEvent.setup();
+    usePermissionModeStore.getState().setPending("history", { mode: "auto", confirmed: false, expectedRevision: 1 });
+    let finish!: () => void;
+    mocks.taskWrite.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ...status("auto", { sessionId: "history", runtimeSyncState: "synced" }), runtimeSynced: true });
+    }));
+    render(<PermissionPicker sessionId="history" />);
+    let sync!: Promise<void>;
+    act(() => { sync = syncPendingTaskPermission("history"); });
+    await user.click(screen.getByRole("button", { name: "帮我批准" }));
+    expect(screen.getByRole("button", { name: "取消待生效设置" })).toBeDisabled();
+    for (const option of screen.getAllByRole("menuitemradio")) expect(option).toBeDisabled();
+    await expect(syncPendingTaskPermission("history")).rejects.toThrow("正在同步任务权限");
+    await act(async () => { finish(); await sync; });
+    expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("history", "auto", false, 1);
+    expect(screen.queryByText("取消待生效设置")).toBeNull();
   });
 
   it("does not carry an open full access confirmation into another session", async () => {

@@ -243,7 +243,8 @@ export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, re
         apiReady={ready} draftOnly={!ready} slashCommandsEnabled={false}
         cwd={cwd} modelId={selectedModel} models={models} onModelChange={changeModel}
         modelDisabled={busy || deleted || !cwd || restoring || restoreFailed || Boolean(pendingPermission || pendingQuestion)}
-        onOpenSettings={onOpenSettings} onToast={onToast} usageSessionId={child}
+        onOpenSettings={onOpenSettings} onToast={onToast}
+        usageSessionId={cwd && !deleted && !restoring && !restoreFailed ? child : undefined}
         onSend={send} onCancel={stop} draft={draft} draftKey={sendingOwner}
         onDraftChange={value => {
           if (parentId && threadId) updateChatThread(parentId, threadId, { draft: value });

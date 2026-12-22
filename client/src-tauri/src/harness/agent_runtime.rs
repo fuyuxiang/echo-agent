@@ -2547,6 +2547,7 @@ mod tests {
             )],
             conversation_len: 1,
             queued_at: chrono::Utc::now().timestamp(),
+            trigger: None,
         };
         echo_agent_runtime::session::memory::pending::checkpoint(&storage, &job).unwrap();
         let mut second = launch().await.unwrap().unwrap();

@@ -232,6 +232,7 @@ export const MessageItem = memo(function MessageItem({
   markdownConfig,
   cwd,
   sessionId,
+  ensureWorkspace,
   onOpenTool,
   onOpenArtifact,
   deliveryFiles,
@@ -293,6 +294,7 @@ export const MessageItem = memo(function MessageItem({
   cwd?: string;
   /** Current session id — needed to key feedback entries. */
   sessionId?: string;
+  ensureWorkspace?: () => Promise<unknown>;
   automationStatus?: AutomationStatus;
   onToast?: (msg: string) => void;
   /** Open tool detail in the right-side panel (Phase 2). */
@@ -326,6 +328,7 @@ export const MessageItem = memo(function MessageItem({
   const [copied, setCopied] = useState(false);
   const [exportedArtifact, setExportedArtifact] = useState<SessionArtifact | null>(null);
   const [exporting, setExporting] = useState<DocumentExportFormat | null>(null);
+  const [preparingSkill, setPreparingSkill] = useState(false);
   const [processReveal, setProcessReveal] = useState(0);
   const outcome = useMemo(() => getExecutionNotice(message, streaming, runtimeError), [message, streaming, runtimeError]);
   const desktopWaiting = automationStatus?.task?.phase === "waiting_user" && !automationStatus.task.authorized && automationStatus.task.outcome;
@@ -464,11 +467,27 @@ export const MessageItem = memo(function MessageItem({
     });
   }, [onToast, plainText, speaking]);
 
+  const extractSkill = async () => {
+    if (ensureWorkspace) {
+      setPreparingSkill(true);
+      try {
+        await ensureWorkspace();
+      } catch (error) {
+        onToast?.(`无法提炼技能：${friendlyError(error)}`);
+        return;
+      } finally {
+        setPreparingSkill(false);
+      }
+    }
+    onExtractSkill?.();
+  };
+
   const exportAnswer = async (format: DocumentExportFormat) => {
     if (exportInFlight.current) return;
     exportInFlight.current = true;
     setExporting(format);
     try {
+      if (ensureWorkspace) await ensureWorkspace();
       const heading = markdownText.match(/^#[ \t]+(.+)$/m)?.[1]
         ?? markdownText.split("\n").find((line) => line.trim())?.replace(/^#+\s*/, "");
       const title = Array.from(heading?.trim() || "EchoPilot 报告").slice(0, 80).join("");
@@ -665,7 +684,7 @@ export const MessageItem = memo(function MessageItem({
               disabled={continuationDisabled} title={continuationDisabledReason} onClick={onContinueInNewConversation}>
               <GitFork size={14} aria-hidden="true" />
             </button>}
-            {onExtractSkill && <button type="button" className="msg__action-btn" onClick={onExtractSkill}
+            {onExtractSkill && <button type="button" className="msg__action-btn" onClick={extractSkill} disabled={preparingSkill}
               aria-label="从任务提炼技能" data-tip="将任务提炼为技能">
               <Sparkles size={14} aria-hidden="true" />
             </button>}

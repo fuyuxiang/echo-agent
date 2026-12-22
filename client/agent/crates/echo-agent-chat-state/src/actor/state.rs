@@ -133,6 +133,15 @@ pub fn estimate_messages_tokens(items: &[ConversationItem]) -> u64 {
         .sum()
 }
 
+/// Estimated tool-result tokens omitted only from the request copy.
+/// A retry or response without usage must not change the correction for
+/// the last provider total. History replacements reset both estimates.
+#[derive(Default)]
+pub(super) struct PruningSavings {
+    pub request: u64,
+    pub reported: u64,
+}
+
 /// Internal mutable state for the ChatStateActor.
 ///
 /// All fields are owned exclusively by the actor task — no locks needed.
@@ -162,6 +171,7 @@ pub(crate) struct ChatState {
     /// Used by `check_preflight_overflow` to detect context window overflows
     /// between model responses.
     pub estimated_tokens_since_model: u64,
+    pub(super) pruning_savings: PruningSavings,
     /// Bytes/4 estimate of the conversation as of the last `record_token_usage`
     /// (or last reseed). `total_tokens − estimate_at_last_response` is the
     /// provider-side overhead carried across compaction.
@@ -279,6 +289,7 @@ impl ChatState {
             last_compaction_prompt_index: None,
             credentials: Credentials::default(),
             estimated_tokens_since_model: 0,
+            pruning_savings: PruningSavings::default(),
             estimate_at_last_response: initial_tokens,
             last_turn_usage: None,
             prompt_usage: None,

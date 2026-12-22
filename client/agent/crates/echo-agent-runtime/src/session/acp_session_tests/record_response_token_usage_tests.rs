@@ -96,10 +96,9 @@ async fn response_reasoning_does_not_inflate_model_reported_context() {
                 stop_sequence: None,
             };
 
-            actor.record_response_token_usage(&response, None);
+            actor.record_response_token_usage(&response, None, true);
             let usage_reported = response.usage.is_some();
-            actor
-                .record_response_items(response.items, usage_reported);
+            actor.record_response_items(response.items, usage_reported);
 
             assert_eq!(actor.chat_state_handle.get_total_tokens().await, 440_000);
             assert_eq!(
@@ -170,10 +169,9 @@ async fn response_without_usage_keeps_model_output_as_estimated_growth() {
                 stop_sequence: None,
             };
 
-            actor.record_response_token_usage(&response, None);
+            actor.record_response_token_usage(&response, None, true);
             let usage_reported = response.usage.is_some();
-            actor
-                .record_response_items(response.items, usage_reported);
+            actor.record_response_items(response.items, usage_reported);
 
             assert_eq!(actor.chat_state_handle.get_total_tokens().await, 100_000);
             assert!(
@@ -210,7 +208,7 @@ async fn updates_chat_state_total_tokens_from_response_usage() {
             let _sync = actor.chat_state_handle.get_total_tokens().await;
             assert_eq!(actor.chat_state_handle.get_total_tokens().await, 0);
 
-            actor.record_response_token_usage(&response_with_usage(150_000), None);
+            actor.record_response_token_usage(&response_with_usage(150_000), None, true);
 
             assert_eq!(actor.chat_state_handle.get_total_tokens().await, 150_000);
             let prompt = actor
@@ -247,7 +245,7 @@ async fn preserves_total_tokens_when_response_has_no_usage() {
             let actor = create_test_actor(99_999, 256_000, 85, gateway_tx, persistence_tx).await;
             let _sync = actor.chat_state_handle.get_total_tokens().await;
 
-            actor.record_response_token_usage(&response_without_usage(), None);
+            actor.record_response_token_usage(&response_without_usage(), None, true);
 
             assert_eq!(actor.chat_state_handle.get_total_tokens().await, 99_999);
         })
@@ -289,7 +287,7 @@ async fn build_session_info_used_reflects_recorded_response() {
                 .push_user_message_and_ack(ConversationItem::user("hello hello hello hello"))
                 .await;
 
-            actor.record_response_token_usage(&response_with_usage(120_000), None);
+            actor.record_response_token_usage(&response_with_usage(120_000), None, true);
 
             let info = actor.build_session_info().await;
             assert_eq!(info.context.used, 120_000);
@@ -391,7 +389,7 @@ async fn stashes_per_turn_usage_in_chat_state() {
             );
 
             // Use existing fixture: total=200_000 → prompt=199_950, completion=50.
-            actor.record_response_token_usage(&response_with_usage(200_000), None);
+            actor.record_response_token_usage(&response_with_usage(200_000), None, true);
 
             let stashed = actor
                 .chat_state_handle
@@ -401,6 +399,38 @@ async fn stashes_per_turn_usage_in_chat_state() {
             assert_eq!(stashed.prompt_tokens, 199_950);
             assert_eq!(stashed.completion_tokens, 50);
             assert_eq!(stashed.total_tokens, 200_000);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn isolated_response_bills_usage_without_resetting_the_history_baseline() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let actor = create_test_actor(
+                120_000,
+                256_000,
+                85,
+                tokio::sync::mpsc::unbounded_channel().0,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )
+            .await;
+            let chat = &actor.chat_state_handle;
+            chat.push_user_message(ConversationItem::user("pending input".repeat(100)));
+            let estimate = chat.get_estimated_total_tokens().await;
+            assert!(estimate > 120_000);
+            actor.record_response_token_usage(&response_with_usage(500), None, false);
+            assert_eq!(chat.get_total_tokens().await, 120_000);
+            assert_eq!(chat.get_estimated_total_tokens().await, estimate);
+            assert_eq!(chat.get_last_turn_usage().await.unwrap().total_tokens, 500);
+            assert_eq!(
+                chat.try_get_session_usage()
+                    .await
+                    .unwrap()
+                    .totals
+                    .model_calls,
+                1
+            );
         })
         .await;
 }

@@ -111,6 +111,7 @@ import { useQuestionStore, type QuestionRequest } from "@/stores/question-store"
 import { useMessageQueueStore } from "@/stores/message-queue-store";
 import { useSubagentStore } from "@/stores/subagent-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
+import { usePermissionModeStore } from "@/stores/permission-mode-store";
 import { resetOrgSessionMirror } from "@/stores/org-session-store";
 
 let handlers: Parameters<typeof client.subscribeAgentEvents>[0];
@@ -1773,6 +1774,78 @@ describe("自动化会话模型同步", () => {
     expect(screen.getByTestId("model")).toHaveTextContent("model-a");
   });
 
+  it.each([true, false])("打开带斜杠草稿的任务，目录缺失=%s，按实际绑定加载目录和同步设置", async (missing) => {
+    chatViewHarness.actual = actualChatView;
+    const actual = await vi.importActual<typeof client>("@/lib/agent-client");
+    const id = "other";
+    const cwd = "/workspace/Tasks/01900000-0000-7000-8000-000000000000";
+    let loaded = !missing;
+    const permission = { sessionId: id, permissionMode: "ask", configuredPermissionMode: "ask",
+      autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, modeRevision: 1 };
+    vi.mocked(sessionCatalog).mockResolvedValue([{ sessionId: id, cwd, title: "历史任务", currentModelId: "model-a" }]);
+    vi.mocked(client.agentRecoverSession).mockImplementation(actual.agentRecoverSession);
+    vi.mocked(client.agentSend).mockImplementation(actual.agentSend);
+    const native = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "agent_recover_session") {
+        if ((args as { forSend?: boolean }).forSend) loaded = true;
+        return { modelId: "model-a", historyOnly: !loaded };
+      }
+      if (command === "agent_session_workspace_status") return loaded
+        ? { cwd, status: "ready", loaded } : { cwd, status: "missing", loaded, recoverable: true };
+      if (command === "permission_mode_get") return permission;
+      if (command === "permission_mode_set") return { ...permission, permissionMode: "auto",
+        configuredPermissionMode: "auto", runtimeSynced: true, runtimeSyncState: "synced", modeRevision: 2 };
+      if (command === "agent_set_knowledge_sources") return { personalSelected: true, personalAttached: true,
+        organizationSelected: false, organizationAttached: false };
+      if (["commands_list", "agents_list", "skills_list", "mcp_list", "tasks_list"].includes(command)) return [];
+      return native(command, args);
+    });
+    usePermissionModeStore.getState().clearSession(id);
+    useKnowledgeStore.setState({ sessionSources: {}, sessionOrganizationScopeIds: {} });
+    await start();
+    vi.stubGlobal("__TAURI_INTERNALS__", { metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } } });
+    act(() => useSessionsStore.getState().setDraft(id, "/"));
+    fireEvent.click(screen.getByText("打开其他任务"));
+    const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    expect(invoke).toHaveBeenCalledWith("commands_list", { sessionId: missing ? null : id, cwd: missing ? null : cwd });
+    if (missing) {
+      expect(invoke).not.toHaveBeenCalledWith("commands_list", expect.objectContaining({ sessionId: id }));
+      expect(invoke).not.toHaveBeenCalledWith("agent_session_info", expect.anything());
+    }
+    fireEvent.change(input, { target: { value: "继续处理" } });
+    act(() => useKnowledgeStore.getState().setSourceCount(1));
+    fireEvent.click(screen.getByRole("button", { name: "添加" }));
+    for (const command of ["agents_list", "skills_list"]) {
+      expect(invoke).toHaveBeenCalledWith(command, { cwd: missing ? null : cwd });
+    }
+    fireEvent.click(screen.getByRole("menuitem", { name: "知识来源" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /个人知识库/ }));
+    fireEvent.mouseDown(document.body);
+    fireEvent.click(screen.getByRole("button", { name: "请求批准" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /帮我批准/ }));
+    await screen.findByRole("button", { name: "帮我批准" });
+    expect(useKnowledgeStore.getState().sessionSources[id]).toEqual(["personal"]);
+    const requests = (name: string) => vi.mocked(invoke).mock.calls.filter(([command]) => command === name);
+    for (const name of ["agent_set_knowledge_sources", "permission_mode_set"]) {
+      expect(requests(name)).toHaveLength(missing ? 0 : 1);
+    }
+    expect(client.agentRecoverSession).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(requests("agent_send")).toHaveLength(1));
+    expect(client.agentRecoverSession).toHaveBeenCalledTimes(missing ? 2 : 1);
+    expect(requests("permission_mode_set")).toHaveLength(1);
+    expect(requests("agent_set_knowledge_sources")).toHaveLength(1);
+    expect(requests("agent_session_info").length).toBeGreaterThan(0);
+    expect(usePermissionModeStore.getState().pending[id]).toBeUndefined();
+    act(() => {
+      useKnowledgeStore.getState().forgetSession(id);
+      useKnowledgeStore.getState().setSourceCount(0);
+      usePermissionModeStore.getState().clearSession(id);
+    });
+  });
+
   it("目录缺失时显示持久历史，发送失败保留草稿，重试在同一会话发送一次", async () => {
     chatViewHarness.actual = actualChatView;
     const actual = await vi.importActual<typeof client>("@/lib/agent-client");
@@ -1814,7 +1887,8 @@ describe("自动化会话模型同步", () => {
     expect(invoke).not.toHaveBeenCalledWith("knowledge_traces_load", expect.anything());
     expect(screen.queryByText(/历史知识来源|工作目录可能已被重命名或删除/)).toBeNull();
     fireEvent.click(send);
-    expect(await screen.findByText(/目录暂时不可写/)).toBeVisible();
+    expect(await screen.findByText(/恢复工作目录失败，消息未发送.*目录暂时不可写/)).toBeVisible();
+    expect(useSessionStore.getState().error).toBeNull();
     expect(input).toHaveValue("继续原任务");
     expect(client.agentSend).not.toHaveBeenCalled();
 
@@ -1827,6 +1901,43 @@ describe("自动化会话模型同步", () => {
     await waitFor(() => expect(client.agentSend).toHaveBeenCalledExactlyOnceWith(id, "继续原任务", [], "继续原任务", expect.any(String)));
     expect(invoke).toHaveBeenCalledWith("knowledge_traces_load", { sessionId: id, cursor: null });
     expect(client.agentNewSession).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("恢复后权限未确认前不发送，期间切换任务=%s", async switchAway => {
+    const id = "other";
+    const cwd = "/workspace/Tasks/01900000-0000-7000-8000-000000000000";
+    vi.mocked(sessionCatalog).mockResolvedValue([
+      { sessionId: id, title: "旧任务", cwd, currentModelId: "model-a" },
+      { sessionId: "auto-1", title: "其他任务", cwd: "/workspace", currentModelId: "model-b" },
+    ]);
+    let resume!: () => void;
+    vi.mocked(client.agentRecoverSession)
+      .mockResolvedValueOnce({ modelId: "model-a", historyOnly: true })
+      .mockImplementationOnce(() => new Promise(resolve => { resume = () => resolve({ modelId: "model-a" }); }));
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === "agent_session_workspace_status") return { cwd, status: "missing", loaded: false, recoverable: true };
+      if (command === "permission_mode_set") throw new Error("任务权限已变化，请重新确认");
+      return null;
+    });
+    await start();
+    fireEvent.click(screen.getByText("打开其他任务"));
+    await waitFor(() => expect(screen.getByText("追问")).toBeEnabled());
+    usePermissionModeStore.getState().setPending(id, { mode: "ask", confirmed: false, expectedRevision: 1 });
+    fireEvent.click(screen.getByText("追问"));
+    await waitFor(() => expect(resume).toBeTypeOf("function"));
+    if (switchAway) {
+      fireEvent.click(screen.getByText("打开自动化"));
+      await waitFor(() => expect(useSessionStore.getState().sessionId).toBe("auto-1"));
+    }
+    await act(async () => resume());
+    if (switchAway) {
+      expect(invoke).not.toHaveBeenCalledWith("permission_mode_set", expect.anything());
+    } else {
+      expect(await screen.findByText(/同步任务权限失败，消息未发送/)).toBeVisible();
+    }
+    expect(client.agentSend).not.toHaveBeenCalled();
+    expect(usePermissionModeStore.getState().pending[id]?.mode).toBe("ask");
+    usePermissionModeStore.getState().clearSession(id);
   });
 
   it("没有可用旧模型的离线会话可先选模型，发送时才恢复运行", async () => {

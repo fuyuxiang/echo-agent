@@ -5,211 +5,27 @@ use super::*;
 
 #[derive(Debug)]
 pub(super) struct MemoryFlushSnapshot {
-    counts: echo_agent_chat_state::ConversationCounts,
-    chat_history: Vec<ConversationItem>,
+    pub(super) counts: echo_agent_chat_state::ConversationCounts,
+    pub(super) chat_history: Vec<ConversationItem>,
 }
 
 struct FlushLockGuard<'a>(&'a super::memory_state::SessionMemory);
 impl Drop for FlushLockGuard<'_> {
     fn drop(&mut self) {
+        self.0.jobs.automatic_flush.set(false);
         self.0.release_flush_lock();
     }
 }
 
-use crate::session::memory::pending::{PendingMemory, recover_pending_jobs};
-
-impl SessionActor {
-    /// Persist the work before starting the model call. A quick quit, provider
-    /// error or crash leaves a bounded, retryable job in this workspace.
-    pub(super) async fn queue_memory_extraction(self: &std::sync::Arc<Self>) {
-        if self.memory.jobs.is_stopping() {
-            return;
-        }
-        if let Err(error) = self.checkpoint_memory_extraction().await {
-            tracing::warn!(%error, "could not checkpoint memory extraction");
-            return;
-        }
-        let actor = self.clone();
-        self.memory.jobs.spawn(async move {
-            actor.recover_pending_memories().await;
-        });
-    }
-
-    /// Local, durable work only. Shutdown can retry this without repeating hooks.
-    pub(super) async fn checkpoint_memory_extraction(&self) -> Result<(), String> {
-        let Some(storage) = self.memory_checkpoint_storage()? else {
-            return Ok(());
-        };
-        let snapshot = self.snapshot_memory_flush_state().await;
-        self.save_memory_checkpoint(&storage, snapshot, "task_completed")
-            .map(|_| ())
-    }
-
-    /// Durably retain a pre-compaction snapshot without calling the model.
-    ///
-    /// The job is extracted later by idle/startup recovery, preserving the
-    /// original trigger for telemetry.
-    pub(super) async fn checkpoint_memory_flush_snapshot(
-        &self,
-        snapshot: MemoryFlushSnapshot,
-        trigger: &'static str,
-    ) -> Result<bool, String> {
-        let Some(storage) = self.memory_checkpoint_storage()? else {
-            return Ok(false);
-        };
-        self.save_memory_checkpoint(&storage, snapshot, trigger)
-    }
-
-    /// True only when no turn, interaction, goal, workflow, or interjection is
-    /// still pending. A contended workflow lock is treated as busy.
-    pub(super) async fn is_idle_for_memory_flush(&self) -> bool {
-        if state_is_busy(&*self.state.lock().await)
-            || !self.pending_interactions.lock().unwrap().is_empty()
-            || self.goal_tracker.lock().status()
-                == Some(crate::session::goal_tracker::GoalStatus::Active)
-            || !self.pending_interjections.is_empty()
-        {
-            return false;
-        }
-        self.workflow_manager
-            .try_lock()
-            .map_or(false, |mut manager| !manager.has_live_runs())
-    }
-
-    fn memory_checkpoint_storage(
-        &self,
-    ) -> Result<Option<crate::session::memory::MemoryStorage>, String> {
-        use echo_agent_memory::records;
-        if self.startup_hints.is_subagent
-            || !self.memory.setting("memory", None, "enabled", true)
-            || !self
-                .memory
-                .setting("compaction", Some("memory_flush"), "enabled", true)
-        {
-            return Ok(None);
-        }
-        let Some(storage) = self.memory.storage() else {
-            return Ok(None);
-        };
-        if storage.is_ephemeral()
-            || records::source_blocked(&storage, &self.session_info.id.0)
-                .map_err(|e| format!("无法核对记忆来源：{e}"))?
-        {
-            return Ok(None);
-        }
-        Ok(Some(storage))
-    }
-
-    fn save_memory_checkpoint(
-        &self,
-        storage: &crate::session::memory::MemoryStorage,
-        snapshot: MemoryFlushSnapshot,
-        trigger: &'static str,
-    ) -> Result<bool, String> {
-        use echo_agent_memory::records;
-        if crate::session::helpers::session_compact::extract_real_user_queries(
-            &snapshot.chat_history,
-        )
-        .is_empty()
-        {
-            return Ok(false);
-        }
-        let job = PendingMemory {
-            queued_at: records::now(),
-            source_id: self.session_info.id.to_string(),
-            conversation_len: snapshot.counts.total,
-            history: crate::session::helpers::memory_flush_window::select_flush_window(
-                snapshot.chat_history,
-                80,
-            ),
-            trigger: Some(trigger.to_owned()),
-        };
-        if job.history.is_empty() {
-            return Ok(false);
-        }
-        // History lengths shrink after compaction and can stay equal after an
-        // edit/retry. Only exact completed content is safe to skip.
-        if self
-            .memory
-            .jobs
-            .completed(&job.identity().map_err(|e| e.to_string())?)
-        {
-            return Ok(true);
-        }
-        crate::session::memory::pending::checkpoint(storage, &job)
-            .map_err(|e| format!("记忆待处理内容未能保存：{e}"))?;
-        records::defer_extraction(storage);
-        Ok(true)
-    }
-
-    pub(super) async fn recover_pending_memories(&self) {
-        if self.memory.jobs.is_stopping()
-            || self.startup_hints.is_subagent
-            || !self.memory.setting("memory", None, "enabled", true)
-            || !self
-                .memory
-                .setting("compaction", Some("memory_flush"), "enabled", true)
-        {
-            return;
-        }
-        let Some(storage) = self.memory.storage() else {
-            return;
-        };
-        recover_pending_jobs(
-            &storage,
-            || {
-                self.memory.is_enabled()
-                    && !self
-                        .memory
-                        .is_flushing
-                        .load(std::sync::atomic::Ordering::Relaxed)
-            },
-            |job| async move {
-                let identity = job.identity().ok();
-                let counts = echo_agent_chat_state::ConversationCounts {
-                    total: job.history.len(),
-                    user: job
-                        .history
-                        .iter()
-                        .filter(|i| matches!(i, ConversationItem::User(_)))
-                        .count(),
-                    assistant: job
-                        .history
-                        .iter()
-                        .filter(|i| matches!(i, ConversationItem::Assistant(_)))
-                        .count(),
-                    tool_result: job
-                        .history
-                        .iter()
-                        .filter(|i| matches!(i, ConversationItem::ToolResult(_)))
-                        .count(),
-                };
-                let trigger = job
-                    .trigger
-                    .clone()
-                    .unwrap_or_else(|| "task_completed".to_string());
-                let completed = self
-                    .run_memory_flush_for_source(
-                        &trigger,
-                        Some(MemoryFlushSnapshot {
-                            counts,
-                            chat_history: job.history,
-                        }),
-                        &job.source_id,
-                        Some(job.queued_at),
-                    )
-                    .await;
-                if completed && job.source_id == self.session_info.id.to_string() {
-                    if let Some(identity) = identity {
-                        self.memory.jobs.mark_completed(identity);
-                    }
-                    self.last_idle_flush_conversation_len
-                        .store(job.conversation_len, std::sync::atomic::Ordering::Relaxed);
-                }
-                completed
-            },
-        )
-        .await;
+pub(super) fn memory_flush_trigger(
+    trigger: &str,
+) -> echo_agent_telemetry::events::MemoryFlushTrigger {
+    use echo_agent_telemetry::events::MemoryFlushTrigger;
+    match trigger {
+        "slash_command" => MemoryFlushTrigger::SlashCommand,
+        "interval" | "task_completed" => MemoryFlushTrigger::Interval,
+        "pre_compaction" | "pre_compact_on_error" => MemoryFlushTrigger::PreCompaction,
+        _ => MemoryFlushTrigger::UserRequested,
     }
 }
 
@@ -638,7 +454,7 @@ impl SessionActor {
         trigger: &str,
         snapshot: Option<MemoryFlushSnapshot>,
     ) -> bool {
-        self.run_memory_flush_for_source(trigger, snapshot, &self.session_info.id.0, None)
+        self.run_memory_flush_for_source(trigger, snapshot, &self.session_info.id.0, None, None)
             .await
     }
 
@@ -648,6 +464,7 @@ impl SessionActor {
         snapshot: Option<MemoryFlushSnapshot>,
         source_id: &str,
         source_at: Option<i64>,
+        recovery: Option<&tokio_util::sync::CancellationToken>,
     ) -> bool {
         use echo_agent_memory::{flush::*, records};
         let observed_at = source_at
@@ -671,6 +488,9 @@ impl SessionActor {
         // Atomically acquire the flushing lock. If another flush is already
         // running (idle timer, pre-compaction, or user-requested), skip.
         if !self.memory.try_acquire_flush_lock() {
+            if let Some(token) = recovery {
+                token.cancel();
+            }
             tracing::info!(
                 target: echo_agent_telemetry::memory_log::TARGET,
                 "MEMORY_FLUSH: skipped — another flush is already in progress (trigger={trigger})"
@@ -679,17 +499,27 @@ impl SessionActor {
         }
 
         let _flush_guard = FlushLockGuard(&self.memory);
-        let Ok(Some(_activity_guard)) = records::begin_extraction_activity(&storage_for_records)
-        else {
-            return false;
+        let _activity_guard = match records::begin_extraction_activity(&storage_for_records) {
+            Ok(Some(guard)) => guard,
+            Ok(None) => {
+                if let Some(token) = recovery {
+                    token.cancel();
+                }
+                return false;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not start memory extraction");
+                return false;
+            }
         };
+        self.memory.jobs.automatic_flush.set(recovery.is_some());
         tracing::info!(target: echo_agent_telemetry::memory_log::TARGET, "MEMORY_FLUSH: starting");
         let flush_start = std::time::Instant::now();
 
         self.send_echo_agent_notification(EchoAgentSessionUpdate::MemoryFlushStarted)
             .await;
 
-        let result = async {
+        let inference = async {
             let sampling_client = self.prepare_chat_completion(false).await?;
             let MemoryFlushSnapshot {
                 counts,
@@ -714,25 +544,33 @@ impl SessionActor {
                 tool = counts.tool_result,
                 total = counts.total,
             );
-            let recent = crate::session::helpers::memory_flush_window::select_flush_window(
-                chat_history,
-                80,
-            );
+            let recent =
+                crate::session::helpers::memory_flush_window::select_flush_window(chat_history, 80);
 
             let context = records::extraction_context(&storage_for_records)
                 .map_err(|e| acp::Error::internal_error().data(e.to_string()))?;
-            let system_prompt = format!("{}\nCurrent local date: {}\nExisting memories (manual and pinned entries must be preserved):\n{}",
-                FLUSH_SYSTEM_PROMPT, chrono::DateTime::from_timestamp(observed_at, 0).map(|time| time.with_timezone(&chrono::Local).to_rfc3339()).unwrap_or_else(|| chrono::Local::now().to_rfc3339()),
-                context);
+            let system_prompt = format!(
+                "{}\nCurrent local date: {}\nExisting memories (manual and pinned entries must be preserved):\n{}",
+                FLUSH_SYSTEM_PROMPT,
+                chrono::DateTime::from_timestamp(observed_at, 0)
+                    .map(|time| time.with_timezone(&chrono::Local).to_rfc3339())
+                    .unwrap_or_else(|| chrono::Local::now().to_rfc3339()),
+                context
+            );
             let mut items: Vec<ConversationItem> = vec![ConversationItem::system(system_prompt)];
             tracing::info!(
                 target: echo_agent_telemetry::memory_log::TARGET,
                 "MEMORY_FLUSH: sending {n} recent messages to model (+ system prompt + user closer)",
                 n = recent.len(),
             );
-            let evidence_text = recent.iter().filter_map(|item| super::memory_tools::message_text(item).map(|(_, text)| text)).collect::<Vec<_>>().join("\n");
+            let evidence_text = recent
+                .iter()
+                .filter_map(|item| super::memory_tools::message_text(item).map(|(_, text)| text))
+                .collect::<Vec<_>>()
+                .join("\n");
             items.extend(
-                echo_agent_chat_state::compaction_utils::ModelRequestHistory::from_raw(recent).into_items(),
+                echo_agent_chat_state::compaction_utils::ModelRequestHistory::from_raw(recent)
+                    .into_items(),
             );
             items.push(ConversationItem::user(
                 "Now write the memory summary as described in the system prompt.",
@@ -740,7 +578,10 @@ impl SessionActor {
 
             let model = match self.memory.flush_config.flush_model.clone() {
                 Some(m) => m,
-                None => self.chat_state_handle.get_sampling_config().await
+                None => self
+                    .chat_state_handle
+                    .get_sampling_config()
+                    .await
                     .map(|c| c.model)
                     .unwrap_or_default(),
             };
@@ -750,11 +591,13 @@ impl SessionActor {
             );
             let session_id = self.session_info.id.to_string();
             let request = ConversationRequest {
-                preflight: Some(std::sync::Arc::new(crate::session::memory_state::ExtractionPolicy {
-                    storage: storage_for_records.clone(),
-                    source: source_id.to_owned(),
-                    context_hash: blake3::hash(context.as_bytes()),
-                })),
+                preflight: Some(std::sync::Arc::new(
+                    crate::session::memory_state::ExtractionPolicy {
+                        storage: storage_for_records.clone(),
+                        source: source_id.to_owned(),
+                        context_hash: blake3::hash(context.as_bytes()),
+                    },
+                )),
                 items,
                 model: Some(model),
                 x_echo_agent_conv_id: Some(format!("flush-{}", uuid::Uuid::new_v4())),
@@ -764,6 +607,18 @@ impl SessionActor {
                 ..Default::default()
             };
 
+            // Preparing the client and the request yields. Probe again at
+            // dispatch, including for startup recovery of another source.
+            if let Some(token) = recovery
+                && (!self.recovery_is_idle(token).await
+                    || self
+                        .claim_memory_source(&storage_for_records, source_id)
+                        .is_none())
+            {
+                token.cancel();
+                return Err(acp::Error::internal_error().data("memory extraction deferred"));
+            }
+
             // Run on the multi-threaded runtime so it doesn't block the
             // session's LocalSet.
             let handle = tokio::spawn(async move {
@@ -772,9 +627,21 @@ impl SessionActor {
                     .await
                     .map_err(|e| format!("flush model call failed: {e}"))?;
                 let text = response.assistant_text();
-                let text = text.trim().strip_prefix("```json").or_else(|| text.trim().strip_prefix("```"))
-                    .map(|value| value.trim().strip_suffix("```").unwrap_or(value).trim().to_owned()).unwrap_or(text);
-                records::grounded_extraction(&text, &evidence_text).map_err(|error| error.to_string())
+                let text = text
+                    .trim()
+                    .strip_prefix("```json")
+                    .or_else(|| text.trim().strip_prefix("```"))
+                    .map(|value| {
+                        value
+                            .trim()
+                            .strip_suffix("```")
+                            .unwrap_or(value)
+                            .trim()
+                            .to_owned()
+                    })
+                    .unwrap_or(text);
+                records::grounded_extraction(&text, &evidence_text)
+                    .map_err(|error| error.to_string())
             });
             // Abort the spawned task if this future is dropped (session
             // cancellation), preventing orphan HTTP streams.
@@ -788,12 +655,29 @@ impl SessionActor {
             handle
                 .await
                 .map_err(|e| {
-                    acp::Error::internal_error()
-                        .data(format!("flush stream task panicked: {e}"))
+                    acp::Error::internal_error().data(format!("flush stream task panicked: {e}"))
                 })?
                 .map_err(|e| acp::Error::internal_error().data(e))
-        }
-        .await;
+        };
+        // Interrupt only inference. Once a result has been accepted, finish
+        // its writes and acknowledge it before considering another checkpoint.
+        let result = if let Some(token) = recovery {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => None,
+                result = inference => (!token.is_cancelled()).then_some(result),
+            }
+        } else {
+            Some(inference.await)
+        };
+        let Some(result) = result else {
+            self.send_echo_agent_notification(EchoAgentSessionUpdate::MemoryFlushCompleted {
+                result: "已推迟记忆整理".into(),
+                path: None,
+            })
+            .await;
+            return false;
+        };
 
         if !self.memory.is_enabled()
             || (trigger != "user_requested"
@@ -982,14 +866,8 @@ impl SessionActor {
             },
         );
 
-        let flush_trigger = match trigger {
-            "slash_command" => echo_agent_telemetry::events::MemoryFlushTrigger::SlashCommand,
-            "interval" => echo_agent_telemetry::events::MemoryFlushTrigger::Interval,
-            "pre_compaction" => echo_agent_telemetry::events::MemoryFlushTrigger::PreCompaction,
-            _ => echo_agent_telemetry::events::MemoryFlushTrigger::UserRequested,
-        };
         echo_agent_telemetry::session_ctx::log_event(echo_agent_telemetry::events::MemoryFlushed {
-            trigger: flush_trigger,
+            trigger: memory_flush_trigger(trigger),
             success: flush_outcome == "written",
             duration_ms: flush_start.elapsed().as_millis() as u64,
             response_length: response_len,

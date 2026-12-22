@@ -904,6 +904,7 @@ export function ToolSidePanel({
             : <p className="tool-side-panel__empty">选择操作查看详情</p>)}
           {!showToolDetail && !runtimeView && (view === "fileTree" || view === "artifacts" || view === "changes")
             && (!listView || split || !showList) && <MainContent key={sessionId}
+              workspaceAvailable={workspaceAvailable}
               onEditDocument={onEditDocument && (context => { revealChat(); onEditDocument(context); })}
               onUseContext={useContextInChat}
               documentAgentDisabled={documentAgentDisabled} onEditModeChange={setDocumentEditing} onOpenArtifact={onSelectArtifact}
@@ -1044,6 +1045,7 @@ function ChangesNavList({
 // ---------- 主内容：按视图渲染详情 ----------
 
 function MainContent({
+  workspaceAvailable,
   active, onEditDocument, documentAgentDisabled, onEditModeChange, onOpenArtifact, onUseContext,
   view,
   artifacts,
@@ -1056,6 +1058,7 @@ function MainContent({
   onOpenOs,
   onToast,
 }: {
+  workspaceAvailable: boolean;
   onEditDocument?: (context: DocumentEditContext) => void;
   documentAgentDisabled?: boolean;
   onEditModeChange?: (editing: boolean) => void;
@@ -1079,7 +1082,7 @@ function MainContent({
       return <p className="tool-side-panel__empty">选择文件查看内容</p>;
     }
     return (
-      <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId}
+      <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} workspaceAvailable={workspaceAvailable} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId}
           artifact={artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd))} onUseContext={onUseContext} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
     );
   }
@@ -1089,7 +1092,7 @@ function MainContent({
       return <p className="tool-side-panel__empty">在左侧选择文件查看变更</p>;
     }
     return (
-      <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId}
+      <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} workspaceAvailable={workspaceAvailable} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId}
           artifact={artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd))} onUseContext={onUseContext} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
     );
   }
@@ -1105,7 +1108,7 @@ function MainContent({
     const path = a?.path ?? previewPath ?? null;
     if (!path) return <p className="tool-side-panel__empty">无文件路径</p>;
     return (
-      <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled}
+      <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} workspaceAvailable={workspaceAvailable} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled}
         onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId} artifact={a}
         onUseContext={onUseContext} onInspectTool={a ? () => onArtifactSelect(a) : undefined} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
     );
@@ -1125,6 +1128,7 @@ type PreviewState =
 class ArtifactPathUnavailableError extends Error {}
 
 function ArtifactFilePreview({
+  workspaceAvailable,
   active, onEditDocument, documentAgentDisabled, onEditModeChange, onOpenArtifact, onUseContext, onInspectTool,
   path,
   cwd,
@@ -1134,6 +1138,7 @@ function ArtifactFilePreview({
   onOpenOs,
 }: {
   path: string;
+  workspaceAvailable: boolean;
   onEditDocument?: (context: DocumentEditContext) => void;
   documentAgentDisabled?: boolean;
   onEditModeChange?: (editing: boolean) => void;
@@ -1157,7 +1162,9 @@ function ArtifactFilePreview({
   const isDocument = kind === "docx" || kind === "markdown";
   const office = kind === "docx" || kind === "pptx" || kind === "sheet" || kind === "pdf";
   const canOpenOriginal = !sourceMissing && (state.type === "ready" || (state.type === "error" && state.canOpen));
-  const documentOpen = (state.type === "ready" || state.type === "recovered") && sessionId && isDocument;
+  // A saved draft can be read through history. Opening an editable original
+  // requires a live workspace, even if its export receipt allows preview.
+  const documentOpen = sessionId && isDocument && (state.type === "recovered" || (state.type === "ready" && workspaceAvailable));
 
   useEffect(() => {
     let cancelled = false;

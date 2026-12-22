@@ -552,6 +552,13 @@ pub(super) async fn run_session(
     index_root: std::path::PathBuf,
     fs_watch_caps: fs_watch::FsWatchCapabilities,
 ) {
+    struct ReleaseMemorySource<'a>(&'a SessionActor);
+    impl Drop for ReleaseMemorySource<'_> {
+        fn drop(&mut self) {
+            self.0.memory.jobs.end_session();
+        }
+    }
+    let memory_source = ReleaseMemorySource(&session);
     let (completion_tx, mut completion_rx) =
         mpsc::unbounded_channel::<(String, PromptTurnResult)>();
     let mut turn_end_queue = super::turn_end_hooks::TurnEndQueue::spawn(session.clone());
@@ -731,14 +738,10 @@ pub(super) async fn run_session(
                             .memory
                             .is_flushing
                             .load(std::sync::atomic::Ordering::Relaxed);
-                    if memory_ready && session.is_idle_for_memory_flush().await {
-                        session.memory.jobs.spawn({
-                            let session = session.clone();
-                            async move { session.queue_memory_extraction().await; }
-                        });
-                    } else if memory_ready {
-                        tracing::debug!(target: echo_agent_telemetry::memory_log::TARGET,
-                            "MEMORY_IDLE_FLUSH: skipped — session is still busy");
+                    // Activity probes may wait on tools or child actors. The
+                    // background job rechecks them at each model dispatch.
+                    if memory_ready {
+                        session.queue_memory_extraction();
                     }
                     // Reset for next idle period
                     if let Some(timeout) = session.idle_flush_timeout {
@@ -957,6 +960,7 @@ pub(super) async fn run_session(
                             }
                             // This is an idle timer, not a fixed polling interval:
                             // every real user prompt starts a new quiet period.
+                            session.memory.jobs.interrupt_recovery();
                             if let Some(timeout) = session.idle_flush_timeout {
                                 idle_flush_sleep.as_mut().reset(tokio::time::Instant::now() + timeout);
                             }
@@ -1447,6 +1451,11 @@ pub(super) async fn run_session(
                                 .await;
                             }
                             if cancel.turn_stopped {
+                                // Aborted turns do not send a completion.
+                                session.memory.jobs.interrupt_recovery();
+                                if let Some(timeout) = session.idle_flush_timeout {
+                                    idle_flush_sleep.as_mut().reset(tokio::time::Instant::now() + timeout);
+                                }
                                 session.emit_session_idle_if_idle().await;
                             }
                             // This is deliberately last: an ACP caller receiving
@@ -1457,6 +1466,7 @@ pub(super) async fn run_session(
                             }
                         }
                         SessionCommand::CompactSession { user_context, respond_to } => {
+                            session.memory.jobs.interrupt_recovery();
                             let s = session.clone();
                             tokio::task::spawn_local(async move {
                                 let compact_session = match s.history_rewind_lock.try_lock() {
@@ -1605,6 +1615,7 @@ pub(super) async fn run_session(
                             );
                         }
                         SessionCommand::Rewind { request, respond_to } => {
+                            session.memory.jobs.interrupt_recovery();
                             let s = session.clone();
                             tokio::task::spawn_local(async move {
                                 let result = s.handle_rewind(request).await;
@@ -1612,6 +1623,7 @@ pub(super) async fn run_session(
                             });
                         }
                         SessionCommand::RepairHistory { dry_run, respond_to } => {
+                            session.memory.jobs.interrupt_recovery();
                             let s = session.clone();
                             tokio::task::spawn_local(async move {
                                 let result = s.handle_repair_history(dry_run).await;
@@ -2655,6 +2667,7 @@ pub(super) async fn run_session(
                             log_session_ended(&session).await;
                             turn_end_queue.drain().await;
                             finish_session_exit_feedback(&session).await;
+                            drop(memory_source);
                             // Hooks, memory, replay and feedback can all queue
                             // writes. The final barrier must follow all of them.
                             if let Some(completion) = checked_shutdown {
@@ -2726,6 +2739,7 @@ pub(super) async fn run_session(
                     if !owned_completion {
                         continue;
                     }
+                    session.memory.jobs.interrupt_recovery();
                     if !turn_ran {
                         // An owned completion that ran no model turn still ends
                         // an activity period; start a fresh quiet period.

@@ -37,6 +37,24 @@ describe("SlashCommands", () => {
     expect(screen.getByText("技能 · project")).toBeInTheDocument();
   });
 
+  it("历史草稿使用全局命令并保留会话操作，目录恢复后重新查询原会话", async () => {
+    commandsListMock.mockResolvedValueOnce([{ name: "shared", source: "skill:user" }]);
+    const props = { sessionId: "session-1", cwd: "/deleted", onPick: vi.fn() };
+    const { rerender } = render(<SlashCommands {...props} workspaceUnavailable text="/" cursor={1} />);
+    await screen.findByText("/help");
+    expect(commandsListMock).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
+    rerender(<SlashCommands {...props} workspaceUnavailable text="/shared" cursor={7} />);
+    expect(await screen.findByText("/shared")).toBeInTheDocument();
+    rerender(<SlashCommands {...props} workspaceUnavailable text="/rename" cursor={7} />);
+    expect(screen.getByText("/rename")).toBeInTheDocument();
+
+    rerender(<SlashCommands {...props} text="/com" cursor={4} />);
+    expect(await screen.findByText("/commit")).toBeInTheDocument();
+    expect(commandsListMock).toHaveBeenCalledTimes(2);
+    expect(commandsListMock).toHaveBeenLastCalledWith("session-1", "/deleted");
+    expect(screen.queryByText(/运行时命令加载失败/)).toBeNull();
+  });
+
   it("支持选择带命名空间的插件命令", async () => {
     const onPick = vi.fn();
     render(<SlashCommands text="/acme:" cursor={6} onPick={onPick} />);

@@ -87,9 +87,12 @@ fn scripted_gateway(outputs: Vec<(String, bool)>) -> GatewaySender {
                         .send(Ok(acp::CreateTerminalResponse::new("term-1")));
                 }
                 AcpClientMessage::WaitForTerminalExit(args) => {
+                    assert_eq!(args.terminal_id.0.as_ref(), "term-1");
+                    assert!(wait_reply.is_none() && !exited, "duplicate exit wait");
                     wait_reply = Some(args.response_tx);
                 }
                 AcpClientMessage::TerminalOutput(args) => {
+                    assert_eq!(args.terminal_id.0.as_ref(), "term-1");
                     let idx = next.min(outputs.len() - 1);
                     let (text, truncated) = outputs[idx].clone();
                     let mut response = acp::TerminalOutputResponse::new(text, truncated);
@@ -109,6 +112,7 @@ fn scripted_gateway(outputs: Vec<(String, bool)>) -> GatewaySender {
                     }
                 }
                 AcpClientMessage::ReleaseTerminal(args) => {
+                    assert_eq!(args.terminal_id.0.as_ref(), "term-1");
                     let _ = args
                         .response_tx
                         .send(Ok(acp::ReleaseTerminalResponse::new()));
@@ -140,6 +144,275 @@ fn background_request(output_file: PathBuf) -> TerminalRunRequest {
         kind: TaskKind::Monitor,
         owner_session_id: Some("owner-1".into()),
         description: None,
+    }
+}
+
+fn auto_background_request(output_file: PathBuf, budget: Duration) -> TerminalRunRequest {
+    TerminalRunRequest {
+        kind: TaskKind::Bash,
+        auto_background_on_timeout: true,
+        foreground_block_budget: Some(budget),
+        ..background_request(output_file)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_background_keeps_one_exit_wait_and_a_resumable_terminal_id() {
+    use echo_agent_tools::notification::types::ToolNotification;
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("call-1.log");
+    let gateway = scripted_gateway(vec![
+        ("start\n".into(), false),
+        ("start\nprogress\n".into(), false),
+        ("start\nprogress\ndone\n".into(), false),
+    ]);
+    let adapter = AcpTerminalAdapter::new(gateway, acp::SessionId::new("s"));
+    let (handle, mut notifications) = ToolNotificationHandle::channel();
+    let mut request = auto_background_request(log.clone(), Duration::from_millis(500));
+    request.notification_handle = handle;
+
+    let started = tokio::time::Instant::now();
+    let result = adapter.run(request).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(result.signal.as_deref(), Some("auto_backgrounded"));
+    assert!(!result.timed_out);
+    assert_eq!(result.combined_output, "start\n");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "start\n");
+
+    let task_id = result.background_task_id.as_deref().unwrap();
+    assert_eq!(task_id, "term-1");
+    let resumed = AcpTerminalAdapter::new(adapter.gateway.clone(), adapter.session_id.clone());
+    let live = resumed.get_task(task_id).await.unwrap();
+    assert!(!live.completed);
+    assert_eq!(live.output, "start\nprogress\n");
+    let done = adapter.wait_for_completion("term-1", None).await.unwrap();
+    assert_eq!(done.exit_code, Some(0));
+    let Some(ToolNotification::TaskCompleted(snapshot)) = notifications.recv().await else {
+        panic!("expected task completion");
+    };
+    assert_eq!(snapshot.task_id, "term-1");
+    assert_eq!(snapshot.owner_session_id.as_deref(), Some("owner-1"));
+    assert_eq!(snapshot.output, "start\nprogress\ndone\n");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), snapshot.output);
+}
+
+#[tokio::test(start_paused = true)]
+async fn exit_during_handoff_snapshot_stays_foreground() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = auto_background_request(dir.path().join("quick.log"), Duration::ZERO);
+    // The first snapshot carries no exit status but the wait reply is ready
+    // by the time the adapter processes that snapshot.
+    let gateway = scripted_gateway(vec![("done".into(), false)]);
+    let adapter = AcpTerminalAdapter::new(gateway, acp::SessionId::new("s"));
+    let result = adapter.run(request).await.unwrap();
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.combined_output, "done");
+    assert_eq!(result.signal, None);
+    assert!(adapter.tasks.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn immediate_background_survives_a_stalled_snapshot_and_can_be_killed() {
+    use echo_agent_acp::AcpClientMessage;
+
+    let dir = tempfile::tempdir().unwrap();
+    let request = auto_background_request(dir.path().join("call.log"), Duration::ZERO);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let adapter = AcpTerminalAdapter::new(GatewaySender::new(tx), acp::SessionId::new("s"));
+    let client = async {
+        let Some(AcpClientMessage::CreateTerminal(create)) = rx.recv().await else {
+            panic!("expected create");
+        };
+        create
+            .response_tx
+            .send(Ok(acp::CreateTerminalResponse::new("term-1")))
+            .unwrap();
+        let Some(AcpClientMessage::WaitForTerminalExit(wait)) = rx.recv().await else {
+            panic!("expected wait");
+        };
+        let Some(AcpClientMessage::TerminalOutput(stalled)) = rx.recv().await else {
+            panic!("expected initial snapshot");
+        };
+        let Some(AcpClientMessage::KillTerminalCommand(kill)) = rx.recv().await else {
+            panic!("expected explicit kill of the still-running terminal");
+        };
+        assert_eq!(kill.terminal_id.0.as_ref(), "term-1");
+        assert!(stalled.response_tx.is_closed());
+        kill.response_tx
+            .send(Ok(acp::KillTerminalResponse::new()))
+            .unwrap();
+        wait.response_tx
+            .send(Ok(acp::WaitForTerminalExitResponse::new(
+                acp::TerminalExitStatus::new().signal("SIGTERM".to_owned()),
+            )))
+            .unwrap();
+        let Some(AcpClientMessage::TerminalOutput(final_output)) = rx.recv().await else {
+            panic!("expected final snapshot");
+        };
+        final_output
+            .response_tx
+            .send(Ok(acp::TerminalOutputResponse::new("last", false)))
+            .unwrap();
+        let Some(AcpClientMessage::ReleaseTerminal(release)) = rx.recv().await else {
+            panic!("expected release");
+        };
+        assert_eq!(release.terminal_id.0.as_ref(), "term-1");
+        release
+            .response_tx
+            .send(Ok(acp::ReleaseTerminalResponse::new()))
+            .unwrap();
+    };
+    let run = async {
+        let started = tokio::time::Instant::now();
+        let result = adapter.run(request).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(result.signal.as_deref(), Some("auto_backgrounded"));
+        let id = result.background_task_id.as_deref().unwrap();
+        assert_eq!(adapter.kill_task(id).await, KillOutcome::Killed);
+        let snap = adapter.wait_for_completion(id, None).await.unwrap();
+        assert!(snap.completed);
+        assert_eq!(snap.output, "last");
+        assert_eq!(snap.signal.as_deref(), Some("SIGTERM"));
+    };
+    tokio::join!(client, run);
+    let tasks = adapter.tasks.lock().unwrap();
+    assert!(tasks["term-1"].explicitly_killed);
+    assert_eq!(tasks["term-1"].signal.as_deref(), Some("SIGTERM"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn background_waiter_finishes_when_only_one_exit_source_responds() {
+    use echo_agent_acp::AcpClientMessage;
+
+    for stalled_output in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let request = auto_background_request(dir.path().join("partial.log"), Duration::ZERO);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let adapter = AcpTerminalAdapter::new(GatewaySender::new(tx), acp::SessionId::new("s"));
+        let client = async {
+            let Some(AcpClientMessage::CreateTerminal(create)) = rx.recv().await else {
+                panic!("expected create");
+            };
+            create
+                .response_tx
+                .send(Ok(acp::CreateTerminalResponse::new("term-1")))
+                .unwrap();
+            let Some(AcpClientMessage::WaitForTerminalExit(wait)) = rx.recv().await else {
+                panic!("expected wait");
+            };
+            let Some(AcpClientMessage::TerminalOutput(initial)) = rx.recv().await else {
+                panic!("expected handoff");
+            };
+            initial
+                .response_tx
+                .send(Ok(acp::TerminalOutputResponse::new("partial", false)))
+                .unwrap();
+            let Some(AcpClientMessage::TerminalOutput(poll)) = rx.recv().await else {
+                panic!("expected output poll");
+            };
+            let status = acp::TerminalExitStatus::new().exit_code(7);
+            let mut stalled = None;
+            if stalled_output {
+                wait.response_tx
+                    .send(Ok(acp::WaitForTerminalExitResponse::new(status)))
+                    .unwrap();
+                let Some(AcpClientMessage::TerminalOutput(last)) = rx.recv().await else {
+                    panic!("expected final fetch");
+                };
+                assert!(poll.response_tx.is_closed());
+                stalled = Some(last);
+            } else {
+                poll.response_tx
+                    .send(Ok(
+                        acp::TerminalOutputResponse::new("partial done", false).exit_status(status)
+                    ))
+                    .unwrap();
+            }
+            let Some(AcpClientMessage::ReleaseTerminal(release)) = rx.recv().await else {
+                panic!("expected release");
+            };
+            assert!(stalled.is_none_or(|last| last.response_tx.is_closed()));
+            release
+                .response_tx
+                .send(Ok(acp::ReleaseTerminalResponse::new()))
+                .unwrap();
+        };
+        let run = async {
+            let result = adapter.run(request).await.unwrap();
+            let id = result.background_task_id.unwrap();
+            let started = tokio::time::Instant::now();
+            let snapshot = adapter.wait_for_completion(&id, None).await.unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(snapshot.completed);
+            assert_eq!(snapshot.exit_code, Some(7));
+            assert_eq!(
+                snapshot.output,
+                if stalled_output {
+                    "partial"
+                } else {
+                    "partial done"
+                }
+            );
+        };
+        tokio::join!(client, run);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn deadline_preserves_a_racing_exit_and_only_kills_when_auto_background_is_off() {
+    use echo_agent_acp::AcpClientMessage;
+
+    for auto in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = auto_background_request(dir.path().join("call.log"), Duration::MAX);
+        request.timeout = Duration::from_secs(2);
+        request.auto_background_on_timeout = auto;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let adapter = AcpTerminalAdapter::new(GatewaySender::new(tx), acp::SessionId::new("s"));
+        let started = tokio::time::Instant::now();
+        let client = async {
+            let mut pending = None;
+            let mut killed = false;
+            while let Some(msg) = rx.recv().await {
+                match msg {
+                    AcpClientMessage::CreateTerminal(args) => {
+                        args.response_tx
+                            .send(Ok(acp::CreateTerminalResponse::new("term-1")))
+                            .unwrap();
+                    }
+                    AcpClientMessage::WaitForTerminalExit(args) => pending = Some(args),
+                    AcpClientMessage::KillTerminalCommand(args) => {
+                        killed = true;
+                        args.response_tx
+                            .send(Ok(acp::KillTerminalResponse::new()))
+                            .unwrap();
+                    }
+                    AcpClientMessage::TerminalOutput(args) => {
+                        assert!(pending.is_some());
+                        assert_eq!(killed, !auto);
+                        assert!((2.0..2.5).contains(&started.elapsed().as_secs_f64()));
+                        args.response_tx
+                            .send(Ok(acp::TerminalOutputResponse::new("done", false)
+                                .exit_status(acp::TerminalExitStatus::new().exit_code(7))))
+                            .unwrap();
+                    }
+                    AcpClientMessage::ReleaseTerminal(args) => {
+                        args.response_tx
+                            .send(Ok(acp::ReleaseTerminalResponse::new()))
+                            .unwrap();
+                        break;
+                    }
+                    _ => panic!("unexpected ACP message"),
+                }
+            }
+        };
+        let (result, ()) = tokio::join!(adapter.run(request), client);
+        let result = result.unwrap();
+        assert_eq!(result.exit_code, Some(7));
+        assert_eq!(result.timed_out, !auto);
+        assert_eq!(result.signal, None);
+        assert!(adapter.tasks.lock().unwrap().is_empty());
     }
 }
 
@@ -701,7 +974,10 @@ async fn wait_for_completion_answers_a_completed_task_immediately() {
     assert!(snapshot.completed);
     assert_eq!(snapshot.output, "finished output");
     assert!(snapshot.block_waited);
-    assert_eq!(*sent.lock().unwrap(), vec!["output"]);
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "no RPCs for a released terminal"
+    );
     assert!(
         !sent.lock().unwrap().contains(&"wait"),
         "already-completed wait must not send WaitForTerminalExit"
@@ -729,7 +1005,10 @@ async fn wait_for_completion_answers_a_killed_task_immediately() {
     assert!(snapshot.completed);
     assert!(snapshot.explicitly_killed);
     assert!(started.elapsed() < Duration::from_secs(2));
-    assert_eq!(*sent.lock().unwrap(), vec!["output"]);
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "no RPCs for a released terminal"
+    );
 }
 
 /// An id this adapter is not tracking is not-found-as-running: probe once
@@ -902,7 +1181,7 @@ async fn wait_for_completion_race_with_exit_watcher_skips_the_polling_fallback()
 
     assert!(snapshot.completed);
     assert_eq!(snapshot.output, "raced to completion");
-    assert_eq!(*output_polls.lock().unwrap(), 1);
+    assert_eq!(*output_polls.lock().unwrap(), 0);
 }
 
 #[tokio::test]

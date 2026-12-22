@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { agentSessionWorkspaceStatus, filesystemPickDirectory, type SessionWorkspaceStatus } from "./agent-client";
 import { isTauriAvailable } from "./tauri-kb-reader";
 import { friendlyError } from "./error-format";
 import { openLocalPath } from "./markdown-host";
 
 const MISSING_WORKSPACE_NOTICE = "该对话的工作目录可能已被重命名或删除";
+
+/** Keep the focused history visible, including when a settings or capability
+ * page replaces the chat. Only an explicit operation may attach the runtime. */
+export const SessionWorkspaceContext = createContext<{
+  recoverSession?: () => Promise<string>;
+  onAvailabilityChange?: (sessionId: string, available: boolean) => void;
+}>({});
 
 export function openSessionWorkspaceFolder(path: string, { cwd, onToast }: {
   cwd?: string;
@@ -28,6 +35,7 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
   onToast?: (message: string) => void;
 }) {
   const key = `${sessionId ?? ""}:${cwd ?? ""}`;
+  const { recoverSession, onAvailabilityChange } = useContext(SessionWorkspaceContext);
   const owner = useRef(key);
   owner.current = key;
   const sequence = useRef(0);
@@ -97,7 +105,6 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
   const needsModelSetup = unbound && sessionNeedsModelSetup === true;
   const busy = recovering.has(key);
   const notice = !value || busy || value.recoverable || needsModelSetup ? undefined
-    : value.status === "missing" ? MISSING_WORKSPACE_NOTICE
     : unbound ? "此对话尚未连接，请重新连接工作目录"
     : value.status === "unavailable" ? "此对话的工作目录暂时无法访问" : undefined;
   useEffect(() => {
@@ -115,7 +122,12 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
   }, [key, notice, value, busy]);
   const checking = sessionRestoring || Boolean(sessionId && cwd && isTauriAvailable() && !value);
   const available = !checking && !unbound && (!value || value.status === "ready");
+  useEffect(() => {
+    if (sessionId && value && !needsModelSetup) onAvailabilityChange?.(sessionId, available);
+  }, [sessionId, value, needsModelSetup, available, onAvailabilityChange]);
   return { cwd: value?.cwd ?? cwd, value, checking, busy, available, needsModelSetup,
+    ensureWorkspace: recoverSession,
+    notifyMissing: value?.status === "missing" ? () => onToast?.(MISSING_WORKSPACE_NOTICE) : undefined,
     canSend: available || value?.recoverable === true,
     retry: () => recover(), authorize: () => recover(true) };
 }

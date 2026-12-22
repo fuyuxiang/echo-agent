@@ -85,6 +85,18 @@ pub trait AsyncFileSystem: Send + Sync {
 // Terminal types
 // ============================================================================
 
+pub(crate) const FOREGROUND_BLOCK_BUDGET: Duration = Duration::from_secs(15);
+
+/// Shared fallback for local and client-hosted terminals and their tool descriptions.
+/// An explicit zero in the environment requests immediate backgrounding.
+pub fn default_foreground_block_budget() -> Duration {
+    std::env::var("ECHO_AGENT_FOREGROUND_BLOCK_BUDGET_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(FOREGROUND_BLOCK_BUDGET)
+}
+
 pub struct TerminalRunRequest {
     pub command: String,
     pub working_directory: PathBuf,
@@ -162,6 +174,10 @@ pub enum TaskKind {
 #[derive(Clone)]
 pub struct TerminalRunResult {
     pub combined_output: String,
+    /// Task ID for a foreground command moved to the background. Local
+    /// terminals leave this unset to use the tool call ID. Remote terminals
+    /// return their own ID so the task remains addressable after resume.
+    pub background_task_id: Option<String>,
     pub exit_code: Option<i32>,
     pub truncated: bool,
     pub signal: Option<String>,

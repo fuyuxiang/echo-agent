@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
-use crate::implementations::echo_agent_build::grep::ripgrep::{output_bounded, rg_path};
+use crate::implementations::echo_agent_build::grep::ripgrep::output_bounded_with_rg;
 use crate::types::output::ToolOutput;
 #[allow(unused_imports)]
 use crate::types::resources::{
@@ -174,27 +174,20 @@ impl echo_agent_tool_runtime::Tool for GlobTool {
         // ── Build ripgrep command ───────────────────────────────
         //   rg --files --glob='!.git/*' --hidden --glob=<pattern> <search_dir>
         let tool_id = echo_agent_tool_protocol::ToolId::new("glob").expect("valid tool id");
-        let rg_exec = rg_path().map_err(|error| {
-            echo_agent_tool_runtime::ToolError::service_unavailable(
-                crate::implementations::echo_agent_build::grep::ripgrep::unavailable_message(
-                    &error,
-                ),
-            )
-            .with_source(error)
-        })?;
-        let mut cmd = Command::new(rg_exec);
-        cmd.arg("--files")
-            .arg("--glob=!.git/*")
-            .arg("--hidden")
-            .arg("--glob")
-            .arg(&input.pattern)
-            .arg(&search_dir)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::util::detach_search_command(&mut cmd);
-
-        let output = output_bounded(
-            &mut cmd,
+        let output = output_bounded_with_rg(
+            |rg_exec| {
+                let mut cmd = Command::new(rg_exec);
+                cmd.arg("--files")
+                    .arg("--glob=!.git/*")
+                    .arg("--hidden")
+                    .arg("--glob")
+                    .arg(&input.pattern)
+                    .arg(&search_dir)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                crate::util::detach_search_command(&mut cmd);
+                cmd
+            },
             COMMAND_TIMEOUT,
             MAX_STDOUT_BYTES,
             MAX_STDERR_BYTES,

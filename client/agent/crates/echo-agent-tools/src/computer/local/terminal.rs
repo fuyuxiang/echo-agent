@@ -22,9 +22,11 @@ use crate::computer::local::cgroup::{
 };
 use crate::computer::output_decode::{OutputDecoder, decode_output_bytes};
 use crate::computer::task_log;
+#[cfg(test)]
+use crate::computer::types::FOREGROUND_BLOCK_BUDGET;
 use crate::computer::types::{
     BackgroundHandle, BackgroundedForeground, ComputerError, KillOutcome, KillSource, TaskSnapshot,
-    TerminalBackend, TerminalRunRequest, TerminalRunResult,
+    TerminalBackend, TerminalRunRequest, TerminalRunResult, default_foreground_block_budget,
 };
 use crate::notification::types::{BashNotificationBase, BashOutputChunk, ToolNotificationHandle};
 use crate::util::truncate::FRONT_BACK_TRUNCATION_MARKER;
@@ -59,19 +61,6 @@ const SIGTERM_GRACE: Duration = Duration::from_secs(1);
 /// will gracefully kill it. Set to 10 hours to support long
 /// background monitor and bash runs.
 const BACKGROUND_MAX_RUNTIME: Duration = Duration::from_secs(36_000);
-/// Max time an *auto-backgroundable* foreground command blocks the turn before
-/// it's moved to the background (kept running, never killed), independent of its
-/// requested `timeout`. A short second timer for the auto-background budget.
-/// Env override: `ECHO_AGENT_FOREGROUND_BLOCK_BUDGET_MS`.
-const FOREGROUND_BLOCK_BUDGET: Duration = Duration::from_secs(15);
-
-fn foreground_block_budget_from_env() -> Duration {
-    std::env::var("ECHO_AGENT_FOREGROUND_BLOCK_BUDGET_MS")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .map(Duration::from_millis)
-        .unwrap_or(FOREGROUND_BLOCK_BUDGET)
-}
 
 /// Max bytes a command's output file may reach before the actor kills it — the
 /// size analogue of [`BACKGROUND_MAX_RUNTIME`], stopping an unbounded writer
@@ -338,6 +327,7 @@ impl ProcessState {
     fn to_result(&self) -> TerminalRunResult {
         TerminalRunResult {
             combined_output: self.ring_output(),
+            background_task_id: None,
             exit_code: self.lifecycle.exit_status().and_then(|s| s.exit_code),
             truncated: self.truncated,
             signal: match self.bg_status {
@@ -549,7 +539,7 @@ struct LocalTerminalActor {
     completed_task_ttl: Duration,
 
     /// Foreground turn-blocking budget (on the actor so tests can shorten it).
-    /// See [`FOREGROUND_BLOCK_BUDGET`].
+    /// See [`default_foreground_block_budget`].
     foreground_block_budget: Duration,
 
     /// Per-command output-file size cap (on the actor so tests can shrink it).
@@ -1986,38 +1976,14 @@ impl LocalTerminalActor {
             process.last_notified_total = process.total_bytes;
         }
 
-        // Foreground budget: auto-backgroundable commands stop blocking the
-        // turn after the per-process budget (independent of `timeout`) — this
-        // second timer only backgrounds, never kills. Default is 15s; sessions
-        // can override via BashParams.foreground_block_budget_ms (0 = disable
-        // short budget so only `timeout` auto-bgs). The `timeout` check below
-        // also auto-bgs when auto_bg is on, or kills when it is off.
-        if !process.lifecycle.has_exited()
-            && matches!(
-                process.bg_status,
-                BackgroundStatus::Foreground {
-                    auto_bg_on_timeout: true
-                }
-            )
-            && process.start_time.elapsed() > process.foreground_block_budget
-        {
-            self.transition_to_background(terminal_id, BackgroundReason::ForegroundTimeout);
-            return;
-        }
-
-        // Check for timeout.
-        if process.is_timed_out() && !process.lifecycle.has_exited() {
-            if matches!(
-                process.bg_status,
-                BackgroundStatus::Foreground {
-                    auto_bg_on_timeout: true
-                }
-            ) {
-                self.transition_to_background(terminal_id, BackgroundReason::ForegroundTimeout);
-                return;
+        let auto_background = matches!(
+            process.bg_status,
+            BackgroundStatus::Foreground {
+                auto_bg_on_timeout: true
             }
-
-            // Default: kill the process on timeout.
+        );
+        if !auto_background && process.is_timed_out() {
+            // Keep the hard timeout for commands without automatic backgrounding.
             send_sigterm_to_group(process);
             process.mark_exited(ExitStatus {
                 exit_code: None,
@@ -2030,8 +1996,8 @@ impl LocalTerminalActor {
             return;
         }
 
-        // Check if process exited (both streams at EOF or process exited)
-        let process_done = stdout_eof && stderr_eof;
+        // A short foreground budget can expire in the same tick as the child
+        // exits. Only move a command to the background if try_wait sees it alive.
         match process.child.try_wait() {
             Ok(Some(status)) => {
                 // Process exited — drain any remaining stdout/stderr that arrived
@@ -2047,11 +2013,14 @@ impl LocalTerminalActor {
                 let result = Ok(process.to_result());
                 process.notify_waiters(result);
             }
-            Ok(None) if process_done => {
-                // Streams closed but process hasn't exited yet - wait a bit
-            }
             Ok(None) => {
-                // Still running
+                // A live process can have already closed both output streams.
+                if auto_background
+                    && process.start_time.elapsed()
+                        > process.foreground_block_budget.min(process.timeout)
+                {
+                    self.transition_to_background(terminal_id, BackgroundReason::ForegroundTimeout);
+                }
             }
             Err(e) => {
                 drain_remaining_output(process).await;
@@ -2630,7 +2599,7 @@ impl LocalTerminalBackend {
             login_shell_capture,
             search_shadows,
             COMPLETED_TASK_TTL,
-            foreground_block_budget_from_env(),
+            default_foreground_block_budget(),
             output_file_cap_from_env(),
             crate::util::global_process_scope().clone(),
             process_scope,
@@ -6002,13 +5971,9 @@ export ECHO_WARMUP_TEST_VALUE=ready
         assert_eq!(snapshot.exit_code, Some(0));
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn phase5_natural_exit_precedes_stop_before_poll_and_preserves_model_result() {
-        use crate::implementations::task_output::tool::snapshot_to_result;
-        let dir = tempfile::tempdir().unwrap();
+    fn actor_for_manual_poll() -> LocalTerminalActor {
         let (_tx, rx) = mpsc::channel(4);
-        let mut actor = LocalTerminalActor::new(
+        LocalTerminalActor::new(
             rx,
             CancellationToken::new(),
             CgroupGuard::noop(),
@@ -6022,7 +5987,60 @@ export ECHO_WARMUP_TEST_VALUE=ready
             crate::util::global_process_scope().clone(),
             None,
             None,
-        );
+        )
+    }
+
+    #[tokio::test]
+    async fn natural_exit_precedes_auto_background_on_budget_or_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut actor = actor_for_manual_poll();
+        #[cfg(unix)]
+        {
+            actor.login_env = Some(HashMap::new());
+        }
+        let short = Duration::from_millis(40);
+        let long = Duration::from_secs(30);
+        for (budget, timeout, command, code) in [
+            (short, long, "exit 7", 7),
+            (Duration::MAX, short, "exit 7", 7),
+            (Duration::ZERO, long, "echo done", 0),
+        ] {
+            let mut request = make_request(command);
+            request.working_directory = dir.path().to_owned();
+            request.output_file = dir.path().join("exit.log");
+            request.auto_background_on_timeout = true;
+            request.foreground_block_budget = Some(budget);
+            request.timeout = timeout;
+            let (tx, mut rx) = oneshot::channel();
+            actor.handle_run(request, tx).await;
+
+            // Simulate the first actor tick after both OS exit and the
+            // foreground deadline, without racing a real polling interval.
+            let process = actor.processes.values_mut().next().expect("spawned");
+            tokio::time::timeout(Duration::from_secs(5), process.child.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            process.start_time -= Duration::from_millis(100);
+            actor.poll_all_processes().await;
+
+            let result = rx.try_recv().expect("foreground result").unwrap();
+            assert_eq!(result.exit_code, Some(code));
+            assert_eq!(result.signal, None);
+            assert!(!result.timed_out);
+            if code == 0 {
+                assert!(result.combined_output.contains("done"));
+            }
+            assert!(actor.processes.is_empty(), "unexpected background task");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn phase5_natural_exit_precedes_stop_before_poll_and_preserves_model_result() {
+        use crate::implementations::task_output::tool::snapshot_to_result;
+        let dir = tempfile::tempdir().unwrap();
+        let mut actor = actor_for_manual_poll();
         actor.login_env = Some(HashMap::new());
         for (code, expected) in [(0, "completed"), (7, "failed")] {
             let mut request = make_request(&format!("printf phase5; exit {code}"));

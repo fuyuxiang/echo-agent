@@ -203,6 +203,7 @@ export function Composer({
   automationMode = "default",
   // Slash-command context and desktop-owned command execution.
   commandSessionId,
+  workspaceStatus = "ready",
   slashCommandsEnabled = true,
   commandRefreshKey,
   onClientSlashCommand,
@@ -338,6 +339,8 @@ export function Composer({
   automationMode?: AutomationMode;
   /** Current session used to request the runtime's context-aware command catalog. */
   commandSessionId?: string;
+  /** Keep the task's draft and selections, but do not use an unbound runtime or directory. */
+  workspaceStatus?: "checking" | "ready" | "unavailable";
   /** Containers with several Runtime sessions expose their own controls. */
   slashCommandsEnabled?: boolean;
   /** Incremented when the runtime publishes available_commands_update. */
@@ -578,7 +581,8 @@ export function Composer({
   const cost = useMemo(() => estimateSendCost(text), [text]);
   const contextRefreshSignal = useMemo(() => ({ usageRefreshSignal, modelId, modelLoading }), [usageRefreshSignal, modelId, modelLoading]);
   const boundaryRole: PermissionRole | null = usePermissionModeStore(state =>
-    (commandSessionId ? state.statuses[commandSessionId] : state.capabilityStatus)?.permissionMode ?? "ask");
+    (commandSessionId ? state.pending[commandSessionId]?.mode ?? state.statuses[commandSessionId]?.permissionMode
+      : state.capabilityStatus?.permissionMode) ?? "ask");
   // 输入历史(arrow-key recall,对齐 EchoAgent use-input-history):内存中按发送追加,
   // ↑/↓ 在输入框回溯。draftRef 暂存「回到输入框」时恢复的草稿。
   const histRef = useRef<InputHistory>(createInputHistory(50));
@@ -691,12 +695,15 @@ export function Composer({
     return () => { observer?.disconnect(); window.removeEventListener("resize", resizeComposer); };
   }, [resizeComposer, usesSkillEditor]);
 
+  const workspaceUnavailable = workspaceStatus !== "ready";
+  const catalogCwd = workspaceUnavailable ? undefined : cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd;
+  const draftCatalog = useRef(workspaceStatus);
   const loadDraftSkillLabels = async (value: string) => {
-    if (!/(?:^|\s)\/[^\s/]/.test(value) || !slashCommandsEnabled) return;
+    if (workspaceStatus === "checking" || !/(?:^|\s)\/[^\s/]/.test(value) || !slashCommandsEnabled) return;
     const epoch = scopeEpochRef.current;
     try {
-      const skills = await skillsList(cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd);
-      if (!isCurrentDraftEpoch(epoch)) return;
+      const skills = await skillsList(catalogCwd);
+      if (!isCurrentDraftEpoch(epoch) || draftCatalog.current !== workspaceStatus) return;
       const labels = new Map<string, string>();
       for (const skill of skills) {
         if (!skill.enabled || skill.userInvocable === false) continue;
@@ -720,6 +727,8 @@ export function Composer({
   useEffect(() => {
     const scope = draftKey === undefined ? undefined : String(draftKey);
     const changedScope = draftScopeRef.current !== scope;
+    const catalogChanged = draftCatalog.current !== workspaceStatus;
+    draftCatalog.current = workspaceStatus;
     if (changedScope) {
       scopeEpochRef.current += 1;
       setExpandedDraft(null);
@@ -745,10 +754,10 @@ export function Composer({
         setCursorPos(restoredText.length);
         localRevisionRef.current += 1;
       }
-      if (changedScope || changedText) void loadDraftSkillLabels(restoredText);
+      if (changedScope || changedText || catalogChanged) void loadDraftSkillLabels(restoredText);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftKey, draft]);
+  }, [draftKey, draft, workspaceStatus]);
 
   useEffect(() => {
     if (draftScopeRef.current === undefined) return;
@@ -1383,7 +1392,7 @@ export function Composer({
   const [caretAfterSkill, setCaretAfterSkill] = useState(false);
   const [mentionInputFocused, setMentionInputFocused] = useState(false);
   const composerRef = useRef<HTMLElement>(null);
-  const mentionCwd = cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd;
+  const mentionCwd = catalogCwd;
   const mentionsEnabled = mentionInputFocused && !draftOnly && canEditDraft && !awaitingQuestion && !disabled && !expandedDraft;
   const mentionCandidates = useWorkspaceMentions(mentionCwd, mentionsEnabled && filePaths === undefined && Boolean(atTokenAtCursor(text, cursorPos)));
   const updateTextAndCaret = (next: string, cursor: number) => {
@@ -1787,12 +1796,13 @@ export function Composer({
             setExpandedDraft({ scope: draftKey === undefined ? undefined : String(draftKey), selection: inputSelection() });
           }}>展开编辑</button>}
         {/* Slash-command autocomplete */}
-        {slashCommandsEnabled && apiReady && !streaming && (
+        {slashCommandsEnabled && apiReady && !streaming && workspaceStatus !== "checking" && (
           <SlashCommands
             ref={slashCommandsRef}
             text={text}
             cursor={slashCursor}
             sessionId={commandSessionId}
+            workspaceUnavailable={workspaceUnavailable}
             cwd={cwd}
             refreshKey={commandRefreshKey}
             onPick={handleSlashPick}
@@ -1827,7 +1837,7 @@ export function Composer({
               filesOnly={filesOnly}
               knowledge={filesOnly ? undefined : {
                 sessionId: knowledgeSessionId,
-                deferRuntimeSync: knowledgeDeferred,
+                deferRuntimeSync: knowledgeDeferred || workspaceUnavailable,
                 disabled: !apiReady || awaitingQuestion || disabled || sendDisabled || workspacePickingRef.current || streaming,
                 onManage: onOpenKnowledgeBase,
                 onOpenOrganization,
@@ -1846,7 +1856,7 @@ export function Composer({
                 const next = `${current}${separator}${command} `;
                 updateTextAndCaret(next, next.length);
               }}
-              cwd={cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd}
+              cwd={catalogCwd}
               onInstallSkill={() => setInstallSkillOpen(true)}
               onOpenCapability={openCapability ?? undefined}
               meetingMinutesAvailable={Boolean(onOpenMeetingMinutes)}
@@ -1869,11 +1879,12 @@ export function Composer({
                   />
                 )}
                 <PermissionPicker onToast={onToast} sessionId={commandSessionId}
+                  deferred={workspaceUnavailable}
                   disabled={draftOnly || composerUnavailable || permissionDisabled} />
                 {workspaceError && <p id={workspaceErrorId} role="alert" className="echo-composer-meta__workspace-error">{workspaceError}</p>}
               </div>
             )}
-            {permissionInline && (permissionControl ?? <PermissionPicker onToast={onToast} sessionId={commandSessionId} />)}
+            {permissionInline && (permissionControl ?? <PermissionPicker onToast={onToast} sessionId={commandSessionId} deferred={workspaceUnavailable} />)}
           </div>}
           <div className="composer-primary-tools">
             {voiceActive && <span className="echo-composer__voice-status" role="status">

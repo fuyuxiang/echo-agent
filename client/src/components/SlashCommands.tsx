@@ -30,6 +30,8 @@ interface SlashCommandsProps {
   sessionId?: string;
   /** Working directory used for project Skills and Plugins before a session exists. */
   cwd?: string;
+  /** A replayed conversation still supports desktop commands, but has no live runtime binding. */
+  workspaceUnavailable?: boolean;
   /** Increment when the runtime advertises a refreshed command catalog. */
   refreshKey?: number;
   /** 选中某命令时的回调，参数是完整命令文本（如 "/commit"）。 */
@@ -41,7 +43,7 @@ export interface SlashCommandsHandle {
 }
 
 export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>(function SlashCommands(
-  { text, cursor, sessionId, cwd, refreshKey = 0, onPick },
+  { text, cursor, sessionId, cwd, workspaceUnavailable = false, refreshKey = 0, onPick },
   ref,
 ) {
   const [commands, setCommands] = useState<SlashCommand[]>([]);
@@ -62,19 +64,18 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
-    commandsList(sessionId, cwd)
+    const desktopCommands = availableClientSlashCommands(!!sessionId);
+    if (workspaceUnavailable) setCommands(desktopCommands);
+    commandsList(workspaceUnavailable ? undefined : sessionId, workspaceUnavailable ? undefined : cwd)
       .then((runtimeCommands) => {
         if (cancelled) return;
-        setCommands(mergeSlashCommands(
-          availableClientSlashCommands(!!sessionId),
-          runtimeCommands,
-        ));
+        setCommands(mergeSlashCommands(desktopCommands, runtimeCommands));
       })
       .catch((error) => {
         if (cancelled) return;
         // Client-owned commands remain usable even when the runtime catalog is
         // temporarily unavailable.
-        setCommands(availableClientSlashCommands(!!sessionId));
+        setCommands(desktopCommands);
         setLoadError(String(error).replace(/^Error:\s*/, ""));
       })
       .finally(() => {
@@ -84,7 +85,7 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
   // tokenKey deliberately changes only when the token itself changes. Typing
   // within the query filters locally; reopening `/` performs a fresh request.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [!!token, sessionId, cwd, refreshKey, requestNonce]);
+  }, [!!token, sessionId, cwd, workspaceUnavailable, refreshKey, requestNonce]);
 
   useEffect(() => {
     if (dismissedToken && dismissedToken !== tokenKey) setDismissedToken(null);

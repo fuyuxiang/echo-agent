@@ -379,6 +379,8 @@ impl SessionActor {
             &self.session_info.id.0,
             &prompt_id,
         );
+        // Includes internally promoted prompts that bypass SessionCommand::Prompt.
+        self.memory.jobs.interrupt_recovery();
         state.running_task = Some(AgentTask::new_prompt(
             self.clone(),
             TurnInputRequest {

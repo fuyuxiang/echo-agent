@@ -180,6 +180,8 @@ mod extensions;
 use extensions::*;
 #[path = "acp_session_impl/memory_dream.rs"]
 mod memory_dream;
+#[path = "acp_session_impl/memory_recovery.rs"]
+mod memory_recovery;
 use memory_dream::*;
 #[path = "acp_session_impl/goal_support.rs"]
 mod goal_support;

@@ -594,6 +594,7 @@ mod readonly_capability_tests {
                 command: "cat README.md".into(),
                 timeout: None,
                 description: "read".into(),
+                block_until_ms: None,
                 is_background: false,
             },
         );

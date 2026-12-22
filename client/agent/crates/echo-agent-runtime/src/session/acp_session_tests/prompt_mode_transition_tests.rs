@@ -342,11 +342,22 @@ async fn every_regular_mode_restores_the_toolset_after_browser_or_computer_use()
                     profile.prompt_body =
                         Some("Preserve this session role across automation.".into());
                     let regular = actor.rebuild_spec.build_agent(profile).await.unwrap();
+                    // Match spawn_session_actor: the initial regular profile
+                    // also has the conversation search tool owned by the session.
+                    actor
+                        .register_memory_extras(regular.tool_bridge())
+                        .await
+                        .unwrap();
                     *actor.agent.borrow_mut() = regular;
                     let original = actor.agent.borrow().tool_bridge().tool_definitions().await;
                     let mut original_names: Vec<_> =
                         original.iter().map(|t| t.function.name.clone()).collect();
                     original_names.sort();
+                    assert!(
+                        original_names.iter().any(|name| {
+                            name == super::memory_tools::CURRENT_CONVERSATION_SEARCH
+                        })
+                    );
                     actor
                         .apply_session_mode(acp::SessionModeId::new(automation))
                         .await

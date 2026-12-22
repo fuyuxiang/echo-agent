@@ -4,16 +4,36 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use super::exit_watcher::{poll_for_terminal_exit, release_terminal, watch_for_exit};
+use super::exit_watcher::{
+    poll_for_terminal_exit, read_terminal_output, release_terminal, watch_for_exit,
+};
 use super::output_recorder::{OutputRecorder, read_log_tail};
 use agent_client_protocol as acp;
 use echo_agent_acp::{AcpAgentGatewaySender as GatewaySender, acp_channel_failure};
 use echo_agent_tools::computer::types::{
     BackgroundHandle, ComputerError, KillOutcome, KillSource, TaskKind, TaskSnapshot,
-    TerminalBackend, TerminalRunRequest, TerminalRunResult,
+    TerminalBackend, TerminalRunRequest, TerminalRunResult, default_foreground_block_budget,
 };
+use futures::FutureExt;
+use futures::future::{BoxFuture, Fuse};
+use tokio::sync::watch;
+
+// A partial snapshot is best-effort. A slow ACP client must not hold the turn
+// indefinitely once the foreground budget has elapsed.
+const HANDOFF_OUTPUT_TIMEOUT: Duration = Duration::from_millis(100);
+
+type ExitWait =
+    Fuse<BoxFuture<'static, echo_agent_acp::AcpResult<acp::WaitForTerminalExitResponse>>>;
+
+/// Move the in-flight wait RPC to the exit watcher on handoff. Only one
+/// WaitForTerminalExit request is issued per terminal.
+pub(super) struct ClientTerminal {
+    pub(super) id: acp::TerminalId,
+    pub(super) wait: ExitWait,
+    started: SystemTime,
+}
 
 /// A snapshot's per-completion fields, grouped to avoid transposed positional args.
 #[derive(Clone)]
@@ -25,6 +45,9 @@ pub(super) struct SnapshotOutput {
 }
 
 pub(super) struct TrackedTask {
+    // Closing this channel wakes all blocking readers, including when output
+    // polling detects exit before the client's wait RPC returns.
+    completion: Option<watch::Sender<()>>,
     command: String,
     display_command: Option<String>,
     cwd: String,
@@ -53,6 +76,7 @@ pub(super) struct TrackedTask {
 impl Default for TrackedTask {
     fn default() -> Self {
         Self {
+            completion: None,
             command: String::new(),
             display_command: None,
             cwd: String::new(),
@@ -78,12 +102,25 @@ impl Default for TrackedTask {
 
 impl TrackedTask {
     pub(super) fn mark_completed(&mut self, out: SnapshotOutput) {
+        self.completion = None;
         self.completed = true;
         self.end_time = Some(std::time::SystemTime::now());
         self.exit_code = out.exit_code;
         self.signal = out.signal;
         self.last_output = out.output;
         self.last_truncated = out.truncated;
+    }
+
+    fn last_snapshot(&self, task_id: &str) -> TaskSnapshot {
+        self.to_snapshot(
+            task_id,
+            SnapshotOutput {
+                output: self.last_output.clone(),
+                truncated: self.last_truncated,
+                exit_code: self.exit_code,
+                signal: self.signal.clone(),
+            },
+        )
     }
 
     pub(super) fn to_snapshot(&self, task_id: &str, out: SnapshotOutput) -> TaskSnapshot {
@@ -109,7 +146,7 @@ impl TrackedTask {
             kind: self.kind,
             owner_session_id: self.owner_session_id.clone(),
             description: self.description.clone(),
-            // ACP tracked tasks are only registered via run_background.
+            // Includes foreground commands handed off to the exit watcher.
             is_backgrounded: true,
             output_total_bytes: 0,
         }
@@ -190,8 +227,9 @@ impl AcpTerminalAdapter {
         &self,
         command: String,
         request: &TerminalRunRequest,
-    ) -> Result<acp::CreateTerminalResponse, ComputerError> {
-        self.gateway
+    ) -> Result<ClientTerminal, ComputerError> {
+        let created = self
+            .gateway
             .send(
                 acp::CreateTerminalRequest::new(self.session_id.clone(), command)
                     .args(vec![])
@@ -200,11 +238,87 @@ impl AcpTerminalAdapter {
                     .output_byte_limit(Some(request.output_byte_limit as u64)),
             )
             .await
-            .map_err(|e| ComputerError::io(e.to_string()))
+            .map_err(|e| ComputerError::io(e.to_string()))?;
+        Ok(ClientTerminal {
+            wait: self.exit_wait(created.terminal_id.clone()),
+            id: created.terminal_id,
+            started: SystemTime::now(),
+        })
+    }
+
+    fn exit_wait(&self, terminal_id: acp::TerminalId) -> ExitWait {
+        let gateway = self.gateway.clone();
+        let request = acp::WaitForTerminalExitRequest::new(self.session_id.clone(), terminal_id);
+        async move { gateway.send(request).await }.boxed().fuse()
+    }
+
+    async fn handoff_snapshot(&self, terminal: &mut ClientTerminal) -> acp::TerminalOutputResponse {
+        let fetch = || {
+            tokio::time::timeout(
+                HANDOFF_OUTPUT_TIMEOUT,
+                self.gateway.send(acp::TerminalOutputRequest::new(
+                    self.session_id.clone(),
+                    terminal.id.clone(),
+                )),
+            )
+        };
+        // A failed snapshot is not a reason to kill or release a running terminal.
+        let mut output = match fetch().await {
+            Ok(Ok(output)) => output,
+            _ => acp::TerminalOutputResponse::new("", false),
+        };
+        // A snapshot taken just before exit can arrive *after* the wait reply.
+        // Preserve the known exit and make one bounded attempt at the final bytes.
+        if output.exit_status.is_none()
+            && let Some(Ok(exit)) = (&mut terminal.wait).now_or_never()
+        {
+            if let Ok(Ok(latest)) = fetch().await {
+                output = latest;
+            }
+            output.exit_status.get_or_insert(exit.exit_status);
+        }
+        output
     }
 
     fn terminal_id(&self, task_id: &str) -> acp::TerminalId {
         acp::TerminalId::new(task_id)
+    }
+
+    fn track_background(
+        &self,
+        command: String,
+        request: &TerminalRunRequest,
+        terminal: ClientTerminal,
+        recorder: OutputRecorder,
+    ) -> String {
+        // Use the client id for both explicit and automatic backgrounding.
+        // It remains usable after a session resumes without this task map.
+        let task_id = terminal.id.0.to_string();
+        self.tasks.lock().unwrap().insert(
+            task_id.clone(),
+            TrackedTask {
+                completion: Some(watch::channel(()).0),
+                start_time: terminal.started,
+                command,
+                display_command: request.display_command.clone(),
+                cwd: request.working_directory.to_string_lossy().to_string(),
+                output_file: request.output_file.clone(),
+                kind: request.kind,
+                owner_session_id: request.owner_session_id.clone(),
+                description: request.description.clone(),
+                output_byte_limit: request.output_byte_limit,
+                ..Default::default()
+            },
+        );
+        tokio::spawn(watch_for_exit(
+            self.gateway.clone(),
+            self.session_id.clone(),
+            terminal,
+            Arc::clone(&self.tasks),
+            request.notification_handle.clone(),
+            recorder,
+        ));
+        task_id
     }
 }
 
@@ -212,53 +326,60 @@ impl AcpTerminalAdapter {
 impl TerminalBackend for AcpTerminalAdapter {
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, ComputerError> {
         let command = wrap_command(&request.command)?;
-        let create_res = self.create_terminal(command, &request).await?;
-
-        let timed_out = match tokio::time::timeout(
-            request.timeout,
-            self.gateway.send(acp::WaitForTerminalExitRequest::new(
-                self.session_id.clone(),
-                create_res.terminal_id.clone(),
-            )),
-        )
-        .await
-        {
-            Ok(Ok(_)) => false,
+        let mut terminal = self.create_terminal(command.clone(), &request).await?;
+        let budget = if request.auto_background_on_timeout {
+            request
+                .foreground_block_budget
+                .unwrap_or_else(default_foreground_block_budget)
+                .min(request.timeout)
+        } else {
+            request.timeout
+        };
+        let exit = match tokio::time::timeout(budget, &mut terminal.wait).await {
+            Ok(Ok(response)) => Some(response.exit_status),
             Ok(Err(e)) => {
-                release_terminal(&self.gateway, &self.session_id, &create_res.terminal_id).await;
+                release_terminal(&self.gateway, &self.session_id, &terminal.id).await;
                 return Err(ComputerError::io(e.to_string()));
             }
-            Err(_) => {
+            Err(_) => None,
+        };
+        let timed_out = exit.is_none() && !request.auto_background_on_timeout;
+        let handoff = exit.is_none() && request.auto_background_on_timeout;
+        let output = if handoff {
+            self.handoff_snapshot(&mut terminal).await
+        } else {
+            if timed_out {
                 let _ = self
                     .gateway
                     .send(acp::KillTerminalRequest::new(
                         self.session_id.clone(),
-                        create_res.terminal_id.clone(),
+                        terminal.id.clone(),
                     ))
                     .await;
-                true
+            }
+            match self
+                .gateway
+                .send(acp::TerminalOutputRequest::new(
+                    self.session_id.clone(),
+                    terminal.id.clone(),
+                ))
+                .await
+            {
+                Ok(output) => output,
+                Err(e) => {
+                    release_terminal(&self.gateway, &self.session_id, &terminal.id).await;
+                    return Err(ComputerError::io(e.to_string()));
+                }
             }
         };
 
-        let output = match self
-            .gateway
-            .send(acp::TerminalOutputRequest::new(
-                self.session_id.clone(),
-                create_res.terminal_id.clone(),
-            ))
-            .await
-        {
-            Ok(output) => output,
-            Err(e) => {
-                release_terminal(&self.gateway, &self.session_id, &create_res.terminal_id).await;
-                return Err(ComputerError::io(e.to_string()));
-            }
-        };
-
-        release_terminal(&self.gateway, &self.session_id, &create_res.terminal_id).await;
-
-        let (exit_code, signal) = parse_exit(&output.exit_status);
+        let status = output.exit_status.or(exit);
+        let (exit_code, mut signal) = parse_exit(&status);
         let total_bytes = output.output.len();
+        let backgrounded = handoff && status.is_none();
+        if !backgrounded {
+            release_terminal(&self.gateway, &self.session_id, &terminal.id).await;
+        }
 
         let mut recorder =
             OutputRecorder::new(request.output_file.clone(), request.output_byte_limit);
@@ -266,8 +387,13 @@ impl TerminalBackend for AcpTerminalAdapter {
         if let Err(e) = recorder.append(&output.output).await {
             tracing::warn!(error = %e, "output recorder failed to write foreground output");
         }
+        let background_task_id = backgrounded.then(|| {
+            signal = Some("auto_backgrounded".into());
+            self.track_background(command, &request, terminal, recorder)
+        });
 
         Ok(TerminalRunResult {
+            background_task_id,
             combined_output: output.output,
             exit_code,
             truncated: output.truncated,
@@ -284,140 +410,57 @@ impl TerminalBackend for AcpTerminalAdapter {
         request: TerminalRunRequest,
     ) -> Result<BackgroundHandle, ComputerError> {
         let command = wrap_command(&request.command)?;
-        let notification_handle = request.notification_handle.clone();
-        let display_command = request.display_command.clone();
-        let cwd = request.working_directory.to_string_lossy().to_string();
-        let output_file = request.output_file.clone();
-
-        let create_res = self.create_terminal(command.clone(), &request).await?;
-        let task_id = create_res.terminal_id.0.to_string();
-        let description = request.description;
-
-        {
-            let mut tasks = self.tasks.lock().unwrap();
-            tasks.insert(
-                task_id.clone(),
-                TrackedTask {
-                    command,
-                    display_command,
-                    cwd,
-                    output_file: output_file.clone(),
-                    kind: request.kind,
-                    owner_session_id: request.owner_session_id.clone(),
-                    description,
-                    output_byte_limit: request.output_byte_limit,
-                    ..Default::default()
-                },
-            );
-        }
-
-        let recorder = OutputRecorder::new(output_file.clone(), request.output_byte_limit);
+        let terminal = self.create_terminal(command.clone(), &request).await?;
+        let recorder = OutputRecorder::new(request.output_file.clone(), request.output_byte_limit);
         recorder.initialize().await;
-        tokio::spawn(watch_for_exit(
-            self.gateway.clone(),
-            self.session_id.clone(),
-            task_id.clone(),
-            Arc::clone(&self.tasks),
-            notification_handle,
-            recorder,
-        ));
+        let task_id = self.track_background(command, &request, terminal, recorder);
 
         Ok(BackgroundHandle {
             task_id,
-            output_file,
+            output_file: request.output_file,
             pid: None,
         })
     }
 
     async fn get_task(&self, task_id: &str) -> Option<TaskSnapshot> {
-        let live = self
-            .gateway
-            .send(acp::TerminalOutputRequest::new(
-                self.session_id.clone(),
-                self.terminal_id(task_id),
-            ))
-            .await
-            .ok();
-
-        // The std Mutex guard cannot be held across the await below, so resolve
-        // under the lock and read the log file after releasing it.
-        enum Resolved {
-            Ready(TaskSnapshot),
-            FromLog {
-                snapshot: TaskSnapshot,
-                output_file: PathBuf,
-                limit: usize,
-            },
-            Missing,
+        if let Some(task) = self.tasks.lock().unwrap().get(task_id)
+            && task.completed
+        {
+            return Some(task.last_snapshot(task_id));
         }
-        let resolved = {
+
+        let live =
+            read_terminal_output(&self.gateway, &self.session_id, &self.terminal_id(task_id)).await;
+        let (mut snapshot, limit) = {
             let tasks = self.tasks.lock().unwrap();
-            match (live, tasks.get(task_id)) {
-                (Some(output), Some(tracked)) => {
-                    let (exit_code, signal) = parse_exit(&output.exit_status);
-                    Resolved::Ready(tracked.to_snapshot(
-                        task_id,
-                        SnapshotOutput {
-                            output: output.output,
-                            truncated: output.truncated,
-                            exit_code,
-                            signal,
-                        },
-                    ))
-                }
-                (Some(output), None) => {
-                    let (exit_code, signal) = parse_exit(&output.exit_status);
-                    Resolved::Ready(TrackedTask::default().to_snapshot(
-                        task_id,
-                        SnapshotOutput {
-                            output: output.output,
-                            truncated: output.truncated,
-                            exit_code,
-                            signal,
-                        },
-                    ))
-                }
-                // Live poll failed: a completed task keeps its authoritative
-                // last_output; only a still-running task falls back to the log.
-                (None, Some(tracked)) => {
-                    let snapshot = tracked.to_snapshot(
-                        task_id,
-                        SnapshotOutput {
-                            output: tracked.last_output.clone(),
-                            truncated: tracked.last_truncated,
-                            exit_code: tracked.exit_code,
-                            signal: tracked.signal.clone(),
-                        },
-                    );
-                    if snapshot.completed {
-                        Resolved::Ready(snapshot)
-                    } else {
-                        Resolved::FromLog {
-                            snapshot,
-                            output_file: tracked.output_file.clone(),
-                            limit: tracked.output_byte_limit,
-                        }
-                    }
-                }
-                (None, None) => Resolved::Missing,
+            let tracked = tasks.get(task_id);
+            // Completion may have raced the output request. The watcher's
+            // final snapshot also carries status known only to the wait RPC.
+            if let Some(task) = tracked
+                && task.completed
+            {
+                return Some(task.last_snapshot(task_id));
             }
+            if let Ok(output) = live {
+                let (exit_code, signal) = parse_exit(&output.exit_status);
+                return Some(tracked.unwrap_or(&TrackedTask::default()).to_snapshot(
+                    task_id,
+                    SnapshotOutput {
+                        output: output.output,
+                        truncated: output.truncated,
+                        exit_code,
+                        signal,
+                    },
+                ));
+            }
+            let task = tracked?;
+            (task.last_snapshot(task_id), task.output_byte_limit)
         };
-
-        match resolved {
-            Resolved::Ready(snapshot) => Some(snapshot),
-            Resolved::Missing => None,
-            Resolved::FromLog {
-                mut snapshot,
-                output_file,
-                limit,
-            } => {
-                if let Some(tail) = read_log_tail(&output_file, limit).await {
-                    snapshot.output = tail.text;
-                    snapshot.truncated = tail.truncated;
-                }
-                Some(snapshot)
-            }
+        if let Some(tail) = read_log_tail(&snapshot.output_file, limit).await {
+            snapshot.output = tail.text;
+            snapshot.truncated = tail.truncated;
         }
+        Some(snapshot)
     }
 
     async fn kill_task(&self, task_id: &str) -> KillOutcome {
@@ -519,7 +562,7 @@ impl TerminalBackend for AcpTerminalAdapter {
 
         enum WaitStart {
             Immediate,
-            Block,
+            Block(Option<watch::Receiver<()>>),
             ProbeThenMaybeBlock,
         }
         let start = {
@@ -531,13 +574,13 @@ impl TerminalBackend for AcpTerminalAdapter {
                         WaitStart::Immediate
                     } else {
                         task.live_waiters = task.live_waiters.saturating_add(1);
-                        WaitStart::Block
+                        WaitStart::Block(task.completion.as_ref().map(watch::Sender::subscribe))
                     }
                 }
                 None => WaitStart::ProbeThenMaybeBlock,
             }
         };
-        match start {
+        let completion = match start {
             WaitStart::Immediate => return self.get_task(task_id).await,
             WaitStart::ProbeThenMaybeBlock => {
                 // Not tracked as running: one output probe. A dead or unknown
@@ -571,53 +614,65 @@ impl TerminalBackend for AcpTerminalAdapter {
                     }
                     Ok(_) => {}
                 }
+                None
             }
-            WaitStart::Block => {}
-        }
+            WaitStart::Block(wait) => wait,
+        };
         let mut live_waiter = LiveWaiter {
             tasks: self.tasks.clone(),
             task_id,
             finished: false,
         };
 
-        let gateway_result = tokio::time::timeout(
-            timeout,
-            self.gateway.send(acp::WaitForTerminalExitRequest::new(
-                self.session_id.clone(),
-                self.terminal_id(task_id),
-            )),
-        )
-        .await;
-
-        match &gateway_result {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                let completed_meanwhile = {
-                    let tasks = self.tasks.lock().unwrap();
-                    tasks.get(task_id).is_some_and(|task| task.completed)
-                };
-                if !completed_meanwhile {
+        let wait = async {
+            if let Some(mut completion) = completion {
+                // The watcher owns the wait RPC and any fallback polling.
+                let _ = completion.changed().await;
+                return None;
+            }
+            // Resumed terminals have no local watcher.
+            match self.exit_wait(self.terminal_id(task_id)).await {
+                Ok(response) => Some(response.exit_status),
+                Err(e) => {
+                    let completed = self
+                        .tasks
+                        .lock()
+                        .unwrap()
+                        .get(task_id)
+                        .is_some_and(|t| t.completed);
+                    if completed {
+                        return None;
+                    }
                     tracing::warn!(task_id, error = %e, "gateway error waiting for terminal exit, falling back to polling");
-                    let deadline = tokio::time::Instant::now() + timeout;
                     poll_for_terminal_exit(
                         &self.gateway,
                         &self.session_id,
                         &self.terminal_id(task_id),
-                        Some(deadline),
                     )
-                    .await;
+                    .await
                 }
             }
+        };
+        let exit = match tokio::time::timeout(timeout, wait).await {
+            Ok(exit) => exit,
             Err(_) => {
                 tracing::debug!(task_id, "timeout waiting for terminal exit");
-                let mut tasks = self.tasks.lock().unwrap();
-                if let Some(task) = tasks.get_mut(task_id) {
+                if let Some(task) = self.tasks.lock().unwrap().get_mut(task_id) {
                     task.block_waited = false;
                 }
+                None
+            }
+        };
+        let mut snapshot = self.get_task(task_id).await;
+        if let Some(status) = exit {
+            let snap =
+                snapshot.get_or_insert_with(|| TrackedTask::default().last_snapshot(task_id));
+            if !snap.completed {
+                (snap.exit_code, snap.signal) = parse_exit(&Some(status));
+                snap.completed = true;
+                snap.end_time = Some(SystemTime::now());
             }
         }
-
-        let snapshot = self.get_task(task_id).await;
         live_waiter.finished = true;
         snapshot
     }

@@ -22,6 +22,7 @@ impl ChatStateActor {
             prompt_index: self.state.prompt_index,
             total_tokens: self.state.total_tokens,
             estimate_at_last_response: self.state.estimate_at_last_response,
+            reported_pruning_savings: Some(self.state.pruning_savings.reported),
             agent_edited_paths: self.state.agent_edited_paths.clone(),
             prompt_texts: self.state.prompt_texts.clone(),
             stream_start_ms: self.state.stream_start_ms,
@@ -71,6 +72,7 @@ impl ChatStateActor {
         self.state.total_tokens =
             super::state::estimate_conversation_tokens(&self.state.conversation);
         self.state.estimated_tokens_since_model = 0;
+        self.state.pruning_savings = Default::default();
         self.state.estimate_at_last_response = self.state.total_tokens;
 
         self.persistence.replace_history(&self.state.conversation);

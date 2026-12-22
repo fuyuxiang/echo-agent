@@ -590,6 +590,9 @@ pub(crate) async fn spawn_session_actor(
         snap.prompt_index = initial_prompt_texts.len();
         snap.prompt_texts = initial_prompt_texts;
         if initial_total_tokens > 0 {
+            // The persisted usage ledger has no request-copy trim metadata.
+            // Re-estimate eligible savings once when restoring that history.
+            snap.reported_pruning_savings = None;
             snap.total_tokens = initial_total_tokens;
         }
         snap.last_compaction_prompt_index = initial_last_compaction;
@@ -2022,11 +2025,7 @@ pub(crate) async fn spawn_session_actor(
         if let Err(error) = session.register_memory_extras(&bridge).await {
             tracing::warn!(%error, "memory tools could not be registered");
         }
-        let actor = session.clone();
-        session.memory.jobs.spawn(async move {
-            actor.recover_pending_memories().await;
-            actor.maybe_run_dream().await;
-        });
+        session.start_memory_recovery();
     }
     if let Some(storage) = session.memory.storage().filter(|storage| storage.enabled()) {
         crate::session::memory::init_sqlite_vec();

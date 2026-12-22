@@ -59,6 +59,7 @@ async fn checkpointed_turns_survive_restart_and_failed_jobs_remain_retryable() {
         history: vec![ConversationItem::user("edited at the same history length")],
         conversation_len: 2,
         queued_at: 3,
+        trigger: None,
     };
     pending::checkpoint(&storage, &edited).unwrap();
     assert_eq!(
@@ -66,26 +67,36 @@ async fn checkpointed_turns_survive_restart_and_failed_jobs_remain_retryable() {
         3,
         "history length alone cannot identify edited or compacted content"
     );
-    let seen = std::sync::Mutex::new(Vec::new());
+    let mut seen = Vec::new();
     pending::recover_pending_jobs(
         &storage,
         || true,
         |job| {
-            seen.lock().unwrap().push(job.conversation_len);
+            seen.push(job.conversation_len);
             async move { job.conversation_len == 2 }
         },
     )
     .await;
-    assert_eq!(seen.lock().unwrap().len(), 3);
-    assert_eq!(count(), 1);
+    assert_eq!(seen, [1], "newer turns must wait for the failed turn");
+    assert_eq!(count(), 3);
     pending::recover_pending_jobs(
         &storage,
         || false,
         |_| async { panic!("disabled recovery must not send anything") },
     )
     .await;
-    assert_eq!(count(), 1);
-    pending::recover_pending_jobs(&storage, || true, |_| async { true }).await;
+    assert_eq!(count(), 3);
+    seen.clear();
+    pending::recover_pending_jobs(
+        &storage,
+        || true,
+        |job| {
+            seen.push(job.conversation_len);
+            async { true }
+        },
+    )
+    .await;
+    assert_eq!(seen, [1, 2, 2]);
     assert_eq!(count(), 0);
 }
 
@@ -101,6 +112,7 @@ async fn corrupt_checkpoints_do_not_starve_valid_jobs_and_remain_available_for_r
         history: vec![ConversationItem::user("valid request")],
         conversation_len: 1,
         queued_at: 1,
+        trigger: None,
     };
     pending::checkpoint(&storage, &job).unwrap();
     let directory = storage.workspace_dir().join("pending");
@@ -139,6 +151,7 @@ fn corrupt_current_checkpoint_is_preserved_and_replaced_without_blocking_exit_re
         history: vec![ConversationItem::user("A useful current request")],
         conversation_len: 1,
         queued_at: 1,
+        trigger: None,
     };
     pending::checkpoint(&storage, &job).unwrap();
     let path = storage
@@ -178,6 +191,7 @@ fn a_mismatched_valid_job_is_preserved_before_replacing_its_checkpoint() {
         history: vec![],
         conversation_len: 1,
         queued_at: 1,
+        trigger: None,
     };
     pending::checkpoint(&storage, &job).unwrap();
     let path = storage
@@ -189,6 +203,7 @@ fn a_mismatched_valid_job_is_preserved_before_replacing_its_checkpoint() {
         history: vec![],
         conversation_len: 9,
         queued_at: 2,
+        trigger: None,
     };
     std::fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
     pending::checkpoint(&storage, &job).unwrap();
@@ -215,6 +230,7 @@ fn isolation_failure_remains_a_save_error_and_keeps_the_original() {
         history: vec![],
         conversation_len: 1,
         queued_at: 1,
+        trigger: None,
     };
     pending::checkpoint(&storage, &job).unwrap();
     let path = storage
@@ -243,6 +259,7 @@ fn oversized_checkpoint_is_archived_without_reading_it_as_a_job() {
         history: vec![],
         conversation_len: 1,
         queued_at: 1,
+        trigger: None,
     };
     pending::checkpoint(&storage, &job).unwrap();
     let path = storage

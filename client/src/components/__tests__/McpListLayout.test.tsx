@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { McpServerStatusEvent } from "@/lib/agent-client";
+import { SessionWorkspaceContext } from "@/lib/use-session-workspace";
 
 const mocks = vi.hoisted(() => ({
   mcpList: vi.fn(),
@@ -53,6 +54,21 @@ describe("MCP 服务管理列表渲染契约", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.onMcpStatusEvent.mockReset().mockResolvedValue(() => {});
+  });
+
+  it("只读会话只加载全局连接器，恢复后再读取当前会话", async () => {
+    mocks.mcpList.mockResolvedValue([]);
+    const recoverSession = vi.fn(async () => "session-1");
+    const panel = (available: boolean) => (
+      <SessionWorkspaceContext.Provider value={{ recoverSession: available ? undefined : recoverSession }}>
+        <McpModal onClose={vi.fn()} />
+      </SessionWorkspaceContext.Provider>
+    );
+    const view = render(panel(false));
+    await waitFor(() => expect(mocks.mcpList).toHaveBeenCalledExactlyOnceWith(undefined, false));
+    expect(recoverSession).not.toHaveBeenCalled();
+    view.rerender(panel(true));
+    await waitFor(() => expect(mocks.mcpList).toHaveBeenLastCalledWith("session-1", false));
   });
 
   it("渲染多个条目时,每个条目保留名称和详情入口，展开后显示服务开关", async () => {

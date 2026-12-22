@@ -316,6 +316,7 @@ impl SessionActor {
             command: command.clone(),
             timeout: None,
             description: title_command.clone().into_owned(),
+            block_until_ms: None,
             is_background: false,
         });
         // Bash mode has no model-issued wire name; resolve the toolset's

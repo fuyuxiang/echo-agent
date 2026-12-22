@@ -2599,6 +2599,7 @@ mod tests {
             command: "ls".into(),
             timeout: None,
             description: "list files".into(),
+            block_until_ms: None,
             is_background: false,
         });
         let merged = merge_tool_meta(

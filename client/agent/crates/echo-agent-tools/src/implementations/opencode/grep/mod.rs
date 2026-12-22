@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
-use crate::implementations::echo_agent_build::grep::ripgrep::{output_bounded, rg_path};
+use crate::implementations::echo_agent_build::grep::ripgrep::output_bounded_with_rg;
 use crate::types::output::{GrepFileMatch, GrepLineMatch, GrepSearchOutput};
 use crate::types::requirements::{Expr, ToolRequirement};
 #[allow(unused_imports)]
@@ -165,37 +165,30 @@ impl echo_agent_tool_runtime::Tool for GrepTool {
 
         // Build rg command.
         let tool_id = echo_agent_tool_protocol::ToolId::new("grep").expect("valid tool id");
-        let rg_exec = rg_path().map_err(|error| {
-            echo_agent_tool_runtime::ToolError::service_unavailable(
-                crate::implementations::echo_agent_build::grep::ripgrep::unavailable_message(
-                    &error,
-                ),
-            )
-            .with_source(error)
-        })?;
-        let mut cmd = Command::new(rg_exec);
-        cmd.args([
-            "-n",
-            "-H",
-            "--hidden",
-            "--no-messages",
-            "--field-match-separator=|",
-            "--regexp",
-        ]);
-        cmd.arg(&input.pattern);
+        let output = output_bounded_with_rg(
+            |rg_exec| {
+                let mut cmd = Command::new(rg_exec);
+                cmd.args([
+                    "-n",
+                    "-H",
+                    "--hidden",
+                    "--no-messages",
+                    "--field-match-separator=|",
+                    "--regexp",
+                ]);
+                cmd.arg(&input.pattern);
 
-        if let Some(ref include) = input.include
-            && !include.is_empty()
-        {
-            cmd.arg("--glob").arg(include);
-        }
+                if let Some(ref include) = input.include
+                    && !include.is_empty()
+                {
+                    cmd.arg("--glob").arg(include);
+                }
 
-        cmd.arg(search_path.to_string_lossy().as_ref());
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        crate::util::detach_search_command(&mut cmd);
-
-        let output = output_bounded(
-            &mut cmd,
+                cmd.arg(search_path.to_string_lossy().as_ref());
+                cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+                crate::util::detach_search_command(&mut cmd);
+                cmd
+            },
             COMMAND_TIMEOUT,
             MAX_STDOUT_BYTES,
             MAX_STDERR_BYTES,

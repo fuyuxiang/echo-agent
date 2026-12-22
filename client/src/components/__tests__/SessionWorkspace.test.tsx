@@ -36,20 +36,25 @@ describe("fixed session workspace", () => {
     vi.mocked(agentSessionWorkspaceStatus).mockResolvedValue({ cwd: "/original", status: "missing", recoverable: true });
     render(<Fixture />);
     await waitFor(() => expect(screen.getByRole("button", { name: "发送任务" })).toBeEnabled());
-    expect(screen.getByRole("button", { name: "打开文件夹" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "打开文件夹" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "恢复连接" })).toBeNull();
     expect(screen.queryByRole("button", { name: "在新目录继续" })).toBeNull();
     expect(toast).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "打开文件夹" }));
+    expect(toast).toHaveBeenCalledExactlyOnceWith("该对话的工作目录可能已被重命名或删除");
+    expect(openDirectory).not.toHaveBeenCalled();
   });
 
   it("preserves a missing directory, blocks send, and reloads the same session on recovery", async () => {
     vi.mocked(agentSessionWorkspaceStatus).mockResolvedValueOnce({ cwd: "/original", status: "missing", message: "not found" });
     render(<Fixture />);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("该对话的工作目录可能已被重命名或删除"));
+    await screen.findByRole("button", { name: "在新目录继续" });
+    expect(toast).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "发送任务" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "打开文件夹" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "打开文件夹" }));
+    expect(toast).toHaveBeenCalledExactlyOnceWith("该对话的工作目录可能已被重命名或删除");
     fireEvent.click(screen.getByRole("button", { name: "在新目录继续" }));
     expect(continueInWorkspace).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "恢复连接" }));
@@ -133,10 +138,13 @@ describe("fixed session workspace", () => {
     expect(screen.getByRole("button", {name:"发送任务"})).toBeEnabled();
   });
 
-  it("失效只提示一句 Toast，重复检查不刷屏，恢复后再次失效会重新提示", async () => {
+  it("目录缺失时自动检查保持静默，只有点击打开文件夹才提示", async () => {
     vi.mocked(agentSessionWorkspaceStatus).mockResolvedValue({ cwd: "/original", status: "missing", message: "ENOENT /original" });
     render(<Fixture />);
-    await waitFor(() => expect(toast).toHaveBeenCalledExactlyOnceWith("该对话的工作目录可能已被重命名或删除"));
+    await screen.findByRole("button", { name: "恢复连接" });
+    expect(toast).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "打开文件夹" }));
+    expect(toast).toHaveBeenCalledExactlyOnceWith("该对话的工作目录可能已被重命名或删除");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText("查看原因")).toBeNull();
     expect(screen.queryByText("ENOENT /original")).toBeNull();
@@ -151,7 +159,10 @@ describe("fixed session workspace", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "发送任务" })).toBeEnabled());
     vi.mocked(agentSessionWorkspaceStatus).mockResolvedValue({ cwd: "/original", status: "missing" });
     fireEvent.focus(window);
-    await waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+    await screen.findByRole("button", { name: "恢复连接" });
+    expect(toast).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "打开文件夹" }));
+    expect(toast).toHaveBeenCalledTimes(2);
     expect(toast).toHaveBeenLastCalledWith("该对话的工作目录可能已被重命名或删除");
   });
 
@@ -166,7 +177,7 @@ describe("fixed session workspace", () => {
   });
 
   it("切换到另一个失效会话会提示新会话，旧结果不会串入", async () => {
-    vi.mocked(agentSessionWorkspaceStatus).mockImplementation(async (_id, cwd) => ({ cwd, status: "missing" }));
+    vi.mocked(agentSessionWorkspaceStatus).mockImplementation(async (_id, cwd) => ({ cwd, status: "unavailable" }));
     const view = render(<Fixture />);
     await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
     view.rerender(<Fixture id="s2" cwd="/second" />);

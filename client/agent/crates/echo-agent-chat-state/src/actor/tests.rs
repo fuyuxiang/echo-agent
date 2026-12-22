@@ -3744,7 +3744,7 @@ async fn push_turns(handle: &crate::handle::ChatStateHandle, turns: usize, conte
 }
 
 /// After fewer turns than `hard_clear_age_turns` the retained conversation
-/// must not be touched (fast-exit path).
+/// must not be touched.
 #[tokio::test]
 async fn prune_retained_no_op_when_session_is_young() {
     use crate::actor::ChatStateActor;
@@ -4078,13 +4078,35 @@ async fn prune_retained_synthetic_user_does_not_advance_age() {
     }
 }
 
+fn push_tool_round(handle: &crate::ChatStateHandle, i: usize, bytes: usize) {
+    let id = format!("call_{i}");
+    handle.push_assistant_response(ConversationItem::assistant_tool_calls(vec![
+        echo_agent_sampling_types::ToolCall {
+            id: id.clone().into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+        },
+    ]));
+    handle.push_tool_result(ConversationItem::tool_result(id, "x".repeat(bytes)));
+}
+
+async fn first_tool_result_in_request(handle: &crate::ChatStateHandle) -> std::sync::Arc<str> {
+    handle
+        .build_request(vec![], None, false, None, "conv".into(), "req".into())
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            ConversationItem::ToolResult(tr) if tr.tool_call_id == "call_0" => Some(tr.content),
+            _ => None,
+        })
+        .unwrap()
+}
+
 #[tokio::test]
 async fn prune_retained_clears_old_tool_rounds_within_single_prompt() {
-    use crate::actor::ChatStateActor;
-    use crate::persistence::MockChatPersistence;
     use crate::types::PruningConfig;
-    use echo_agent_sampling_types::ToolCall;
-
     let (mock, _rx) = MockChatPersistence::new();
     let (events, _events) = tokio::sync::mpsc::unbounded_channel();
     let handle = ChatStateActor::spawn_with_pruning(
@@ -4104,17 +4126,7 @@ async fn prune_retained_clears_old_tool_rounds_within_single_prompt() {
     handle.push_user_message(ConversationItem::user("one prompt"));
     handle.increment_prompt_index();
     for i in 0..5 {
-        handle.push_assistant_response(ConversationItem::assistant_tool_calls(vec![
-            ToolCall {
-                id: format!("call_{i}").into(),
-                name: "read_file".into(),
-                arguments: "{}".into(),
-            },
-        ]));
-        handle.push_tool_result(ConversationItem::tool_result(
-            format!("call_{i}"),
-            "x".repeat(1_000),
-        ));
+        push_tool_round(&handle, i, 1_000);
     }
     // A mid-turn reminder triggers retained pruning without advancing age.
     handle.push_user_message(ConversationItem::system_reminder("sync"));
@@ -4135,78 +4147,158 @@ async fn prune_retained_clears_old_tool_rounds_within_single_prompt() {
 }
 
 #[tokio::test]
-async fn pruning_trigger_includes_estimated_tokens_since_model() {
-    use echo_agent_sampling_types::{ApiBackend, SamplingConfig};
-
-    let config = SamplingConfig {
-        model_identity: None,
-        base_url: "https://api.example.com".to_string(),
-        model: "echo-agent-build".to_string(),
-        max_completion_tokens: None,
-        temperature: None,
-        top_p: None,
-        api_backend: ApiBackend::default(),
-        extra_headers: Default::default(),
-        query_params: Default::default(),
-        env_http_headers: Default::default(),
-        context_window: NonZeroU64::new(10_000).unwrap(),
-        reasoning_effort: None,
-        stream_tool_calls: None,
-        supports_tool_calls: None,
-    };
-    let mut conversation = Vec::new();
-    for i in 0..4 {
-        conversation.push(ConversationItem::user(format!("q{i}")));
-        conversation.push(ConversationItem::assistant(format!("a{i}")));
-        conversation.push(ConversationItem::tool_result(
-            format!("call_{i}"),
-            if i == 0 {
-                "x".repeat(8_000)
-            } else {
-                "small".to_string()
+async fn pruning_protects_recent_results_before_both_request_and_persisted_hard_clear() {
+    for hard_clear_age_turns in [2, 3, 4] {
+        let (mock, mut rx) = MockChatPersistence::new();
+        let (events, _events) = mpsc::unbounded_channel();
+        let handle = ChatStateActor::spawn_with_pruning(
+            vec![],
+            test_config_with_window(10_000),
+            crate::PruningConfig {
+                hard_clear_age_turns,
+                keep_last_n_turns: 3,
+                ..Default::default()
             },
-        ));
-    }
-    let h = TestHarness::with_config(conversation, config);
-    h.handle.record_token_usage(4_000);
+            Box::new(mock),
+            events,
+            tokio_util::sync::CancellationToken::new(),
+        );
+        handle.push_user_message(ConversationItem::user("one prompt"));
+        handle.increment_prompt_index();
+        for i in 0..3 {
+            push_tool_round(&handle, i, 8_000);
+        }
+        handle.push_user_message(ConversationItem::system_reminder("sync"));
+        // Age 2 is protected even when the hard-clear age is also 2.
+        assert_eq!(first_tool_result_in_request(&handle).await.len(), 8_000);
+        assert!(
+            !rx.drain()
+                .iter()
+                .any(|r| matches!(r, PersistenceRecord::ReplaceHistory(_)))
+        );
 
-    // Below half the window using only model-reported tokens: no pruning.
-    let before = h
-        .handle
-        .build_request(vec![], None, false, None, "conv".into(), "req".into())
-        .await
-        .unwrap();
-    let raw_before = before
-        .items
-        .iter()
-        .find_map(|item| match item {
-            ConversationItem::ToolResult(tr) if tr.tool_call_id == "call_0" => {
-                Some(tr.content.as_ref())
-            }
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(raw_before.len(), 8_000);
+        push_tool_round(&handle, 3, 8_000);
+        handle.push_user_message(ConversationItem::system_reminder("sync"));
+        let first = first_tool_result_in_request(&handle).await;
+        let history = handle.get_conversation().await;
+        let ConversationItem::ToolResult(retained) = &history[2] else {
+            panic!()
+        };
+        if hard_clear_age_turns <= 3 {
+            assert_eq!(first.as_ref(), "[Tool result omitted — too old]");
+            assert_eq!(first, retained.content);
+            assert!(
+                rx.drain()
+                    .iter()
+                    .any(|r| matches!(r, PersistenceRecord::ReplaceHistory(_)))
+            );
+        } else {
+            assert!(first.contains("[…trimmed…]"));
+            assert_eq!(retained.content.len(), 8_000);
+        }
+    }
+}
+
+#[tokio::test]
+async fn pruning_trigger_includes_estimated_tokens_since_model() {
+    let h = TestHarness::with_context_window(10_000);
+    h.handle
+        .push_user_message(ConversationItem::user("one prompt"));
+    for i in 0..4 {
+        push_tool_round(&h.handle, i, if i == 0 { 8_000 } else { 100 });
+    }
+    h.handle.record_token_usage(4_000);
+    assert_eq!(first_tool_result_in_request(&h.handle).await.len(), 8_000);
 
     // Estimated delta pushes the total over 50% of the window.
+    push_tool_round(&h.handle, 4, 6_000);
+    assert!(
+        first_tool_result_in_request(&h.handle)
+            .await
+            .contains("[…trimmed…]")
+    );
+}
+
+#[tokio::test]
+async fn pruning_stays_stable_after_usage_for_a_trimmed_request() {
+    let h = TestHarness::with_context_window(10_000);
     h.handle
-        .push_tool_result(ConversationItem::tool_result("call_extra", "x".repeat(6_000)));
-    let after = h
-        .handle
-        .build_request(vec![], None, false, None, "conv".into(), "req".into())
-        .await
-        .unwrap();
-    let pruned = after
-        .items
-        .iter()
-        .find_map(|item| match item {
-            ConversationItem::ToolResult(tr) if tr.tool_call_id == "call_0" => {
-                Some(tr.content.as_ref())
+        .push_user_message(ConversationItem::user("one prompt"));
+    for i in 0..3 {
+        push_tool_round(&h.handle, i, if i == 0 { 8_000 } else { 100 });
+    }
+    h.handle.record_token_usage(4_000);
+    push_tool_round(&h.handle, 3, 6_000);
+    let trimmed = first_tool_result_in_request(&h.handle).await;
+    assert!(trimmed.contains("[…trimmed…]"));
+
+    for i in 4..=5 {
+        h.handle.record_token_usage(4_300);
+        push_tool_round(&h.handle, i, 400);
+        // Neither reported usage nor the preflight estimate should be inflated.
+        assert_eq!(h.handle.get_total_tokens().await, 4_300);
+        assert_eq!(h.handle.get_estimated_total_tokens().await, 4_400);
+        assert_eq!(first_tool_result_in_request(&h.handle).await, trimmed);
+        // Rebuilding before usage arrives must not accumulate savings.
+        assert_eq!(first_tool_result_in_request(&h.handle).await, trimmed);
+    }
+    let mut snapshot = h.handle.snapshot().await.unwrap();
+    assert!(
+        snapshot
+            .reported_pruning_savings
+            .is_some_and(|saved| saved > 0)
+    );
+    for _ in 0..2 {
+        h.handle.replace_conversation(vec![]);
+        h.handle.restore_snapshot(snapshot.clone());
+        assert_eq!(h.handle.get_total_tokens().await, 4_300);
+        assert_eq!(first_tool_result_in_request(&h.handle).await, trimmed);
+        snapshot.reported_pruning_savings = None; // legacy usage ledger
+    }
+    // Full history now fits below the trigger even after adding back the trim.
+    h.handle.record_token_usage(3_000);
+    assert_eq!(first_tool_result_in_request(&h.handle).await.len(), 8_000);
+}
+
+#[tokio::test]
+async fn pruning_savings_reset_when_history_is_reseeded() {
+    let h = TestHarness::with_context_window(10_000);
+    h.handle
+        .push_user_message(ConversationItem::user("q".repeat(8_000)));
+    h.handle.increment_prompt_index();
+    for i in 0..4 {
+        push_tool_round(&h.handle, i, if i == 0 { 8_000 } else { 400 });
+    }
+    h.handle.record_token_usage(4_300);
+    let history = h.handle.get_conversation().await;
+    let snapshot = h.handle.snapshot().await.unwrap();
+    for action in ["replace", "compact", "restore", "rewind"] {
+        h.handle.record_token_usage(5_500);
+        assert!(
+            first_tool_result_in_request(&h.handle)
+                .await
+                .contains("[…trimmed…]")
+        );
+        h.handle.record_token_usage(4_300);
+        match action {
+            "replace" => h.handle.replace_conversation(history.clone()),
+            "compact" => h
+                .handle
+                .replace_conversation_for_compaction(history.clone()),
+            "restore" => h.handle.restore_snapshot(snapshot.clone()),
+            "rewind" => {
+                h.handle.push_user_message(ConversationItem::user("second"));
+                h.handle.increment_prompt_index();
+                h.handle.truncate_to_prompt_index(1).await;
             }
-            _ => None,
-        })
-        .unwrap();
-    assert!(pruned.contains("[…trimmed…]"));
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            first_tool_result_in_request(&h.handle).await.len(),
+            8_000,
+            "{action}"
+        );
+    }
 }
 
 #[tokio::test]

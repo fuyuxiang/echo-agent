@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { PluginsPanel } from "../PluginsPanel";
 import { pluginsAction, pluginsList } from "@/lib/agent-client";
 import { ensureSession } from "@/lib/ensure-session";
+import { SessionWorkspaceContext } from "@/lib/use-session-workspace";
 vi.mock("@/lib/ensure-session", () => ({ensureSession:vi.fn()}));
 
 vi.mock("@/lib/agent-client", () => ({
@@ -13,6 +14,20 @@ vi.mock("@/lib/agent-client", () => ({
 beforeEach(() => vi.resetAllMocks());
 
 describe("PluginsPanel load states", () => {
+  it("查看共享插件时不恢复目录，显式修改才恢复原任务", async () => {
+    const recoverSession = vi.fn(async () => "original");
+    vi.mocked(pluginsList).mockResolvedValue({ plugins: [{ id: "user/plugin", name: "共享插件", enabled: true, trusted: true }] });
+    vi.mocked(pluginsAction).mockResolvedValue({ status: "success" });
+    render(<SessionWorkspaceContext.Provider value={{ recoverSession }}><PluginsPanel /></SessionWorkspaceContext.Provider>);
+    const toggle = await screen.findByRole("button", { name: "禁用插件 共享插件" });
+    expect(pluginsList).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(recoverSession).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(pluginsAction).toHaveBeenCalledWith("original", { type: "disable", pluginId: "user/plugin" }));
+    expect(recoverSession).toHaveBeenCalledOnce();
+    expect(ensureSession).not.toHaveBeenCalled();
+  });
+
   it("keeps a failed load distinct from a successful empty list and allows retry", async () => {
     vi.mocked(pluginsList)
       .mockRejectedValueOnce(new Error("目录不可用"))

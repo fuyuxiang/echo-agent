@@ -557,7 +557,7 @@ impl SessionActor {
             None
         }
     }
-    /// Increment the compaction counter and complete a pre-compaction memory flush.
+    /// Increment the compaction counter and checkpoint pre-compaction memory.
     ///
     /// The counter is incremented before the flush check so the once-per-cycle
     /// guard does not suppress the first eligible flush.
@@ -1964,12 +1964,14 @@ impl SessionActor {
     }
     /// Pre-sampling compaction check. Uses `get_estimated_total_tokens()`
     /// (exact prior count + byte-estimate of items since last response) so
-    /// tool results are accounted for. Returns `None` when `is_flushing`.
+    /// tool results are accounted for. An interrupted background extraction
+    /// must not suppress compaction of the new turn while it unwinds.
     pub(crate) async fn check_auto_compact_needed(&self) -> Option<AutoCompactTriggerInfo> {
         if self
             .memory
             .is_flushing
             .load(std::sync::atomic::Ordering::Relaxed)
+            && !self.memory.jobs.automatic_flush.get()
         {
             return None;
         }

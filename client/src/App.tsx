@@ -31,6 +31,7 @@ import { useRendererRecoveryStatus, type RendererRecoveryStatus } from "./lib/re
 import { readRecoverySessionId, saveRecoverySessionId } from "./lib/recovery-context";
 import { deleteSessionWithSideChats } from "./lib/side-chat-lifecycle";
 import { legacyWorkspaceSessions } from "./lib/legacy-workspace";
+import { SessionWorkspaceContext } from "./lib/use-session-workspace";
 import { planRecoveryAttempt, MAX_RECOVERY_ATTEMPTS } from "./lib/recovery-policy";
 import { toastMessage, type ToastMessageKind } from "./lib/toast-message";
 import { memoryDreamMessage, memoryFlushMessage } from "./lib/memory-feedback";
@@ -156,6 +157,7 @@ import { confirmAutomationEditorExit } from "./stores/automation-editor-store";
 import { hydrateKnowledgeSources } from "./lib/kb-source-storage";
 import {
   permissionModeStatusFromEvent,
+  syncPendingTaskPermission,
   usePermissionModeStore,
 } from "./stores/permission-mode-store";
 import { agentsValidateReferences } from "./lib/agent-client";
@@ -470,7 +472,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [modelCatalogError, setModelCatalogError] = useState<string | null>(null);
   const [modelSwitching, setModelSwitching] = useState(false);
   const [sessionRestore, setSessionRestore] = useState<SessionRestore | null>(null);
-  const historyOnlySession = useRef<string | null>(null);
+  const [historyOnlySession, setHistoryOnlySession] = useState<string | null>(null);
+  const recordWorkspaceAvailability = useCallback((sessionId: string, available: boolean) => {
+    if (useSessionsStore.getState().currentSessionId === sessionId) {
+      setHistoryOnlySession(available ? null : sessionId);
+    }
+  }, []);
   const pendingHistoryModels = useRef(new Map<string, string>());
   const workspaceContinuations = useRef(new Map<string, { destination: string; requestId: string }>());
   const [subagentTrail, setSubagentTrail] = useState<SubagentReturnPoint[]>([]);
@@ -1085,12 +1092,14 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   p.sessionId, "retry", queuedPromptId,
                 );
                 try {
+                  if (usePermissionModeStore.getState().pending[p.sessionId]) await syncPendingTaskPermission(p.sessionId);
                   const queuedBody = queuedUserPrompt(next.text, next.replyQuotes, next.documentEdit);
                   const body = queuedBody instanceof Promise ? await queuedBody : queuedBody;
                   const candidate = prepareExistingProjectTurn(p.sessionId, body);
                   const prepared = candidate instanceof Promise ? await candidate : candidate;
                   const latest = sessionStore.getState().transcripts[p.sessionId];
                   if (signal.aborted || sessionsStore.getState().deletedSessionIds.includes(p.sessionId)
+                    || usePermissionModeStore.getState().pending[p.sessionId]
                     || latest?.streamingMessageId || latest?.pendingSendNowPromptId
                     || latest?.control || pendingSessionInteractionStatus(p.sessionId)) {
                     retry();
@@ -1494,7 +1503,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             try {
               const attachment = await agentRecoverSession(entry.sessionId, entry.cwd);
               if (!signal.aborted && sessionsStore.getState().currentSessionId === entry.sessionId) {
-                historyOnlySession.current = attachment.historyOnly ? entry.sessionId : null;
+                setHistoryOnlySession(attachment.historyOnly ? entry.sessionId : null);
               }
               loadedModel = attachment.modelId;
               activePromptId = attachment.historyOnly ? undefined : attachment.activePromptId;
@@ -1632,6 +1641,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const currentRestore = sessionRestore?.sessionId === currentSessionId ? sessionRestore : null;
   const sessionRestoreError = currentRestore?.phase === "failed" ? currentRestore.error : undefined;
   const sessionLoading = currentRestore?.phase === "loading";
+  const workspaceDeferred = !!currentSessionId && (sessionLoading || historyOnlySession === currentSessionId);
   const needsModelSetup = currentRestore?.phase === "model-setup";
   const sessionNotReady = currentRestore !== null;
   const modelConfigured = currentSessionId
@@ -1982,6 +1992,40 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
   };
 
+  // A history replay alone grants no workspace access. Use the same native
+  // eligibility check for sending, exporting and other explicit operations.
+  const prepareSessionWorkspace = useCallback(async (sessionId: string, cwd: string) => {
+    const isCurrentRuntime = captureAgentRuntime();
+    const stillCurrent = () => isCurrentRuntime() && sessionStore.getState().sessionId === sessionId;
+    const workspace = await agentSessionWorkspaceStatus(sessionId, cwd);
+    if (!stillCurrent()) return false;
+    if (workspace?.recoverable || (workspace?.status === "ready" && workspace.loaded === false)) {
+      const attachment = await agentRecoverSession(sessionId, cwd, true);
+      if (!stillCurrent()) return false;
+      if (attachment.historyOnly) throw new Error("请先恢复本会话的工作目录");
+      if (attachment.activePromptId && sessionStore.getState().adoptRecoveredTurn(sessionId, attachment.activePromptId)) {
+        sessionsStore.getState().upsert({ sessionId, status: "working" });
+      }
+      setTaskRefreshSignal(value => value + 1);
+    } else if (workspace?.status === "missing") {
+      throw new Error("工作目录已被移动或删除，请恢复原目录或在新目录继续");
+    } else if (workspace && workspace.status !== "ready") {
+      throw new Error(workspace.message || "请先恢复本会话的工作目录");
+    }
+    setHistoryOnlySession(null);
+    return true;
+  }, [sessionStore, sessionsStore]);
+
+  const recoverActiveSession = useCallback(async () => {
+    if (sessionLoading) throw new Error("正在恢复会话，请稍后重试");
+    if (!currentSessionId || !activeSessionCwd || sessionStore.getState().sessionId !== currentSessionId
+      || !await prepareSessionWorkspace(currentSessionId, activeSessionCwd)) {
+      throw new Error("当前会话已变化，请重新操作");
+    }
+    return currentSessionId;
+  }, [activeSessionCwd, currentSessionId, prepareSessionWorkspace, sessionLoading, sessionStore]);
+  const recoverSession = workspaceDeferred ? recoverActiveSession : undefined;
+
   const handleSendCurrent = async (
     text: string,
     attachments: string[] = [],
@@ -2073,6 +2117,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
     const initialSessionId = sessionId;
     preparingProjectTurns.current.add(initialSessionId);
+    let deferredStep: string | undefined;
     const retry = () => {
       if (queuePromptId) useMessageQueueStore.getState().settleSending(sessionId, "retry", queuePromptId);
     };
@@ -2091,27 +2136,17 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         }
       }
       const cwd = findSessionSummary(sessionId)?.cwd;
-      if (cwd && (isTauriAvailable() || historyOnlySession.current === sessionId)) {
-        const workspace = await agentSessionWorkspaceStatus(sessionId, cwd);
-        if (!isCurrentRuntime() || sessionStore.getState().sessionId !== sessionId) {
-          retry();
-          return false;
-        }
-        if (workspace?.recoverable || (workspace?.status === "ready" && workspace.loaded === false)) {
-          const attachment = await agentRecoverSession(sessionId, cwd, true);
-          if (!isCurrentRuntime() || sessionStore.getState().sessionId !== sessionId) {
-            retry();
-            return false;
-          }
-          historyOnlySession.current = null;
-          if (attachment.activePromptId && sessionStore.getState().adoptRecoveredTurn(sessionId, attachment.activePromptId)) {
-            sessionsStore.getState().upsert({ sessionId, status: "working" });
-          }
-          setTaskRefreshSignal(value => value + 1);
-        } else if (workspace && workspace.status !== "ready") {
-          throw new Error(workspace.message || "请先恢复本会话的工作目录");
-        }
+      if (historyOnlySession === sessionId) deferredStep = "恢复工作目录";
+      if (cwd && (isTauriAvailable() || historyOnlySession === sessionId)
+          && !await prepareSessionWorkspace(sessionId, cwd)) {
+        retry();
+        return false;
       }
+      if (usePermissionModeStore.getState().pending[sessionId]) {
+        deferredStep = "同步任务权限";
+        await syncPendingTaskPermission(sessionId);
+      }
+      deferredStep = undefined;
       const pendingModel = pendingHistoryModels.current.get(sessionId);
       if (pendingModel) {
         await agentSetModel(sessionId, pendingModel);
@@ -2127,6 +2162,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const prepared = candidate instanceof Promise ? await candidate : candidate;
       const current = sessionStore.getState();
       if (!isCurrentRuntime() || current.sessionId !== sessionId || current.streaming || hasPendingQuestionForSession(sessionId)
+        || usePermissionModeStore.getState().pending[sessionId]
         || useContinuationStore.getState().pending[sessionId]) {
         retry();
         return false;
@@ -2160,6 +2196,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         return false;
       }
       retry();
+      if (deferredStep) {
+        if (sessionStore.getState().sessionId === sessionId) showToast(`${deferredStep}失败，消息未发送：${friendlyError(error)}`, 6000);
+        return false;
+      }
       if (sessionStore.getState().sessionId === sessionId) sessionStore.getState().setError(friendlyError(error));
       if (findSessionSummary(sessionId)) sessionsStore.getState().upsert({ sessionId, status: "failed" });
       return false;
@@ -2194,6 +2234,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     try {
       if (!summary?.cwd) throw new Error("无法确认原工作目录，请重新打开任务；原回复已保留");
       await agentPrepareSend(sessionId, summary.cwd);
+      if (usePermissionModeStore.getState().pending[sessionId]) await syncPendingTaskPermission(sessionId);
       return true;
     } catch (error) {
       setTaskRefreshSignal(value => value + 1);
@@ -2207,6 +2248,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     const blocked = (preparingEdit = false) => {
       const transcript = sessionStore.getState().transcripts[sessionId];
       return Boolean(useContinuationStore.getState().pending[sessionId] || !preparingEdit && preparingProjectTurns.current.has(sessionId)
+        || usePermissionModeStore.getState().pending[sessionId]
         || transcript?.streamingMessageId || transcript?.pendingSendNowPromptId
         || transcript?.control?.phase === "pausing" || transcript?.control?.phase === "stopping"
         || pendingSessionInteractionStatus(sessionId) || sessionsStore.getState().deletedSessionIds.includes(sessionId));
@@ -2327,6 +2369,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     preparingProjectTurns.current.add(sessionId);
     let prepared: Awaited<ReturnType<typeof prepareExistingProjectTurn>>;
     try {
+      if (usePermissionModeStore.getState().pending[sessionId]) await syncPendingTaskPermission(sessionId);
       if (queueItemId) {
         const bodyOrPromise = queuedUserPrompt(sendText, replyQuotes, queuedDocument);
         promptText = bodyOrPromise instanceof Promise ? await bodyOrPromise : bodyOrPromise;
@@ -2337,6 +2380,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const target = latest.transcripts[sessionId];
       if (latest.sessionId !== sessionId || target?.streamingMessageId !== previousTurn
         || !target?.streamingMessageId || target.pendingSendNowPromptId || target.control
+        || usePermissionModeStore.getState().pending[sessionId]
         || hasPendingQuestionForSession(sessionId)) {
         hold("原回复已结束或会话已切换，请确认后继续发送");
         return false;
@@ -2516,7 +2560,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         sessionStore.getState().setError(null);
       }
     };
-    if (historyOnlySession.current === sessionId) {
+    if (historyOnlySession === sessionId) {
       pendingHistoryModels.current.set(sessionId, modelId);
       commit();
       return;
@@ -2933,11 +2977,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         sessionsStore.getState().upsert({ sessionId, status: "working" });
       }
       historyLoaded = true;
+      // A capability page can replace the chat mid-replay while retaining
+      // this session. Its lists still need the attachment result.
+      recordWorkspaceAvailability(sessionId, !attachment.historyOnly);
       if (selectionGenerationRef.current !== generation) {
         if (strict) throw new SessionNavigationSupersededError();
         return;
       }
-      historyOnlySession.current = attachment.historyOnly ? sessionId : null;
       // The load response is authoritative; older runtimes may omit models.
       const actualModelId = pendingHistoryModels.current.get(sessionId)
         || attachment.modelId || findSessionSummary(sessionId)?.currentModelId;
@@ -3317,6 +3363,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           showToast("当前任务正在处理记忆，请稍候");
           return false;
         }
+        if (recoverSession) await recoverSession();
         const session = findSessionSummary(sessionId);
         const actions: ToastAction[] = [{
           label: "查看记忆",
@@ -3368,7 +3415,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           return false;
         }
         const activeId = sessionsStore.getState().currentSessionId;
-        const memoryCwd = activeId
+        if (recoverSession && remember.scope === "workspace") await recoverSession();
+        const memoryCwd = recoverSession && remember.scope === "global" ? undefined : activeId
           ? findSessionSummary(activeId)?.cwd
           : newSessionTargetCwd;
         if (remember.scope === "workspace" && !memoryCwd) {
@@ -3390,6 +3438,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           showToast("用法：/plan [on|off]");
           return false;
         }
+        if (recoverSession) await recoverSession();
         const current = sessionStore.getState().planMode;
         const enabled = normalized === "on"
           ? true
@@ -3412,6 +3461,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           showToast("无法接续：当前会话缺少工作目录信息");
           return false;
         }
+        if (recoverSession) await recoverSession();
         const live = sessionStore.getState();
         const permission = Boolean(usePermissionStore.getState().queues[sessionId]?.length || usePermissionStore.getState().queues.__global?.length);
         const question = Boolean(useQuestionStore.getState().queues[sessionId]?.length || useQuestionStore.getState().queues.__global?.length);
@@ -3901,7 +3951,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     onStartOrganizationConversation: handleStartOrganizationConversation,
     onStartOrganizationExpert: handleStartWithExpert,
     onToast: showToast,
-    sessionId: currentSessionId ?? undefined,
+    sessionId: workspaceDeferred ? undefined : currentSessionId ?? undefined,
     automationNavigation,
     projectModels: models,
     projectDefaultModelId: newSessionModelId,
@@ -3932,6 +3982,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   return (
     <ModelManagementContext.Provider value={openModelManagement}>
     <ModelCatalogContext.Provider value={models}>
+    <SessionWorkspaceContext.Provider value={{ recoverSession, onAvailabilityChange: recordWorkspaceAvailability }}>
     <div className={`app${IS_MACOS ? " app--macos" : ""}`}>
       {exitStage && !automationExitDialog && <div className="app__exit-overlay" role="status" aria-live="polite">
         {exitStage === "recording" ? "正在保存录音…" : exitStage === "tasks" ? "正在保存任务数据…" : "正在退出…"}
@@ -4229,8 +4280,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             requestRevision={settingsRequest}
             initialModelId={settingsModelId}
             initialTarget={settingsTarget}
-            sessionId={currentSessionId ?? undefined}
-            cwd={activeSessionCwd || newSessionTargetCwd}
+            sessionId={workspaceDeferred ? undefined : currentSessionId ?? undefined}
+            cwd={workspaceDeferred ? undefined : activeSessionCwd || newSessionTargetCwd}
             onClose={() => setSettingsOpen(false)}
             onModelsChanged={refreshModels}
             onCheckForUpdates={openUpdateDialog}
@@ -4285,6 +4336,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       <GroupActionsHost onFeedback={showActionToast} />
       {automationExitDialog}
     </div>
+    </SessionWorkspaceContext.Provider>
     </ModelCatalogContext.Provider>
     </ModelManagementContext.Provider>
   );

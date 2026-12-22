@@ -281,6 +281,7 @@ export function ChatView({
     sessionRestoring, sessionNeedsModelSetup, refreshSignal: workspaceRefreshSignal, onReload: onReloadWorkspace, onToast,
   });
   const workspaceChecking = workspace.checking || workspace.busy;
+  const workspaceReady = workspace.available && !workspace.ensureWorkspace;
   const managedTaskWorkspace = isManagedTaskWorkspace(workspace.cwd, defaultWorkspaceCwd);
   const openWorkspaceDirectory = () => {
     if (workspace.cwd && workspace.available && !workspace.busy) {
@@ -1463,6 +1464,7 @@ export function ChatView({
                   <div key={`${sessionId}:${m.id}`} className={"msg-wrap" + findCls + (m.id === jumpTargetId ? " msg-wrap--jump-target" : "")} data-msg-id={m.id} tabIndex={-1}>
                     <MessageItem
                       message={m}
+                      ensureWorkspace={workspace.ensureWorkspace}
                       assistantChat={assistantChat}
                       hideIdentity={assistantChat}
                       deliveryFiles={sessionId && !inheritedIds.has(m.id) ? deliveryCards.get(m.id) : undefined}
@@ -1814,6 +1816,8 @@ export function ChatView({
             }
             onSelectExpert={onSelectExpert}
             automationMode={automationMode}
+            workspaceStatus={workspaceChecking ? "checking" : workspaceReady ? "ready" : "unavailable"}
+            permissionDisabled={workspaceChecking}
             knowledgeSessionId={sessionId ?? undefined}
             onOpenKnowledgeBase={onOpenKnowledgeBase}
             onOpenMeetingMinutes={onOpenMeetingMinutes}
@@ -1823,7 +1827,7 @@ export function ChatView({
             onClientSlashCommand={onClientSlashCommand}
             activeExpertName={activeExpertName}
             activeExpertAvatar={activeExpertAvatar}
-            usageSessionId={sessionRestoring ? undefined : sessionId ?? undefined}
+            usageSessionId={workspaceReady ? sessionId ?? undefined : undefined}
             usageRefreshSignal={usageRefreshSignal}
           />
         </div>

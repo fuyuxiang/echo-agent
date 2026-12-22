@@ -64,6 +64,22 @@ beforeEach(() => {
 });
 
 describe("document actions after navigation", () => {
+  it("previews an authorized original without opening an editing session until the workspace is ready", async () => {
+    const props = { ...missingFilePanelProps(), cwd: "/missing", previewPath: base.path };
+    props.artifacts[0] = { ...props.artifacts[0], id: base.path, path: base.path };
+    sessionFor();
+    const view = render(<ToolSidePanel {...props} workspaceStatus="checking" />);
+    expect(await screen.findByText("需要保留的内容。")).toBeVisible();
+    view.rerender(<ToolSidePanel {...props} workspaceStatus="unavailable" />);
+    expect(screen.getByText("需要保留的内容。")).toBeVisible();
+    expect(mocks.invoke).toHaveBeenCalledWith("session_export_authorize", expect.objectContaining({ path: base.path }));
+    expect(mocks.session).not.toHaveBeenCalled();
+    expect(props.onToast).not.toHaveBeenCalled();
+    view.rerender(<ToolSidePanel {...props} workspaceStatus="ready" />);
+    expect(await screen.findByRole("region", { name: "文档工作区" })).toBeVisible();
+    expect(mocks.session).toHaveBeenCalledWith(base.sessionId, base.path, false);
+  });
+
   it.each([["Word", "docx"], ["PDF", "pdf"]] as const)("opens a missing original's saved draft and exports it as %s", async (label, format) => {
     const draft = { ...record, revision: 2, document: markdownToDocument("# 已恢复的内容") };
     const session = sessionFor(draft);
@@ -79,7 +95,7 @@ describe("document actions after navigation", () => {
     session.export.mockResolvedValue(receipt);
     const props = missingFilePanelProps();
     if (format === "docx") props.artifacts[0].kind = "file";
-    render(<ToolSidePanel {...props} />);
+    render(<ToolSidePanel {...props} workspaceStatus={format === "pdf" ? "unavailable" : "ready"} />);
     expect(await screen.findByText("原件缺失 · 已恢复编辑稿 · 版本 2")).toBeVisible();
     expect(screen.getByRole("heading", { name: "已恢复的内容" })).toBeVisible();
     expect(screen.queryByText("未保存的内容")).toBeNull();

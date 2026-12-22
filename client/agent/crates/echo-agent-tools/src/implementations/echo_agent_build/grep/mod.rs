@@ -3,7 +3,7 @@
 //! Wraps ripgrep to search file contents. Reads `Cwd` from Resources and
 //! truncation settings from its own `Params<GrepParams>`.
 //!
-//! The ripgrep binary resolution logic (`rg_path()`) is shared with the
+//! The ripgrep binary resolution and launch fallback logic is shared with the
 //! old implementation via `implementations::grep::ripgrep`.
 
 use std::io;
@@ -34,7 +34,7 @@ pub mod ripgrep;
 
 // Re-export the shared EchoAgentIntegerSchema from types module
 pub use crate::types::EchoAgentIntegerSchema;
-use ripgrep::{rg_path, unavailable_message};
+use ripgrep::spawn_rg_with_fallback;
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -859,88 +859,85 @@ async fn prepare_grep(
     let output_mode = input.output_mode.clone().unwrap_or(OutputMode::Content);
     let effective_head_limit = resolve_effective_head_limit(input, &output_mode);
 
-    let rg_exec = rg_path().map_err(|error| {
-        echo_agent_tool_runtime::ToolError::service_unavailable(unavailable_message(&error))
-            .with_source(error)
-    })?;
-
-    let mut cmd = Command::new(rg_exec);
-    cmd.arg("--heading")
-        .arg("--with-filename")
-        .arg("--line-number")
-        .arg("--color=never")
-        .arg("--max-columns")
-        .arg("1000")
-        .arg("--max-columns-preview");
-
-    if input.case_insensitive {
-        cmd.arg("--ignore-case");
-    }
-
-    if let Some(glob) = &input.glob
-        && !glob.is_empty()
-    {
-        cmd.arg("--glob").arg(glob);
-    }
-
-    // Managed Read-deny globs become ripgrep excludes so a search never reads
-    // a policy-forbidden path — whether reached by a recursive walk or by a
-    // `glob` arg that targets a denied file. Added AFTER the caller's `--glob`
-    // so the exclude wins (ripgrep applies the last matching glob). An
-    // explicitly-passed denied `path` is blocked earlier by the permission
-    // manager (ripgrep searches explicit paths even against excludes).
-    for deny in &deny_read_globs {
-        cmd.arg("--glob").arg(format!("!{deny}"));
-    }
-
-    if let Some(t) = &input.r#type
-        && !t.is_empty()
-    {
-        cmd.arg("--type").arg(t);
-    }
-
-    if input.multiline {
-        cmd.arg("-U").arg("--multiline-dotall");
-    }
-
-    if let Some(c) = input.context
-        && c > 0
-    {
-        cmd.arg("-C").arg(c.to_string());
-    }
-    if let Some(b) = input.before_context
-        && b > 0
-    {
-        cmd.arg("-B").arg(b.to_string());
-    }
-    if let Some(a) = input.after_context
-        && a > 0
-    {
-        cmd.arg("-A").arg(a.to_string());
-    }
-
-    match output_mode {
-        OutputMode::FilesWithMatches => {
-            cmd.arg("-l");
-        }
-        OutputMode::Count => {
-            cmd.arg("-c");
-        }
-        OutputMode::Content => {}
-    }
-
-    cmd.arg("-e").arg(&input.pattern);
-    cmd.arg(workdir.to_string_lossy().as_ref());
-    cmd.arg("--max-filesize").arg("5M");
-
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    crate::util::detach_search_command(&mut cmd);
-
     #[allow(clippy::disallowed_methods)]
     // search helper; killed and reaped with a bound on timeout/truncation,
     // abandoned to the orphan reaper if unreapable (D-state)
-    let mut child = cmd.spawn().map_err(|error| {
-        echo_agent_tool_runtime::ToolError::service_unavailable(unavailable_message(&error))
+    let (mut child, _candidate) = spawn_rg_with_fallback(|rg_exec| {
+        let mut cmd = Command::new(rg_exec);
+        cmd.arg("--heading")
+            .arg("--with-filename")
+            .arg("--line-number")
+            .arg("--color=never")
+            .arg("--max-columns")
+            .arg("1000")
+            .arg("--max-columns-preview");
+
+        if input.case_insensitive {
+            cmd.arg("--ignore-case");
+        }
+
+        if let Some(glob) = &input.glob
+            && !glob.is_empty()
+        {
+            cmd.arg("--glob").arg(glob);
+        }
+
+        // Managed Read-deny globs become ripgrep excludes so a search never reads
+        // a policy-forbidden path — whether reached by a recursive walk or by a
+        // `glob` arg that targets a denied file. Added AFTER the caller's `--glob`
+        // so the exclude wins (ripgrep applies the last matching glob). An
+        // explicitly-passed denied `path` is blocked earlier by the permission
+        // manager (ripgrep searches explicit paths even against excludes).
+        for deny in &deny_read_globs {
+            cmd.arg("--glob").arg(format!("!{deny}"));
+        }
+
+        if let Some(t) = &input.r#type
+            && !t.is_empty()
+        {
+            cmd.arg("--type").arg(t);
+        }
+
+        if input.multiline {
+            cmd.arg("-U").arg("--multiline-dotall");
+        }
+
+        if let Some(c) = input.context
+            && c > 0
+        {
+            cmd.arg("-C").arg(c.to_string());
+        }
+        if let Some(b) = input.before_context
+            && b > 0
+        {
+            cmd.arg("-B").arg(b.to_string());
+        }
+        if let Some(a) = input.after_context
+            && a > 0
+        {
+            cmd.arg("-A").arg(a.to_string());
+        }
+
+        match output_mode {
+            OutputMode::FilesWithMatches => {
+                cmd.arg("-l");
+            }
+            OutputMode::Count => {
+                cmd.arg("-c");
+            }
+            OutputMode::Content => {}
+        }
+
+        cmd.arg("-e").arg(&input.pattern);
+        cmd.arg(workdir.to_string_lossy().as_ref());
+        cmd.arg("--max-filesize").arg("5M");
+
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        crate::util::detach_search_command(&mut cmd);
+        cmd
+    })
+    .map_err(|error| {
+        echo_agent_tool_runtime::ToolError::service_unavailable(error.user_message())
             .with_source(error)
     })?;
 

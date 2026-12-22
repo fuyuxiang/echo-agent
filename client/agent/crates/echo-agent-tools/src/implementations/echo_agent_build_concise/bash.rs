@@ -100,6 +100,29 @@ impl crate::types::tool_metadata::ToolMetadata for BashConciseTool {
         crate::types::tool_metadata::ToolMetadata::emitted_notifications(&BashTool)
     }
 
+    // The concise tool shares the same foreground wait settings and request
+    // path. Export the same limits and hide the override when auto-bg is off.
+    fn versioned_definition(
+        &self,
+        contract_version: Option<&str>,
+        client_name: &str,
+        description_override: Option<&str>,
+        renderer: &crate::types::template_renderer::TemplateRenderer,
+        param_map: &std::collections::HashMap<String, String>,
+        input_schema: &serde_json::Value,
+        effective_params: &serde_json::Value,
+    ) -> crate::types::definition::ToolDefinition {
+        BashTool.versioned_definition(
+            contract_version,
+            client_name,
+            description_override,
+            &renderer.clone().with_system_reminders_enabled(false),
+            param_map,
+            input_schema,
+            effective_params,
+        )
+    }
+
     fn requires_expr(&self) -> Expr<ToolRequirement> {
         Expr::And(vec![
             Expr::Value(ToolRequirement::if_params(
@@ -167,6 +190,42 @@ impl echo_agent_tool_runtime::Tool for BashConciseTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concise_wait_schema_respects_auto_background_settings() {
+        use crate::types::template_renderer::TemplateRenderer;
+        use crate::types::tool_metadata::ToolMetadata;
+        use std::collections::HashMap;
+
+        let schema = crate::registry::types::generate_schema::<BashToolInput>();
+        let params = ["timeout", "block_until_ms", "is_background"]
+            .into_iter()
+            .map(|name| (name.to_owned(), name.to_owned()))
+            .collect();
+        let renderer = TemplateRenderer::new(
+            HashMap::from([(ToolKind::BackgroundTaskAction, "get_task_output".into())]),
+            HashMap::from([(ToolKind::Execute, params)]),
+        );
+        for enabled in [false, true] {
+            let definition = BashConciseTool.versioned_definition(
+                None,
+                "run_terminal_cmd",
+                None,
+                &renderer,
+                &HashMap::new(),
+                &schema,
+                &serde_json::json!({
+                    "auto_background_on_timeout": enabled,
+                    "max_block_until_ms": 2500,
+                }),
+            );
+            let props = &definition.function.parameters["properties"];
+            assert_eq!(props.get("block_until_ms").is_some(), enabled);
+            if enabled {
+                assert_eq!(props["block_until_ms"]["maximum"], 2500);
+            }
+        }
+    }
 
     fn make_bash(exit_code: i32, output: &str) -> BashOutput {
         BashOutput {

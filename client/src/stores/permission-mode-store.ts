@@ -1,13 +1,23 @@
 import { create } from "zustand";
-import { permissionModeGet, type PermissionMode, type PermissionModeSetResult, type PermissionModeStatus } from "@/lib/agent-client";
+import { permissionModeGet, permissionModeSet, type PermissionMode, type PermissionModeSetResult, type PermissionModeStatus } from "@/lib/agent-client";
 import { usePermissionStore } from "./permission-store";
 import { useSessionsStore } from "./sessions-store";
 
 type ProjectPermissionRead = { phase: "loading" | "ready" } | { phase: "failed"; message: string };
 
+type PendingTaskPermission = {
+  mode: PermissionMode;
+  confirmed: boolean;
+  expectedRevision?: number;
+  syncing?: boolean;
+};
+
 interface PermissionModeState {
   /** Runtime/capability state keyed by existing task session id. */
   statuses: Record<string, PermissionModeStatus>;
+  /** An explicit choice while the task only has history. Never grant it locally. */
+  pending: Record<string, PendingTaskPermission>;
+  setPending: (sessionId: string, choice?: PendingTaskPermission) => void;
   /** The new-task default is never used as an existing task's fallback. */
   capabilityStatus: PermissionModeStatus | null;
   projectPermissionRead: ProjectPermissionRead | null;
@@ -18,6 +28,13 @@ interface PermissionModeState {
 
 export const usePermissionModeStore = create<PermissionModeState>((set, get) => ({
   statuses: {},
+  pending: {},
+  setPending: (sessionId, choice) => set(state => {
+    const pending = { ...state.pending };
+    if (choice) pending[sessionId] = choice;
+    else delete pending[sessionId];
+    return { pending };
+  }),
   capabilityStatus: null,
   projectPermissionRead: null,
   refreshProjectPermission: async () => {
@@ -48,12 +65,42 @@ export const usePermissionModeStore = create<PermissionModeState>((set, get) => 
     }
   },
   clearSession: (sessionId) => set((state) => {
-    if (!(sessionId in state.statuses)) return {};
+    if (!(sessionId in state.statuses) && !(sessionId in state.pending)) return {};
     const statuses = { ...state.statuses };
+    const pending = { ...state.pending };
     delete statuses[sessionId];
-    return { statuses };
+    delete pending[sessionId];
+    return { statuses, pending };
   }),
 }));
+
+/** Only after attachment. Never start a turn under the old mode on failure. */
+export async function syncPendingTaskPermission(sessionId: string, replacement?: PendingTaskPermission) {
+  const { pending, setPending } = usePermissionModeStore.getState();
+  const choice = replacement ?? pending[sessionId];
+  if (!choice) return;
+  if (pending[sessionId]?.syncing) throw new Error("正在同步任务权限，请稍后再试");
+  const writing = { ...choice, syncing: true };
+  setPending(sessionId, writing);
+  try {
+    const result = await permissionModeSet(sessionId, choice.mode, choice.confirmed, choice.expectedRevision);
+    applyTaskPermissionResult(sessionId, result);
+    const latest = usePermissionModeStore.getState();
+    const applied = latest.statuses[sessionId];
+    if (latest.pending[sessionId] !== writing || applied?.permissionMode !== choice.mode
+      || !result.runtimeSynced || applied.runtimeSyncState === "failed") {
+      throw new Error("任务权限尚未生效，请重新确认");
+    }
+    setPending(sessionId);
+  } catch (error) {
+    // Retain a failed send-time choice for retry. An explicit live change
+    // supersedes it and must never queue a failed full-access confirmation.
+    if (usePermissionModeStore.getState().pending[sessionId] === writing) {
+      setPending(sessionId, replacement ? undefined : choice);
+    }
+    throw error;
+  }
+}
 
 /** A task switch can race its own events and a later switch in another task. */
 export function applyTaskPermissionResult(sessionId: string, result: PermissionModeSetResult) {

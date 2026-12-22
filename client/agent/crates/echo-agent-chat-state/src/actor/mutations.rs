@@ -1,12 +1,12 @@
 //! Mutation handlers for the ChatStateActor.
 
 use echo_agent_sampling_types::{
-    ContentPart, ConversationItem, DanglingToolCallReason, dedup_duplicate_tool_results,
+    ConversationItem, DanglingToolCallReason, dedup_duplicate_tool_results,
     repair_dangling_tool_calls,
 };
 
 use super::ChatStateActor;
-use super::request_builder::HARD_CLEAR_PLACEHOLDER;
+use super::request_builder::{PruneTarget, prune_conversation};
 use crate::events::ChatStateEvent;
 use crate::types::ChatStateSnapshot;
 
@@ -296,7 +296,7 @@ impl ChatStateActor {
     /// context-management operation that changes what the model sees;
     /// hard-clearing is a memory-management operation that replaces content
     /// that is so old the model should not need it again.  The threshold is
-    /// controlled by `PruningConfig::hard_clear_age_turns`.
+    /// controlled by `hard_clear_age_turns` and never overrides `keep_last_n_turns`.
     ///
     /// # Retained-memory measurement
     ///
@@ -307,7 +307,7 @@ impl ChatStateActor {
     ///
     /// # Synthetic User items and turn-age accuracy
     ///
-    /// Use the same user-turn boundaries as request pruning. The cumulative
+    /// Use the same activity-round boundaries as request pruning. The cumulative
     /// prompt index survives compaction, so it cannot be subtracted from the
     /// number of remaining User items to infer synthetic messages.
     ///
@@ -322,28 +322,24 @@ impl ChatStateActor {
             return 0;
         }
 
-        let effective_threshold = self.pruning_config.hard_clear_age_turns;
-
-        let before_bytes = self.conversation_content_bytes();
+        let config = self.pruning_config.clone();
+        let mut bytes_freed = 0;
         let (cleared, _) = self.rewrite_history(HistoryRewrite::RetainedPrune, |conversation| {
-            let mut cleared = 0usize;
-            super::request_builder::visit_tool_results_with_age(conversation, |tr, age| {
-                if age < effective_threshold {
-                    return;
-                }
-                if tr.content.as_ref() != HARD_CLEAR_PLACEHOLDER {
-                    tr.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
-                    cleared += 1;
-                }
-            });
-            cleared
+            let stats = prune_conversation(conversation, &config, PruneTarget::Retained);
+            bytes_freed = stats.bytes_freed;
+            stats.changed
         });
 
         if cleared > 0 {
-            let after_bytes = self.conversation_content_bytes();
+            // Content removed from retained history can no longer reappear
+            // on the next request. Retire its contribution to the correction.
+            let removed = bytes_freed as u64 / echo_agent_token_estimation::BYTES_PER_TOKEN;
+            let savings = &mut self.state.pruning_savings;
+            savings.reported = savings.reported.saturating_sub(removed);
+            savings.request = savings.request.saturating_sub(removed);
             tracing::debug!(
                 hard_cleared = cleared,
-                bytes_freed = before_bytes.saturating_sub(after_bytes),
+                bytes_freed,
                 conversation_len = self.state.conversation.len(),
                 "ChatState: in-memory tool-result prune"
             );
@@ -352,38 +348,10 @@ impl ChatStateActor {
         cleared
     }
 
-    /// Approximate byte footprint of all string content in the conversation.
-    ///
-    /// Used for before/after measurement logging when pruning runs.
-    /// Sums the byte lengths of all string fields; does not allocate.
-    fn conversation_content_bytes(&self) -> usize {
-        self.state
-            .conversation
-            .iter()
-            .map(|item| match item {
-                ConversationItem::System(s) => s.content.len(),
-                ConversationItem::User(u) => u
-                    .content
-                    .iter()
-                    .map(|p| match p {
-                        ContentPart::Text { text } => text.len(),
-                        ContentPart::Image { url } => url.len(),
-                    })
-                    .sum::<usize>(),
-                ConversationItem::Assistant(a) => a.content.len(),
-                ConversationItem::ToolResult(tr) => tr.content.len(),
-                ConversationItem::BackendToolCall(b) => b.text_summary().len(),
-                ConversationItem::Reasoning(r) => {
-                    echo_agent_sampling_types::reasoning_item_text(r).len()
-                        + r.encrypted_content.as_deref().map(str::len).unwrap_or(0)
-                }
-            })
-            .sum()
-    }
-
     /// Record accumulated token usage and emit an event.
     pub(super) fn record_token_usage(&mut self, total_tokens: u64) {
         self.state.estimated_tokens_since_model = 0;
+        self.state.pruning_savings.reported = self.state.pruning_savings.request;
         self.state.estimate_at_last_response =
             super::state::estimate_conversation_tokens(&self.state.conversation);
         self.state.total_tokens = total_tokens;
@@ -501,6 +469,7 @@ impl ChatStateActor {
         }
         self.state.conversation = items;
         self.state.estimated_tokens_since_model = 0;
+        self.state.pruning_savings = Default::default();
         self.state.total_tokens = estimated_tokens;
         self.state.estimate_at_last_response =
             super::state::estimate_conversation_tokens(&self.state.conversation);
@@ -547,6 +516,19 @@ impl ChatStateActor {
         self.state.prompt_index = snap.prompt_index;
         self.state.total_tokens = snap.total_tokens;
         self.state.estimated_tokens_since_model = 0;
+        // Drop any in-flight request, but restore the correction belonging
+        // to this snapshot's provider total, even on an unchanged history.
+        self.state.pruning_savings = super::state::PruningSavings {
+            reported: snap.reported_pruning_savings.unwrap_or_else(|| {
+                // Older ledgers have the provider total and untrimmed history
+                // but no information about the copy sent to the model.
+                let mut copy = self.state.conversation.clone();
+                let stats =
+                    prune_conversation(&mut copy, &self.pruning_config, PruneTarget::Request);
+                stats.bytes_freed as u64 / echo_agent_token_estimation::BYTES_PER_TOKEN
+            }),
+            request: 0,
+        };
         self.state.estimate_at_last_response = if snap.estimate_at_last_response > 0 {
             snap.estimate_at_last_response
         } else {

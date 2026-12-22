@@ -15,7 +15,9 @@ export function SessionWorkspaceDirectory({ workspace, managedTaskWorkspace = fa
       <span className="session-workspace-directory__path" title={workspace.cwd}>
         {managedTaskWorkspace ? "任务文件夹" : displayPath(workspace.cwd ?? "工作目录")}
       </span>
-      <button type="button" aria-label="打开文件夹" title="打开文件夹" disabled={!workspace.cwd || !workspace.available || workspace.busy} onClick={onOpen}>
+      <button type="button" aria-label="打开文件夹" title="打开文件夹"
+        disabled={!workspace.cwd || (!workspace.available && !workspace.notifyMissing) || workspace.busy}
+        onClick={workspace.notifyMissing ?? onOpen}>
         <FolderOpen size={15} aria-hidden="true" />
       </button>
     </div>

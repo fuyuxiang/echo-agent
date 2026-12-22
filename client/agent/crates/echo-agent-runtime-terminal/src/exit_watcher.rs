@@ -8,8 +8,27 @@ use agent_client_protocol as acp;
 use echo_agent_acp::AcpAgentGatewaySender as GatewaySender;
 use echo_agent_tools::notification::types::ToolNotificationHandle;
 
-use super::adapter::{SnapshotOutput, TaskMap, parse_exit};
+use super::adapter::{ClientTerminal, SnapshotOutput, TaskMap, parse_exit};
 use super::output_recorder::OutputRecorder;
+
+// A stalled output request must not hold up completion and release indefinitely.
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(super) async fn read_terminal_output(
+    gateway: &GatewaySender,
+    session_id: &acp::SessionId,
+    terminal_id: &acp::TerminalId,
+) -> echo_agent_acp::AcpResult<acp::TerminalOutputResponse> {
+    tokio::time::timeout(
+        OUTPUT_TIMEOUT,
+        gateway.send(acp::TerminalOutputRequest::new(
+            session_id.clone(),
+            terminal_id.clone(),
+        )),
+    )
+    .await
+    .map_err(|_| echo_agent_acp::acp_internal_error("terminal output timed out"))?
+}
 
 const RECORDER_POLL: Duration = Duration::from_millis(250);
 
@@ -34,13 +53,7 @@ async fn poll_terminal_output(
     consecutive_errors: &mut u32,
     max_errors: u32,
 ) -> PollStep {
-    match gateway
-        .send(acp::TerminalOutputRequest::new(
-            session_id.clone(),
-            terminal_id.clone(),
-        ))
-        .await
-    {
+    match read_terminal_output(gateway, session_id, terminal_id).await {
         Ok(output) => {
             *consecutive_errors = 0;
             PollStep::Output(Box::new(output))
@@ -63,43 +76,38 @@ async fn poll_terminal_output(
 
 enum Exit {
     WithOutput(Box<acp::TerminalOutputResponse>),
-    NeedFetch,
+    NeedFetch(acp::TerminalExitStatus),
     Lost,
 }
 
 pub(super) async fn watch_for_exit(
     gateway: GatewaySender,
     session_id: acp::SessionId,
-    task_id: String,
+    terminal: ClientTerminal,
     tasks: TaskMap,
     notification_handle: ToolNotificationHandle,
     mut recorder: OutputRecorder,
 ) {
-    let terminal_id = acp::TerminalId::new(task_id.clone());
-
-    let wait = gateway.send(acp::WaitForTerminalExitRequest::new(
-        session_id.clone(),
-        terminal_id.clone(),
-    ));
-    tokio::pin!(wait);
-    let mut wait_pending = true;
+    let terminal_id = terminal.id;
+    let task_id = terminal_id.0.to_string();
+    let mut wait = terminal.wait;
     let mut consecutive_errors = 0u32;
     let poll_error_budget = max_poll_errors(RECORDER_POLL);
     let exit = loop {
         tokio::select! {
-            res = &mut wait, if wait_pending => match res {
-                Ok(_) => break Exit::NeedFetch,
+            res = &mut wait => match res {
+                Ok(response) => break Exit::NeedFetch(response.exit_status),
                 Err(e) => {
                     tracing::warn!(
                         task_id,
                         error = %e,
                         "watch_for_exit: gateway error waiting for terminal exit, polling until exit"
                     );
-                    wait_pending = false;
                 }
             },
-            _ = tokio::time::sleep(RECORDER_POLL) => {
-                match poll_terminal_output(
+            step = async {
+                tokio::time::sleep(RECORDER_POLL).await;
+                poll_terminal_output(
                     &gateway,
                     &session_id,
                     &terminal_id,
@@ -107,7 +115,8 @@ pub(super) async fn watch_for_exit(
                     poll_error_budget,
                 )
                 .await
-                {
+            } => {
+                match step {
                     PollStep::Output(output) => {
                         if let Err(e) = recorder.append(&output.output).await {
                             tracing::debug!(task_id, error = %e, "output recorder append failed; retrying next poll");
@@ -143,18 +152,18 @@ pub(super) async fn watch_for_exit(
             return;
         }
         Exit::WithOutput(output) => *output,
-        Exit::NeedFetch => match gateway
-            .send(acp::TerminalOutputRequest::new(
-                session_id.clone(),
-                terminal_id.clone(),
-            ))
-            .await
-        {
-            Ok(output) => output,
-            // The fetch failed; fall back to what we already mirrored to disk so
-            // the completion snapshot is not empty while the log file has data.
-            Err(_) => acp::TerminalOutputResponse::new(recorder.mirrored().to_string(), false),
-        },
+        Exit::NeedFetch(exit_status) => {
+            match read_terminal_output(&gateway, &session_id, &terminal_id).await {
+                Ok(mut output) => {
+                    output.exit_status.get_or_insert(exit_status);
+                    output
+                }
+                // The fetch failed; fall back to what we already mirrored to disk so
+                // the completion snapshot is not empty while the log file has data.
+                Err(_) => acp::TerminalOutputResponse::new(recorder.mirrored().to_string(), false)
+                    .exit_status(exit_status),
+            }
+        }
     };
 
     let (exit_code, signal) = parse_exit(&output.exit_status);
@@ -219,20 +228,15 @@ pub(super) async fn release_terminal(
 
 /// Fallback exit detector for the blocking `wait_for_completion` path. Unlike
 /// [`watch_for_exit`] it only detects exit and does not mirror output. Returns
-/// `true` on exit, `false` on deadline or [`GATEWAY_LOST_AFTER`] of failures.
+/// the observed exit status or `None` after repeated failures. The caller
+/// applies a single deadline to the wait RPC and polling combined.
 pub(super) async fn poll_for_terminal_exit(
     gateway: &GatewaySender,
     session_id: &acp::SessionId,
     terminal_id: &acp::TerminalId,
-    deadline: Option<tokio::time::Instant>,
-) -> bool {
+) -> Option<acp::TerminalExitStatus> {
     let mut consecutive_errors = 0u32;
     loop {
-        if let Some(dl) = deadline
-            && tokio::time::Instant::now() >= dl
-        {
-            return false;
-        }
         tokio::time::sleep(EXIT_POLL_INTERVAL).await;
         match poll_terminal_output(
             gateway,
@@ -245,11 +249,11 @@ pub(super) async fn poll_for_terminal_exit(
         {
             PollStep::Output(output) => {
                 if output.exit_status.is_some() {
-                    return true;
+                    return output.exit_status;
                 }
             }
             PollStep::Retry => {}
-            PollStep::GaveUp => return false,
+            PollStep::GaveUp => return None,
         }
     }
 }
