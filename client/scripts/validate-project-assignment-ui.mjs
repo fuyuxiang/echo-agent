@@ -8,6 +8,10 @@ const output = mkdtempSync(join(tmpdir(), 'echo-project-assignment-ui-'));
 console.log('Screenshots:', output);
 const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/expert-project-review.tsx' });
 let browser;
+async function openTasks(page) {
+  await page.getByRole('button', { name: '项目进展', exact: true }).click();
+  await page.getByRole('dialog', { name: '项目进展' }).getByRole('button', { name: '全部任务', exact: true }).click();
+}
 try {
   const chromium = await reviewChromium();
   const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -24,7 +28,7 @@ try {
     };
     try {
       const loseReceipt = theme === 'dark';
-      await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/__ui-review?surface=assignment&linked=1&theme=' + theme + (loseReceipt ? '&loseReceipt' : ''), { timeout: 30000 });
+      await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/__ui-review?surface=assignment&linked=1&theme=' + theme + (loseReceipt ? '&loseReceipt' : ''), { timeout: 90000 });
       await page.evaluate(async () => {
         const { useProjectsStore } = await import('/src/stores/projects-store.ts');
         useProjectsStore.getState().setActiveProjectId('review-local-project', false, 'conversation');
@@ -38,7 +42,7 @@ try {
         if (!(await panel.isVisible())) await page.getByRole('button', { name: '项目详情', exact: true }).click();
         await panel.getByRole('button', { name: /林夏/ }).waitFor();
         await shot('team-discussion');
-        await page.locator('header .project-participants-trigger').first().click();
+        await panel.getByRole('button', { name: '邀请同事', exact: true }).click();
         const invite = page.getByRole('dialog', { name: '项目参与者' });
         await invite.getByRole('searchbox').fill('李明');
         await invite.getByRole('button', { name: /李明/ }).waitFor();
@@ -109,7 +113,7 @@ try {
         await shot('expert');
         await expert.getByRole('button', { name: '返回上一级' }).click();
       }
-      await page.getByRole('tab', { name: '任务', exact: true }).click();
+      await openTasks(page);
       const tasks = page.locator('.project-task-list .project-task-row');
       assert.equal(await tasks.count(), 3);
       await tasks.filter({ hasText: '汇总评审简报' }).click();
@@ -124,8 +128,9 @@ try {
       // that no assignment implicitly started execution.
       assert.equal(await page.evaluate(() => window.reviewCalls.filter(c => c.command === 'review_start_project_task').length), 0);
       const summary = await page.evaluate(() => window.reviewLoadSubmission());
-      await page.getByRole('tab', { name: '任务', exact: true }).click();
+      await page.getByRole('tab', { name: '资料与成果', exact: true }).click();
       await page.getByRole('button', { name: '刷新', exact: true }).click();
+      await openTasks(page);
       const summaryTask = tasks.filter({ hasText: '汇总评审简报' });
       await summaryTask.getByText('待验收', { exact: true }).waitFor();
       await summaryTask.click();

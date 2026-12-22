@@ -392,6 +392,8 @@ export interface SessionSummary {
   cwd: string;
   /** Native project ownership, independent of the execution directory. */
   projectId?: string;
+  /** Opaque organization account owning this session, even after unlinking. */
+  projectAccount?: string;
   /** True if it's a git repo (inferred from `git_root_dir` in summary.json). */
   isGitRepo?: boolean;
   /** True if the session is pinned to the top of the list.

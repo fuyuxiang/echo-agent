@@ -13,7 +13,7 @@ import { useAppDialog } from "./AppDialog";
 import { ActionMenu } from "./ActionMenu";
 import { withProjectAssetSharing } from "@/lib/project-asset-sharing";
 import { findProjectConversationDocuments } from "@/lib/project-conversation";
-import { isPersonalProjectDocument } from "@/lib/project-files";
+import { importProjectOutput, isPersonalProjectDocument } from "@/lib/project-files";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { displayPath } from "@/lib/display-path";
 import "@/styles/project-materials.css";
@@ -106,8 +106,10 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
     && (row.name.toLocaleLowerCase().includes(needle) || matches?.ids.includes(row.remote?.id ?? row.local?.id ?? "") || (row.remote?.currentDocumentId && matches?.ids.includes(row.remote.currentDocumentId)))
     && (filter === "all" || filter === category(row))
   ));
+  const hiddenSessions = new Set([...project.tasks, ...project.conversations]
+    .filter(item => !isProjectOriginVisible(item.originShared, account, sharedId)).map(item => item.sessionId));
   const visibleOutputs = filter === "reference" ? [] : unarchivedProjectOutputs(outputs, assets)
-    .filter(o => filename(o.path).toLocaleLowerCase().includes(needle));
+    .filter(o => !hiddenSessions.has(o.sessionId) && filename(o.path).toLocaleLowerCase().includes(needle));
   const showWorkspace = filter === "work" && !searchContent && !onAttach && !needle;
   const run = async (work: () => Promise<void>) => {
     if (lock.current) return;
@@ -185,6 +187,25 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
     }
     setFilter("all");
     setQuery("");
+  });
+  const shareOutput = (output: TaskArtifact) => run(async () => {
+    if (!sharedId) return;
+    const identity = captureTeamProjectOperation();
+    assertWritable(identity);
+    if (!await confirm({
+      title: `共享成果「${filename(output.path)}」？`,
+      description: `文件将上传给「${snapshot?.name}」的项目成员。请核对文件内容。个人会话和其他文件保留在本机。`,
+      confirmLabel: "确认共享",
+    })) return;
+    assertWritable(identity);
+    const fromTeam = snapshot?.runs?.some(run => run.sessionId === output.sessionId);
+    const copy = await importProjectOutput(project.id, output, fromTeam ? { account, projectId: sharedId } : undefined);
+    assertWritable(identity);
+    if (!copy) return;
+    try {
+      await share(copy, identity);
+      setNotice("已共享成果，任务验收状态未改变。");
+    } finally { if (current.current.scope === scope) await workspace.refresh(); }
   });
   const shareLocal = (asset: AssetItem) => run(async () => {
     const identity = captureTeamProjectOperation();
@@ -300,6 +321,7 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
         </div>
         <div className="project-material-actions">
           {onPreview && <button className="pd-btn pd-btn--small" disabled={busy} onClick={() => onPreview({ output })}>预览</button>}
+          {sharedId && writable && !onAttach && !searchContent && <button type="button" className="pd-btn pd-btn--small" disabled={busy} onClick={() => void shareOutput(output)}>共享成果</button>}
           {onUseOutput && <button className="pd-btn pd-btn--small" disabled={busy} onClick={() => void run(() => onUseOutput(output))}>用于新任务</button>}
         </div>
       </article>;

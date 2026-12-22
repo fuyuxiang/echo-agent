@@ -25,7 +25,7 @@
 
   async function openConversation(ctx) {
     await ctx.wait(() => ctx.visible(workspace()), "已打开当前验收项目");
-    if (!ctx.visible(conversation())) (await waitButton(ctx, workspace, "讨论")).click();
+    if (!ctx.visible(conversation())) (await waitButton(ctx, workspace, "对话")).click();
     if (details()?.getAttribute("role") === "dialog") (await waitButton(ctx, details, "关闭项目详情")).click();
     return ctx.wait(() => ctx.visible(composer()) && composer(), "项目讨论输入框");
   }
@@ -290,7 +290,7 @@
 
   async function attachPublishedFile(ctx, name) {
     (await waitButton(ctx, conversation, "添加项目资料")).click();
-    const drawer = () => ctx.dialog("任务：项目记忆与文档");
+    const drawer = () => ctx.dialog("任务：项目文档");
     const search = await ctx.wait(() => active(ctx, drawer()?.querySelector('input[aria-label="搜索资料"]')), "项目文档选择器");
     ctx.set(search, name);
     const item = await ctx.wait(() => [...(drawer()?.querySelectorAll("article.project-material-row") ?? [])]

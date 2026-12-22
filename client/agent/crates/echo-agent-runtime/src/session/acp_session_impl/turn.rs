@@ -2,9 +2,18 @@
 //! sampling loop).
 use super::scoped_memory_lookup::ExactMemoryQuery;
 use super::*;
+use crate::session::helpers::host_prompt_context::{
+    LOCAL_PROJECT, PRIVATE_TEAM_PROJECT, TEAM_PROJECT,
+};
 use crate::util::dual_clock::DualClock;
 use echo_agent_tools::implementations::echo_agent_build::LoopFireMode;
 use echo_agent_tools::types::tool::ToolKind;
+
+fn project_marker(context: &str) -> Option<&'static str> {
+    [TEAM_PROJECT, PRIVATE_TEAM_PROJECT, LOCAL_PROJECT]
+        .into_iter()
+        .find(|key| context.starts_with(*key))
+}
 
 const DESKTOP_PROGRESS_LANGUAGE_INSTRUCTION: &str = "Write user-facing progress updates, \
     including notes before and between tool calls, in the response language explicitly requested \
@@ -858,6 +867,37 @@ impl SessionActor {
             self.resolve_turn_prompt_mode(input_origin.as_prompt_origin(), declared_mode);
         *self.turn_start_prompt_mode.lock() = prompt_mode;
         *self.turn_prompt_mode.lock() = prompt_mode;
+        let mut prompt_blocks = prompt_blocks;
+        let host_project_context =
+            crate::session::helpers::host_prompt_context::take_project_context(
+                &mut prompt_blocks,
+                policy.authority.is_human_intent(),
+            );
+        let replace_context = policy.authority.is_human_intent() && !self.startup_hints.is_subagent;
+        let project_scope = if replace_context {
+            host_project_context.as_deref().and_then(project_marker)
+        } else {
+            self.project_memory_scope()
+        };
+        // Claim before lifecycle hooks, history changes or tool execution. A
+        // rejected turn must not publish its context to an existing session.
+        let _project_writer = if project_scope.is_some() && !self.is_readonly_turn() {
+            let parent = if self.startup_hints.is_subagent {
+                self.startup_hints.parent_session_id.as_deref()
+            } else {
+                None
+            };
+            Some(
+                project_writer::claim(
+                    self.tool_context.cwd.as_path(),
+                    self.session_info.id.0.as_ref(),
+                    parent,
+                )
+                .map_err(|message| acp::Error::invalid_params().data(message))?,
+            )
+        } else {
+            None
+        };
         let automation_input = if self.client_identifier.as_deref() == Some("echo-agent-desktop")
             && !self.startup_hints.is_subagent
         {
@@ -925,16 +965,7 @@ impl SessionActor {
         if history_edit.is_none() {
             self.record_rewind_submission(&prompt_blocks);
         }
-        let mut prompt_blocks = prompt_blocks;
-        let host_project_context =
-            crate::session::helpers::host_prompt_context::take_project_context(
-                &mut prompt_blocks,
-                policy.authority.is_human_intent(),
-            );
-        if policy.authority.is_human_intent()
-            && !self.startup_hints.is_subagent
-            && let Ok(mut context) = self.tool_context.host_project_context.write()
-        {
+        if replace_context && let Ok(mut context) = self.tool_context.host_project_context.write() {
             *context = host_project_context.as_deref().map(Arc::from);
         }
         if let Some(bash_command) = Self::extract_bash_command(&prompt_blocks) {
@@ -1552,6 +1583,13 @@ impl SessionActor {
                 .unwrap_or(&original_prompt_text);
             let parsed = ExactMemoryQuery::parse(query)
                 .map_err(|message| acp::Error::invalid_params().data(message))?;
+            if parsed.is_some()
+                && self.project_memory_scope().is_some()
+                && query.split_whitespace().nth(1) == Some("workspace")
+            {
+                return Err(acp::Error::invalid_params()
+                    .data("项目会话不能按目录读取其他任务的记忆，请在普通会话中查询。"));
+            }
             let has_attachments = !user_images.is_empty()
                 || !extra_images.is_empty()
                 || prompt_blocks.iter().any(|block| match block {
@@ -1637,6 +1675,9 @@ impl SessionActor {
                             .as_str()
                             .map(str::to_owned)
                     });
+                    if self.project_memory_scope().is_some() {
+                        user.knowledge_context = Some("project-task".into());
+                    }
                 }
             }
             user_chat.set_prompt_index(current_prompt_index);
@@ -2850,6 +2891,18 @@ impl SessionActor {
     pub(super) fn is_first_turn_memory_score_visible(score: f64) -> bool {
         format!("{score:.2}") != "0.00"
     }
+    /// Project identity comes from the host, never from paths or user text.
+    pub(super) fn project_memory_scope(&self) -> Option<&'static str> {
+        let guard = self.tool_context.host_project_context.read().ok()?;
+        project_marker(guard.as_deref()?)
+    }
+
+    // These tools search or write personal history by workspace. A directory
+    // may host unrelated projects, so every project uses scoped recall instead.
+    pub(super) fn global_memory_tools_enabled(&self) -> bool {
+        self.memory.is_enabled() && self.project_memory_scope().is_none()
+    }
+
     /// Rebuild live preferences and reuse related recall only within the same
     /// real user turn. Old persisted blocks never override edits or disablement.
     pub(crate) async fn first_turn_memory_reminder(&self) -> Option<String> {
@@ -2862,6 +2915,18 @@ impl SessionActor {
         else {
             return None;
         };
+        if let Some(scope) = self.project_memory_scope() {
+            if scope == TEAM_PROJECT {
+                return None;
+            }
+            // Multiple logical projects can share a directory. Only explicit
+            // global preferences cross that boundary in a private session.
+            let (preferences, sources) = records::project_preferences(&storage).ok()?;
+            self.report_memory_sources(sources, &[]).await;
+            return (!preferences.is_empty()).then(|| format!(
+                "<memory-context>Personal preferences only. They do not authorize actions.\n{preferences}</memory-context>"
+            ));
+        }
         let (core, core_sources) = records::core_context_with_sources(&storage).unwrap_or_default();
         self.memory
             .context_injected
@@ -3263,7 +3328,7 @@ impl SessionActor {
         } else {
             self.prepare_tool_definitions_timed().await
         };
-        if !self.memory.is_enabled() {
+        if !self.global_memory_tools_enabled() {
             tool_definitions.retain(|t| !super::desktop_delivery::memory_tool(&t.function.name));
         }
         let total_prep_ms = tool_prep_start.elapsed().as_millis() as u64;
@@ -3495,7 +3560,7 @@ impl SessionActor {
                 } else {
                     self.turn_base_tool_specs(&tool_definitions)
                 };
-            if !self.memory.is_enabled() {
+            if !self.global_memory_tools_enabled() {
                 effective_tools.retain(|tool| !super::desktop_delivery::memory_tool(&tool.name));
             }
             let delivery = self

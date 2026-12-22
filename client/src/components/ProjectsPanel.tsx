@@ -1,7 +1,7 @@
 import { ProjectConnectionNotice } from "./ProjectConnectionNotice";
 import { captureTeamProjectOperation, projectCollaborationCapabilities, projectCollaborationError, projectConnectionIssue, teamProjectRequest, type OpenTeamExecution, type StartTeamWork, type TeamProject } from "@/lib/team-project-client";
 import { loadTeamProjectSnapshot, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
-import { recordSharedProjectDeletion, sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
+import { projectVisibleToAccount, recordSharedProjectDeletion, sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
 import { ManagementToolbar } from "./PageToolbar";
 import {
   useCallback,
@@ -83,7 +83,7 @@ export function ProjectsPanel({
   onOpenMeetingMinutes,
   onOpenOrganization,
 }: ProjectsPanelProps) {
-  const projects = useProjectsStore((s) => s.projects);
+  const catalog = useProjectsStore((s) => s.projects);
   const persisting = useProjectsStore((s) => s.persisting);
   const persistError = useProjectsStore((s) => s.persistError);
   const retryPersist = useProjectsStore((s) => s.retryPersist);
@@ -95,6 +95,8 @@ export function ProjectsPanel({
   const setActiveProjectId = useProjectsStore((s) => s.setActiveProjectId);
   const panelRequest = useProjectsStore((s) => s.panelRequest);
   const sharedCatalog = useSharedProjectCatalog();
+  const account = sharedCatalog.enabled ? sharedCatalog.account : undefined;
+  const projects = catalog.filter(project => projectVisibleToAccount(project, account));
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [checkedSnapshot, setCheckedSnapshot] = useState<CheckedProjectSnapshot>();
@@ -155,7 +157,7 @@ export function ProjectsPanel({
       if (revision !== navigationRevision.current) return;
       identity.assertCurrent();
       const store = useProjectsStore.getState();
-      const existing = store.projects.find(project => sharedProjectId(project, sharedCatalog.account) === id);
+      const existing = store.projects.find(project => projectVisibleToAccount(project, account) && sharedProjectId(project, sharedCatalog.account) === id);
       const local = existing ?? store.add({ name: snapshot.name, sharedProjects: { [sharedCatalog.account]: id }, originShared: { account: sharedCatalog.account, projectId: id } });
       const canEdit = snapshot.role === "admin" || snapshot.role === "collaborator";
       navigateProject(local.id, focusDraft && canEdit, focusDraft && canEdit ? "overview" : "conversation", { boundary: attempt.boundary, snapshot });
@@ -173,8 +175,11 @@ export function ProjectsPanel({
 
   const openProject = projects.find((p) => p.id === openId) ?? null;
   useEffect(() => {
-    if (!openProject) onViewChange?.(null);
-  }, [onViewChange, openProject]);
+    if (!openProject) {
+      onViewChange?.(null);
+      if (openId && catalog.some(p => p.id === openId)) setOpenId(null);
+    }
+  }, [onViewChange, openProject, openId, catalog]);
   const handleRename = (name: string, local?: ProjectMeta, sharedId?: string) => {
     const identity = sharedId ? captureTeamProjectOperation() : undefined;
     let confirmedName = name;
@@ -364,7 +369,7 @@ export function ProjectsPanel({
         <ProjectDetailView
           key={openProject.id}
           project={openProject}
-          actions={items => <ProjectActions items={items} name={name} onEnter={() => navigateProject(openProject.id)} onStart={start}
+          actions={items => <ProjectActions items={items} name={name} onStart={start}
             onRename={!sharedId || shared?.role === "admin" ? () => handleRename(name, openProject, sharedId) : undefined}
             onDelete={returnFocus => confirmLocalRemoval(openProject, name, sharedRecord, returnFocus)}
             onDeleteShared={shared?.role === "admin" ? returnFocus => confirmSharedDeletion(shared, returnFocus) : undefined}
@@ -426,10 +431,9 @@ export function ProjectsPanel({
 // Project actions
 // ============================================================
 
-function ProjectActions({ items, name, onEnter, onStart, onRename, onDelete, onDeleteShared, deleteLabel }: {
+function ProjectActions({ items, name, onStart, onRename, onDelete, onDeleteShared, deleteLabel }: {
   name: string;
   items?: { label: string; action: () => void; disabled?: boolean }[];
-  onEnter: () => void;
   onStart?: (returnFocus: HTMLButtonElement | null) => void;
   onRename?: () => void;
   onDelete?: (returnFocus: HTMLButtonElement | null) => void;
@@ -441,7 +445,6 @@ function ProjectActions({ items, name, onEnter, onStart, onRename, onDelete, onD
     trigger={<MoreDotsIcon size="sm" />} triggerClassName="pd-btn pd-btn--ghost"
     menuClassName="topbar-actions__menu resource-menu">
     {({ close, triggerRef }) => <>
-      <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onEnter(); }}>进入项目</button>
       {onStart && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onStart(triggerRef.current); }}>发起项目任务</button>}
       {items?.map(item => <button type="button" key={item.label} role="menuitem" className="topbar-actions__item"
         disabled={item.disabled} onClick={() => { close(true); item.action(); }}>{item.label}</button>)}

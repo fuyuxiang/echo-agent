@@ -44,6 +44,10 @@ pub struct SessionSummary {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// The opaque organization account still owns its history after removing
+    /// a local project shortcut. Never infer visibility from its directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_git_repo: Option<bool>,
     /// Pinned-to-top flag (EchoAgent-only state, NOT a EchoAgent field).
@@ -349,6 +353,7 @@ fn to_session_summary(
         pinned: None,
         archived: None,
         project_id: None,
+        project_account: None,
         session_kind: summary
             .session_kind
             .map(|value| bounded_text(value, MAX_MODEL_ID_CHARS)),
@@ -407,6 +412,10 @@ fn apply_catalog_metadata(
     let assistant_sessions = crate::assistant::catalog_assistant_session_ids();
     for entry in out.iter_mut() {
         entry.assistant_conversation = assistant_sessions.contains(&entry.session_id);
+        match crate::org::project_binding(&entry.session_id) {
+            Ok(binding) => entry.project_account = binding.map(|b| b.account_id),
+            Err(_) => entry.hidden = true,
+        }
     }
     match crate::projects::session_project_ids(
         state,
@@ -1676,6 +1685,7 @@ mod tests {
             updated_at: None,
             cwd: "/tmp".into(),
             project_id: None,
+            project_account: None,
             is_git_repo: None,
             pinned: None,
             archived: None,

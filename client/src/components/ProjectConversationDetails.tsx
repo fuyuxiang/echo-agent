@@ -1,4 +1,4 @@
-import { CalendarClock, ChevronRight, Database, FolderOpen, Plus, Settings2, Sparkles } from "lucide-react";
+import { CalendarClock, ChevronRight, FolderOpen, Plus, Settings2, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
 import { useAppDialog } from "./AppDialog";
 import { Select } from "./Select";
@@ -18,7 +18,7 @@ const modes: { value: ProjectExpertMode; label: string }[] = [
   { value: "paused", label: "暂停参与" },
 ];
 
-export function ProjectConversationDetails({ scope, shared, members, experts, choices, canManage, modelName, memories, documents, personId, onPerson, onMention, onSettings, rows, status, roles, progress, onTask, onSchedule, onAddFiles, onActivity, messages, onMessage, onPlan, onFiles, folder, instructions, onAssign, onSharedSettings, onMemory, onDocuments, onDocument, invite, onSaveExpert, onRemoveExpert, onClearMemory }: {
+export function ProjectConversationDetails({ scope, shared, members, experts, choices, canManage, modelName, documents, personId, onPerson, onMention, onSettings, rows, status, roles, onTask, onSchedule, onAddFiles, onActivity, messages, onMessage, onPlan, onFiles, folder, instructions, onAssign, onSharedSettings, onDocuments, onDocument, invite, onSaveExpert, onRemoveExpert, onClearMemory }: {
   scope: string;
   shared: boolean;
   members: ProjectChatAuthor[];
@@ -26,7 +26,6 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
   choices: RefItem[];
   canManage: boolean;
   modelName: string;
-  memories: { id: string; content: string }[];
   documents: { id: string; title: string }[];
   personId?: string;
   onPerson: (id: string) => void;
@@ -34,7 +33,6 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
   rows: UnifiedTask[];
   roles: Record<string, string>;
   status: (row: UnifiedTask) => ProjectTaskState;
-  progress: ReactNode;
   onTask: (id: string) => void;
   onSchedule: () => void;
   onActivity: () => void;
@@ -48,7 +46,6 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
   instructions?: string;
   onSettings: () => void;
   onSharedSettings?: () => void;
-  onMemory: (id?: string) => void;
   onDocuments: () => void;
   onDocument: (id: string) => void;
   invite?: ReactNode;
@@ -140,11 +137,11 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
     </div>;
   }
   return <div className="project-person-details">
-    {shared && <section>
+    <section>
       <div className="project-context-heading"><h3>项目成员 <span>{people.length}</span></h3>{invite}</div>
       {people.slice(0, 4).map(member => person(member, roles[member.id]))}
       {people.length > 4 && <details><summary>所有成员</summary>{people.slice(4).map(member => person(member, roles[member.id]))}</details>}
-    </section>}
+    </section>
     <section>
       <div className="project-context-heading"><h3>AI 专家 <span>{experts.length}</span></h3>{canManage && <button type="button" className="pd-btn pd-btn--ghost" onClick={add} disabled={!choices.length}><Plus size={15} />添加专家</button>}</div>
       {canManage && !choices.length && <small>请先在「专家·技能·连接器」配置专家。</small>}
@@ -152,14 +149,10 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
       {experts.length > 4 && <details><summary>更多专家</summary>{experts.slice(4).map(e => person(author(e), e.role))}</details>}
     </section>
     <section>{person(echoProjectMember, "项目助手")}{echoActions}</section>
-    {progress}
     <section><div className="project-context-heading"><h3>项目文档</h3><button type="button" className="pd-btn pd-btn--ghost" aria-label="查看全部项目文档" onClick={onDocuments}>查看全部</button></div>
       {documents.map(doc => <button className="project-context-file" type="button" aria-label={`打开文档 ${doc.title}`} key={doc.id} onClick={() => onDocument(doc.id)}><FileTypeIcon name={doc.title} kind="file" size={20} /><span>{doc.title}</span></button>)}
       <div className="project-task-actions"><button className="pd-btn pd-btn--ghost" onClick={onFiles}>查看全部资料</button>
         {onMention && <button className="pd-btn pd-btn--ghost" aria-label="添加参考资料" onClick={onAddFiles}><Plus size={14} />添加</button>}</div>
-    </section>
-    <section><div className="project-context-heading"><h3><Database size={16} />项目记忆与决定</h3><button type="button" className="pd-btn pd-btn--ghost" aria-label="管理项目记忆与决定" onClick={() => onMemory()}>查看全部</button></div>
-      {memories.map(memory => <button className="project-context-file" type="button" key={memory.id} onClick={() => onMemory(memory.id)}>{memory.content}</button>)}
     </section>
     <section>
       <div className="project-context-heading"><h3><Settings2 size={16} />项目设置</h3><button className="pd-btn pd-btn--ghost" onClick={onSettings}>查看</button></div>

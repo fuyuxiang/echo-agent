@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useModalPresence } from "@/lib/use-modal-focus";
 import { AttachmentList } from "./AttachmentList";
-import { Composer } from "./Composer";
+import { TaskHome } from "./TaskHome";
 import { WaitingIndicator } from "./WaitingIndicator";
 import type { ModelOption } from "./ModelSelector";
 import type { AgentEntry } from "@/lib/types";
@@ -9,13 +9,6 @@ import { useSessionsStore, HOME_DRAFT_KEY } from "@/stores/sessions-store";
 import { usePendingExpertStore } from "@/stores/pending-expert-store";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import { stripInjectedUserContext } from "@/lib/user-message";
-
-function homePlaceholder(attachmentCount: number): string {
-  if (attachmentCount === 0) return "描述你的任务，/ 查找命令，@ 引用文件";
-  return attachmentCount === 1
-    ? "如何处理此文件？"
-    : "这些文件用来做什么？";
-}
 
 /** EchoAgent 首页：单一任务入口。 */
 export function HomePage({
@@ -154,71 +147,59 @@ export function HomePage({
   };
 
   return (<>
-    <div className="home" hidden={Boolean(pendingTask)}>
-      <div className="home__inner">
-        <header className="home__header">
-          <h1 className="home__title">今天想完成什么？</h1>
-        </header>
-
-        <section className="home__composer-area">
-          {hasDraft && pendingExpert?.quickPrompt && <div className="home__expert-example">
-            <p>{pendingExpert.quickPrompt}</p>
-            <button type="button" className="capability-button" disabled={creatingSession} onClick={insertExpertExample}>
-              添加示例到草稿
-            </button>
-          </div>}
-          <Composer
-            streaming={streaming}
-            disabled={creatingSession}
-            onSend={onSend}
-            onCancel={() => {}}
-            placeholder={homePlaceholder}
-            focusRequest={focusRequest}
-            apiReady={apiReady}
-            modelLoading={modelLoading}
-            setupHint={
-              modelLoading
-                ? "正在同步可用模型…"
-                : models?.length
-                  ? setupHint ?? "当前模型不可用"
-                  : "暂无可用模型"
-            }
-            onOpenSettings={modelLoading ? undefined : onOpenSettings}
-            onPlaceholder={onPlaceholder}
-            externalText={externalText}
-            externalTextNonce={externalTextNonce}
-            modelId={modelId}
-            models={models}
-            onModelChange={onModelChange}
-            cwd={cwd}
-            onSelectWorkspace={onSelectWorkspace}
-            automaticWorkspace={automaticWorkspace}
-            defaultWorkspaceCwd={defaultWorkspaceCwd}
-            showMeta
-            homeLayout
-            draft={homeDraft}
-            draftKey={HOME_DRAFT_KEY}
-            onDraftChange={(t) => setDraft(HOME_DRAFT_KEY, t)}
-            onSelectExpert={onSelectExpert}
-            onToast={onToast}
-            onOpenKnowledgeBase={onOpenKnowledgeBase}
-            onOpenMeetingMinutes={onOpenMeetingMinutes}
-            onOpenOrganization={onOpenOrganization}
-            commandRefreshKey={commandRefreshKey}
-            onClientSlashCommand={onClientSlashCommand}
-            activeExpertName={pendingExpert?.name}
-            activeExpertAvatar={pendingExpert?.avatarLocal}
-            onDismissExpert={dismissPendingExpert}
-          />
-          {!creatingSession && sendError && (
-            <div className="home__send-error" role="alert">
-              <span>创建任务失败。输入已保留，可以再次发送。</span>
-              <details><summary>查看原因</summary><p>{sendError}</p></details>
-            </div>
-          )}
-        </section>
-      </div>
-    </div>
+    <TaskHome
+      hidden={Boolean(pendingTask)}
+      beforeComposer={hasDraft && pendingExpert?.quickPrompt && <div className="home__expert-example">
+        <p>{pendingExpert.quickPrompt}</p>
+        <button type="button" className="capability-button" disabled={creatingSession} onClick={insertExpertExample}>
+          添加示例到草稿
+        </button>
+      </div>}
+      streaming={streaming}
+      disabled={creatingSession}
+      onSend={onSend}
+      onCancel={() => {}}
+      focusRequest={focusRequest}
+      apiReady={apiReady}
+      modelLoading={modelLoading}
+      setupHint={
+        modelLoading
+          ? "正在同步可用模型…"
+          : models?.length
+            ? setupHint ?? "当前模型不可用"
+            : "暂无可用模型"
+      }
+      onOpenSettings={modelLoading ? undefined : onOpenSettings}
+      onPlaceholder={onPlaceholder}
+      externalText={externalText}
+      externalTextNonce={externalTextNonce}
+      modelId={modelId}
+      models={models}
+      onModelChange={onModelChange}
+      cwd={cwd}
+      onSelectWorkspace={onSelectWorkspace}
+      automaticWorkspace={automaticWorkspace}
+      defaultWorkspaceCwd={defaultWorkspaceCwd}
+      draft={homeDraft}
+      draftKey={HOME_DRAFT_KEY}
+      onDraftChange={(t) => setDraft(HOME_DRAFT_KEY, t)}
+      onSelectExpert={onSelectExpert}
+      onToast={onToast}
+      onOpenKnowledgeBase={onOpenKnowledgeBase}
+      onOpenMeetingMinutes={onOpenMeetingMinutes}
+      onOpenOrganization={onOpenOrganization}
+      commandRefreshKey={commandRefreshKey}
+      onClientSlashCommand={onClientSlashCommand}
+      activeExpertName={pendingExpert?.name}
+      activeExpertAvatar={pendingExpert?.avatarLocal}
+      onDismissExpert={dismissPendingExpert}
+      afterComposer={!creatingSession && sendError && (
+        <div className="home__send-error" role="alert">
+          <span>创建任务失败。输入已保留，可以再次发送。</span>
+          <details><summary>查看原因</summary><p>{sendError}</p></details>
+        </div>
+      )}
+    />
     {pendingTask && (
       <div className="chatview">
         <div className="chatview__main">

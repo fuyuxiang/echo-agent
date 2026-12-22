@@ -47,7 +47,7 @@ export interface ProjectWorkflowFeatures {
   executionLeases?: boolean;
   deliveryEvents?: boolean;
 }
-export interface ProjectCollaborationCapabilities extends ProjectWorkflowFeatures { taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
+export interface ProjectCollaborationCapabilities extends ProjectWorkflowFeatures { automaticProjectMemory?: boolean; taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
 export const PROJECT_DELETED_MESSAGE = "共享项目已删除";
 export function projectCollaborationError(error: unknown): string {
   const text = String(error).replace(/^Error:\s*/, "");
@@ -80,7 +80,13 @@ export interface TeamTask {
 export interface ProjectDecision { id: string; content: string; rationale: string; status: "proposed" | "active" | "superseded" | "retired"; sourceTaskId: string | null; sourceDocumentId: string | null; supersedesId: string | null; revision: number; sourceMessageId?: string | null; history?: {content: string; rationale: string; updatedAt: number; revision: number; status: string}[] }
 export interface SharedAsset { id: string; familyId: string; title: string; version: number; status: string; failReason?: string; ftsStatus: string; byteSize: number; currentDocumentId: string | null; updatedAt: number }
 export interface ProjectRun { id: string; taskId: string; actorId: string; sessionId: string; status: "running" | "completed" | "failed" | "cancelled"; modelId: string | null; expertName: string | null; expertVersion: string | null; summary: string; updatedAt: number }
-export interface TeamProjectSnapshot extends TeamProject, ProjectWorkflowFeatures { comments?: {id: string; content: string; createdAt: number; actorName: string}[]; runs?: ProjectRun[]; members: ProjectMember[]; tasks: TeamTask[]; decisions: ProjectDecision[]; assets: SharedAsset[]; events: { id: string; kind: string; resourceId: string; createdAt: number; actorName: string }[] }
+/** Returned only by the authorized project snapshot. Native execution pins
+ * IDs and revisions, never a rendering-side copy in the personal project. */
+export interface AutomaticProjectMemory {
+  id: string; revision: number; status: "active"; sourceMessageId: string;
+  kind: "constraint" | "experience"; topic: string; module: string | null; content: string;
+}
+export interface TeamProjectSnapshot extends TeamProject, ProjectWorkflowFeatures { automaticMemories?: AutomaticProjectMemory[]; comments?: {id: string; content: string; createdAt: number; actorName: string}[]; runs?: ProjectRun[]; members: ProjectMember[]; tasks: TeamTask[]; decisions: ProjectDecision[]; assets: SharedAsset[]; events: { id: string; kind: string; resourceId: string; createdAt: number; actorName: string }[] }
 export interface ProjectCitation { id: string; title: string; quote: string; resourceId: string; kind: string; openUrl: string }
 export interface ProjectAnswer { answer: string; verification: string; insufficient: boolean; projectRevision: number; updatedAt: number; gaps: string[]; citations: ProjectCitation[] }
 export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { autoGrant?: {id: string; deviceId: string; assertCurrent: () => void}; expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
@@ -98,7 +104,7 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     const value = await teamProjectRequest<ProjectCollaborationCapabilities>("capabilities", undefined, undefined, undefined, operation);
     if (!value || !Number.isInteger(value.version) || value.version < 1) throw new Error("协作服务返回的功能版本不兼容，请联系管理员更新服务。");
     const capabilities = { version: value.version, memberSearch: value.memberSearch === true, memberRoles: value.memberRoles === true, idempotentCreate: value.idempotentCreate === true } as ProjectCollaborationCapabilities;
-    for (const feature of ["taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
+    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
       if (value[feature] === true) capabilities[feature] = true;
     }
     return capabilities;

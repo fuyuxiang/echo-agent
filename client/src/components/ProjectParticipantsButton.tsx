@@ -13,6 +13,7 @@ import "@/styles/project-collaboration.css";
 const roles: Record<ProjectRole, string> = { admin: "管理员", collaborator: "可编辑", viewer: "仅查看" };
 interface ParticipantProps {
   label?: string;
+  dialogOnly?: { onClose: () => void };
   onChanged?: () => void;
   sharedId?: string; project?: ProjectMeta; onLinked?: (id: string) => Promise<void> | void; onOpenOrganization?: () => void;
 }
@@ -20,9 +21,9 @@ export function ProjectParticipantsButton(props: ParticipantProps) {
   const boundary = useOrgSessionStore(state => state.boundaryRevision);
   return <ProjectParticipantsControl key={`${boundary}:${props.project?.id ?? props.sharedId ?? "local"}`} {...props} />;
 }
-function ProjectParticipantsControl({ onChanged, sharedId, project, onLinked, onOpenOrganization, label = "参与者" }: ParticipantProps) {
+function ProjectParticipantsControl({ dialogOnly, onChanged, sharedId, project, onLinked, onOpenOrganization, label = "参与者" }: ParticipantProps) {
   const session = useOrgSessionStore(state => state.session), boundary = useOrgSessionStore(state => state.boundaryRevision);
-  const [open, setOpen] = useState(false), [snapshot, setSnapshot] = useState<TeamProjectSnapshot | null>(null);
+  const [open, setOpen] = useState(!!dialogOnly), [snapshot, setSnapshot] = useState<TeamProjectSnapshot | null>(null);
   const [capabilities, setCapabilities] = useState<ProjectCollaborationCapabilities | null>(null);
   const [loading, setLoading] = useState(false), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [query, setQuery] = useState(""), [candidate, setCandidate] = useState<ProjectMemberCandidate | null>(null), [candidates, setCandidates] = useState<ProjectMemberCandidate[]>([]);
@@ -30,6 +31,7 @@ function ProjectParticipantsControl({ onChanged, sharedId, project, onLinked, on
   const [role, setRole] = useState<ProjectRole>("collaborator"), [notice, setNotice] = useState("");
   const generation = useRef(0), operation = useRef(false);
   const { requestConfirmation, dialog } = useAppDialog(`${boundary}:${sharedId ?? project?.id}`);
+  useEffect(() => { if (!open) dialogOnly?.onClose(); }, [open, dialogOnly]);
   const dialogRef = useModalFocus<HTMLDivElement>(open, () => setOpen(false));
   useEffect(() => () => { generation.current += 1; }, []);
   useEffect(() => {
@@ -77,7 +79,7 @@ function ProjectParticipantsControl({ onChanged, sharedId, project, onLinked, on
   const canManage = snapshot?.role === "admin";
   const username = capabilities?.memberSearch ? candidate?.username : query.trim();
   return <>
-    <button type="button" className="capability-button project-participants-trigger" aria-label={label === "参与者" ? undefined : label === "邀请同事" ? label : "邀请与项目参与者"} onClick={() => setOpen(true)}><Users size={16} aria-hidden="true" />{label}{label === "参与者" ? snapshot ? ` · ${snapshot.members.length}` : !sharedId ? " · 1" : "" : ""}</button>
+    {!dialogOnly && <button type="button" className="capability-button project-participants-trigger" aria-label={label === "参与者" ? undefined : label === "邀请同事" ? label : "邀请与项目参与者"} onClick={() => setOpen(true)}><Users size={16} aria-hidden="true" />{label}{label === "参与者" ? snapshot ? ` · ${snapshot.members.length}` : !sharedId ? " · 1" : "" : ""}</button>}
     {open && createPortal(<div className="modal-overlay" onClick={() => setOpen(false)}>
       <div ref={dialogRef} className="create-colleague-dialog project-participants-dialog" role="dialog" aria-modal="true" aria-label="项目参与者" onClick={event => event.stopPropagation()}>
         <div className="create-colleague-header"><h3>项目参与者</h3><button type="button" className="create-colleague-close" aria-label="关闭参与者" onClick={() => setOpen(false)}>×</button></div>

@@ -22,6 +22,23 @@ describe("project session movement", () => {
     useProjectsStore.setState({ projects: [structuredClone(project)], persisting: false, persistError: null });
   });
 
+  it("同一毫秒内更正、作废和恢复的每一步都有独立版本", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-22T00:00:00Z"));
+    try {
+      const store = useProjectsStore.getState();
+      const current = () => useProjectsStore.getState().projects[0].decisions![0];
+      store.saveDecision("p1", { content: "原文", rationale: "" });
+      const original = current();
+      store.saveDecision("p1", { content: "修订", rationale: "" }, original.id);
+      expect(current().history?.[0].updatedAt).toBe(original.updatedAt);
+      store.setDecisionRetired("p1", original.id, true);
+      store.setDecisionRetired("p1", original.id, false);
+      expect(Date.parse(current().updatedAt)).toBe(Date.parse(original.updatedAt) + 3);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("移动只改变项目引用，重复移动受保护，移出不删除主会话", async () => {
     await useProjectsStore.getState().moveSessionToProject("p1", session);
     expect(useProjectsStore.getState().projects[0].conversations).toMatchObject([
@@ -40,6 +57,14 @@ describe("project session movement", () => {
     vi.mocked(projectsSave).mockRejectedValueOnce(new Error("disk full"));
     await expect(useProjectsStore.getState().moveSessionToProject("p1", session)).rejects.toThrow("disk full");
     expect(useProjectsStore.getState().projects[0].conversations).toEqual([]);
+  });
+
+  it("团队项目中的个人会话不能移出或改绑为普通会话", async () => {
+    const store = useProjectsStore.getState();
+    await expect(store.moveSessionToProject("p1", { ...session, projectAccount: "a" })).rejects.toThrow("原项目");
+    store.addConversation("p1", { ...session, createdAt: project.createdAt, originShared: { account: "a", projectId: "shared" } });
+    await expect(store.detachSessionFromProject("p1", "s1")).rejects.toThrow("原项目");
+    expect(useProjectsStore.getState().projects[0].conversations).toHaveLength(1);
   });
 
   it("共享关联保存失败后重新落盘同一个关联，才向发布流程确认成功", async () => {

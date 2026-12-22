@@ -60,6 +60,8 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
    return assignment(command,args.request ?? args,args.resourceId);
  }
  switch(command){
+  case "notify_desktop_status":return {enabled:true};
+  case "weixin_project_reminder_settings":return {connected:true,contextReady:true,enabled:false};
   case "agents_get":if(assignment)return expert.raw;return [];
   case "agents_list":return params.has("projectPicker") ? [expert, ...pickerExperts] : [expert];
   case "agents_definition_settings":return structuredClone(settings);

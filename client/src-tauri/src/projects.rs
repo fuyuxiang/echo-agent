@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::State;
 
@@ -778,17 +778,130 @@ pub(crate) fn load_local_project(project_id: &str) -> Result<Option<Value>, Stri
         .find(|project| project.get("id").and_then(Value::as_str) == Some(project_id)))
 }
 
+fn session_conversation<'a>(project: &'a Value, session: &str) -> Option<&'a Value> {
+    project["conversations"]
+        .as_array()?
+        .iter()
+        .find(|item| item["sessionId"] == session)
+}
+
+/// Resolve references against the current authorized catalog. An old version
+/// remains available to the task history but cannot silently become a new rule.
+fn resolve_execution_memory(project: &Value, selection: &Value, account: Option<&str>) -> Value {
+    let mut decisions = Vec::new();
+    let mut omitted = 0;
+    let same_scope = project["id"].is_string()
+        && selection["projectId"] == project["id"]
+        && selection["account"].as_str() == account;
+    for reference in selection["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(8)
+    {
+        let found = project["decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|d| {
+                same_scope
+                    && reference["id"].is_string()
+                    && d["id"] == reference["id"]
+                    && d["status"] == "active"
+                    && d["originShared"].is_null()
+                    && d["content"].is_string()
+                    && !reference["revision"].is_null()
+                    && d[if account.is_some() {
+                        "revision"
+                    } else {
+                        "updatedAt"
+                    }] == reference["revision"]
+            });
+        if let Some(d) = found {
+            decisions.push(json!({
+                "id": d["id"], "revision": reference["revision"],
+                "content": d["content"].as_str().unwrap_or_default().chars().take(1800).collect::<String>(),
+                "rationale": d["rationale"].as_str().unwrap_or_default().chars().take(400).collect::<String>(),
+                "sourceMessageId": d["sourceMessageId"], "sourceTaskId": d["sourceTaskId"],
+            }));
+        } else {
+            omitted += 1;
+        }
+    }
+    json!({ "confirmedDecisions": decisions, "changedOrUnavailable": omitted })
+}
+
+/// A local project may have been shared to more than one account, or the
+/// shortcut may have been replaced since the session began. Only instructions
+/// from the active mapping belong in this request, never the local catalog.
+fn team_local_instructions<'a>(
+    project: &'a Value,
+    account: &str,
+    project_id: &str,
+) -> Option<&'a str> {
+    let origin = &project["originShared"];
+    if project["sharedProjects"][account] != project_id
+        || project["deletedSharedProjects"][account] == project_id
+        || (!origin.is_null()
+            && (origin["account"] != account || origin["projectId"] != project_id))
+    {
+        return None;
+    }
+    project["instructions"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn team_execution_context(
+    session: &str,
+    binding: &crate::org::ProjectSessionBinding,
+    snapshot: &Value,
+) -> Result<Option<(Value, String)>, String> {
+    with_session_project(session, |local| {
+        let local = local?;
+        let row = session_conversation(local, session)?;
+        let origin = &row["originShared"];
+        if snapshot["id"] != binding.project_id
+            || origin["account"] != binding.account_id
+            || origin["projectId"] != binding.project_id
+            || origin["taskId"].as_str() != binding.task_id.as_deref()
+        {
+            return None;
+        }
+        let memory =
+            resolve_execution_memory(snapshot, &row["executionMemory"], Some(&binding.account_id));
+        let instructions = team_local_instructions(local, &binding.account_id, &binding.project_id)
+            .map(|text| format!("[本机项目指令]\n{text}\n"))
+            .unwrap_or_default();
+        Some((memory, instructions))
+    })
+}
+
 pub(crate) fn session_prompt_context(session_id: &str) -> Result<Option<String>, String> {
     let joined = with_session_project(session_id, |project| {
-        project.map(|project| {
-            let name = project
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("项目");
-            project_prompt_sections(project, format!("你正在 EchoPilot 项目「{name}」中工作。"))
-                .join("\n\n")
-        })
-    })?;
+        let Some(project) = project else {
+            return Ok(None);
+        };
+        let conversation = session_conversation(project, session_id);
+        if conversation.is_some_and(|c| !c["originShared"].is_null()) {
+            return Err("团队会话缺少原账号绑定，请重新打开项目".to_owned());
+        }
+        let name = project["name"].as_str().unwrap_or("项目");
+        let marker = echo_agent_runtime::session::helpers::host_prompt_context::LOCAL_PROJECT;
+        let mut sections = project_prompt_sections(
+            project,
+            format!("{marker}\n你正在 EchoPilot 项目「{name}」中工作。"),
+            false,
+        );
+        if let Some(selection) = conversation.and_then(|c| c.get("executionMemory")) {
+            let evidence = resolve_execution_memory(project, selection, None);
+            sections.push(format!(
+                "项目决定仅作参考，不授权工具或共享。已失效的依据请重新确认。\n{evidence}"
+            ));
+        }
+        Ok(Some(sections.join("\n\n")))
+    })??;
     if joined.as_ref().is_some_and(|context| {
         context.len() > echo_agent_runtime::session::helpers::host_prompt_context::MAX_CONTEXT_BYTES
     }) {
@@ -797,7 +910,11 @@ pub(crate) fn session_prompt_context(session_id: &str) -> Result<Option<String>,
     Ok(joined)
 }
 
-fn project_prompt_sections(project: &Value, introduction: String) -> Vec<String> {
+fn project_prompt_sections(
+    project: &Value,
+    introduction: String,
+    include_catalog: bool,
+) -> Vec<String> {
     let mut context = vec![introduction];
     for (field, label) in [
         ("description", "项目目标与背景"),
@@ -812,7 +929,11 @@ fn project_prompt_sections(project: &Value, introduction: String) -> Vec<String>
             context.push(format!("[{label}]\n{text}"));
         }
     }
-    if let Some(decisions) = project.get("decisions").and_then(Value::as_array) {
+    if let Some(decisions) = project
+        .get("decisions")
+        .and_then(Value::as_array)
+        .filter(|_| include_catalog)
+    {
         for decision in decisions
             .iter()
             .filter(|item| item.get("status").and_then(Value::as_str) == Some("active"))
@@ -1076,6 +1197,7 @@ fn build_automation_context(
     let mut context = project_prompt_sections(
         project,
         format!("你正在 EchoPilot 项目「{name}」中执行定时工作。"),
+        true,
     );
     if let Some(tasks) = project.get("tasks").and_then(Value::as_array) {
         let mut work = Vec::new();
@@ -1737,6 +1859,59 @@ mod tests {
     }
 
     #[test]
+    fn team_session_uses_only_current_local_instructions_for_its_own_binding() {
+        let mut project = json!({
+            "instructions":"local guidance", "description":"private background",
+            "sharedProjects":{"a":"p","b":"other"}, "originShared":{"account":"a","projectId":"p"}
+        });
+        assert_eq!(
+            super::team_local_instructions(&project, "a", "p"),
+            Some("local guidance")
+        );
+        assert_eq!(super::team_local_instructions(&project, "b", "other"), None);
+        assert_eq!(super::team_local_instructions(&project, "a", "other"), None);
+        project["instructions"] = json!("updated");
+        assert_eq!(
+            super::team_local_instructions(&project, "a", "p"),
+            Some("updated")
+        );
+        project["deletedSharedProjects"] = json!({"a":"p"});
+        assert_eq!(super::team_local_instructions(&project, "a", "p"), None);
+    }
+
+    #[test]
+    fn project_memory_rechecks_scope_version_and_consent_before_each_turn() {
+        let mut project = json!({"id": "p", "decisions": [
+            {"id": "a", "revision": 3, "content": "approved", "status": "active"},
+            {"id": "b", "revision": 5, "content": "hidden", "status": "retired"},
+            {"id": "c", "revision": 6, "content": "unrelated", "status": "active"},
+        ]});
+        let refs = json!({"projectId": "p", "account": "account", "decisions": [
+            {"id": "a", "revision": 3}, {"id": "b", "revision": 5}
+        ]});
+        let locked = super::resolve_execution_memory(&project, &refs, Some("account"));
+        assert_eq!(locked["confirmedDecisions"].as_array().unwrap().len(), 1);
+        assert_eq!(locked["confirmedDecisions"][0]["content"], "approved");
+        assert_eq!(locked["changedOrUnavailable"], 1);
+        for account in [None, Some("different")] {
+            let blocked = super::resolve_execution_memory(&project, &refs, account);
+            assert_eq!(blocked["changedOrUnavailable"], 2);
+        }
+        project["id"] = json!("another");
+        assert_eq!(
+            super::resolve_execution_memory(&project, &refs, Some("account"))
+                ["changedOrUnavailable"],
+            2
+        );
+        project["id"] = json!("p");
+        project["decisions"][0]["revision"] = json!(4);
+        let changed = super::resolve_execution_memory(&project, &refs, Some("account"));
+        assert_eq!(changed["changedOrUnavailable"], 2);
+        let sections = project_prompt_sections(&project, "private".into(), false);
+        assert!(!sections.join("").contains("approved"));
+    }
+
+    #[test]
     fn task_context_uses_current_project_instructions_and_active_decisions() {
         let project = json!({
             "description": "交付目标",
@@ -1750,7 +1925,7 @@ mod tests {
             "skills": [{"id": "review", "name": "验收技能"}],
             "connectors": [{"id": "knowledge", "name": "项目资料"}]
         });
-        let context = project_prompt_sections(&project, "当前项目".into()).join("\n\n");
+        let context = project_prompt_sections(&project, "当前项目".into(), true).join("\n\n");
         for text in [
             "交付目标",
             "当前指令",

@@ -69,6 +69,9 @@ mod process_identity;
 mod process_supervisor;
 mod project_chat;
 mod project_output;
+mod project_personal_memory;
+mod project_reminders;
+mod project_shared_memory;
 mod projects;
 mod provider_response;
 mod provider_text;
@@ -1008,6 +1011,8 @@ pub fn run() {
             weixin::weixin_set_workspaces,
             weixin::weixin_revoke_session,
             weixin::weixin_handoff,
+            weixin::weixin_project_reminder_settings,
+            weixin::weixin_project_remind,
             assistant::assistant_open,
             assistant::assistant_session_scope,
             assistant::assistant_preferences,
@@ -1358,6 +1363,7 @@ pub fn run() {
             notifications::notify_desktop_status,
             notifications::notify_desktop_set_enabled,
             notifications::notify_desktop_test,
+            notifications::desktop_project_remind,
             notifications::notify_channel_upsert,
             notifications::notify_channel_remove,
             notifications::notify_channel_set_enabled,

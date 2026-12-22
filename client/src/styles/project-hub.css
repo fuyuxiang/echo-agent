@@ -8,6 +8,27 @@
   --echo-button-primary-bg-active: var(--echo-color-text-brand-active);
   min-width:0;
 }
+.project-hub .project-workspace-body[data-panel=history],.project-hub .project-workspace-body[data-panel=progress] {
+  --panel-width: 25rem;
+}
+.project-hub .project-hub-sync .pd-btn { color:var(--echo-text-medium); }
+.project-hub .project-people-fallback { display:none; }
+@container project-workspace (max-width:42rem) {
+  .project-hub .project-people-fallback { display:block; }
+}
+.project-hub .project-members-avatars > span:nth-child(2) { color:var(--echo-status-success-text,var(--echo-text-strong)); background:var(--echo-status-success-bg,var(--echo-bg-secondary)); }
+.project-hub .project-members-avatars > span:nth-child(3) { color:var(--echo-status-warning-text,var(--echo-text-strong)); background:var(--echo-status-warning-bg,var(--echo-bg-secondary)); }
+.project-hub .project-members-avatars > span:nth-child(4n+1) { background:var(--echo-brand-soft); color:var(--project-brand); }
+.project-session-history .project-task-actions { display:flex; flex-wrap:wrap; gap:.4rem; padding:8px 0 16px; }
+.project-session-back { margin-bottom:12px; }
+.project-session-row { display:flex; align-items:center; gap:10px; border-top:1px solid var(--echo-border-weak); padding:10px 0; }
+.project-session-row .pd-btn { flex:none; }
+.project-session-link { flex:1; display:flex; align-items:center; text-align:left; gap:10px; color:inherit; background:none; font:inherit; border:0; cursor:pointer; padding:4px 0; }
+.project-session-link:hover { color:var(--project-brand); }
+.project-session-link > svg { flex:none; color:var(--echo-text-medium); }
+.project-session-link > span { display:grid; min-width:0; gap:4px; }
+.project-session-link strong { font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.project-unread-jump { align-self:center; }
 .project-hub .project-surface-heading {
   grid-template-columns: minmax(0,1fr) auto;
   min-height:56px;
@@ -107,11 +128,12 @@ button.project-person:hover { color:var(--project-brand); }
   .project-hub .project-surface-heading { padding-inline:12px; gap:4px; }
   .project-hub .project-detail-members { gap:2px; }
   .project-hub .project-detail-members > button { padding-inline:5px; }
-  .project-hub .project-hub-sync { margin:0 0 4px auto; }
+  .project-hub .project-hub-sync { margin-left:auto; }
+  .project-hub .project-hub-sync .pd-btn { padding-inline:4px; }
 }
 @container project-workspace (max-width: 30rem) {
   .project-hub .project-view-tabs { padding-inline:12px; }
-  .project-hub .pd-tabs { width:100%; justify-content:space-between; gap:4px; }
+  .project-hub .pd-tabs { gap:12px; }
   .project-hub .pd-tab-btn { gap:3px; font-size:min(4.25cqi,var(--echo-body-size)); }
   .project-hub .pd-tab-btn svg,.project-hub .project-surface-heading__title > svg { display:none; }
   .project-hub .pd-tab-btn span { font-size:.7rem; padding:1px 3px; }
@@ -120,3 +142,26 @@ button.project-person:hover { color:var(--project-brand); }
   .project-hub .project-detail-members .project-participants-trigger { font-size:12px; }
   .project-hub .project-panel-content { padding-inline:14px; }
 }
+
+.project-decision-suggestion {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .4rem;
+  margin: .45rem 0 .25rem; padding: .45rem .65rem;
+  border-left: 2px solid var(--project-brand);
+  background: var(--echo-bg-secondary); border-radius: 4px;
+  color: var(--echo-text-medium); font-size: .8125rem;
+}
+.project-used-decisions { margin: .5rem 0; overflow-wrap: anywhere; }
+.project-used-decisions summary { cursor: pointer; color: var(--echo-text-medium); font-size: .8125rem; }
+.project-used-decisions p { white-space: pre-wrap; }
+
+@container (max-width: 500px) {
+  .project-decision-suggestion > span { flex-basis: 100%; }
+}
+
+.create-colleague-dialog.project-reminder-dialog { width: min(26rem, calc(100vw - 2rem)); }
+.project-reminder-dialog .project-settings-choice { padding-block: .55rem; }
+.project-reminder-dialog .project-settings-choice small {
+  display: block; font-size: .8rem; line-height: 1.5; color: var(--echo-text-medium); margin-top: .25rem;
+}
+.project-reminder-dialog .sk-toggle:focus-within { outline: 2px solid var(--echo-control-selected-fg); outline-offset: 3px; border-radius: 999px; }
+.project-reminder-dialog .sk-toggle:has(input:disabled) { cursor: not-allowed; opacity: .55; }

@@ -183,9 +183,9 @@ describe("ProjectsPanel 项目操作菜单", () => {
       expect(cancel()).toBeVisible();
       fireEvent.click(screen.getByRole("button", { name: "发送项目消息" }));
       await waitFor(() => expect(useSessionsStore.getState().drafts[`${key}:request`]).toBeTruthy());
-      fireEvent.click(screen.getByRole("tab", { name: "任务" }));
+      fireEvent.click(screen.getByRole("tab", { name: "任务会话" }));
       expect(screen.queryByRole("textbox", { name: "项目消息" })).toBeNull();
-      const reopen = () => fireEvent.click(screen.getByRole("tab", { name: "讨论" }));
+      const reopen = () => fireEvent.click(screen.getByRole("tab", { name: "对话" }));
       if (scenario !== "切到任务后收到回执") {
         reopen();
         expect(remove()).toBeVisible();
@@ -234,7 +234,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await openFromSidebar(`shared:${shared.id}`);
     await screen.findByRole("heading", { name: shared.name });
     if (entry === "workbench") {
-      await user.click(await screen.findByRole("tab", { name: "任务" }));
+      await user.click(await screen.findByRole("tab", { name: "任务会话" }));
       await user.click(await screen.findByRole("button", { name: /更多操作$/ }));
       const settings = await screen.findByRole("menuitem", { name: "项目设置" });
       await waitFor(() => expect(settings).toBeEnabled());
@@ -257,7 +257,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(teamProjectRequest).toHaveBeenCalledWith("updateConversationSettings", shared.id, { expectedRevision: 1, modelId: "review", scopeIds: ["standards"] }, undefined, expect.anything());
     if (entry === "workbench") {
       await user.click(screen.getByRole("button", { name: "关闭项目设置" }));
-      await user.click(screen.getByRole("tab", { name: "讨论" }));
+      await user.click(screen.getByRole("tab", { name: "对话" }));
       const details = screen.getByRole("button", { name: "项目详情" });
       if (details.getAttribute("aria-pressed") !== "true") await user.click(details);
     }
@@ -318,8 +318,8 @@ describe("ProjectsPanel 项目操作菜单", () => {
     vi.mocked(teamProjectRequest).mockResolvedValueOnce(shared);
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(screen.getByRole("heading", { name: shared.name })).toBeVisible());
-    expect(await screen.findByRole("tab", { name: "任务" })).toBeVisible();
-    fireEvent.click(screen.getByRole("tab", { name: "讨论" }));
+    expect(await screen.findByRole("tab", { name: "任务会话" })).toBeVisible();
+    fireEvent.click(screen.getByRole("tab", { name: "对话" }));
     expect(await screen.findByRole("textbox", { name: "项目消息" })).toBeVisible();
     expect(useProjectsStore.getState().projects.find(item => item.name === shared.name)?.sharedProjects).toEqual({ org: shared.id });
     expect(vi.mocked(teamProjectRequest).mock.calls.filter(([action]) => action === "snapshot")).toHaveLength(2);
@@ -339,7 +339,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(screen.getByText(/此设备上的任务和资料仍可查看/)).toBeVisible();
     expect(screen.queryByText(/位参与者/)).not.toBeInTheDocument();
     for (const question of screen.getAllByRole("button", { name: "问项目" })) expect(question).toBeDisabled();
-    fireEvent.click(screen.getByRole("tab", { name: "任务" }));
+    fireEvent.click(screen.getByRole("tab", { name: "任务会话" }));
     fireEvent.click(screen.getByRole("tab", { name: "资料与成果" }));
     expect(within(screen.getByRole("tabpanel")).getByRole("button", { name: asset.name })).toBeVisible();
     expect(screen.getByRole("button", { name: "添加资料" })).toBeDisabled();
@@ -413,7 +413,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await openFromSidebar(linked.id);
     expect(await screen.findByText("共享项目已删除")).toBeVisible();
     expect(screen.queryByRole("button", { name: "问项目" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "任务" }));
+    fireEvent.click(screen.getByRole("tab", { name: "任务会话" }));
     fireEvent.click(screen.getByRole("tab", { name: "资料与成果" }));
     expect(within(screen.getByRole("tabpanel")).getByRole("button", { name: asset.name })).toBeVisible();
     expect(screen.getByRole("button", { name: "添加资料" })).toBeEnabled();
@@ -421,6 +421,43 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(sharedProjectId(useProjectsStore.getState().projects[0], "org")).toBeUndefined();
     expect(JSON.parse(screen.getByTestId("shared-catalog").textContent!)).not.toContainEqual(expect.objectContaining({ id: shared.id }));
     expect(vi.mocked(projectsSave).mock.calls.some(([, , removals]) => removals?.length)).toBe(false);
+  });
+
+  it("账号切换后关闭组织项目，不能从本机项目入口重新打开其他账号的镜像", async () => {
+    login();
+    const mirror = { ...linked, originShared: { account: "org", projectId: shared.id } };
+    useProjectsStore.setState({ projects: [mirror] });
+    vi.mocked(teamProjectRequest).mockImplementation(async action => action === "snapshot" ? shared : [shared]);
+    render(<ProjectsPanel />);
+    await openFromSidebar(mirror.id);
+    expect(await screen.findByRole("heading", { name: shared.name })).toBeVisible();
+    act(() => useOrgSessionStore.setState({
+      session: { loggedIn: true, accountGeneration: 2, accountId: "another" }, boundaryRevision: 2,
+    }));
+    await openFromSidebar(mirror.id);
+    expect(screen.queryByRole("button", { name: "项目进展" })).toBeNull();
+    expect(screen.queryByText(mirror.name)).toBeNull();
+    expect(useProjectsStore.getState().projects).toHaveLength(1);
+  });
+
+  it("从项目菜单进入本人提醒和默认目录，关闭后回到项目", async () => {
+    login();
+    vi.mocked(teamProjectRequest).mockImplementation(async action => action === "snapshot" ? shared : [shared]);
+    useProjectsStore.setState({ projects: [linked] });
+    render(<ProjectsPanel />);
+    await openFromSidebar(linked.id, true);
+    const menu = async (name: string) => {
+      fireEvent.click(await screen.findByRole("button", { name: "共享交付 更多操作" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name }));
+    };
+    await menu("我的提醒");
+    const dialog = await screen.findByRole("dialog", { name: "我的提醒" });
+    expect(within(dialog).getByRole("switch", { name: "微信提醒" })).not.toBeChecked();
+    const close = within(dialog).getByRole("button", { name: "关闭我的提醒" });
+    await waitFor(() => expect(close).toBeEnabled());
+    fireEvent.click(close);
+    await menu("我的工作目录");
+    await waitFor(() => expect(screen.getByRole("button", { name: "选择文件夹" })).toHaveFocus());
   });
 
   it("共享项目页头保留管理入口，发起任务先进入执行草稿", async () => {
@@ -437,7 +474,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(within(menu).getByRole("menuitem", { name: "移除本机记录" })).toBeVisible();
     fireEvent.click(within(menu).getByRole("menuitem", { name: "发起项目任务" }));
     const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
-    expect(screen.getByText("执行报告对项目成员可见")).toBeVisible();
+    expect(screen.queryByText(/执行报告对项目成员可见/)).toBeNull();
     await waitFor(() => expect(input).toHaveFocus());
     expect(startTeamWork).not.toHaveBeenCalled();
   });

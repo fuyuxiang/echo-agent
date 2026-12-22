@@ -139,13 +139,12 @@ window.__echoTwoAccountProjectUi = async scope => {
 
   async function authorizeWorkspace() {
     await wait(() => document.querySelector('.workspace-picker__trigger'), 'Application workspace selector');
-    const label = `工作目录：${scope.cwd}。点击切换`;
+    const label = `工作目录：${scope.cwd}。点击更换`;
     if (document.querySelector('.workspace-picker__trigger')?.getAttribute('aria-label') === label) {
       return { workspace: scope.cwd, alreadySelected: true };
     }
-    document.querySelector('.workspace-picker__trigger').click();
     await write('project-workspace-picker-ready.json', { nonce: scope.nonce, cwd: scope.cwd });
-    await click(() => document, '选择文件夹…');
+    document.querySelector('.workspace-picker__trigger').click();
     await wait(() => document.querySelector('.workspace-picker__trigger')?.getAttribute('aria-label') === label,
       'Production native workspace authorized', 90_000);
     return { workspace: scope.cwd, viaNativePicker: true };
@@ -181,7 +180,7 @@ window.__echoTwoAccountProjectUi = async scope => {
 
   async function conversation() {
     await openProject();
-    await tab('讨论');
+    await tab('对话');
     await wait(() => visible(workspace()?.querySelector('.project-conversation__composer textarea')), 'Real shared conversation rendered');
   }
 
@@ -206,10 +205,19 @@ window.__echoTwoAccountProjectUi = async scope => {
     return { localProjectId: local.id };
   }
 
+  async function showDetails() {
+    const details = () => workspace()?.querySelector('aside[aria-label="项目详情"]');
+    if (!visible(details())) {
+      (await wait(() => workspace()?.querySelector('button[aria-label="项目详情"]'), 'Project details control')).click();
+    }
+    await wait(() => visible(details()), 'Project details panel');
+    return details;
+  }
+
   async function participants() {
     await openProject();
-    const trigger = await wait(() => [...(workspace()?.querySelectorAll('.project-surface-heading .project-participants-trigger') ?? [])].find(visible), 'Participant management UI');
-    trigger.click();
+    const details = await showDetails();
+    await click(details, '邀请同事');
     return wait(() => dialog('项目参与者'), 'Participant dialog');
   }
   async function closeParticipants() {
@@ -260,8 +268,7 @@ window.__echoTwoAccountProjectUi = async scope => {
 
   async function configureSharedModel() {
     await conversation();
-    const details = () => workspace()?.querySelector('aside[aria-label="项目详情"]');
-    if (!visible(details())) await click(workspace, '项目详情');
+    const details = await showDetails();
     await click(details, '共享对话设置');
     const wanted = scope.expected.projectConversationModel;
     const select = await wait(() => {
@@ -280,10 +287,12 @@ window.__echoTwoAccountProjectUi = async scope => {
 
   async function taskDetails() {
     await openProject();
-    await tab('任务');
+    await tab('任务会话');
     const panel = () => [...(workspace()?.querySelectorAll('.project-task-inline,[role="dialog"]') ?? [])]
       .find(item => visible(item) && item.getAttribute('aria-label') === `任务：${state.taskTitle}`);
     if (!panel()) {
+      (await wait(() => workspace()?.querySelector('button[aria-label="项目进展"]'), 'Project progress')).click();
+      await click(() => dialog('项目进展'), '全部任务');
       const row = await wait(() => [...(workspace()?.querySelectorAll('.project-task-row') ?? [])].find(item => visible(item)
         && item.querySelector('.project-task-row__name')?.firstChild?.textContent === state.taskTitle), 'Exact sourced task row');
       row.click();

@@ -414,7 +414,21 @@ async fn execute(
         let mut session_binding = binding.clone();
         session_binding.task_id = None; // The group request, rather than each member turn, owns delivery.
         crate::org::save_project_binding(&sid, &session_binding)?;
-        let context = crate::org::project_session_context(app, &sid, &work.prompt).await?;
+        // An open-ended project group can host independent requests. Its
+        // workers share a pin per root request, not across unrelated work.
+        let request = format!("{gid}/{}", work.root_id);
+        let owner = if binding.task_id.is_some() {
+            gid
+        } else {
+            &request
+        };
+        let context = crate::org::project_session_context(
+            app,
+            &sid,
+            &work.prompt,
+            Some((owner, binding.task_id.as_deref())),
+        )
+        .await?;
         if let Some((_, scope, _)) = &context {
             knowledge.personal = false;
             knowledge.organization = true;

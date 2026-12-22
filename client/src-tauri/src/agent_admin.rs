@@ -1313,13 +1313,26 @@ async fn search_session_page(
     };
     // FTS owns the raw offset. Filtering a page must not hide its continuation
     // cursor when all of its matches belong to unavailable sessions.
+    let generation = crate::org::knowledge_account_generation();
+    let account = crate::org::backup_account(&crate::org::shared_state()).await;
     let results = tauri::async_runtime::spawn_blocking(move || {
         let archived = crate::meta::read_state().archived_set();
         let root = crate::sessions::agent_sessions_root();
-        visible_search_hits(raw, &root, &archived, limit as usize)
+        let mut results = visible_search_hits(raw, &root, &archived, limit as usize);
+        // The FTS index spans all workspaces, including projects no longer
+        // present in the renderer's local project list.
+        results.retain(|hit| match crate::org::project_binding(&hit.session_id) {
+            Ok(Some(binding)) => account.as_ref() == Some(&binding.account_id),
+            Ok(None) => true,
+            Err(_) => false,
+        });
+        results
     })
     .await
     .map_err(|error| error.to_string())?;
+    if generation != crate::org::knowledge_account_generation() {
+        return Err("组织账号已变化，请重新搜索".into());
+    }
     Ok(SearchPage {
         results,
         next_offset: next_offset.filter(|next| *next > offset),

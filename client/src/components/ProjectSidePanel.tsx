@@ -5,7 +5,7 @@ import type { TeamProjectOperation } from "@/lib/team-project-client";
 import type { ProjectResource } from "./ProjectResourcePreview";
 
 export type ProjectPanel =
-  | { type: "overview" | "activity" }
+  | { type: "overview" | "activity" | "progress" | "history" }
   | { type: "person"; id: string }
   | { type: "task"; id: string }
   | { type: "resource"; value: ProjectResource; localDiscussion?: boolean; organization?: TeamProjectOperation };

@@ -76,6 +76,9 @@ describe("项目工作台的任务与资料", () => {
       models={models} defaultModelId="model-a" onStartConversation={start}
       picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />);
 
+    fireEvent.click(screen.getByRole("button", { name: "项目进展" }));
+    const progress = screen.getByRole("dialog", { name: "项目进展" });
+    fireEvent.click(within(progress).getByRole("button", { name: "全部任务" }));
     fireEvent.click(screen.getByRole("button", { name: /^修复阻断问题/ }));
     const task = screen.getByRole("region", { name: "任务：修复阻断问题" });
     const run = within(task).getByRole("button", { name: "开始执行" });
@@ -92,6 +95,19 @@ describe("项目工作台的任务与资料", () => {
     await waitFor(() => expect(useProjectsStore.getState().projects[0].tasks[0]).toMatchObject({
       id: "task1", sessionId: "execution-session", status: "in_progress", modelId: "model-a",
     }));
+  });
+
+  it("在进展中选择周报只准备会话草稿，留给用户核对后再发送", () => {
+    const start = vi.fn();
+    render(<ProjectDetailView project={project} initialTab="asset" onBack={vi.fn()} onStartConversation={start}
+      models={models} defaultModelId="model-a"
+      picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />);
+    fireEvent.click(screen.getByRole("button", { name: "项目进展" }));
+    fireEvent.click(screen.getByRole("button", { name: "用 Echo 整理周报" }));
+    expect(screen.getByRole("tab", { name: "任务会话" })).toHaveAttribute("aria-selected", "true");
+    const draft = screen.getByRole("textbox", { name: "输入问题或任务" }) as HTMLTextAreaElement;
+    expect(draft.value).toContain("修复阻断问题");
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("批量导入资产时防止重复提交并一次更新项目", async () => {
@@ -121,7 +137,7 @@ describe("项目工作台的任务与资料", () => {
     }]));
     await waitFor(() => expect(within(screen.getByRole("tabpanel")).getByRole("button", { name: "report.pdf" })).toBeInTheDocument());
     expect(useProjectsStore.getState().projects[0].assets).toHaveLength(1);
-    expect(add).toBeEnabled();
+    await waitFor(() => expect(add).toBeEnabled());
   });
 
   it("项目消息未启动时保留草稿并给出可操作提示", async () => {

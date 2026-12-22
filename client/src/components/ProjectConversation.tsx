@@ -34,6 +34,7 @@ export interface ProjectConversationProps {
   onPlanTasks?: (messages: ProjectChatMessage[], draft?: ProjectChatDraft) => void | Promise<void>;
   assignmentCard?: ReactNode;
   assignmentSourceId?: string;
+  decisionSuggestion?: { sourceId: string; card: ReactNode };
   onNewTask?: () => void;
   taskOptions?: Attachment[];
   renderTaskCard?: (taskId: string) => ReactNode;
@@ -111,7 +112,7 @@ function messageSummary(message: ProjectChatMessage) {
 }
 
 export function ProjectConversation({ scopeKey, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
-  onPlanTasks, assignmentCard, assignmentSourceId, onNewTask, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
+  onPlanTasks, assignmentCard, assignmentSourceId, decisionSuggestion, onNewTask, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
   composition, onDraftChange, onCompositionChange, onSend, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
   onOpenReference, onProposeDecision, onSchedule, onCreateTask, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
   pendingReplies = 0, hasOlder, onLoadOlder, onReadLatest, collaborationEnabled, collaborationFailures, onRetryCollaboration }: ProjectConversationProps) {
@@ -582,6 +583,7 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
                     </Button>;
                   })}
                 </div>}
+                {!message.retracted && decisionSuggestion?.sourceId === message.id && decisionSuggestion.card}
                 {!message.retracted && assignmentSourceId === message.id && assignmentCard}
                 {!message.retracted && message.collaboration && <ProjectCollaboration key={message.collaboration.groupId}
                   messageId={message.id} link={message.collaboration}

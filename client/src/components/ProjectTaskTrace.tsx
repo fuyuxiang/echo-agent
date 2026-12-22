@@ -1,3 +1,4 @@
+import { parseProjectMemory, projectTaskMemory } from "@/lib/project-memory";
 import { ArrowUpRight, FileText } from "lucide-react";
 import type { ProjectTasksProps } from "./ProjectTasks";
 import type { SessionSummary } from "@/lib/types";
@@ -72,7 +73,9 @@ export function ProjectTaskTrace({ config, task, rows, sessions, select }: Props
     sameDiscussion ? config.sourceMessages ?? [] : [], sameDiscussion ? config.chatExperts ?? [] : []) : undefined;
   const expertNames = (task.remote?.expertIds ?? local?.expertIds)?.map(id =>
     (sameDiscussion && config.chatExperts?.find(expert => expert.id === id)?.name) || "原项目专家");
-  const decisions = (task.private ? project.decisions : snapshot?.decisions)?.filter(decision =>
+  const used = projectTaskMemory(project, task, account, sharedId, snapshot);
+  const changed = used && (used.omitted > 0 || used.decisions.some(entry => entry.changed));
+  const decisions = task.sessionId ? undefined : (task.private && !local?.originShared ? project.decisions : snapshot?.decisions)?.filter(decision =>
     decision.status === "active" && (references.some(r => r.kind === "decision" && r.id === decision.id)
       || decision.sourceTaskId === (task.remoteId ?? task.id)));
   const sourceMessage = source && sameDiscussion ? config.sourceMessages?.find(message => message.id === source.id) : undefined;
@@ -138,7 +141,20 @@ export function ProjectTaskTrace({ config, task, rows, sessions, select }: Props
         onClick={() => onOpenAsset?.(file.id, !task.private && !inputsById.get(file.id)?.localOnly)}>{file.title}{inputsById.get(file.id)?.localOnly && " · 本机附件"} {file.version && "V" + file.version}<ArrowUpRight size={14} /></button>)}
       {staleInput && <p className="project-inline-error">输入资料已变化或不可访问，请核对后再执行。已有成果可能需要更新。</p>}
     </section>}
-    {!!decisions?.length && <section><h4>相关决定</h4>{decisions.map(d => <p key={d.id}>{d.content}</p>)}</section>}
+    {!!decisions?.length && <section><h4>相关决定</h4>{decisions.map(d => <p key={d.id}>{parseProjectMemory(d.content).content}</p>)}</section>}
+    {changed && <div className="project-task-note">
+      项目决定已变更或失效。已有会话不会自动改用新要求。
+      {config.onReplan && (!sharedId || !task.private || local?.originShared) && <button type="button" className="pd-btn" onClick={() => config.onReplan?.(task)}>按新要求起草任务</button>}
+    </div>}
+    {!!used?.decisions.length && <details className="project-used-decisions">
+      <summary>查看执行依据 · {used.decisions.length}</summary>
+      {used.decisions.map(d => <div key={d.id}>
+        <p>{d.changed && "执行时版本 · "}{parseProjectMemory(d.content).content}</p>
+        {d.rationale && <small>{d.rationale}</small>}
+        {!d.changed && d.sourceMessageId && onOpenSourceMessage && <button type="button" className="project-task-link"
+          onClick={() => onOpenSourceMessage(d.sourceMessageId!, !!used.account)}>查看来源对话<ArrowUpRight size={14} /></button>}
+      </div>)}
+    </details>}
     {!!linkedTasks.length && <section><h4>关联任务</h4>{linkedTasks.map(ref => {
       const row = local?.originShared ? rows.find(r => r.remoteId === ref.id) : byId.get(ref.id);
       return row ? taskLink(row) : <small key={ref.id}>原任务已移除或不可访问</small>;

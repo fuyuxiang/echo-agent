@@ -28,7 +28,9 @@ it.skipIf(!dist)("connects real desktop assignment, authorization and task proje
   const { projectTaskRows } = await import("../src/lib/project-tasks");
   const { taskInputs } = await import("../src/lib/project-task-inputs");
   const { authorizeExecution, processExecutionGrant } = await import("../src/lib/project-execution-grants");
-  const { teamProjectRequest } = await import("../src/lib/team-project-client");
+  const { saveProjectDecision } = await import("../src/lib/project-decision");
+  const { teamProjectMemory } = await import("../src/lib/project-memory");
+  const { teamProjectRequest, projectCollaborationCapabilities } = await import("../src/lib/team-project-client");
 
   const folder = mkdtempSync(join(tmpdir(), "echo-client-server-"));
   const db = openDb({ path: ":memory:" });
@@ -71,6 +73,8 @@ it.skipIf(!dist)("connects real desktop assignment, authorization and task proje
       switch (action) {
         case "conversation": return request("GET", base + "/conversation?before=" + body.before);
         case "snapshot": return read();
+        case "createDecision": return request("POST", base + "/decisions", body);
+        case "updateDecision": return request("PATCH", base + "/decisions/" + resourceId, body);
         case "createAssignments": return request("POST", base + "/assignments", body);
         case "grantExecution": return request("POST", base + "/tasks/" + resourceId + "/grant", body);
         case "claimTask": return request("POST", base + "/tasks/" + resourceId + "/claim", body);
@@ -78,6 +82,11 @@ it.skipIf(!dist)("connects real desktop assignment, authorization and task proje
       }
     });
 
+    // No model is configured in this fixture. An assignment must not become
+    // a project fact even though the new server advertises automatic memory.
+    expect((await projectCollaborationCapabilities()).automaticProjectMemory).toBe(true);
+    expect((await teamProjectRequest("snapshot", id)).automaticMemories).toEqual([]);
+    expect((await request("GET", base, undefined, "author")).automaticMemories).toEqual([]);
     const page = await request("GET", base + "/conversation");
     const source = page.messages.find(m => m.text.includes("汇总"));
     const context = { sources: [source], people: state.members.map(m => ({ kind: "human", id: m.userId, name: m.displayName, username: m.username })),
@@ -124,6 +133,30 @@ it.skipIf(!dist)("connects real desktop assignment, authorization and task proje
     await processExecutionGrant(grant.id, start);
     expect(start).toHaveBeenCalledOnce();
     expect((await read()).tasks.find(t => t.id === brief.id)).toMatchObject({ executionBusy: true, status: "in_progress" });
+    // Verify the desktop's revision-checked confirmation against the actual service.
+    const initial = await request("POST", base + "/decisions", {
+      content: "[范围:批量查询] [约束] 单次批量查询最多 500 条", clientRequestId: randomUUID(),
+    }, "author");
+    const proposal = (await read()).decisions.find(d => d.id === initial.id);
+    expect(proposal.status).toBe("proposed");
+    expect(teamProjectMemory(await read(), "account", "后端批量查询").decisions).toEqual([]);
+    await request("PATCH", base + "/decisions/" + initial.id, { expectedRevision: proposal.revision, status: "active" });
+    const current = await read();
+    const previous = current.decisions.find(d => d.id === initial.id);
+    const text = "客户确认单次批量查询从 500 条调到 1,000 条";
+    await request("POST", base + "/conversation", { clientRequestId: randomUUID(), text }, "author");
+    const message = (await request("GET", base + "/conversation")).messages.find(m => m.text === text);
+    await saveProjectDecision({
+      ...scope, workspace: { ...scope.workspace, snapshot: current }, requestId: randomUUID(), source: message,
+      content: "[范围:批量查询] [约束] 单次批量查询最多 1,000 条", rationale: "客户确认", replaces: previous,
+    });
+    const next = await request("GET", base, undefined, "author");
+    expect(next.decisions.find(d => d.id === initial.id).status).toBe("superseded");
+    const active = next.decisions.find(d => d.status === "active");
+    expect(active).toMatchObject({ supersedesId: previous.id, sourceMessageId: message.id });
+    expect(teamProjectMemory(next, "author-account", "批量查询边界").decisions)
+      .toEqual([{ id: active.id, revision: active.revision }]);
+    expect(teamProjectMemory(next, "author-account", "登录页面").decisions).toEqual([]);
   } finally {
     vi.unstubAllGlobals();
     await app?.close();

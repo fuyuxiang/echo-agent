@@ -18,6 +18,7 @@ vi.mock("@/components/PlaceholderPage", () => ({PlaceholderPage: (props: Compone
   <button onClick={() => void props.onStartProjectConversation?.("project-no-cwd", "项目任务", "model-a", {
     cwd: useProjectsStore.getState().projects[0]?.cwd ?? null,
     expectedPermissionMode: "ask",
+    teamContext: useProjectsStore.getState().projects[0]?.originShared,
   }).catch(error => props.onToast?.(`发送失败：${String(error).replace(/^Error:\s*/, "")}`))}>发送项目草稿</button>
   </>}));
 vi.mock("@/components/TasksPanel", () => ({ TasksPanel: () => null }));
@@ -54,7 +55,7 @@ import { useSessionsStore } from "@/stores/sessions-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
-import { resetOrgSessionMirror } from "@/stores/org-session-store";
+import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 
 import { usePendingExpertStore } from "@/stores/pending-expert-store";
 const auth = { ready:true,runtimeReady:true,synchronized:true,providers:["model-a"],runtimeModels:["model-a"],defaultModelId:"model-a" };
@@ -84,6 +85,48 @@ async function create(entry: "发送项目草稿" | "启动项目") {
   }
   fireEvent.click(screen.getByRole("button",{name:entry}));
 }
+
+describe("团队项目中的个人会话", () => {
+  async function open(role: "collaborator" | "viewer") {
+    await start();
+    const originShared = { account: "account", projectId: "shared" };
+    act(() => {
+      useOrgSessionStore.getState().setSession({ loggedIn: true, accountId: "account", accountGeneration: 1 });
+      useProjectsStore.setState({ projects: useProjectsStore.getState().projects.map(p => ({
+        ...p, originShared, sharedProjects: { account: "shared" },
+      })) });
+      useKnowledgeStore.setState({ defaultSources: ["personal"] });
+    });
+    vi.mocked(invoke).mockImplementation(async command => command === "org_project_request" ? {
+      id: "shared", role, tasks: [], assets: [], members: [],
+      decisions: [{ id: "approved", content: "[约束] 只读快照", revision: 2, status: "active" }],
+    } : null);
+    await create("发送项目草稿");
+    return originShared;
+  }
+
+  it("按账号绑定，只取项目快照，不共享任务、正文或个人知识源", async () => {
+    const originShared = await open("collaborator");
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalledOnce());
+    const calls = vi.mocked(invoke).mock.calls.filter(([name]) => name === "org_project_request");
+    expect(calls).toEqual([["org_project_request", expect.objectContaining({ action: "snapshot", body: null })]]);
+    expect(invoke).toHaveBeenCalledWith("org_bind_project_session", expect.objectContaining({ taskId: null, projectId: "shared" }));
+    const record = useProjectsStore.getState().projects[0].conversations[0];
+    expect(record.originShared).toEqual(originShared);
+    expect(record.executionMemory).toEqual({ ...originShared, decisions: [{ id: "approved", revision: 2 }] });
+    expect(useKnowledgeStore.getState().sessionSources[record.sessionId]).toEqual([]);
+    expect(vi.mocked(client.agentSend).mock.calls[0][1]).toBe("项目任务");
+    act(() => useOrgSessionStore.getState().clearSession());
+    expect(useSessionsStore.getState().currentSessionId).toBeNull();
+  });
+
+  it("只读权限不能执行", async () => {
+    await open("viewer");
+    await screen.findByText(/项目权限不足/);
+    expect(client.agentNewSession).not.toHaveBeenCalled();
+    expect(client.agentSend).not.toHaveBeenCalled();
+  });
+});
 
 describe.each(["发送项目草稿","启动项目"] as const)("%s creation recovery", entry => {
   it("创建期间离开项目，迟到结果注册原项目但不重新选择会话", async () => {

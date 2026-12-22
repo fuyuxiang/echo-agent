@@ -1,0 +1,9 @@
+/* The project content pane already supplies horizontal gutters. */
+.project-workspace .home {
+  padding-inline: 0;
+  background: transparent;
+}
+
+.project-workspace .home .echo-composer {
+  box-shadow: var(--echo-shadow-input);
+}

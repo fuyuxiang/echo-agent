@@ -1490,7 +1490,7 @@ impl SessionActor {
             }
         };
         let blocked = |name: &str, input: &ToolInput, office: Option<&OfficeCall>| {
-            (super::desktop_delivery::memory_tool(name) && !self.memory.is_enabled())
+            (super::desktop_delivery::memory_tool(name) && !self.global_memory_tools_enabled())
                 || (delivery.has_refusal()
                     && (delivery.blocks(&desktop_action(input, office, cwd, display))
                         || office

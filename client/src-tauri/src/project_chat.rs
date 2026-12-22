@@ -256,7 +256,7 @@ pub(crate) fn open(path: &Path) -> Result<Connection, String> {
     Ok(connection)
 }
 
-fn project_database(project_id: &str) -> Result<Connection, String> {
+pub(crate) fn project_database(project_id: &str) -> Result<Connection, String> {
     open(&crate::projects::project_conversation_path(project_id)?)
 }
 
@@ -947,8 +947,14 @@ pub fn project_conversation_send(
     model_id: Option<String>,
     allow_replies: Option<bool>,
 ) -> Result<Message, String> {
+    let generation = crate::org::knowledge_account_generation();
     let project = project_record(&project_id)?;
     let mut connection = project_database(&project_id)?;
+    let before = connection.total_changes();
+    let memory_model = project["defaultModelId"]
+        .as_str()
+        .or(model_id.as_deref())
+        .map(str::to_owned);
     let message = add_message(
         &mut connection,
         &project_id,
@@ -957,9 +963,48 @@ pub fn project_conversation_send(
         model_id,
         allow_replies.unwrap_or(true),
     )?;
+    // No catch-up on imported history, quota-blocked sends or idempotent retries.
+    if allow_replies == Some(true) && connection.total_changes() > before && memory_source(&message)
+    {
+        if let Some(model) = memory_model {
+            crate::project_personal_memory::discussion(
+                app.clone(),
+                project_id.clone(),
+                message.id.clone(),
+                message.revision,
+                message.text.clone(),
+                model,
+                generation,
+            );
+        }
+    }
     emit(&app, &project_id);
     kick(app, project_id);
     Ok(message)
+}
+
+fn memory_source(message: &Message) -> bool {
+    message.author.id == USER
+        && message.author.kind == "human"
+        && !message.retracted
+        && message.references.is_empty()
+        && message.attachments.is_empty()
+        && message.reply_to.is_none()
+        && message.collaboration.is_none()
+}
+
+pub(crate) fn current_memory_source(
+    connection: &Connection,
+    id: &str,
+    revision: u32,
+    text: &str,
+) -> bool {
+    read_message(connection, id)
+        .ok()
+        .flatten()
+        .is_some_and(|message| {
+            memory_source(&message) && message.revision == revision && message.text == text
+        })
 }
 
 fn preserve_revision(connection: &Connection, message: &Message) -> Result<(), String> {
@@ -2285,6 +2330,23 @@ impl ProjectModelCall<'_> {
         }
         Ok(result)
     }
+}
+
+/// Use the same tool-free transport, access policy and per-project usage meter.
+pub(crate) async fn classify_private_memory(
+    app: &AppHandle,
+    project_id: &str,
+    model_id: &str,
+    system: &str,
+    data: Value,
+) -> Result<String, String> {
+    let call = ProjectModelCall {
+        app,
+        project_id,
+        client: model_client()?,
+    };
+    let response = call.complete(model_id, system, data).await?;
+    Ok(json_body(&response).to_owned())
 }
 
 #[derive(Deserialize)]

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ProjectDetailView } from "../ProjectDetailView";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
-import { useSessionsStore } from "@/stores/sessions-store";
+import { HOME_DRAFT_KEY, useSessionsStore } from "@/stores/sessions-store";
 import { usePermissionModeStore } from "@/stores/permission-mode-store";
 import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 import { filesystemPickDirectory, projectAssetsUse } from "@/lib/agent-client";
@@ -56,6 +56,11 @@ function resetStores(project: ProjectMeta = baseProject) {
   usePermissionModeStore.setState(usePermissionModeStore.getInitialState());
 }
 
+function openTaskList() {
+  fireEvent.click(screen.getByRole("button", { name: "我的会话记录" }));
+  fireEvent.click(screen.getByRole("button", { name: "全部任务" }));
+}
+
 async function send() {
   const button = screen.getByRole("button", { name: "发送" });
   await waitFor(() => expect(button).toBeEnabled());
@@ -70,9 +75,9 @@ it("reports the actual project tab for navigation and clears selection on unmoun
   const view = render(<ProjectDetailView {...props} initialTab="overview" navigationRequest={0} />);
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "overview" });
 
-  fireEvent.click(screen.getByRole("tab", { name: "任务" }));
+  fireEvent.click(screen.getByRole("tab", { name: "任务会话" }));
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "task" });
-  fireEvent.click(screen.getByRole("tab", { name: "讨论" }));
+  fireEvent.click(screen.getByRole("tab", { name: "对话" }));
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "conversation" });
 
   view.rerender(<ProjectDetailView {...props} initialTab="asset" navigationRequest={1} />);
@@ -118,6 +123,7 @@ it("shows a task-start failure in the inline detail and lets the user choose a w
  const start=vi.fn().mockRejectedValueOnce(new Error("无法解析会话工作区：/workspace")).mockResolvedValueOnce("started");
  vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/available");
  render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} onStartConversation={start} models={models} defaultModelId="model-a" picker={picker}/>);
+ openTaskList();
  fireEvent.click(screen.getByRole("button",{name:/待执行的工作/}));await waitFor(()=>expect(screen.getByRole("button",{name:"开始执行"})).toBeEnabled());
  fireEvent.click(screen.getByRole("button",{name:"开始执行"}));expect(await screen.findByRole("alert")).toHaveTextContent("工作目录不可用，请重新选择");
  expect(useProjectsStore.getState().projects[0].tasks[0].status).toBe("pending");
@@ -129,6 +135,7 @@ it("shows a task-start failure in the inline detail and lets the user choose a w
 it("explains an unconfirmed local start instead of silently resetting the task",async()=>{
  const project:ProjectMeta={...baseProject,tasks:[{id:"task",title:"启动未确认",status:"pending",scope:"personal",source:"manual"}]};resetStores(project);
  render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} onStartConversation={vi.fn().mockResolvedValue(undefined)} models={models} defaultModelId="model-a" picker={picker}/>);
+ openTaskList();
  fireEvent.click(screen.getByRole("button",{name:/启动未确认/}));await waitFor(()=>expect(screen.getByRole("button",{name:"开始执行"})).toBeEnabled());fireEvent.click(screen.getByRole("button",{name:"开始执行"}));
  expect(await screen.findByRole("alert")).toHaveTextContent("任务尚未启动");expect(useProjectsStore.getState().projects[0].tasks[0].status).toBe("pending");
 });
@@ -153,6 +160,7 @@ it("只向讨论任务传入已确认的文件版本，保留独立草稿及其�
     return "msg-run";
   });
   render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} onStartConversation={start} models={models} picker={picker} />);
+  openTaskList();
   fireEvent.click(screen.getByRole("button", { name: /整理讨论/ }));
   const run = screen.getByRole("button", { name: "开始执行" });
   await waitFor(() => expect(run).toBeEnabled());
@@ -171,6 +179,7 @@ it("本机提交材料的内容变化时不能验收旧版本", async () => {
   };
   resetStores(project);
   render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} picker={picker} />);
+  openTaskList();
   fireEvent.click(screen.getByRole("button", { name: /手工交付/ }));
   fireEvent.click(screen.getByRole("button", { name: "确认验收" }));
   vi.mocked(projectAssetsUse).mockRejectedValueOnce(new Error("交付副本内容已变化"));
@@ -184,6 +193,7 @@ it("accepts a manual task again after returning it for rework", async () => {
   const project: ProjectMeta = { ...baseProject, tasks: [{ id: "task", title: "手工交付", status: "completed", scope: "personal", source: "manual" }] };
   resetStores(project);
   render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} picker={picker} />);
+  openTaskList();
   fireEvent.click(screen.getByRole("button", { name: /手工交付/ }));
   fireEvent.click(screen.getByRole("button", { name: "退回修改" }));
   const rework = screen.getByRole("dialog", { name: "退回任务修改" });
@@ -215,9 +225,10 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     fireEvent.click(screen.getByRole("tab", { name: "资料与成果" }));
     const row = within(screen.getByRole("tabpanel")).getByText("A.md", { exact: true }).closest("article")!;
     fireEvent.click(within(row).getByRole("button", { name: "用于任务" }));
-    fireEvent.click(screen.getByRole("tab", { name: "任务" }));
+    fireEvent.click(screen.getByRole("tab", { name: "任务会话" }));
     const composer = screen.getByRole("textbox", { name: "输入问题或任务" }).closest(".echo-composer") as HTMLElement;
     expect(within(composer).getByRole("button", { name: "移除本次资料 A.md" })).toBeInTheDocument();
+    expect(within(composer).getByRole("textbox")).toHaveAttribute("placeholder", "如何处理此文件？");
     fireEvent.change(screen.getByRole("textbox", { name: "输入问题或任务" }), { target: { value: "use chosen evidence" } });
     await send();
     await waitFor(() => expect(start).toHaveBeenCalledWith("p1", "use chosen evidence", "model-a", expect.objectContaining({ cwd: "/workspace" })));
@@ -334,6 +345,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     fireEvent.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
     fireEvent.click(screen.getByRole("button", { name: "开启完全访问" }));
     expect(await screen.findByRole("button", { name: "完全访问权限" })).toBeVisible();
+    openTaskList();
     fireEvent.click(screen.getByRole("button", { name: /核对发布/ }));
     const run = screen.getByRole("button", { name: "开始执行" });
     await waitFor(() => expect(run).toBeEnabled());
@@ -343,6 +355,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
       cwd: "/task", expectedPermissionMode: "always-approve",
     }));
     fireEvent.click(screen.getByRole("button", { name: "返回任务列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回任务会话" }));
     expect(await screen.findByRole("button", { name: "完全访问权限" })).toBeInTheDocument();
     expect(useProjectsStore.getState().projects[0].defaultModelId).toBe("model-a");
     expect(useSessionsStore.getState().drafts["project-assets:p1"]).toBe(hasSeparateDraft ? '["a"]' : undefined);
@@ -379,15 +392,19 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     expect(screen.queryByText("本次任务上下文")).toBeNull();
     expect(screen.queryByText("项目默认偏好：")).toBeNull();
     expect(screen.queryByRole("group", { name: "本次项目资料" })).toBeNull();
-    expect(screen.getByRole("complementary", { name: "项目上下文" })).toBeVisible();
-    fireEvent.click(screen.getAllByRole("button", { name: "收起项目上下文" })[0]);
-    expect(screen.queryByRole("complementary", { name: "项目上下文" })).toBeNull();
+    const details = screen.getByRole("button", { name: "项目详情" });
+    expect(details).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("complementary")).toBeNull();
+    fireEvent.click(details);
+    expect(within(screen.getByRole("complementary")).getByRole("heading", { name: "项目详情" })).toBeVisible();
+    fireEvent.click(details);
+    expect(screen.queryByRole("complementary")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "项目设置" }));
     expect(screen.getByText("新任务执行偏好")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: /^项目指令/ })).toHaveValue(project.instructions ?? "");
   });
 
-  it("在项目输入框内显示任务执行设置", async () => {
+  it("任务会话与首页共用标题、工作目录栏和输入框，保留项目执行设置", async () => {
     resetStores({ ...baseProject, instructions: "只在完成时保存" });
     render(
       <ProjectDetailView
@@ -399,13 +416,17 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
         picker={picker}
       />,
     );
+    expect(screen.getByRole("heading", { name: "今天想完成什么？" })).toBeVisible();
+    const input = screen.getByRole("textbox", { name: "输入问题或任务" });
+    expect(input).toHaveAttribute("placeholder", "描述你的任务，/ 查找命令，@ 引用文件");
+    const workspace = screen.getByRole("button", { name: /工作目录：\/workspace/ });
+    expect(workspace.closest(".echo-composer__workspace-header")).toBeVisible();
     const settings = screen.getByRole("group", { name: "任务执行设置" });
-    expect(settings).toHaveTextContent("workspace");
     const permissions = await within(settings).findByRole("button", { name: "请求批准" });
-    expect(within(settings).getByRole("button", { name: /工作目录：\/workspace/ })).toBeInTheDocument();
     expect(permissions).toHaveAttribute("aria-haspopup", "menu");
-    const card = screen.getByRole("textbox", { name: "输入问题或任务" }).closest(".echo-composer");
-    expect(card).not.toHaveClass("echo-composer--home");
+    const card = input.closest(".echo-composer");
+    expect(card).toHaveClass("echo-composer--home");
+    expect(card).not.toHaveClass("echo-composer--compact");
     expect(card).toContainElement(settings);
   });
 
@@ -449,8 +470,9 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     expect(screen.getByText("请先在「设置 → 模型」配置模型")).toBeInTheDocument();
   });
 
-  it("切换任务和资料后恢复草稿", async () => {
+  it("切换任务会话和资料后恢复项目草稿，保留独立首页草稿", () => {
     resetStores();
+    useSessionsStore.getState().setDraft(HOME_DRAFT_KEY, "保留首页草稿");
     render(
       <ProjectDetailView
         project={baseProject}
@@ -462,16 +484,19 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
       />,
     );
     const composer = screen.getByRole("textbox", { name: "输入问题或任务" });
+    expect(composer).toHaveValue("");
     fireEvent.change(composer, { target: { value: "草稿 A" } });
+    expect(useSessionsStore.getState().drafts[HOME_DRAFT_KEY]).toBe("保留首页草稿");
+    expect(useSessionsStore.getState().drafts["project:p1"]).toBe("草稿 A");
     expect(composer).toHaveValue("草稿 A");
 
     fireEvent.click(screen.getByRole("tab", { name: "资料与成果" }));
     expect(screen.queryByPlaceholderText(/Shift\+Enter/)).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: "任务" }));
+    fireEvent.click(screen.getByRole("tab", { name: "任务会话" }));
     expect(screen.getByRole("textbox", { name: "输入问题或任务" })).toHaveValue("草稿 A");
   });
 
-  it("onStartConversation 接收发送时的目录、权限与附件准备", async () => {
+  it("项目会话沿用首页模型选择器，发送本次指定的模型、目录、权限与附件准备", async () => {
     resetStores();
     const onStartConversation = vi.fn<StartProjectConversation>().mockResolvedValue("session-1");
     render(
@@ -485,12 +510,16 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
       />,
     );
     const composer = screen.getByRole("textbox", { name: "输入问题或任务" });
+    fireEvent.click(screen.getByRole("button", { name: "模型 A" }));
+    fireEvent.click(screen.getByRole("option", { name: "模型 B" }));
+    expect(useSessionsStore.getState().drafts["project-model:p1"]).toBe("model-b");
     fireEvent.change(composer, { target: { value: "请分析附件" } });
     await send();
 
     await waitFor(() => expect(onStartConversation).toHaveBeenCalled());
     const [id, message, model, options] = onStartConversation.mock.calls[0];
-    expect([id, message, model]).toEqual(["p1", "请分析附件", "model-a"]);
+    expect([id, message, model]).toEqual(["p1", "请分析附件", "model-b"]);
+    expect(useSessionsStore.getState().drafts["project-model:p1"]).toBeUndefined();
     expect(options).toMatchObject({ cwd: "/workspace", expectedPermissionMode: "ask" });
     expect(await options?.prepareAttachments?.()).toEqual([]);
   });

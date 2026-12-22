@@ -1,4 +1,5 @@
 import { unifyProjectTasks, type SharedTaskLink, type SharedAssetLink } from "@/lib/project-tasks";
+import type { ProjectMemorySelection } from "@/lib/project-memory";
 import { isRemovedModelId } from "@/lib/retired-models";
 import { PROJECT_DELETED_MESSAGE } from "@/lib/team-project-client";
 import { create } from "zustand";
@@ -23,7 +24,9 @@ export interface ProjectConversation {
   sessionId: string;
   title: string;
   createdAt: string;
-  originShared?: ProjectOrganizationOrigin & { taskId: string };
+  /** No taskId for a personal session inside a team project. */
+  originShared?: ProjectOrganizationOrigin & { taskId?: string };
+  executionMemory?: ProjectMemorySelection;
   /** Concrete local catalog model bound to this conversation. */
   modelId?: string;
   /** Source for excluding generated reports from future report evidence. */
@@ -50,6 +53,13 @@ export interface LocalProjectDecision {
   updatedAt: string;
   sourceMessageId?: string;
   history?: { content: string; rationale: string; updatedAt: string }[];
+}
+
+/** updatedAt is also the local revision. Never reuse a timestamp after edits
+ * in one millisecond or a backwards adjustment of the local clock. */
+function nextDecisionRevision(previous?: string) {
+  const last = previous ? Date.parse(previous) : NaN;
+  return new Date(Number.isFinite(last) ? Math.max(last + 1, Date.now()) : Date.now()).toISOString();
 }
 export interface LocalProjectActivity {
   id: string;
@@ -551,14 +561,14 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
     })),
     recordActivity: (id, entry) => patch(id, p => entry.id && p.activity?.some(e => e.id === entry.id) ? p : ({ ...p, activity: [{ ...entry, id: entry.id ?? uid("event"), createdAt: new Date().toISOString() }, ...(p.activity ?? [])].slice(0, 500) })),
     saveDecision: (id, input, decisionId) => patch(id, p => {
-      const now = new Date().toISOString();
       const old = p.decisions?.find(d => d.id === decisionId);
+      const now = nextDecisionRevision(old?.updatedAt);
       const decision: LocalProjectDecision = old
         ? { ...old, ...input, updatedAt: now, history: [...(old.history ?? []), { content: old.content, rationale: old.rationale, updatedAt: old.updatedAt }] }
         : { ...input, id: uid("decision"), status: "active", createdAt: now, updatedAt: now };
       return { ...p, decisions: [decision, ...(p.decisions ?? []).filter(d => d.id !== decision.id)] };
     }),
-    setDecisionRetired: (id, decisionId, retired) => patch(id, p => ({ ...p, decisions: p.decisions?.map(d => d.id === decisionId ? { ...d, status: retired ? "retired" : "active", updatedAt: new Date().toISOString() } : d) })),
+    setDecisionRetired: (id, decisionId, retired) => patch(id, p => ({ ...p, decisions: p.decisions?.map(d => d.id === decisionId ? { ...d, status: retired ? "retired" : "active", updatedAt: nextDecisionRevision(d.updatedAt) } : d) })),
     addAssignment: async (id, items) => {
       const project = get().projects.find(p => p.id === id);
       const key = items[0]?.assignmentId;
@@ -688,6 +698,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
       const projects = get().projects;
       const target = projects.find((project) => project.id === id);
       if (!target) throw new Error("目标项目不存在");
+      if (distinct.some(session => session.projectAccount)) throw new Error("组织会话只能在原项目中使用");
       if (distinct.some(session => projects.some(project => projectOwnsSession(project, session.sessionId)))) {
         throw new Error("该会话已归属项目，请先移出原项目");
       }
@@ -727,6 +738,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
           modelId: fork.currentModelId,
           archived: !!fork.archived,
           ...(conversation?.originShared && { originShared: conversation.originShared }),
+          ...(conversation?.executionMemory && { executionMemory: conversation.executionMemory }),
           // Work-item-only legacy references have no context provenance;
           // their new conversation receives the current contract once.
           pendingProjectContext: conversation ? !!conversation.pendingProjectContext : true,
@@ -739,6 +751,10 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
       const projects = get().projects;
       const project = projects.find((item) => item.id === id);
       if (!project || !projectOwnsSession(project, sessionId)) throw new Error("会话已不在该项目中");
+      if (project.conversations.some(c => c.sessionId === sessionId && c.originShared)
+        || project.tasks.some(t => t.sessionId === sessionId && t.originShared)) {
+        throw new Error("组织会话只能在原项目中使用");
+      }
       const next = projects.map((project) => {
         if (project.id !== id) return project;
         const plans = project.plans.map((plan) => {

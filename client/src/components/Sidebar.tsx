@@ -10,7 +10,8 @@ import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stor
 import { useProjectsStore, type ProjectPanelRequest } from "@/stores/projects-store";
 import { projectSessionTitle } from "@/lib/project-context";
 import type { ProjectViewSelection } from "@/lib/project-view";
-import { sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
+import { projectVisibleToAccount, sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
+import { useProjectSessionVisibility } from "@/lib/project-session-visibility";
 import { IS_MACOS, IS_WINDOWS } from "@/lib/platform";
 import { shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
 import { useModalPresence } from "@/lib/use-modal-focus";
@@ -716,7 +717,10 @@ export function Sidebar({
   const sessionsError = useSessionsStore((s) => s.error);
 
   // Real project entities are the only nodes shown in the 项目 section.
-  const projects = useProjectsStore((s) => s.projects);
+  const projectCatalog = useProjectsStore((s) => s.projects);
+  const projectAccount = sharedCatalog.enabled ? sharedCatalog.account : undefined;
+  const projects = useMemo(() => projectCatalog.filter(project => projectVisibleToAccount(project, projectAccount)), [projectCatalog, projectAccount]);
+  const { blocked, bound } = useProjectSessionVisibility(independent);
   const remoteProjects = useMemo(() => sharedCatalog.projects.filter(remote =>
     !projects.some(project => sharedProjectId(project, sharedCatalog.account) === remote.id)),
   [projects, sharedCatalog.projects, sharedCatalog.account]);
@@ -865,8 +869,8 @@ export function Sidebar({
   }, [sidebarLayout?.collapsed, sidebarLayout?.resizing]);
 
   const allSessions = useMemo(
-    () => independent.filter((session) => !session.hidden),
-    [independent],
+    () => independent.filter((session) => !session.hidden && !blocked.has(session.sessionId)),
+    [independent, blocked],
   );
 
   const openDiscussionMenu = (event: SessionMenuEvent, projectId: string) => {
@@ -1495,6 +1499,7 @@ export function Sidebar({
               const projectConversations = proj.conversations.filter((conversation) => (
                 !(sessionSummaryById.get(conversation.sessionId)?.archived ?? conversation.archived)
                 && !hiddenSessionIds.has(conversation.sessionId)
+                && !blocked.has(conversation.sessionId)
               ));
               const selected = activeNav === "项目" && projectView?.projectId === proj.id;
               const sharedId = sharedCatalog.enabled ? sharedProjectId(proj, sharedCatalog.account) : undefined;
@@ -1760,10 +1765,10 @@ export function Sidebar({
           onBatch={!batchMode && !contextMenu.projectId && selectableTasks.some(session => session.sessionId === contextMenu.sessionId)
             ? startBatchMode : undefined}
           onArchive={handleArchive}
-          onDetach={contextMenu.projectId
+          onDetach={contextMenu.projectId && !bound.has(contextMenu.sessionId)
             ? (sessionId) => detachFromProject(contextMenu.projectId!, sessionId)
             : undefined}
-          onMoveToProject={!contextMenu.projectId ? openMoveDialog : undefined}
+          onMoveToProject={!contextMenu.projectId && !bound.has(contextMenu.sessionId) ? openMoveDialog : undefined}
           onOpenWorkspace={menuWorkspace ? () => { void openSessionWorkspaceFolder(menuWorkspace, { onToast }); } : undefined}
           onWeixin={async (sessionId) => {
             try { onToast?.(await weixinHandoff(sessionId)); }

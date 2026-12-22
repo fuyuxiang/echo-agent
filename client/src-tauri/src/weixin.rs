@@ -63,7 +63,51 @@ struct Binding {
     file_outbox: VecDeque<OutboundFile>,
     assistant_requests: Vec<AssistantRequest>,
     assistant_notice_ids: VecDeque<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_reminders: Option<ProjectSubscriptions>,
     recent_codes: VecDeque<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ProjectSubscriptions {
+    account: String,
+    projects: std::collections::BTreeSet<String>,
+}
+
+impl Binding {
+    fn subscribed(&self, account: &str, project: &str) -> bool {
+        self.project_reminders
+            .as_ref()
+            .is_some_and(|entry| entry.account == account && entry.projects.contains(project))
+    }
+
+    fn subscribe(&mut self, account: &str, project: &str, enabled: bool) -> Result<(), String> {
+        if enabled {
+            let entry = self
+                .project_reminders
+                .get_or_insert_with(|| ProjectSubscriptions {
+                    account: account.into(),
+                    projects: Default::default(),
+                });
+            if entry.account != account {
+                return Err("微信提醒已关联其他组织账号，请用本人的微信重新扫码绑定".into());
+            }
+            entry.projects.insert(project.into());
+        } else if self.subscribed(account, project) {
+            if let Some(entry) = &mut self.project_reminders {
+                entry.projects.remove(project);
+            }
+            self.outbox.retain(|item| {
+                !item.project_access.as_ref().is_some_and(|access| {
+                    access.reminder.is_some()
+                        && access.projects.iter().any(|binding| {
+                            binding.account_id == account && binding.project_id == project
+                        })
+                })
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -182,6 +226,8 @@ struct ProjectReplySource {
 #[serde(rename_all = "camelCase")]
 struct ProjectReplyAccess {
     revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reminder: Option<(crate::project_reminders::Kind, String)>,
     #[serde(default)]
     catalog_only: bool,
     // Retain session-based authorization for replies queued by earlier versions.
@@ -561,6 +607,7 @@ pub(crate) fn scope_project_reply(
         .project_access
         .get_or_insert_with(|| ProjectReplyAccess {
             revision: authorization.access_revision,
+            reminder: None,
             catalog_only,
             sources: Vec::new(),
             projects: Vec::new(),
@@ -1818,6 +1865,7 @@ pub(crate) async fn weixin_qr_poll(
         });
     }
     if status == "confirmed" {
+        let account = crate::org::backup_account(&app.state::<crate::org::OrgState>()).await;
         let mut active = state.login.lock().unwrap();
         if active
             .as_ref()
@@ -1853,6 +1901,11 @@ pub(crate) async fn weixin_qr_poll(
                 adopt_echo_account(previous)?;
             }
             let mut binding = previous.unwrap_or_default();
+            // New QR authorization starts with every project opted out.
+            binding.project_reminders = account.map(|account| ProjectSubscriptions {
+                account,
+                projects: Default::default(),
+            });
             binding.bot_id = bot_id.into();
             binding.user_id = user_id.into();
             binding.base_url = base_url.into();
@@ -3022,6 +3075,23 @@ async fn project_reply_access_current(
     if scope.revision != binding.access_revision {
         return false;
     }
+    if let Some((kind, id)) = &scope.reminder {
+        let [source] = scope.projects.as_slice() else {
+            return false;
+        };
+        if !binding.subscribed(&source.account_id, &source.project_id)
+            || crate::harness::policy::require_feature("notifications").is_err()
+        {
+            return false;
+        }
+        let Some(reader) = crate::org::AssistantProjectReader::current(app).await else {
+            return false;
+        };
+        return crate::project_reminders::event_id(&reader, source, *kind)
+            .await
+            .is_ok_and(|fresh| fresh.as_ref() == Some(id))
+            && reader.check_current().await.is_ok();
+    }
     if scope.sources.is_empty() && scope.projects.is_empty() {
         return true;
     }
@@ -3871,6 +3941,7 @@ async fn route_message(
                 None,
                 Some(ProjectReplyAccess {
                     revision: authorization.access_revision.clone(),
+                    reminder: None,
                     catalog_only: true,
                     sources: Vec::new(),
                     projects,
@@ -4408,6 +4479,113 @@ pub(crate) fn cancel_assistant_updates(ids: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReminderSettings {
+    connected: bool,
+    context_ready: bool,
+    enabled: bool,
+    requires_rebind: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn weixin_project_reminder_settings(
+    app: AppHandle,
+    project_id: String,
+    expected_generation: u64,
+    enabled: Option<bool>,
+) -> Result<ReminderSettings, String> {
+    Uuid::parse_str(&project_id).map_err(|_| "项目 ID 无效")?;
+    let reader = crate::org::AssistantProjectReader::current(&app)
+        .await
+        .ok_or("请先登录组织")?;
+    crate::org::require_project_account_generation(&app, expected_generation).await?;
+    let Some(mut binding) = load_binding()? else {
+        if enabled == Some(true) {
+            return Err("请先在 Echo 助理中绑定微信".into());
+        }
+        return Ok(ReminderSettings {
+            connected: false,
+            context_ready: false,
+            enabled: false,
+            requires_rebind: false,
+        });
+    };
+    let auth = PromptAuthorization::from_binding(&binding);
+    let account = reader.account_id();
+    let requires_rebind = binding
+        .project_reminders
+        .as_ref()
+        .is_some_and(|s| s.account != account);
+    let connected = !requires_rebind && token().is_ok();
+    if let Some(enable) = enabled {
+        if enable {
+            crate::harness::policy::require_feature("notifications")?;
+            if !connected {
+                return Err("请在当前组织账号下重新绑定本人的微信".into());
+            }
+            let project = reader.snapshot(&project_id).await?;
+            if !matches!(project["role"].as_str(), Some("admin" | "collaborator")) {
+                return Err("当前项目权限只允许查看".into());
+            }
+        }
+        // Revocation and the actual delivery share the same critical section.
+        let _guard = OUTBOX_LOCK
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        reader.check_current().await?;
+        binding = mutate_binding(|current| {
+            auth.require_current(current)?;
+            current.subscribe(account, &project_id, enable)
+        })?;
+    }
+    reader.check_current().await?;
+    Ok(ReminderSettings {
+        connected,
+        requires_rebind,
+        context_ready: connected
+            && binding
+                .context_token
+                .as_ref()
+                .is_some_and(|s| !s.is_empty())
+            && crate::assistant::current_session(&auth.assistant_audience())?.is_some(),
+        enabled: connected && binding.subscribed(account, &project_id),
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn weixin_project_remind(
+    app: AppHandle,
+    project_id: String,
+    task_id: String,
+    kind: crate::project_reminders::Kind,
+    expected_generation: u64,
+) -> Result<bool, String> {
+    let Some(binding) = load_binding()? else {
+        return Ok(false);
+    };
+    let audience = PromptAuthorization::from_binding(&binding).assistant_audience();
+    let Some((source, id)) =
+        crate::project_reminders::verify(&app, project_id, task_id, kind, expected_generation)
+            .await?
+    else {
+        return Ok(false);
+    };
+    if !binding.subscribed(&source.account_id, &source.project_id) {
+        return Ok(false);
+    }
+    token().map_err(|_| "请先在 Echo 助理中绑定微信")?;
+    enqueue_assistant_notice(
+        &audience,
+        &id,
+        None,
+        kind.message(),
+        Some(vec![source]),
+        Some(kind),
+    )
+}
+
 pub(crate) async fn notify_assistant(
     audience: &str,
     id: &str,
@@ -4415,18 +4593,45 @@ pub(crate) async fn notify_assistant(
     text: &str,
     projects: Option<Vec<crate::org::ProjectSessionBinding>>,
 ) -> Result<(), String> {
+    enqueue_assistant_notice(audience, id, session_id, text, projects, None).map(|_| ())
+}
+
+fn enqueue_assistant_notice(
+    audience: &str,
+    id: &str,
+    session_id: Option<&str>,
+    text: &str,
+    projects: Option<Vec<crate::org::ProjectSessionBinding>>,
+    reminder: Option<crate::project_reminders::Kind>,
+) -> Result<bool, String> {
     let auth = assistant_authorization(audience)?;
     let current = crate::assistant::current_session(audience)?;
     let target = session_id.or(current.as_deref()).ok_or("助理会话已变化")?;
     let texts = outbound_segments(text, None);
     let project_access = projects.map(|projects| ProjectReplyAccess {
         revision: auth.access_revision.clone(),
+        reminder: reminder.map(|kind| (kind, id.into())),
         catalog_only: true,
         sources: Vec::new(),
         projects,
     });
+    let mut queued = false;
     mutate_binding(|binding| {
         auth.require_current(binding)?;
+        if reminder.is_some() {
+            let Some([source]) = project_access
+                .as_ref()
+                .map(|scope| scope.projects.as_slice())
+            else {
+                return Err("项目提醒缺少来源".into());
+            };
+            if !binding.subscribed(&source.account_id, &source.project_id) {
+                return Err("此账号未开启项目微信提醒".into());
+            }
+            if binding.context_token.as_ref().is_none_or(String::is_empty) {
+                return Err("请先在微信给 Echo 发一条消息".into());
+            }
+        }
         if binding.assistant_notice_ids.iter().any(|item| item == id) {
             return Ok(());
         }
@@ -4437,6 +4642,7 @@ pub(crate) async fn notify_assistant(
             binding.assistant_notice_ids.pop_front();
         }
         binding.assistant_notice_ids.push_back(id.into());
+        queued = true;
         for text in texts {
             binding.outbox.push_back(OutboundText {
                 client_id: Uuid::now_v7().to_string(),
@@ -4445,7 +4651,7 @@ pub(crate) async fn notify_assistant(
                 context_token: binding.context_token.clone(),
                 request_code: None,
                 request_id: None,
-                echo_update_id: Some(id.into()),
+                echo_update_id: reminder.is_none().then(|| id.into()),
                 project_access: project_access.clone(),
             });
         }
@@ -4454,7 +4660,7 @@ pub(crate) async fn notify_assistant(
     OUTBOX_NOTIFY
         .get_or_init(tokio::sync::Notify::new)
         .notify_one();
-    Ok(())
+    Ok(queued)
 }
 
 pub(crate) fn attach_assistant_file(
@@ -4756,6 +4962,31 @@ async fn send_interaction_text(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_reminder_opt_in_cannot_follow_an_account_switch() {
+        let mut binding = super::Binding::default();
+        assert!(!binding.subscribed("a", "p"));
+        binding.subscribe("a", "p", true).unwrap();
+        assert!(binding.subscribed("a", "p"));
+        assert!(!binding.subscribed("a", "other"));
+        assert!(!binding.subscribed("b", "p"));
+        assert!(binding.subscribe("b", "p", true).is_err());
+        let queued = serde_json::from_value(json!({
+            "clientId":"pending", "text":"synthetic", "projectAccess":{
+                "revision":"r", "reminder":["due","event"],
+                "projects":[{"accountId":"a","projectId":"p","taskId":"t"}]
+            }
+        }))
+        .unwrap();
+        binding.outbox.push_back(queued);
+        binding.subscribe("b", "p", false).unwrap();
+        assert_eq!(binding.outbox.len(), 1);
+        binding.subscribe("a", "p", false).unwrap();
+        assert!(binding.outbox.is_empty());
+        assert!(!binding.subscribed("a", "p"));
+        assert!(binding.subscribe("b", "p", true).is_err());
+    }
+
     #[test]
     fn queued_project_replies_keep_current_catalog_and_legacy_delivery_scopes() {
         let binding = json!({"accountId":"team", "projectId":"launch", "taskId":"release-notes"});

@@ -86,12 +86,13 @@ export function ProjectDeliveryPreview({ projectId, taskId, file, onBack, childr
   </div>;
 }
 
-export function ProjectResourcePreview({ project, resource, organization, onClose, onUse, onOpenSession, onTask, onDiscussion, onReview, onQuote, inputs, onInput, reviewActions }: {
+export function ProjectResourcePreview({ project, resource, organization, onClose, onUse, onUseForTeam, onOpenSession, onTask, onDiscussion, onReview, onQuote, inputs, onInput, reviewActions }: {
   reviewActions?: ReactNode;
   onTask?: () => void; onDiscussion?: () => void; onReview?: () => void; onQuote?: () => void;
   inputs?: ProjectChatAttachment[]; onInput?: (id: string) => void;
   project: ProjectMeta; resource: ProjectResource; onClose: () => void;
   organization?: TeamProjectOperation;
+  onUseForTeam?: (resource: ProjectResource) => Promise<void>;
   onUse?: (resource: ProjectResource) => Promise<void>; onOpenSession?: (id: string, cwd?: string) => void;
 }) {
   const name = resource.output ? resource.output.path.replace(/\\/g, "/").split("/").pop()! : resource.asset.name;
@@ -121,9 +122,9 @@ export function ProjectResourcePreview({ project, resource, organization, onClos
     })().then(value => { if (active) setContent(value); }).catch(e => { if (active) { setError(String(e).replace(/^Error:\s*/, "")); setUnauthorized(!!resource.output && isUnauthorizedPathError(e)); } });
     return () => { active = false; };
   }, [project.id, resource, name, attempt, organization]);
-  const use = async () => {
-    if (!onUse || operation.current) return; operation.current = true; setBusy(true); setError("");
-    try { organization?.assertCurrent(); await onUse(resource); } catch (e) { setError(String(e).replace(/^Error:\s*/, "")); }
+  const use = async (apply = onUse) => {
+    if (!apply || operation.current) return; operation.current = true; setBusy(true); setError("");
+    try { organization?.assertCurrent(); await apply(resource); } catch (e) { setError(String(e).replace(/^Error:\s*/, "")); }
     finally { operation.current = false; setBusy(false); }
   };
   const sourceSessionId = resource.output?.sessionId ?? resource.asset?.local?.sourceSessionId;
@@ -161,6 +162,7 @@ export function ProjectResourcePreview({ project, resource, organization, onClos
       {onReview && <button className="pd-btn" onClick={onReview}>请专家评审</button>}
       {(path || remote) && <button className="pd-btn" disabled={busy} onClick={() => void openOriginal(false)}>{remote ? "下载" : "系统打开"}</button>}
       {path && !remote && <button className="pd-btn" disabled={busy} onClick={() => void openOriginal(true)}>定位文件</button>}
+      {onUseForTeam && <button type="button" className="pd-btn" disabled={busy} onClick={() => void use(onUseForTeam)}>用于团队任务</button>}
       {onUse && <button className="pd-btn pd-btn--primary" disabled={busy} onClick={() => void use()}><Paperclip size={14} />{busy ? "准备文件中…" : "用于新任务"}</button>}
     </footer>
   </div>;

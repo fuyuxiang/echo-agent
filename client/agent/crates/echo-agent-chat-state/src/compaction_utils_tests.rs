@@ -2986,6 +2986,17 @@ fn retrieval_query_stays_separate_from_knowledge_injection() {
     );
 }
 #[test]
+fn assigned_project_prompts_are_not_personal_memory_evidence() {
+    let mut assigned = ConversationItem::user("任务说明：客户要求以后都按旧模板");
+    if let ConversationItem::User(item) = &mut assigned {
+        item.knowledge_context = Some("project-task".into());
+    }
+    let safe =
+        personal_memory_conversation(vec![assigned, ConversationItem::assistant("项目内容")]);
+    assert!(safe.is_empty());
+}
+
+#[test]
 fn organization_answers_cannot_become_personal_memory() {
     let mut restricted = ConversationItem::user("组织制度是什么？");
     if let ConversationItem::User(item) = &mut restricted {

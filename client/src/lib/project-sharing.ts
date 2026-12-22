@@ -18,6 +18,12 @@ export function projectPublicationLinks(projectId: string, account: string, shar
     return { tasks: strings(value.createdTasks), assets: strings(value.createdAssets) };
   } catch { return { tasks: {}, assets: {} }; }
 }
+/** An organization mirror never becomes another account’s local project.
+ * A local project shared later is still owned by its local creator. */
+export function projectVisibleToAccount(project: ProjectMeta, account?: string) {
+  return !project.originShared || project.originShared.account === account;
+}
+
 export function sharedProjectId(project: ProjectMeta, account: string): string | undefined {
   const linked = project.sharedProjects?.[account];
   const deleted = project.deletedSharedProjects?.[account];

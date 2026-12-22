@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
+import { useProjectSessionVisibility } from "@/lib/project-session-visibility";
 import { useSettingsDraft } from "@/lib/settings-drafts";
 import { openWorkBackup } from "@/lib/work-backup";
 import { SESSION_DELETION_NOTICE } from "@/lib/side-chat-lifecycle";
@@ -85,6 +86,7 @@ export function ArchivedSessionsSettingsPanel({
   onToast,
 }: ArchivedSessionsSettingsPanelProps) {
   const sessions = useSessionsStore((state) => state.independent);
+  const { blocked } = useProjectSessionVisibility(sessions);
   const projects = useProjectsStore((state) => state.projects);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<ArchiveScope>("all");
@@ -126,7 +128,7 @@ export function ArchivedSessionsSettingsPanel({
   }, [projects]);
 
   const archived = useMemo<ArchivedSessionEntry[]>(() => sessions
-    .filter((session) => session.archived && !session.hidden)
+    .filter((session) => session.archived && !session.hidden && !blocked.has(session.sessionId))
     .map((session) => ({
       sessionId: session.sessionId,
       title: session.title || "未命名会话",
@@ -139,7 +141,7 @@ export function ArchivedSessionsSettingsPanel({
       const aTime = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
       const bTime = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
       return bTime - aTime;
-    }), [projectContextBySession, sessions]);
+    }), [projectContextBySession, sessions, blocked]);
 
   const standaloneCount = archived.filter((entry) => !entry.projectId).length;
   const projectCount = archived.length - standaloneCount;

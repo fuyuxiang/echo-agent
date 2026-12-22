@@ -42,6 +42,7 @@ export interface ProjectTasksProps {
   onOpenAsset?: (id: string, shared: boolean) => void;
   onCreateTask?: () => void;
   onScheduleTask?: (row: UnifiedTask) => void;
+  onReplan?: (row: UnifiedTask) => void;
   onDecision?: (row: UnifiedTask) => void;
   beforeReview?: (row: UnifiedTask, currentOutputs: TaskArtifact[], decision: "accepted" | "returned") => Promise<string[]>;
   project: ProjectMeta; account: string; sharedId?: string; workspace: ProjectWorkspace;

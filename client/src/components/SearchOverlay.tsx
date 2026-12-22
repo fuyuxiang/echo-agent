@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Search, X } from "lucide-react";
 import { useSessionsStore } from "@/stores/sessions-store";
+import { useProjectSessionVisibility } from "@/lib/project-session-visibility";
 import { agentFindSessionSummary, sessionSearchPage } from "@/lib/agent-client";
 import type { SearchHit, SessionSummary } from "@/lib/types";
 import { useModalFocus } from "@/lib/use-modal-focus";
@@ -48,7 +49,8 @@ export function SearchOverlay({
   const homeCwd = useSessionsStore((s) => s.homeCwd);
   // Archive means leaving active work surfaces. Archived content is searched
   // and managed exclusively in Settings > Archived until it is restored.
-  const sessions = independent.filter((session) => !session.archived && !session.hidden);
+  const { blocked } = useProjectSessionVisibility(independent);
+  const sessions = independent.filter((session) => !session.archived && !session.hidden && !blocked.has(session.sessionId));
   const [query, setQuery] = useState("");
   const hasQuery = query.trim().length > 0;
   const [remoteHits, setRemoteHits] = useState<SearchHit[]>([]);
@@ -186,7 +188,7 @@ export function SearchOverlay({
 
   // Prefer the FTS result for duplicate ids because it carries the matching
   // message snippet; keep title-only local rows for ids FTS did not return.
-  const unavailableIds = new Set([...deletedSessionIds, ...independent
+  const unavailableIds = new Set([...blocked, ...deletedSessionIds, ...independent
     .filter((session) => session.archived || session.hidden)
     .map((session) => session.sessionId)]);
   const visibleRemoteHits = remoteHits.filter((hit) => !unavailableIds.has(hit.sessionId));

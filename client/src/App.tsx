@@ -3,7 +3,11 @@ import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
 import { AssistantWelcome, AssistantWeixinDialog } from "@/components/AssistantWelcome";
 import { assistantChatUpdates, assistantChatVisible, assistantLegacyMessages, assistantOpen, assistantPreferences, assistantSessionScope, assistantUnreadCount, type AssistantChatUpdate, type AssistantLegacyMessage, type AssistantPreferences, type AssistantSessionScope } from "@/lib/assistant-client";
 import { bindTeamProjectSession, canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, teamProjectRequest, type OpenTeamExecution, type TeamProjectSnapshot, type StartTeamWork } from "@/lib/team-project-client";
-import { projectSharingAccount } from "@/lib/project-sharing";
+import { useHasProjectReminders, useProjectReminders } from "@/lib/project-reminders";
+import { ProjectSessionNotice } from "./components/ProjectSessionNotice";
+import { projectSharingAccount, projectVisibleToAccount, sharedProjectId } from "@/lib/project-sharing";
+import { canOpenProjectSession } from "@/lib/project-session-visibility";
+import { localProjectMemory, teamProjectMemory, type ProjectMemorySelection } from "@/lib/project-memory";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
 import { documentEditPrompt, forgetDocumentSessions, refreshDocumentEdit, type DocumentEditContext } from "@/lib/document-workspace";
 import { findModelDisplayName } from "@/lib/model-presentation";
@@ -12,7 +16,7 @@ import { SessionNavigation } from "./components/SessionHeader";
 import { PageChromeProvider } from "./components/PageToolbar";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { TitleBar } from "./components/TitleBar";
 import { Sidebar } from "./components/Sidebar";
 import { WorkFolderNotice } from "./components/WorkFolderNotice";
@@ -320,13 +324,19 @@ function prepareExistingProjectTurn(sessionId: string, body: string) {
   const summary = findSessionSummary(sessionId);
   if (!project && !summary?.projectId) return prepared;
   return (async () => {
-    if (project && appliesContext) {
+    if (project && appliesContext && !conversation?.originShared) {
       const cwd = summary?.cwd;
       if (!cwd) throw new Error("无法确认本会话的原工作目录，请重新打开任务");
       await agentsValidateReferences(cwd, project.experts);
       const current = useProjectsStore.getState().projects.find(item => projectOwnsSession(item, sessionId));
       if (current?.id !== project.id || current.experts !== project.experts || findSessionSummary(sessionId)?.cwd !== cwd) {
         throw new Error("项目专家或工作目录已变更，请重新发送");
+      }
+      const membership = current.conversations.find(item => item.sessionId === sessionId);
+      if (membership && !membership.originShared && !membership.executionMemory) {
+        useProjectsStore.getState().addConversation(project.id, {
+          ...membership, executionMemory: localProjectMemory(current, body),
+        });
       }
     }
     await flushProjectPersistence();
@@ -338,6 +348,16 @@ function queuedUserPrompt(text: string, replyQuotes?: string[], document?: Docum
   const body = appendReplyQuotes(text, replyQuotes);
   if (!document) return body;
   return refreshDocumentEdit(document).then((current) => documentEditPrompt(current, body));
+}
+
+function ProjectReminderMonitor() {
+  const enabled = useHasProjectReminders();
+  return enabled ? <ActiveProjectReminders /> : null;
+}
+
+function ActiveProjectReminders() {
+  useProjectReminders();
+  return null;
 }
 
 function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
@@ -1598,6 +1618,15 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const currentProject = useProjectsStore(state => currentSessionId
     ? state.projects.find(project => projectOwnsSession(project, currentSessionId))
     : undefined);
+  const projectAccount = useOrgSessionStore(state => state.session?.loggedIn ? projectSharingAccount(state.session) : undefined);
+  useLayoutEffect(() => {
+    if (currentSessionId && !canOpenProjectSession(currentProject, currentSessionId, projectAccount, currentEntry?.projectAccount)) {
+      ++selectionGenerationRef.current;
+      sessionsStore.getState().setCurrent(null);
+      sessionStore.getState().reset();
+      setProjectWorkItemSource(null);
+    }
+  }, [currentSessionId, currentEntry?.projectAccount, currentProject, projectAccount, sessionsStore, sessionStore]);
   const currentTitle = currentProject
     ? projectSessionTitle(currentEntry?.title, currentProject.conversations.find(item => item.sessionId === currentSessionId)?.title)
     : currentEntry?.title || "";
@@ -2921,6 +2950,16 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       ], 6000);
       return;
     }
+    // A cached transcript may render before the native history check returns.
+    const project = useProjectsStore.getState().projects.find(p => projectOwnsSession(p, sessionId));
+    const organization = useOrgSessionStore.getState().session;
+    const account = organization?.loggedIn ? projectSharingAccount(organization) : undefined;
+    if (!canOpenProjectSession(project, sessionId, account, entry.projectAccount)) {
+      const error = "请使用原组织账号打开此项目会话";
+      if (strict) throw new Error(error);
+      showToast(error);
+      return;
+    }
     const persistedModelId = entry.currentModelId;
     const selectedModelId = resolveSessionModelId(models, persistedModelId);
     if (!preservePlaceholder) {
@@ -3535,7 +3574,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       return undefined;
     }
     const requestedCwd = options.cwd;
-    const context = JSON.stringify([requestedCwd || null, modelId]);
+    const context = JSON.stringify([requestedCwd || null, modelId, options.teamContext]);
     const request = previous?.context === context
       ? previous : { context, requestId: crypto.randomUUID(), pending: false };
     request.pending = true;
@@ -3547,7 +3586,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       assertTaskCreationKnowledge(creation);
       const cwd = requestedCwd || await agentPrepareTaskWorkspace(request.requestId);
       try {
-        await agentsValidateReferences(cwd, project.experts);
+        if (!options.teamContext) await agentsValidateReferences(cwd, project.experts);
       } catch (error) {
         if (isTaskWorkspaceError(error)) throw error;
         const recovery = project.cwd && cwd !== project.cwd
@@ -3582,7 +3621,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const { sessionId, cwd, creation } = created;
       startedSessionId = sessionId;
       startedSessionCwd = cwd;
-      if (!useProjectsStore.getState().projects.some(item => item.id === project.id)) {
+      const current = useProjectsStore.getState().projects.find(item => item.id === project.id);
+      if (!current) {
         throw new Error("原项目已删除，消息尚未发送");
       }
       bindCreatedTaskKnowledge(sessionId, creation);
@@ -3602,13 +3642,15 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         permissionMode: expectedPermissionMode,
       });
       // Register the session as a project conversation.
+      const seed = `开始「${project.name}」项目，请先根据项目配置确认目标、约束和下一步。`;
       useProjectsStore.getState().addConversation(project.id, {
         sessionId,
         title: project.name,
         createdAt: new Date().toISOString(),
         modelId,
+        executionMemory: localProjectMemory(current, seed),
       });
-      const seed = `开始「${project.name}」项目，请先根据项目配置确认目标、约束和下一步。`;
+      await flushProjectPersistence();
       beginAgentTurn({ sessionId, promptText: seed, displayText: seed, allowBackgroundSession: true });
     } catch (e) {
       if (startedSessionId && !sessionsStore.getState().independent.some(entry => entry.sessionId === startedSessionId)) {
@@ -3641,16 +3683,49 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (!ensureQuotaAllowsSend()) return;
     let startedSessionId: string | undefined;
     let startedSessionCwd: string | undefined;
+    const team = options.teamContext;
+    const identity = team && captureTeamProjectOperation();
+    const validateProject = () => {
+      const current = useProjectsStore.getState().projects.find(item => item.id === projectId);
+      if (!current) throw new Error("原项目已删除，消息尚未发送");
+      if (current.originShared && !team && !options.taskId) throw new Error("团队会话需绑定原组织账号，请重新打开项目");
+      if (team) {
+        identity!.assertCurrent();
+        if (team.account !== projectSharingAccount(useOrgSessionStore.getState().session)
+          || team.projectId !== sharedProjectId(current, team.account) || options.taskId) {
+          throw new Error("团队项目或账号已变化，请重新打开项目");
+        }
+      }
+      return current;
+    };
     try {
+      validateProject();
+      if (team && await isPrivateMemoryLookup(message)) throw new Error(privateMemoryInSharedProject);
+      const snapshot = team && await teamProjectRequest<TeamProjectSnapshot>("snapshot", team.projectId, undefined, undefined, identity);
+      validateProject();
+      if (team && (!snapshot || snapshot.id !== team.projectId || !canEditTeamProject(snapshot.role))) {
+        throw new Error("项目权限不足，请使用项目问答或重新打开项目");
+      }
       const created = await createProjectSession(project, modelId, options);
       if (!created) return undefined;
       const { sessionId, cwd, creation, attachments } = created;
       startedSessionId = sessionId;
       startedSessionCwd = cwd;
-      if (!useProjectsStore.getState().projects.some(item => item.id === projectId)) {
-        throw new Error("原项目已删除，消息尚未发送");
+      const current = validateProject();
+      const task = options.taskId ? current.tasks.find(t => t.id === options.taskId) : undefined;
+      if (options.taskId && (!task || task.originShared || task.scope === "shared")) {
+        throw new Error("任务归属已变化，请重新打开项目");
       }
-      bindCreatedTaskKnowledge(sessionId, creation);
+      const executionMemory = team && snapshot
+        ? teamProjectMemory(snapshot, team.account, message, undefined, options.decisionRef)
+        : localProjectMemory(current, message, task, options.decisionRef);
+      if (team) {
+        await bindTeamProjectSession(sessionId, team.projectId, undefined, identity);
+        validateProject();
+        // Never inherit general knowledge sources or attach organization search
+        // for private work. Native authorizes the selected project decisions.
+        useKnowledgeStore.getState().setSessionSources(sessionId, []);
+      } else bindCreatedTaskKnowledge(sessionId, creation);
 
       const title = deriveTitle(message);
 
@@ -3660,7 +3735,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         title,
         createdAt: new Date().toISOString(),
         modelId,
+        executionMemory,
+        ...(team && { originShared: { account: team.account, projectId: team.projectId } }),
       });
+      await flushProjectPersistence();
+      validateProject();
 
       // Open only if this creation still owns the navigation intent.
       if (selectionGenerationRef.current === creation.selection) {
@@ -3675,15 +3754,19 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         title,
         cwd,
         projectId,
+        ...(team && { projectAccount: team.account }),
         status: "working",
         currentModelId: modelId,
         permissionMode: options.expectedPermissionMode,
       });
 
-      beginAgentTurn({ sessionId, promptText: message, displayText: message, attachments, allowBackgroundSession: true });
+      if (!beginAgentTurn({ sessionId, promptText: message, displayText: message, attachments, allowBackgroundSession: true })) {
+        throw new Error("未能发送，请在已创建的会话中重试");
+      }
       return sessionId;
     } catch (e) {
       if (startedSessionId && !sessionsStore.getState().independent.some(entry => entry.sessionId === startedSessionId)) {
+        useProjectsStore.getState().removeConversation(projectId, startedSessionId);
         if (startedSessionCwd) await discardUnstartedTask(startedSessionId, startedSessionCwd);
       } else if (startedSessionId) {
         applySessionScopedFailure({
@@ -3714,8 +3797,15 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (!model) throw new Error("执行模型暂不可用，任务尚未接手，请配置模型后重试");
     if (!ensureQuotaAllowsSend()) throw new Error("当前配额不足，任务尚未接手");
     const selection = selectionGenerationRef.current;
-    const localProject = capability?.localProjectId ? useProjectsStore.getState().projects.find(p => p.id === capability.localProjectId) : undefined;
-    if (capability?.localProjectId && !localProject) throw new Error("原项目已删除");
+    const currentLocalProject = () => {
+      if (!capability?.localProjectId) return;
+      const current = useProjectsStore.getState().projects.find(p => p.id === capability.localProjectId);
+      if (!current || !projectVisibleToAccount(current, account) || sharedProjectId(current, account) !== project.id) {
+        throw new Error("本机项目与团队关联已变化，请重新打开项目");
+      }
+      return current;
+    };
+    const localProject = currentLocalProject();
     capability?.autoGrant?.assertCurrent();
     const attachments = await capability?.options?.prepareAttachments?.() ?? [];
     identity.assertCurrent();
@@ -3726,8 +3816,17 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     let claimAttempted = false;
     let sessionId: string | undefined;
     let groupId: string | undefined;
+    let executionMemory: ProjectMemorySelection | undefined;
+    const memoryFor = (snapshot: TeamProjectSnapshot) => {
+      const current = snapshot.tasks.find(item => item.id === task.id);
+      if (!current || snapshot.id !== project.id || !canEditTeamProject(snapshot.role)) throw new Error("项目权限或任务已变化，请重新打开");
+      const source = currentLocalProject()?.tasks.find(item => item.sharedTasks?.[account]?.projectId === snapshot.id && item.sharedTasks[account].taskId === task.id);
+      return teamProjectMemory(snapshot, account, [current.title, current.description, current.expectedOutputs, current.acceptance].join(" "), source, capability?.options?.decisionRef);
+    };
+    if (capability?.options?.decisionRef) memoryFor(project);
     const claim = async () => {
       identity.assertCurrent();
+      currentLocalProject();
       capability?.autoGrant?.assertCurrent();
       claimAttempted = true;
       const updated = await teamProjectRequest<TeamProjectSnapshot>("claimTask", project.id, {
@@ -3739,6 +3838,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       claimed = true;
       const current = updated.tasks.find(item => item.id === task.id);
       if (!current) throw new Error("任务已不存在，请刷新项目");
+      executionMemory = memoryFor(updated);
       const feedback = (current.delivery?.status === "returned" ? current.delivery.reviewNote : current.reviewNote)?.trim();
       const goal = updated.goal?.trim();
       return `项目：${updated.name}${goal ? `\n项目目标：${goal}` : ""}\n任务：${current.title}\n${current.description}\n预期交付：${current.expectedOutputs || "按任务要求完成"}\n验收要求：${current.acceptance || "请与项目负责人确认"}${feedback ? `\n本次返工要求：${feedback}` : ""}\n请先核对项目最新依据，再执行此工作。执行完成后请说明成果文件和待验收事项。本轮公开输出会作为执行报告共享给项目成员；本机文件需要在项目资料中明确发布。`;
@@ -3782,9 +3882,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       useKnowledgeStore.getState().setSessionOrganizationScopeIds(sessionId, [project.scopeId]);
       if (localProject) useProjectsStore.getState().addConversation(localProject.id, {
         sessionId, title: task.title, createdAt: new Date().toISOString(), modelId: actualModel,
-        originShared: { account, projectId: project.id, taskId: task.id },
+        originShared: { account, projectId: project.id, taskId: task.id }, executionMemory,
       });
-      sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, currentModelId: actualModel, permissionMode, status: "working" });
+      if (localProject) await flushProjectPersistence();
+      identity.assertCurrent();
+      sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectAccount: account, currentModelId: actualModel, permissionMode, status: "working" });
       if (!capability?.autoGrant && selectionGenerationRef.current === selection) {
         if (localProject) setProjectWorkItemSource({ projectId: localProject.id, sessionId });
         sessionsStore.getState().setCurrent(sessionId); sessionStore.getState().setSession(sessionId); setCurrentModelId(actualModel); setPlaceholderView(null);
@@ -3796,7 +3898,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         if (sessionId) await discardUnstartedTask(sessionId, cwd);
         if (groupId) { try { await groupDelete(groupId, false); } catch { /* Keep the local group available for manual cleanup. */ } }
       } else if (sessionId) {
-        sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, currentModelId: model, permissionMode, status: "failed" });
+        sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectAccount: account, currentModelId: model, permissionMode, status: "failed" });
       }
       if (claimed && (sessionId || groupId)) showActionToast("任务已接手，请检查已有执行后继续", [{ label: "打开已有执行", onClick: () => {
         void (async () => {
@@ -3996,6 +4098,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           windows={IS_WINDOWS}
         />
       )}
+      {init?.ok && !initError && <ProjectReminderMonitor />}
       <SidebarLayoutContext.Provider value={sidebarLayout.context}>
       <div ref={sidebarLayout.bodyRef} style={sidebarLayout.style} className={"app__body" + (sidebarCollapsed ? " app__body--collapsed" : "") + (sidebarLayout.resizing ? " app__body--sidebar-resizing" : "")}>
         <Sidebar
@@ -4111,6 +4214,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   attentionRequest={trayAttention?.sessionId === currentSessionId ? trayAttention.sequence : undefined}
                   notice={<>
                     {modelCatalogNotice}
+                    {currentProject && <ProjectSessionNotice project={currentProject} sessionId={currentSessionId} account={projectAccount}
+                      onNew={() => handleOpenProject(currentProject.id, true, "overview")} />}
                     {currentProject?.needsWorkspaceLink && <WorkFolderNotice project={currentProject} />}
                     {scopeError && <div className="conversation-continuation-feedback" role="status">
                       <span>{scopeError}</span><button type="button" onClick={() => setAssistantScopeRevision(revision => revision + 1)}>重新确认范围</button>
@@ -4258,6 +4363,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       {searchOpen && (
         <Suspense fallback={null}>
           <SearchOverlay
+            key={projectAccount}
             open
             onClose={() => setSearchOpen(false)}
             onSelect={(sessionId, cwd) => handleSelectSession(sessionId, cwd, false, true, { kind: "search" })}

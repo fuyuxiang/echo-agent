@@ -60,6 +60,15 @@ window.__echoNativeProjectReview = async scope => {
   }, 'Task drawer closed or unmounted');
   const hasSourceMarker = content => /SOURCE[-=:：]\s*[a-f0-9]{32}/.test(content);
   const tab = async name => (await wait(() => [...document.querySelectorAll('.project-workspace [role="tab"]')].find(t => visible(t) && t.getAttribute('aria-label') === name), `Project tab ${name}`)).click();
+  const openTasks = async () => {
+    (await wait(() => document.querySelector('.project-workspace button[aria-label="项目进展"]'), 'Project progress')).click();
+    await click(() => dialog('项目进展'), '全部任务');
+  };
+  const startTeamTask = async () => {
+    await tab('任务会话');
+    (await wait(() => document.querySelector('.project-workspace button[aria-label="我的会话记录"]'), 'Project session history')).click();
+    await click(() => dialog('我的会话记录'), '发起团队任务');
+  };
   const waitProject = () => wait(() => {
     const heading = document.querySelector('.project-workspace .project-surface-heading h1');
     return visible(heading) && heading.textContent.trim() === report.expected.name;
@@ -89,7 +98,7 @@ window.__echoNativeProjectReview = async scope => {
     await waitProject();
   };
   const showContext = async () => {
-    const control = await wait(() => document.querySelector('.project-workspace .project-details-trigger'), 'Project details control');
+    const control = await wait(() => document.querySelector('.project-workspace button[aria-label="项目详情"]'), 'Project details control');
     if (control.getAttribute('aria-pressed') !== 'true') control.click();
     return wait(() => document.querySelector('.project-side-panel .project-person-details'), 'Project details panel');
   };
@@ -148,9 +157,14 @@ window.__echoNativeProjectReview = async scope => {
       .find(item => visible(item) && item.dataset.modelId === scope.modelId), 'Pinned organization model option')).click();
   };
   const send = async text => {
-    await chooseTaskModel('.pd-composer-shell .model-selector__trigger');
-    const area = await wait(() => document.querySelector('.pd-composer-shell .echo-composer textarea'), 'Project production composer'); set(area, text);
-    (await wait(() => { const b = document.querySelector('.pd-composer-shell button[aria-label="发送"]'); return visible(b) && !b.disabled && b; }, 'Enabled real project send')).click();
+    const composer = '.project-workspace .home__composer-area';
+    await wait(() => {
+      const notice = document.querySelector(`${composer} .project-composer-visibility`);
+      return visible(notice) && notice.textContent.includes('任务描述和执行报告对项目成员可见');
+    }, 'Explicit team task mode');
+    await chooseTaskModel(`${composer} .model-selector__trigger`);
+    const area = await wait(() => document.querySelector(`${composer} .echo-composer textarea`), 'Project production composer'); set(area, text);
+    (await wait(() => { const b = document.querySelector(`${composer} button[aria-label="发送"]`); return visible(b) && !b.disabled && b; }, 'Enabled real project send')).click();
     const id = await wait(async () => {
       const p = await project(); const item = p?.tasks?.find(t => t.sessionId && !ownedSessions().includes(t.sessionId));
       return item?.sessionId;
@@ -214,7 +228,7 @@ window.__echoNativeProjectReview = async scope => {
         const data = await call('automations_snapshot');
         assert(data.automations.find(a => a.id === e.automationId)?.status === 'PAUSED' && data.records.filter(r => r.automationId === e.automationId).length === 1, 'Schedule resumed or duplicated after restart');
         const shared = await snapshot(); assert(shared.id === e.remoteProjectId && shared.tasks.length === 2 && shared.runs.filter(r => r.status === 'completed').length === 2, 'Shared tasks/runs lost after restart');
-        await openProject(); await tab('任务');
+        await openProject(); await openTasks();
         return { projectId, remoteProjectId: shared.id, sessionIds: e.sessionIds, automationId: e.automationId, noNewModelTurn: true };
       });
     } else {
@@ -240,7 +254,8 @@ window.__echoNativeProjectReview = async scope => {
         const p = await wait(async () => (await projects()).find(p => p.name === e.name), 'Native durable project creation');
         projectId = e.projectId = p.id; assert(p.cwd === scope.cwd, 'Project did not use the explicitly selected folder');
         await waitProject();
-        (await wait(() => document.querySelector('[aria-label="邀请与项目参与者"]'), 'Project participants')).click();
+        const details = await showContext();
+        await click(() => details, '邀请同事');
         await click(() => dialog('项目参与者'), '开启协作并选择共享内容');
         await click(() => dialog('开启项目协作'), '确认共享');
         e.remoteProjectId = await wait(async () => Object.values((await project())?.sharedProjects ?? {})[0], 'Actual shared project identity');
@@ -274,7 +289,7 @@ window.__echoNativeProjectReview = async scope => {
         };
         await stage('native-discussion-task-run', async () => {
           await openProject();
-          await tab('任务');
+          await openTasks();
           await selectCollaborationTask();
           await chooseTaskModel('.project-unified-tasks .model-selector__trigger[aria-label^="任务执行模型"]');
           await click(() => document.querySelector('.project-unified-tasks'), '开始执行');
@@ -291,7 +306,7 @@ window.__echoNativeProjectReview = async scope => {
         });
         await stage('native-asset-published-to-discussion', async () => {
           await openProject();
-          await tab('任务');
+          await openTasks();
           await selectCollaborationTask();
           const artifact = () => [...document.querySelectorAll('.project-task-inline .project-output-grid > div')]
             .find(item => item.querySelector('strong')?.textContent.trim() === 'project-result.md');
@@ -311,7 +326,7 @@ window.__echoNativeProjectReview = async scope => {
         return;
       }
       await stage('real-project-task-and-file', async () => {
-        await tab('任务');
+        await startTeamTask();
         const id = await send('读取当前工作目录的 source.csv，计算 amount 列中数值项的总和，并提取 source_marker 行的原值。使用文件写入工具生成 project-result.md，内容包含 TOTAL=<实际总和>、source_marker 原值和当前项目指令中的 CONTEXT 标记。不要使用 shell、外部互联网、子代理或访问其他文件。完成后简短说明实际文件路径。');
         const result = await finish(id, 'project-result.md', e.contextInitial);
         await wait(async () => { const s = await snapshot(); return s.runs?.some(r => r.sessionId === id && r.status === 'completed') && s.tasks.some(t => t.status === 'review'); }, 'Real public execution report synchronized', 60000);
@@ -322,7 +337,7 @@ window.__echoNativeProjectReview = async scope => {
         (await wait(() => [...document.querySelectorAll('.project-file-title')].find(b => b.textContent.trim() === 'project-result.md'), 'Actual generated output row')).click();
         const d = await wait(() => dialog('预览：project-result.md'), 'Actual file preview');
         await wait(() => d.textContent.includes('TOTAL=18') && d.textContent.includes('SOURCE-'), 'Preview reads actual output bytes');
-        await click(() => d, '用于新任务');
+        await click(() => d, '用于团队任务');
         const asset = await wait(async () => (await project()).assets.find(a => a.sourceSessionId === e.sessionIds[0] && a.purpose === 'output'), 'Durable private output copy');
         e.copiedPath = asset.path;
         assert(asset.path.startsWith(`${scope.home}/projects/${projectId}/assets/`) && asset.sourcePath.endsWith('project-result.md'), 'Copy escaped project or lost provenance');
@@ -337,7 +352,7 @@ window.__echoNativeProjectReview = async scope => {
         const row = await wait(() => [...document.querySelectorAll('.project-material-row')].find(r => r.textContent.includes('project-result.md') && button(r, '共享到项目')), 'Explicit local outcome sharing');
         button(row, '共享到项目').click(); await click(() => dialog('共享「project-result.md」到项目？'), '共享文件');
         e.documentId = await wait(async () => (await snapshot()).assets.find(a => a.title === 'project-result.md' && a.status === 'ready')?.id, 'Real scanned and ingested shared document', 180000);
-        await tab('任务');
+        await openTasks();
         const shared = await snapshot(), item = shared.tasks.find(t => shared.runs.some(r => r.taskId === t.id && r.sessionId === e.sessionIds[1]));
         assert(item, 'Actual reuse task not associated with its public run');
         (await wait(() => [...document.querySelectorAll('.project-task-row')].find(r => r.textContent.includes(item.title)), 'Reuse task row')).click();
@@ -347,7 +362,7 @@ window.__echoNativeProjectReview = async scope => {
         return { documentId: e.documentId, accepted: true };
       });
       await stage('scheduled-project-work-actual-due', async () => {
-        await tab('讨论'); await showContext();
+        await tab('对话'); await showContext();
         (await wait(() => document.querySelector('[aria-label="管理项目定时工作"]'), 'Project schedule entry')).click();
         await click(() => document.querySelector('.project-task-drawer'), '新建定时工作');
         set(await wait(() => {

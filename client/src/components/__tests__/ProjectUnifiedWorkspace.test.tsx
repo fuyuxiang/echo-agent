@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ProjectDetailView } from "../ProjectDetailView";
+import * as projectFiles from "@/lib/project-files";
+import type { TaskArtifact } from "@/lib/artifact-catalog";
+import { ProjectSessionNotice } from "../ProjectSessionNotice";
 import { ProjectMaterials } from "../ProjectMaterials";
 import { agentCancel, agentListPendingInteractions, filesystemPickFiles, projectAssetsUse, projectsPrepareWorkspace } from "@/lib/agent-client";
 import { ProjectTasks } from "../ProjectTasks";
@@ -19,6 +22,12 @@ const project:ProjectMeta={id:"p",name:"统一项目",createdAt:"2026-01-01",ins
 const snapshot:TeamProjectSnapshot={id:"shared",name:project.name,goal:"共享说明",scopeId:"scope",ownerId:"a",role:"admin",revision:1,updatedAt:100,members:[],tasks:[],assets:[],runs:[],events:[],decisions:[]};
 const picker={options:{skills:[],experts:[],connectors:[]},loading:false,error:null};
 const models=[{id:"m",label:"默认模型"}];
+async function openTeamDraft() {
+ fireEvent.click(screen.getByRole("button",{name:"我的会话记录"}));
+ const start=await screen.findByRole("button",{name:"发起团队任务"});
+ fireEvent.click(start);
+ expect(screen.getByText(/任务描述和执行报告对项目成员可见/)).toBeVisible();
+}
 const workspace=()=>({snapshot:structuredClone(snapshot),loading:false,error:"",refresh:vi.fn().mockResolvedValue(undefined),mutate:vi.fn().mockResolvedValue({id:"remote"})}) as unknown as ProjectWorkspace;
 beforeEach(()=>{
  localStorage.clear();vi.clearAllMocks();api.caps.mockResolvedValue({version:3,taskIdentity:true});
@@ -88,7 +97,7 @@ it("opens a restored organization session only from its authorized execution", a
 it("offers read-only project Q&A from the actual unified workspace without starting a task",async()=>{
  api.request.mockImplementation(async(action:string)=>action==="ask"?{answer:"任务待验收",projectRevision:1,updatedAt:100,verification:"supported",insufficient:false,gaps:[],citations:[]}:{...snapshot,role:"viewer"});
  const start=vi.fn();render(<ProjectDetailView project={project} onBack={vi.fn()} models={[]} picker={picker} onStartTeamWork={start}/>);
- const ask=screen.getByRole("button",{name:"问项目"});
+ const ask=await screen.findByRole("button",{name:"问项目"});
  await waitFor(()=>expect(ask).toBeEnabled());
  fireEvent.click(ask);
  const dialog=screen.getByRole("dialog",{name:"问项目"});fireEvent.change(within(dialog).getByRole("textbox",{name:"项目问题"}),{target:{value:"进展如何？"}});
@@ -101,6 +110,7 @@ it("creates one shared task from the composer and forwards file grants, director
   return structuredClone(state);
  });
  const start=vi.fn().mockResolvedValue("run-session");render(<ProjectDetailView project={project} onBack={vi.fn()} models={models} picker={picker} onStartTeamWork={start}/>);
+ await openTeamDraft();
  const input=screen.getByRole("textbox",{name:"输入问题或任务"});fireEvent.change(input,{target:{value:"生成交付报告"}});
  const send=screen.getByRole("button",{name:"发送"});await waitFor(()=>expect(send).toBeEnabled());fireEvent.click(send);
  await waitFor(()=>expect(start).toHaveBeenCalledOnce());
@@ -115,6 +125,7 @@ it("retains the draft and retries the same shared task identity after a lost cre
   return structuredClone(state);
  });
  render(<ProjectDetailView project={project} onBack={vi.fn()} models={models} picker={picker} onStartTeamWork={vi.fn().mockResolvedValue("session")}/>);
+ await openTeamDraft();
  const input=screen.getByRole("textbox",{name:"输入问题或任务"});fireEvent.change(input,{target:{value:"保留同一任务"}});const send=screen.getByRole("button",{name:"发送"});await waitFor(()=>expect(send).toBeEnabled());fireEvent.click(send);
  await screen.findByText(/响应丢失/);expect(input).toHaveValue("保留同一任务");expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(1);
  await waitFor(()=>expect(send).toBeEnabled());fireEvent.click(send);await waitFor(()=>expect(input).toHaveValue(""));
@@ -140,6 +151,7 @@ it("reuses a saved draft task after reopening the project instead of publishing 
   if(action==="createTask") {state.tasks=[{id:"remote",title:body.title,description:body.description,acceptance:"",status:"pending",revision:1,assigneeId:null,assigneeName:null,updatedAt:100}];return {id:"remote"};}return structuredClone(state);
  });
  render(<ProjectDetailView project={p} onBack={vi.fn()} models={models} picker={picker} onStartTeamWork={vi.fn().mockResolvedValue("session")}/>);
+ await openTeamDraft();
  const send=screen.getByRole("button",{name:"发送"});await waitFor(()=>expect(send).toBeEnabled());fireEvent.click(send);await waitFor(()=>expect(useProjectsStore.getState().projects[0].tasks[0].sessionId).toBe("session"));
  expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(1);expect(api.request.mock.calls.find(([a])=>a==="createTask")?.[2].clientRequestId).toBe(p.tasks[0].sharedTasks.account.requestId);
 });
@@ -169,4 +181,107 @@ it("organization switch while choosing a file aborts sharing from the current ma
   expect(await screen.findByRole("alert")).toHaveTextContent(/账号|组织/);
   expect(projectAssetsUse).not.toHaveBeenCalled();
   expect(api.upload).not.toHaveBeenCalled();
+});
+
+it("keeps private and published drafts separate, including when reopening a legacy team draft", async () => {
+  const legacy = 'project:p:team:["account","shared"]';
+  useSessionsStore.getState().setDraft(legacy, "待发布的团队任务");
+  const start = vi.fn().mockResolvedValue("private-session");
+  const publish = vi.fn();
+  render(<ProjectDetailView project={project} onBack={vi.fn()} models={models} picker={picker}
+    onStartConversation={start} onStartTeamWork={publish} />);
+  const input = () => screen.getByRole("textbox", { name: "输入问题或任务" });
+  expect(input()).toHaveValue("");
+  fireEvent.change(input(), { target: { value: "检查我本地的草稿" } });
+  await openTeamDraft();
+  expect(input()).toHaveValue("待发布的团队任务");
+  fireEvent.click(screen.getByRole("button", { name: "返回个人会话" }));
+  expect(input()).toHaveValue("检查我本地的草稿");
+  const send = screen.getByRole("button", { name: "发送" });
+  await waitFor(() => expect(send).toBeEnabled());
+  fireEvent.click(send);
+  await waitFor(() => expect(start).toHaveBeenCalledOnce());
+  expect(start.mock.calls[0][3]).toMatchObject({ teamContext: { account: "account", projectId: "shared" } });
+  expect(publish).not.toHaveBeenCalled();
+  expect(api.request.mock.calls.some(([action]) => action === "createTask")).toBe(false);
+  expect(useSessionsStore.getState().drafts[legacy]).toBe("待发布的团队任务");
+});
+
+it("keeps decided text out of the draft and pins just the selected project revision", async () => {
+  const personal = { ...project, sharedProjects: undefined };
+  useProjectsStore.setState({ projects: [personal] });
+  const start = vi.fn().mockResolvedValue("session");
+  render(<ProjectDetailView project={personal} onBack={vi.fn()} models={models} picker={picker} onStartConversation={start} />);
+  const click = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+  expect(screen.queryByText("项目决定与经验")).toBeNull();
+  await click("项目设置");
+  await click("管理项目决定");
+  await click("记录决定");
+  fireEvent.change(await screen.findByRole("textbox", {name: "决定内容"}), {target: {value:"单次请求上限为一千条"}});
+  fireEvent.change(screen.getByRole("textbox", {name: "适用范围"}), {target: {value: "批量查询"}});
+  await click("确认采用");
+  await click("用于新任务");
+  const [decision] = useProjectsStore.getState().projects[0].decisions!;
+  expect(decision.content).toBe("[范围:批量查询] [决定] 单次请求上限为一千条");
+  const input = screen.getByRole("textbox", { name:"输入问题或任务" });
+  expect(input).toHaveValue("");
+  expect(screen.getByText(/引用决定 · 单次请求/)).toBeVisible();
+  fireEvent.change(input, {target: {value:"写边界测试"}});
+  const send = screen.getByRole("button", { name: "发送" });
+  await waitFor(() => expect(send).toBeEnabled());
+  fireEvent.click(send);
+  await waitFor(() => expect(start).toHaveBeenCalledOnce());
+  expect(start.mock.calls[0][1]).toBe("写边界测试");
+  expect(start.mock.calls[0][3].decisionRef).toEqual({ id: decision.id, revision: decision.updatedAt });
+  await waitFor(() => expect(screen.queryByText(/引用决定 · 单次请求/)).toBeNull());
+});
+
+it("only alerts the owner of an existing session once its execution version has changed", async () => {
+  const originShared = { account: "account", projectId: "shared" };
+  const memory = { ...originShared, decisions: [{ id: "rule", revision: 1 }] };
+  const previous = { ...project, conversations: [{
+    sessionId: "old", title: "原任务", createdAt: project.createdAt, executionMemory: memory, originShared,
+  }] };
+  api.request.mockResolvedValue({ ...snapshot, decisions: [{ id: "rule", revision: 2, content: "新版约定", status: "active" }] });
+  const onNew = vi.fn();
+  const notice = (account: string) => <ProjectSessionNotice project={previous} account={account} sessionId="old" onNew={onNew} />;
+  const { rerender } = render(notice("another"));
+  expect(api.request).not.toHaveBeenCalled();
+  expect(screen.queryByRole("status")).toBeNull();
+  rerender(notice("account"));
+  fireEvent.click(await screen.findByRole("button", { name: "按新要求开始会话" }));
+  expect(onNew).toHaveBeenCalledOnce();
+  expect(memory.decisions[0].revision).toBe(1);
+  rerender(notice("another"));
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("shares only an explicitly approved output and hides artifacts from another account", async () => {
+  const originShared = { account: "account", projectId: "shared" };
+  const output: TaskArtifact = { id: "out", sessionId: "s", sessionTitle: "私人草稿", cwd: "/private", path: "result.md",
+    kind: "edit", title: "Write result", toolCallId: "write", status: "completed", verifiedOutput: true, updatedAt: 1 };
+  const p = { ...project, conversations: [{ sessionId: "s", title: output.sessionTitle, createdAt: project.createdAt, originShared }] };
+  useProjectsStore.setState({ projects: [p] });
+  const ws = workspace();
+  const show = (account: string) => <ProjectMaterials project={p} account={account} sharedId="shared" workspace={ws}
+    selectedAssetIds={[]} outputs={[output]} />;
+  const view = render(show("other"));
+  expect(screen.queryByText("result.md")).toBeNull();
+  view.rerender(show("account"));
+  const copy = vi.spyOn(projectFiles, "importProjectOutput").mockImplementationOnce(async () => {
+    const store = useProjectsStore.getState();
+    store.addAssets("p", [{ name:"result.md", path: "/private/result.md", kind: "file", originShared }]);
+    return useProjectsStore.getState().projects[0].assets[0];
+  });
+  try {
+    api.upload.mockResolvedValue({ docId: "doc" });
+    fireEvent.click(screen.getByRole("button", { name: "共享成果" }));
+    expect(copy).not.toHaveBeenCalled();
+    expect(api.upload).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "确认共享" }));
+    await waitFor(() => expect(api.upload).toHaveBeenCalledOnce());
+    expect(JSON.stringify(api.upload.mock.calls)).not.toContain(output.sessionTitle);
+    expect(ws.mutate).not.toHaveBeenCalled();
+    expect(await screen.findByText("已共享成果，任务验收状态未改变。")).toBeVisible();
+  } finally { copy.mockRestore(); }
 });

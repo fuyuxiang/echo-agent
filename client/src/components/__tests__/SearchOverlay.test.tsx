@@ -244,6 +244,22 @@ describe("SearchOverlay", () => {
     expect(screen.queryByText("归档内容")).toBeNull();
   });
 
+  it("组织退出后搜索同时隐藏绑定会话的本地标题和全文片段", async () => {
+    useSessionsStore.getState().setIndependent([
+      { sessionId: "local", title: "本机任务", cwd: "/home" },
+      { sessionId: "bound", title: "团队任务", cwd: "/home", projectAccount: "former-account" },
+    ]);
+    vi.mocked(sessionSearchPage).mockResolvedValue(page([
+      { sessionId: "local", title: "本机任务", cwd: "/home", snippet: "本机内容" },
+      { sessionId: "bound", title: "团队任务", cwd: "/home", snippet: "团队内容" },
+    ]));
+    render(<SearchOverlay open onClose={vi.fn()} onSelect={vi.fn()} />);
+    expect(screen.queryByText("团队任务")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索会话标题或内容" }), { target: { value: "任务" } });
+    expect(await screen.findByText("本机内容")).toBeInTheDocument();
+    expect(screen.queryByText("团队内容")).toBeNull();
+  });
+
   it("普通搜索不显示隐藏子代理会话", async () => {
     useSessionsStore.getState().setIndependent([
       { sessionId: "parent", title: "主任务", cwd: "/home" },

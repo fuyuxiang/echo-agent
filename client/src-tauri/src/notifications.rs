@@ -1444,6 +1444,36 @@ pub async fn dispatch_with_desktop_fallback(
 }
 
 #[tauri::command]
+pub(crate) async fn desktop_project_remind(
+    app: AppHandle,
+    project_id: String,
+    task_id: String,
+    kind: crate::project_reminders::Kind,
+    expected_generation: u64,
+) -> Result<bool, String> {
+    if !desktop_status(&read_channels()?, None).enabled {
+        return Ok(false);
+    }
+    if crate::project_reminders::verify(&app, project_id, task_id, kind, expected_generation)
+        .await?
+        .is_none()
+        || !desktop_status(&read_channels()?, None).enabled
+    {
+        return Ok(false);
+    }
+    show_desktop_notification(
+        &app,
+        &NotifyMessage {
+            title: "Echo · 项目提醒".into(),
+            body: Some(kind.message().into()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(true)
+}
+
+#[tauri::command]
 pub async fn notify_desktop_test(
     app: AppHandle,
     state: State<'_, HarnessState>,

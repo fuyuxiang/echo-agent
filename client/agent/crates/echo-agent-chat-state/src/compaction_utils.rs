@@ -439,6 +439,11 @@ pub fn personal_memory_conversation(conversation: Vec<ConversationItem>) -> Vec<
     conversation
         .into_iter()
         .filter_map(|mut item| {
+            // A project "user" turn may be assembled from an assigned task,
+            // including another person's words. Never learn it as a preference.
+            if matches!(&item, ConversationItem::User(user) if user.knowledge_context.as_deref() == Some("project-task")) {
+                return None;
+            }
             if retrieved_context && !is_real_user_turn(&item) {
                 return None;
             }

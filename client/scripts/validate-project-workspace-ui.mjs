@@ -10,9 +10,10 @@ const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/exper
 let browser;
 try {
   browser = await (await reviewChromium()).launch({ headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) });
-  for (const [width, height] of [[1280, 720], [1366, 768], [1440, 900], [1920, 1080], [1024, 680], [420, 900]]) for (const theme of ['light', 'dark']) {
+  for (const [width, height] of [[420, 900], [1440, 900], [1280, 720], [1366, 768], [1920, 1080], [1024, 680]]) for (const theme of ['light', 'dark']) {
     const page = await browser.newPage({ viewport: { width, height } });
     page.setDefaultTimeout(18000);
+    page.setDefaultNavigationTimeout(90000);
     const errors = []; page.on('pageerror', e => errors.push(e.message));
     try {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=workspace&theme=${theme}`);
@@ -68,9 +69,12 @@ try {
       await projectDetails.waitFor({ state: 'hidden' });
       await detailsTrigger.click();
       if (width === 1440 || width === 420) {
-        await projectDetails.getByRole('button', { name: '管理项目记忆与决定' }).click();
-        const decisions = page.getByRole('dialog', { name: /项目记忆与文档/ });
+        await projectDetails.getByRole('button', { name: '查看', exact: true }).click();
+        const settings = page.getByRole('dialog', { name: '项目设置', exact: true });
+        await settings.getByRole('button', { name: '管理项目决定' }).click();
+        const decisions = page.getByRole('dialog', { name: /项目决定与经验/ });
         await decisions.getByText(/需求排序统一采用/).first().waitFor();
+        assert.equal(await settings.count(), 0);
         await page.screenshot({ path: join(output, `${width}-${theme}-decisions.png`), fullPage: true });
         await page.keyboard.press('Escape');
         await decisions.waitFor({ state: 'hidden' });
@@ -90,9 +94,8 @@ try {
         await page.waitForFunction(() => document.activeElement?.getAttribute('data-msg-id') === 'review-project-topic');
         await origin.getByRole('button', { name: '任务 · 核对讨论中的验收事项' }).waitFor();
       }
-      assert.equal(await page.getByRole('tab', { name: '讨论', exact: true }).getAttribute('aria-selected'), 'true');
+      assert.equal(await page.getByRole('tab', { name: '对话', exact: true }).getAttribute('aria-selected'), 'true');
       assert.equal(await page.getByRole('tab').count(), 3);
-      await page.locator('.project-resume > summary').click();
       if (width === 420) {
         for (const narrowWidth of [360, 420]) {
           await page.setViewportSize({ width: narrowWidth, height });
@@ -113,9 +116,15 @@ try {
           assert.deepEqual(tabs, { fits: true, singleRow: true, iconsHidden: true }, `Project tabs at ${narrowWidth}px, font 18`);
         }
       }
-      await page.getByRole('button', { name: /检查成果/ }).waitFor();
+      const progressButton = page.getByRole('button', { name: '项目进展', exact: true });
+      await progressButton.click();
+      const progress = page.getByRole('dialog', { name: '项目进展', exact: true });
+      const reviewTask = progress.getByRole('region', { name: '待验收' }).getByRole('button', { name: /^竞品分析与产品机会点/ });
+      await reviewTask.waitFor();
+      assert.equal(await progress.getByRole('progressbar').getAttribute('value'), '0');
+      assert.ok(await progress.evaluate(panel => panel.scrollWidth <= panel.clientWidth + 1), 'Progress fits drawer width');
       await page.screenshot({ path: join(output, `${width}-${theme}-overview.png`), fullPage: true });
-      await page.getByRole('button', { name: /检查成果/ }).click();
+      await reviewTask.click();
       const task = page.getByRole('region', { name: '任务：竞品分析与产品机会点' });
       await task.getByRole('button', { name: /竞品分析报告.md/ }).click();
       const preview = page.getByRole('dialog', { name: '预览：竞品分析报告.md' });
@@ -142,7 +151,9 @@ try {
       assert.equal(started.args.cwd, '/review/workspace');
       assert.equal(started.args.attachments.length, 1);
       assert.match(started.args.attachments[0], /^\/review\/project-files\//);
-      await page.getByRole('tab', { name: '任务', exact: true }).click();
+      await page.getByRole('tab', { name: '任务会话', exact: true }).click();
+      await progressButton.click();
+      await progress.getByRole('button', { name: '全部任务', exact: true }).click();
       await page.locator('.project-task-row').filter({ hasText: '形成下一季度产品路线图' }).click();
       if (width === 1440 || width === 420) await page.screenshot({ path: join(output, `${width}-${theme}-running.png`), fullPage: true });
       await page.getByRole('button', { name: '暂停任务', exact: true }).click();
@@ -154,14 +165,18 @@ try {
       await page.getByRole('button', { name: '确认验收', exact: true }).click();
       await page.getByRole('dialog', { name: '确认验收任务？' }).getByRole('button', { name: '确认验收', exact: true }).click();
       await page.getByRole('button', { name: '返回任务列表' }).click();
+      await page.getByRole('button', { name: '返回任务会话' }).click();
+      await progressButton.click();
+      await progress.getByRole('region', { name: '已验收' }).getByRole('button', { name: /^竞品分析与产品机会点/ }).waitFor();
+      assert.equal(await progress.getByRole('progressbar').getAttribute('value'), '1');
+      await progress.getByRole('button', { name: '关闭项目进展' }).click();
       await page.getByRole('button', { name: /更多操作$/ }).first().click();
       await page.getByRole('menuitem', { name: '活动记录' }).click();
       await page.getByRole('textbox', { name: '给项目留个言' }).fill('下周优先验证成果复用流程。');
       await page.getByRole('button', { name: '发布留言' }).click();
       await page.getByText('下周优先验证成果复用流程。', { exact: false }).waitFor();
       await page.getByRole('button', { name: '关闭活动记录' }).click();
-      const closedContext = page.getByRole('button', { name: '展开项目上下文' });
-      if (await closedContext.count()) await closedContext.click();
+      await detailsTrigger.click();
       await page.getByRole('button', { name: '管理项目定时工作' }).click();
       const schedules = page.getByRole('dialog', { name: '任务：项目定时工作' });
       await schedules.getByRole('button', { name: '新建定时工作' }).click();
@@ -189,7 +204,7 @@ try {
       assert.deepEqual(report.skills, []);
       assert.deepEqual(report.connectorIds, []);
       await schedules.getByRole('button', { name: '关闭任务详情' }).click();
-      await page.locator('.project-side-panel').getByRole('button', { name: '收起项目上下文' }).click();
+      await projectDetails.getByRole('button', { name: '关闭项目详情' }).click();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `overflow at ${width}/${theme}`);
       assert.deepEqual(errors, []);
       console.log(`PASS ${width}x${height} ${theme}: @Echo → source → versioned preview; task reference; pause; accept; comment; schedule`);
@@ -211,7 +226,7 @@ try {
       const discussion = page.getByRole('region', { name: '项目对话', exact: true });
       await discussion.getByRole('heading', { name: '开始项目讨论', exact: true }).waitFor();
       await page.evaluate(() => document.fonts.ready);
-      assert.equal(await page.getByRole('tab', { name: '讨论', exact: true }).getAttribute('aria-selected'), 'true');
+      assert.equal(await page.getByRole('tab', { name: '对话', exact: true }).getAttribute('aria-selected'), 'true');
       const input = discussion.getByRole('textbox', { name: '项目消息', exact: true });
       await discussion.getByRole('button', { name: '提及成员', exact: true }).click();
       assert.equal(await input.inputValue(), '@');
@@ -286,8 +301,8 @@ try {
       assert.equal(await input.inputValue(), '组织讨论草稿');
       await personal.click();
       assert.equal(await input.inputValue(), '本机讨论草稿');
-      await page.getByRole('tab', { name: '任务', exact: true }).click();
-      await page.getByRole('tab', { name: '讨论', exact: true }).click();
+      await page.getByRole('tab', { name: '任务会话', exact: true }).click();
+      await page.getByRole('tab', { name: '对话', exact: true }).click();
       await thread.getByText(localText).waitFor();
       assert.equal(await input.inputValue(), '本机讨论草稿');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);

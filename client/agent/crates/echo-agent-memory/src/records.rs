@@ -1078,6 +1078,28 @@ pub fn core_context(storage: &MemoryStorage) -> io::Result<String> {
     core_context_with_sources(storage).map(|(context, _)| context)
 }
 
+pub fn project_preferences(storage: &MemoryStorage) -> io::Result<(String, Vec<String>)> {
+    let rules = RecallRules::load(storage)?;
+    let mut context = String::new();
+    let mut sources = Vec::new();
+    for record in list(storage, false)? {
+        if record.scope != "global"
+            || record.origin != "manual"
+            || !matches!(record.kind.as_str(), "user" | "feedback")
+            || !rules.permits_record(&record)
+            || !rules.permits(&record.content)
+        {
+            continue;
+        }
+        let line = format!("- {}: {}\n", record.key, record.content);
+        if context.len() + line.len() <= 6000 {
+            context.push_str(&line);
+            sources.push(record.id);
+        }
+    }
+    Ok((context, sources))
+}
+
 pub fn core_context_with_sources(storage: &MemoryStorage) -> io::Result<(String, Vec<String>)> {
     let mut context = String::new();
     let mut sources = Vec::new();
@@ -1459,6 +1481,37 @@ mod tests {
             content: content.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn private_project_preferences_exclude_workspace_and_task_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            MemoryStorage::with_paths(dir.path().join("global"), dir.path().join("workspace"));
+        for (scope, kind, content) in [
+            ("global", "user", "使用中文"),
+            ("global", "feedback", "先给结论"),
+            ("workspace", "user", "本目录的偏好"),
+            ("global", "task", "个人待办"),
+            ("workspace", "project", "工作区的事实"),
+        ] {
+            remember(
+                &storage,
+                RecordInput {
+                    key: content.into(),
+                    kind: kind.into(),
+                    ..input(scope, content)
+                },
+                None,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        }
+        let (text, sources) = project_preferences(&storage).unwrap();
+        assert_eq!(sources.len(), 2);
+        assert!(text.contains("使用中文") && text.contains("先给结论"));
+        assert!(!text.contains("工作区") && !text.contains("个人待办") && !text.contains("本目录"));
     }
 
     #[test]

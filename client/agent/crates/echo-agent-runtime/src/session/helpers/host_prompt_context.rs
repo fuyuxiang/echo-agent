@@ -7,6 +7,11 @@ use serde_json::{Map, Value};
 
 pub const AUTOMATION_CONTEXT_KEY: &str = "echoAgentAutomationContext";
 pub const PROJECT_CONTEXT_KEY: &str = "echoAgentProjectContext";
+// Host-only prefixes distinguish real project sessions from other desktop
+// features which also use the request-local context rail (e.g. Echo journals).
+pub const LOCAL_PROJECT: &str = "<echo_local_project>";
+pub const PRIVATE_TEAM_PROJECT: &str = "<echo_private_team_project>";
+pub const TEAM_PROJECT: &str = "<echo_team_project>";
 pub const MAX_CONTEXT_BYTES: usize = 128 * 1024;
 
 pub fn automation_context(meta: &Map<String, Value>) -> Option<&str> {

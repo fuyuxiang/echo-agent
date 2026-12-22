@@ -17,7 +17,8 @@ export function unifyProjectTasks(tasks: readonly TaskItem[], conversations: rea
     const origin = conversation.originShared;
     result.push({ id, title: conversation.title, sessionId: conversation.sessionId, modelId: conversation.modelId,
       sessionArchived: conversation.archived, createdAt: conversation.createdAt, source: "conversation", scope: "personal", status: "pending",
-      ...(origin && { originShared: origin, sharedTasks: { [origin.account]: { projectId: origin.projectId, taskId: origin.taskId } } }),
+      ...(origin && { originShared: origin }),
+      ...(origin?.taskId && { sharedTasks: { [origin.account]: { projectId: origin.projectId, taskId: origin.taskId } } }),
     });
     represented.add(conversation.sessionId);
   }
@@ -185,12 +186,13 @@ export function projectTaskRows(project: ProjectMeta, snapshot: TeamProjectSnaps
   }
   const rows: UnifiedTask[] = visible.map(local => {
     const link = local.sharedTasks?.[account];
-    const remoteId = link && link.projectId === sharedId ? link.taskId : legacyLinks[local.id];
+    const personalInTeam = local.source === "conversation" && !!local.originShared && !local.sharedTasks;
+    const remoteId = personalInTeam ? undefined : link && link.projectId === sharedId ? link.taskId : legacyLinks[local.id];
     const remote = remoteId ? remoteTasks.get(remoteId) : undefined;
     if (remote) represented.add(remote.id);
     const execution = remote && executionFor(remote.id);
     const sessionId = execution?.local?.sessionId ?? execution?.ownRun?.sessionId ?? local.sessionId;
-    return { id: local.id, title: remote?.title ?? local.title, local, remote, remoteId, sessionId, private: !local.originShared && !remoteId && !(link && link.projectId === sharedId && link.requestId) };
+    return { id: local.id, title: remote?.title ?? local.title, local, remote, remoteId, sessionId, private: personalInTeam || !local.originShared && !remoteId && !(link && link.projectId === sharedId && link.requestId) };
   });
   const bySession = new Map(rows.map(row => [row.sessionId, row]));
   for (const remote of snapshot?.tasks ?? []) {

@@ -8,10 +8,10 @@ import { useUnsavedClose } from "@/lib/use-unsaved-close";
 import { RefPickerDialog, type ProjectPickerOptions } from "./project-picker";
 import { displayPath } from "@/lib/display-path";
 
-export function ProjectSettingsDialog({ project, sharedId, workspace, picker, onClose, onOpenSharedConversationSettings }: {
+export function ProjectSettingsDialog({ project, sharedId, workspace, picker, onClose, focusDirectory, onManageDecisions, onOpenSharedConversationSettings }: {
   project: ProjectMeta; sharedId?: string; workspace: ProjectWorkspace;
   picker: { options: ProjectPickerOptions; loading: boolean; error: string | null };
-  onClose: () => void; onOpenSharedConversationSettings?: () => void;
+  focusDirectory?: boolean; onClose: () => void; onManageDecisions?: () => void; onOpenSharedConversationSettings?: () => void;
 }) {
   const [initial] = useState(() => ({
     name: (sharedId ? workspace.snapshot?.name : undefined) ?? project.name,
@@ -60,10 +60,14 @@ export function ProjectSettingsDialog({ project, sharedId, workspace, picker, on
     <div className="create-colleague-header"><h3>项目设置</h3><button className="create-colleague-close" aria-label="关闭项目设置" onClick={requestClose}><X size={18} /></button></div>
     <div className="create-colleague-body project-settings-fields">
       {onOpenSharedConversationSettings && <div className="project-settings-choice"><span>共享对话模型与知识范围</span><button type="button" className="pd-btn pd-btn--small" disabled={busy} onClick={onOpenSharedConversationSettings}>共享对话设置</button></div>}
+      {onManageDecisions && <div className="project-settings-choice">
+        <span>{sharedId ? "团队已确认的决定与经验" : "本机项目的决定与经验"}</span>
+        <button type="button" className="pd-btn pd-btn--small" disabled={busy || dirty} title={dirty ? "请先保存设置" : undefined} onClick={onManageDecisions}>管理项目决定</button>
+      </div>}
       <label className="project-settings-field">项目名称<input value={name} maxLength={120} disabled={busy || !sharedWritable} onChange={e => setName(e.target.value)} /></label>
       {sharedId && <label className="project-settings-field">共享项目目标<textarea rows={3} value={sharedGoal} maxLength={12000} disabled={busy || !sharedWritable} onChange={e => setSharedGoal(e.target.value)} /></label>}
       <label className="project-settings-field">{sharedId ? "本机项目指令" : "项目指令"}<textarea rows={5} value={instructions} maxLength={128000} disabled={busy} onChange={e => setInstructions(e.target.value)} placeholder="长期适用的工作规范、风格与输出要求" /><small>{sharedId ? "这些指令与以下偏好仅用于你在本机发起的新任务。共享项目背景由管理员维护。" : "新任务自动沿用；已有任务保留原会话上下文。"}</small></label>
-      <section><h4>默认工作目录</h4><div className="project-settings-choice"><span>{cwd ? displayPath(cwd) : "自动分配项目专属目录"}</span><button className="pd-btn" disabled={busy} onClick={() => void pickDirectory()}><FolderOpen size={14} />选择文件夹</button>{cwd && <button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => setCwd(undefined)}>使用项目专属目录</button>}</div><p className="project-workspace-hint">只影响新任务，历史任务继续使用原工作目录。</p></section>
+      <section><h4>默认工作目录</h4><div className="project-settings-choice"><span>{cwd ? displayPath(cwd) : "自动分配项目专属目录"}</span><button className="pd-btn" data-modal-initial-focus={focusDirectory || undefined} disabled={busy} onClick={() => void pickDirectory()}><FolderOpen size={14} />选择文件夹</button>{cwd && <button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => setCwd(undefined)}>使用项目专属目录</button>}</div><p className="project-workspace-hint">只影响新任务，历史任务继续使用原工作目录。</p></section>
       <section className="project-settings-defaults"><h4>新任务执行偏好</h4>
         {(Object.keys(labels) as (keyof typeof refs)[]).map(key => <div className="project-settings-ref" key={key}><div className="project-settings-choice"><span>{labels[key]}</span><button type="button" className="pd-btn pd-btn--small" disabled={busy} onClick={() => setPickerFor(key)}>选择{labels[key]}</button></div><div className="project-settings-tags">{refs[key].length ? refs[key].map((item: RefItem) => <span key={item.id}>{item.name}</span>) : <small>未选择，按任务需要使用可用能力</small>}</div></div>)}
       </section>
