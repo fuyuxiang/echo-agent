@@ -30,9 +30,9 @@ export function WorkFolderAction({ project, onLinked }: {
         title: "关联工作文件夹",
         returnFocus: trigger.current,
         description: <>
-          <p>「{project.name}」的新任务将使用这台电脑上的文件夹。</p>
+          <p>「{project.name}」的新任务将使用此文件夹。</p>
           <div className="work-folder-path" dir="auto">{displayPath(folder)}</div>
-          <p>已有任务仍使用各自的工作目录，不会移动或覆盖文件。</p>
+          <p>已有任务的目录不变，不会移动或覆盖文件。</p>
         </>,
         confirmLabel: "使用此文件夹",
         action: async () => {

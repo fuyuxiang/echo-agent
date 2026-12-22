@@ -31,7 +31,7 @@ export async function validateAutomationEditorUi(page, output, origin = 'http://
     assert.equal(await name.inputValue(), marker, 'Escape must preserve the draft');
     await page.getByRole('button', { name: '返回列表', exact: true }).click();
     await page.getByRole('button', { name: '舍弃草稿', exact: true }).click();
-    await page.getByRole('alertdialog').getByRole('button', { name: '舍弃修改', exact: true }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: '舍弃', exact: true }).click();
     assert.equal(await page.getByRole('status', { name: '保留的自动化草稿' }).count(), 0);
     // A disappeared task offers an explicit recovery path, with no automatic creation.
     await page.goto(`${origin}/__ui-review?surface=automation-flow&state=removed&theme=${theme}`);

@@ -520,7 +520,7 @@ export function ToolSidePanel({
       afterClose?.();
     };
     const confirmClose = () => requestConfirmation({
-      title: "关闭终端标签", description: "当前终端会话将结束。", confirmLabel: "关闭终端", danger: true,
+      title: "关闭终端标签？", description: "终端会话将结束，正在运行的命令可能中断。", confirmLabel: "关闭", danger: true,
       action: close,
     });
     void closeWorkspaceTerminal(sessionId, true).then(snapshot => {

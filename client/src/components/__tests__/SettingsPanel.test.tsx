@@ -248,7 +248,7 @@ describe("Settings navigation and search", () => {
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "取消" }));
     expect(screen.getByRole("textbox", { name: "通知渠道显示名" })).toHaveValue("日报");
     fireEvent.click(screen.getByRole("button", { name: "通用" }));
-    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃修改" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃" }));
     await screen.findByRole("heading", { name: "通用", level: 2 });
   });
 
@@ -716,7 +716,7 @@ describe("SettingsPanel", () => {
     fireEvent.click(within(confirmation).getByRole("button", { name: "取消" }));
     expect(screen.getByLabelText("记忆内容")).toHaveValue("汇报先给结论");
     fireEvent.click(screen.getByRole("button", { name: "通用" }));
-    fireEvent.click(within(await screen.findByRole("alertdialog", { name: "舍弃未保存的记忆？" })).getByRole("button", { name: "舍弃修改" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog", { name: "舍弃未保存的记忆？" })).getByRole("button", { name: "舍弃" }));
     expect(screen.queryByLabelText("记忆内容")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
   });
@@ -764,7 +764,7 @@ describe("SettingsPanel", () => {
     fireEvent.click(within(warning).getByRole("button", { name: "取消" }));
     expect(screen.getByLabelText("模型 ID")).toHaveValue("keep-draft");
     fireEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "模型" }));
-    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃修改" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加模型" })).toBeNull());
     expect(screen.getByRole("heading", { name: "模型", level: 2 })).toBeInTheDocument();
   });
@@ -1117,10 +1117,9 @@ describe("SettingsPanel", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索已归档会话" }), { target: { value: "项目" } });
 
     fireEvent.click(screen.getByRole("button", { name: "永久删除 项目归档" }));
-    const confirmation = screen.getByRole("alertdialog", { name: "永久删除对话“项目归档”？" });
-    expect(confirmation).toHaveTextContent("无法恢复");
-    expect(confirmation).toHaveTextContent("关联的侧边聊天历史、未发送草稿和草稿附件记录也会永久删除。");
-    fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+    const confirmation = screen.getByRole("alertdialog", { name: "永久删除该会话？" });
+    expect(confirmation).toHaveAccessibleDescription("删除后，对话、摘要、侧边聊天和草稿均无法恢复。项目资料和原文件保留。");
+    fireEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(onDeleteSession).toHaveBeenCalledWith("project-chat", "/workspace"));
   });
 
@@ -1166,11 +1165,10 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("checkbox", { name: "选择 项目归档" })).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
 
-    const confirmation = screen.getByRole("alertdialog", { name: "永久删除所选 1 个对话？" });
-    expect(confirmation).toHaveTextContent("无法恢复");
-    expect(confirmation).toHaveTextContent("关联的侧边聊天历史、未发送草稿和草稿附件记录也会永久删除。");
+    const confirmation = screen.getByRole("alertdialog", { name: "永久删除 1 个会话？" });
+    expect(confirmation).toHaveAccessibleDescription("删除后，对话、摘要、侧边聊天和草稿均无法恢复。项目资料和原文件保留。");
     expect(onDeleteSession).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "永久删除 1 个对话" }));
+    fireEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
 
     await waitFor(() => expect(onDeleteSession).toHaveBeenCalledTimes(1));
     expect(onDeleteSession).toHaveBeenCalledWith("project-chat", "/workspace");
@@ -1206,9 +1204,9 @@ describe("SettingsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "批量管理" }));
     fireEvent.click(screen.getByRole("button", { name: "选择当前 2 项" }));
     fireEvent.click(screen.getByRole("button", { name: "恢复所选" }));
-    expect(screen.getByRole("dialog", { name: "恢复所选 2 个归档会话？" }))
-      .toHaveTextContent("其他归档会话保持不变");
-    fireEvent.click(screen.getByRole("button", { name: "恢复 2 个会话" }));
+    const confirmation = screen.getByRole("dialog", { name: "恢复 2 个会话？" });
+    expect(confirmation).toHaveAccessibleDescription("所选会话将恢复到原任务或项目中。");
+    fireEvent.click(within(confirmation).getByRole("button", { name: "恢复" }));
 
     await waitFor(() => expect(onRestoreSession).toHaveBeenCalledTimes(2));
     expect(await screen.findByRole("alert")).toHaveTextContent("已恢复 1 个，1 个恢复失败");

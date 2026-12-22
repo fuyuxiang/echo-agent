@@ -67,7 +67,7 @@ try {
     await panel.getByText("执行失败，等待确认", { exact: true }).waitFor();
     assert.equal((await state()).sent.length, 2, "failed execution does not replay itself");
     await panel.getByRole("button", { name: "恢复", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "确认再次发送这条消息？", exact: true });
+    const dialog = page.getByRole("dialog", { name: "重新发送这条消息？", exact: true });
     await dialog.waitFor();
     await page.screenshot({ path: join(output, `failed-review-${width}-${theme}.png`) });
     await dialog.getByRole("button", { name: "取消", exact: true }).click();

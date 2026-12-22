@@ -127,8 +127,8 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
         {expert && (canManage ? <div className="project-task-actions">
           <Select aria-label={`${expert.name}的参与方式`} value={expert.mode} onChange={event => changeMode(expert, event.target.value as ProjectExpertMode)}>{modes.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</Select>
           <button className="pd-btn" onClick={() => requestInput({ title: "调整项目职责", fields: [{ name: "role", label: "项目职责", required: true, maxLength: 240, defaultValue: expert.role }], action: values => onSaveExpert({ ...expert, role: values.role.trim() }) })}>调整职责</button>
-          <button className="pd-btn pd-btn--ghost" onClick={() => requestConfirmation({ title: `清除「${expert.name}」的项目记忆？`, description: "仅清除此专家的工作记忆，项目讨论和已确认决定仍可查看。", confirmLabel: "清除记忆", danger: true, action: () => onClearMemory(expert.id) })}>清除记忆</button>
-          <button className="pd-btn pd-btn--ghost" onClick={() => requestConfirmation({ title: `移除项目专家「${expert.name}」？`, description: "已发布的历史发言保留。", confirmLabel: "移除专家", danger: true, action: () => onRemoveExpert(expert.id) })}>移除</button>
+          <button className="pd-btn pd-btn--ghost" onClick={() => requestConfirmation({ title: `清除「${expert.name}」的项目记忆？`, description: "仅清除该专家的工作记忆，项目讨论和决定保留。", confirmLabel: "清除", danger: true, action: () => onClearMemory(expert.id) })}>清除记忆</button>
+          <button className="pd-btn pd-btn--ghost" onClick={() => requestConfirmation({ title: `移除项目专家「${expert.name}」？`, description: "历史发言保留。", confirmLabel: "移除", danger: true, action: () => onRemoveExpert(expert.id) })}>移除</button>
         </div> : <small>{modes.find(option => option.value === expert.mode)?.label}</small>)}
       </section>
       <section><h3>参与任务</h3>{!tasks.length && <small>暂无关联任务</small>}{tasks.map(row =>

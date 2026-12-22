@@ -293,13 +293,13 @@ describe("Sidebar", () => {
     fireEvent.click(bar.getByRole("checkbox", { name: "全选可管理项" }));
     fireEvent.click(bar.getByRole("button", { name: "永久删除" }));
     const confirmation = screen.getByRole("alertdialog", { name: "永久删除 2 项任务？" });
-    expect(confirmation).toHaveTextContent("关联的侧边聊天历史、未发送草稿和草稿附件记录也会永久删除。");
+    expect(confirmation).toHaveAccessibleDescription("删除后，对话、摘要、侧边聊天和草稿均无法恢复。项目资料和原文件保留。");
     const modal = within(confirmation);
     vi.mocked(agentDeleteSession).mockClear()
       .mockResolvedValueOnce({ memorySummariesDeleted: 0 }).mockRejectedValueOnce(new Error("暂时不可写"));
-    fireEvent.click(modal.getByRole("button", { name: "永久删除" }));
+    fireEvent.click(modal.getByRole("button", { name: "删除" }));
     expect(await modal.findByRole("alert")).toHaveTextContent("已永久删除 1 项，1 项未完成");
-    fireEvent.click(modal.getByRole("button", { name: "永久删除" }));
+    fireEvent.click(modal.getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(vi.mocked(agentDeleteSession).mock.calls.map(([id]) => id)).toEqual(["first", "second", "second"]);
   });
@@ -1161,7 +1161,7 @@ describe("Sidebar", () => {
     fireEvent.click(within(menu).getByRole("menuitem", { name: "永久删除" }));
 
     expect(onDeleteSession).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
     await waitFor(() => expect(onDeleteSession).toHaveBeenCalledWith("project-session", "/workspace"));
   });
 
@@ -1173,7 +1173,7 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("button", { name: "待删除任务的会话操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
     expect(agentDeleteSession).not.toHaveBeenCalledWith("delete-feedback", "/workspace");
-    fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByText("待删除任务")).not.toBeInTheDocument());
     expect(useSessionsStore.getState().independent.some(s => s.sessionId === "delete-feedback")).toBe(false);
     if (partial) expect(onToast).toHaveBeenCalledWith(expect.stringContaining("对话已删除，部分记忆未能清理"));
@@ -1181,7 +1181,7 @@ describe("Sidebar", () => {
     vi.mocked(agentDeleteSession).mockClear();
   });
 
-  it("确认范围包含关联侧聊，并在删除主会话前删除侧聊", async () => {
+  it("单条任务使用简短的删除确认，确认后先删除关联侧聊再删除主会话", async () => {
     const store = useSessionsStore.getState();
     store.setIndependent([
       { sessionId: "parent", title: "有侧聊的任务", cwd: "/workspace" },
@@ -1193,10 +1193,11 @@ describe("Sidebar", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "有侧聊的任务的会话操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
-    const dialog = screen.getByRole("alertdialog", { name: "永久删除对话“有侧聊的任务”？" });
-    expect(dialog).toHaveTextContent("关联的侧边聊天历史、未发送草稿和草稿附件记录也会永久删除。");
+    const dialog = screen.getByRole("alertdialog", { name: "永久删除该任务？" });
+    expect(dialog).toHaveAccessibleDescription("删除后，对话、摘要、侧边聊天和草稿均无法恢复。项目资料和原文件保留。");
+    expect(within(dialog).getByRole("button", { name: "取消" })).toBeInTheDocument();
     expect(agentDeleteSession).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole("button", { name: "永久删除" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
 
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(vi.mocked(agentDeleteSession).mock.calls).toEqual([["child", "/child-workspace"], ["parent", "/workspace"]]);
@@ -1210,12 +1211,12 @@ describe("Sidebar", () => {
     render(<Sidebar {...base} onToast={onToast} />);
     fireEvent.click(screen.getByRole("button", { name: "删除重试任务的会话操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "永久删除" }));
-    fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("没有访问权限，请检查授权");
     expect(screen.getByText("删除重试任务")).toBeInTheDocument();
     expect(onToast).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "永久删除" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "永久删除" }));
+    expect(screen.getByRole("button", { name: "删除" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByText("删除重试任务")).not.toBeInTheDocument());
   });
 

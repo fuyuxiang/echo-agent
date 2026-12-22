@@ -136,7 +136,9 @@ describe("AppDialog", () => {
     expect(input).toHaveValue("draft.md");
     expect(input).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
-    fireEvent.click(screen.getByRole("button", { name: "舍弃修改" }));
+    const discard = screen.getByRole("alertdialog", { name: "舍弃未保存的修改？" });
+    expect(discard).toHaveAccessibleDescription("关闭后将丢失本次修改。");
+    fireEvent.click(within(discard).getByRole("button", { name: "舍弃" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 

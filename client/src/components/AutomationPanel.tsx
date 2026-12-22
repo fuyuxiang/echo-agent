@@ -627,7 +627,7 @@ export function AutomationPanel({
         const replace = await confirmReplaceDraft({
           title: "替换当前自动化草稿？",
           description:
-            "已有未保存的自动化输入。你可以保留草稿继续查看，或舍弃后打开另一个编辑页面。",
+            "继续后将丢失当前草稿中未保存的修改。",
           cancelLabel: "保留草稿",
           confirmLabel: "舍弃并继续",
           danger: true,
@@ -804,8 +804,8 @@ export function AutomationPanel({
     setConfirmState({
       title: `删除 ${name}？`,
       content:
-        "此操作将永久删除该自动化任务、舍弃其编辑草稿，并取消所有后续计划，历史运行结果仍保留。",
-      okText: "删除自动化任务",
+        "任务和草稿将永久删除，后续计划取消，历史结果保留。",
+      okText: "删除",
       action: async () => {
         if (
           !useAutomationEditorStore
@@ -839,8 +839,8 @@ export function AutomationPanel({
       setConfirmState({
         title: `删除 ${name}？`,
         content:
-          "此操作将永久删除该自动化任务并取消所有后续计划，历史运行结果仍保留。",
-        okText: "删除自动化任务",
+          "任务将永久删除，后续计划取消，历史结果保留。",
+        okText: "删除",
         action: async () => {
           try {
             await automationsDelete(automationId);
@@ -915,7 +915,7 @@ export function AutomationPanel({
       setConfirmState({
         title: "重置任务会话上下文？",
         content:
-          "下一次运行将创建新的任务专属会话。已有会话和历史结果都会保留；当前运行不受影响。",
+          "下次运行将新建会话。当前运行、已有会话和历史结果不受影响。",
         okText: "重置上下文",
         action: async () => {
           try {
@@ -960,7 +960,7 @@ export function AutomationPanel({
   const handlePublication = useCallback((recordId: string, approve: boolean) => {
     setConfirmState({
       title: approve ? "发布本次运行通知？" : "拒绝发布本次运行通知？",
-      content: approve ? "向当前已启用的通知渠道发送任务名称和运行状态。运行内容和错误详情保存在本机。" : "运行结果会保存在本机。",
+      content: approve ? "仅向已启用的渠道发送任务名称和状态。运行内容和错误详情留在本机。" : "运行结果会保存在本机。",
       okText: approve ? "确认发布" : "拒绝发布",
       action: async () => {
         try {
@@ -1012,8 +1012,8 @@ export function AutomationPanel({
   const handleDeleteRecord = useCallback(
     (itemId: string) => {
       setConfirmState({
-        title: "删除该条运行记录？",
-        content: "此操作将永久删除该条运行记录。",
+        title: "删除这条运行记录？",
+        content: "删除后无法恢复。",
         okText: "删除",
         action: async () => {
           try {
@@ -1021,7 +1021,7 @@ export function AutomationPanel({
             await refresh(true);
           } catch (e) {
             onToast?.(
-              `删除自动化任务失败：${String(e).replace(/^Error:\s*/, "")}`,
+              `删除运行记录失败：${String(e).replace(/^Error:\s*/, "")}`,
             );
           }
         },
@@ -1046,8 +1046,8 @@ export function AutomationPanel({
         : null;
     if (owner?.operation) return;
     setConfirmState({
-      title: `删除选中的 ${ids.size} 个任务？`,
-      content: `此操作将永久删除选中的自动化任务并停止其所有后续运行。${owner ? "其中正在编辑的任务草稿也会被舍弃。" : ""}`,
+      title: `删除 ${ids.size} 个自动化任务？`,
+      content: `任务将永久删除，后续计划取消，历史结果保留。${owner ? "正在编辑的草稿也将删除。" : ""}`,
       okText: "删除",
       action: async () => {
         if (

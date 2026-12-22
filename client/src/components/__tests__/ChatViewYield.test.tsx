@@ -1610,8 +1610,8 @@ describe("ChatView pause/yield/resume 闭环", () => {
     replyItem("重新执行");
     const dialog = screen.getByRole("alertdialog", { name: "重新执行本轮任务？" });
     expect(dialog).toBeInTheDocument();
-    expect(screen.getByText(/1 个工具/)).toBeInTheDocument();
-    expect(dialog).toHaveTextContent("将从当前工作区状态开始");
+    expect(within(dialog).getByText(/1 次工具/)).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("将从当前工作区状态开始，已有修改不会撤销。");
     expect(dialog).not.toHaveTextContent("回溯");
     expect(rewindPoints).not.toHaveBeenCalled();
 

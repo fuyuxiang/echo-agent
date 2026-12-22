@@ -198,10 +198,10 @@ it("清除成员记忆失败保留确认框，允许原地重试", async () => {
   fireEvent.click(screen.getByText("管理成员"));
   fireEvent.click(screen.getAllByRole("button",{name:"清除成员记忆"})[0]);
   const dialog=screen.getByRole("alertdialog");
-  fireEvent.click(within(dialog).getByRole("button",{name:"清除成员记忆"}));
+  fireEvent.click(within(dialog).getByRole("button",{name:"清除"}));
   await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("记忆目录暂时不可写"));
   expect(dialog).toBeInTheDocument();
-  fireEvent.click(within(dialog).getByRole("button",{name:"清除成员记忆"}));
+  fireEvent.click(within(dialog).getByRole("button",{name:"清除"}));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   expect(groupMemberChange).toHaveBeenCalledTimes(2);
 });
@@ -381,7 +381,7 @@ it("重启后暂停的未确认执行仍可直接核对，不必先恢复其他�
   render(<ProjectGroup />);
   expect(screen.getByRole("button",{name:"检查后继续"})).toBeEnabled();
   fireEvent.click(screen.getByRole("button",{name:"检查后继续"}));
-  const confirm = await screen.findByRole("dialog",{name:"检查后继续工作"});
+  const confirm = await screen.findByRole("dialog",{name:"检查后继续工作？"});
   fireEvent.click(within(confirm).getByRole("button",{name:"检查后继续"}));
   await waitFor(()=>expect(groupControl).toHaveBeenCalledWith(group.id,"retry","unknown"));
 });

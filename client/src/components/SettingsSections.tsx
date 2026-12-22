@@ -1014,8 +1014,8 @@ export function NotificationCenterSettingsPanel({
   const handleClear = useCallback(() => {
     requestConfirmation({
       title: "清空所有通知？",
-      description: "所有本机通知记录都将被删除，此操作无法撤销。",
-      confirmLabel: "清空通知",
+      description: "本机通知记录将全部删除，无法恢复。",
+      confirmLabel: "清空",
       danger: true,
       action: async () => {
         setMutating(true);

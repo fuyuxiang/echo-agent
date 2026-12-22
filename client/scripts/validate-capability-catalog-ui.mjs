@@ -467,7 +467,7 @@ try {
     await deletion.waitFor({ state: "hidden" });
     assert(await deleteAnalyst.evaluate(button => button === document.activeElement), "canceling deletion returns to the expert action");
     await deleteAnalyst.click();
-    await deletion.getByRole("button", { name: "删除专家", exact: true }).click();
+    await deletion.getByRole("button", { name: "删除", exact: true }).click();
     await deletion.waitFor({ state: "hidden" });
     await analyst.waitFor({ state: "hidden" });
     await page.locator('[aria-label="查看专家 业务分析师 详情"]').waitFor({ state: "detached" });

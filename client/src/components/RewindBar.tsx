@@ -220,7 +220,7 @@ export function RewindBar({
       title: `确认回溯（${MODE_LABELS[mode]}）？`,
       description: <>
         <p>回到第 {point.promptIndex + 1} 步执行前{point.promptPreview ? `：${point.promptPreview}` : ""}。</p>
-        <p>{mode === "all" ? "这会撤销此步骤及后续的对话，并恢复预览中可恢复的文件。" : mode === "files_only" ? "这会恢复预览中可恢复的文件，保留对话。" : "这会撤销此步骤及后续的对话，文件保持原状。"}</p>
+        <p>{mode === "all" ? "将撤销从这一步起的对话，并恢复下方可恢复的文件。" : mode === "files_only" ? "仅恢复下方可恢复的文件，对话保留。" : "将撤销从这一步起的对话，文件不变。"}</p>
         {preview && <FilePreview preview={preview} />}
       </>,
       danger: !noFilesToRestore,

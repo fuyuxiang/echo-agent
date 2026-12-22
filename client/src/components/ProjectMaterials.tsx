@@ -155,8 +155,8 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
     if (identity && !await confirm({
       title: previous ? `更新「${previous.title}」的共享版本？` : `共享 ${paths.length} 份资料到项目？`,
       description: <>
-        {previous && <p>当前版本为 v{previous.version}。新版本就绪后，引用旧版的任务可能需要重新核对输入。</p>}
-        <p>「{snapshot?.name}」的项目成员将可以访问以下文件。仅上传选中的文件，原始文件保留在本机。</p>
+        {previous && <p>当前版本为 v{previous.version}。更新后，引用旧版的任务可能需重新核对输入。</p>}
+        <p>以下文件将上传给「{snapshot?.name}」的项目成员，原文件保留在本机。</p>
         <ul className="project-sharing-file-list">{paths.map((path, i) => <li key={i}>{filename(path)}</li>)}</ul>
       </>,
       confirmLabel: previous ? "上传新版本" : "确认共享",
@@ -190,7 +190,7 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
     const identity = captureTeamProjectOperation();
     assertWritable(identity);
     if (!await confirm({ title: `共享「${asset.name}」到项目？`,
-      description: "项目成员将可以访问此文件，原任务的私人对话不会上传。", confirmLabel: "共享文件" })) return;
+      description: "项目成员可访问此文件，私人对话不会上传。", confirmLabel: "共享文件" })) return;
     try { await share(asset, identity); }
     finally { if (current.current.scope === scope) await workspace.refresh(); }
   });
@@ -204,7 +204,7 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
     } else await openLocalPath(path);
   });
   useEffect(() => { if (addRequested) { onAddHandled?.(); void upload(); } }, [addRequested]);
-  const removeLocal = (asset: AssetItem) => requestConfirmation({ title: `移除资料「${asset.name}」？`, description: "将删除本机项目中的文件副本。原始文件和已共享版本保留。", confirmLabel: "移除本机副本", danger: true, action: async () => { if (asset.path) await projectAssetRemove(project.id, asset.path); useProjectsStore.getState().removeAsset(project.id, asset.id); } });
+  const removeLocal = (asset: AssetItem) => requestConfirmation({ title: `移除资料「${asset.name}」？`, description: "仅删除本机副本，原文件和共享版本保留。", confirmLabel: "移除", danger: true, action: async () => { if (asset.path) await projectAssetRemove(project.id, asset.path); useProjectsStore.getState().removeAsset(project.id, asset.id); } });
   // Identify dependencies only by recorded input ids and project-scoped version links.
   const byLocal = new Map(assets.filter(isPersonalProjectDocument).map(asset => [asset.id, asset]));
   const byDocument = new Map(snapshot?.assets.map(asset => [asset.id, asset]));

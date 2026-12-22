@@ -206,8 +206,8 @@ export function UsageQuotaPanel() {
     if (records.length === 0) return;
     requestConfirmation({
       title: "清空所有 Token 用量记录？",
-      description: "此操作只会清空本机记录，且无法撤销。建议先导出备份。",
-      confirmLabel: "清空记录",
+      description: "仅清空本机记录，无法恢复。建议先导出备份。",
+      confirmLabel: "清空",
       danger: true,
       action: () => {
         clearUsage();

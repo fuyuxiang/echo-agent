@@ -209,11 +209,11 @@ window.__echoNativeExtensionsReview = async scope => {
       await wait(async () => !managed(await skills()), 'Managed skill physically uninstalled and runtime removed');
       await nav('插件');
       (await control('button[aria-label="插件 native-review-plugin更多操作"]', 'Actual plugin menu')).click();
-      await click(() => document, '移除插件'); await click(() => document.querySelector('[role="alertdialog"]'), '移除配置');
+      await click(() => document, '移除插件'); await click(() => document.querySelector('[role="alertdialog"]'), '移除');
       await wait(async () => !ownPlugin(await pluginList()) && !pluginSkill(await skills()), 'Configured plugin and contributed skill removed');
       await nav('连接器');
       (await control('button[aria-label="连接器 native-extensions更多操作"]', 'Actual connector menu', toolRow)).click();
-      await click(() => document, '删除用户配置'); await click(() => document.querySelector('[role="alertdialog"]'), '删除服务');
+      await click(() => document, '删除用户配置'); await click(() => document.querySelector('[role="alertdialog"]'), '删除');
       await wait(async () => !ownServer(await servers()), 'Actual MCP config and resident server removed');
       return { managedSkillAbsent: true, pluginAbsent: true, mcpAbsent: true };
     });

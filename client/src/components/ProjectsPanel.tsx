@@ -238,13 +238,13 @@ export function ProjectsPanel({
   };
   const confirmLocalRemoval = (project: ProjectMeta, name: string, sharedRecord: boolean, returnFocus: HTMLButtonElement | null) => {
     requestConfirmation({
-      title: sharedRecord ? `移除「${name}」的本机记录？` : `确定删除项目「${name}」？`,
+      title: sharedRecord ? `移除「${name}」的本机记录？` : `删除项目「${name}」？`,
       description: <>
-        {sharedRecord && <p>移除会清理此设备上的项目记录，组织端的共享项目仍可访问。</p>}
-        <p>此设备上的项目任务、设置、本机讨论和专家工作记忆会删除。{project.assets.length > 0 && `${project.assets.length} 项本机资料副本也会删除。`}</p>
-        <p>原始文件和 Agent 执行会话会保留。</p>
+        {sharedRecord && <p>组织端的共享项目仍可访问。</p>}
+        <p>将删除本机的项目任务、设置、讨论和专家工作记忆。{project.assets.length > 0 && `${project.assets.length} 份本机资料副本也将删除。`}</p>
+        <p>原文件和执行会话保留。</p>
       </>,
-      confirmLabel: sharedRecord ? "移除本机记录" : "删除项目",
+      confirmLabel: sharedRecord ? "移除" : "删除",
       danger: true,
       returnFocus,
       action: async () => {
@@ -264,10 +264,10 @@ export function ProjectsPanel({
     requestConfirmation({
       title: `删除共享项目「${shared.name}」？`,
       description: <>
-        <p>删除后，所有成员都会失去对此项目及其共享任务和资料的访问。此操作会记入组织审计。</p>
-        <p>此设备上已有的项目记录和资料副本会保留，可从左侧项目栏目进入。</p>
+        <p>所有成员将失去项目、共享任务和资料的访问权限。操作将记入组织审计。</p>
+        <p>本机项目记录和资料副本会保留。</p>
       </>,
-      confirmLabel: "删除共享项目",
+      confirmLabel: "删除",
       danger: true,
       returnFocus,
       action: async () => {

@@ -563,9 +563,9 @@ export function ProjectDetailView({
     if (!message.revision) return;
     requestConfirmation({
       title: "撤回这条项目消息？",
-      description: "讨论中会保留撤回标记。由此消息产生的回答将停止作为项目依据。",
+      description: "讨论中保留撤回标记，相关回复不再作为项目依据。",
       danger: true,
-      confirmLabel: "撤回消息",
+      confirmLabel: "撤回",
       action: () => conversation.rewriteMessage(message.id, message.revision!),
     });
   };
@@ -701,7 +701,7 @@ export function ProjectDetailView({
     }
     requestConfirmation({
       title: "更改草稿的工作目录？",
-      description: <>从「{taskCwd ? displayPath(taskCwd) : "默认任务目录"}」切换至「{next ? displayPath(next) : "默认任务目录"}」。草稿中的相对 @ 引用会按新目录解释，请在发送前核对这些引用。</>,
+      description: <>从「{taskCwd ? displayPath(taskCwd) : "默认任务目录"}」切换至「{next ? displayPath(next) : "默认任务目录"}」。相对 @ 引用将按新目录解析，请在发送前核对。</>,
       confirmLabel: "切换目录",
       returnFocus: trigger,
       action: apply,
@@ -1047,7 +1047,7 @@ export function ProjectDetailView({
             />}
             {conversationEnabled && canSendChat && conversation.replyFailures?.filter(failure => !conversation.messages.some(message => message.id === failure.messageId && message.collaboration)).map(failure => <p key={failure.messageId} className="project-inline-error" role="status">
               {failure.error ?? "有专家回复未完成。"}<button type="button" className="pd-btn pd-btn--small" onClick={() => {
-                if (failure.uncertain) requestConfirmation({ title: "重新生成这条回复？", description: "请先查看原讨论。确认后 Echo 或专家将重新生成只读回复。", confirmLabel: "重新生成", action: () => retryChatReply(failure.messageId) });
+                if (failure.uncertain) requestConfirmation({ title: "重新生成这条回复？", description: "请先核对原讨论。Echo 或专家将以只读方式回复。", confirmLabel: "重新生成", action: () => retryChatReply(failure.messageId) });
                 else void retryChatReply(failure.messageId).catch(error => onToast?.(friendlyError(error)));
               }}>{failure.uncertain ? "核对后重试回复" : "重试回复"}</button>
             </p>)}

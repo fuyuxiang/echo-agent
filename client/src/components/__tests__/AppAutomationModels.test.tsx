@@ -1323,7 +1323,7 @@ describe("自动化会话模型同步", () => {
     expect(useAutomationEditorStore.getState().draft?.name).toBe("退出前保留");
     act(() => desktop.get("desktop://prepare-exit")?.({ requestId: "draft-confirm" }));
     dialog = await screen.findByRole("alertdialog", { name: "退出前舍弃自动化草稿？" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "舍弃修改并退出" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "舍弃并退出" }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("desktop_exit_prepared", { requestId: "draft-confirm", error: null }));
     act(() => desktop.get("desktop://exit-failed")?.({ requestId: "draft-confirm", message: "保存其他任务失败" }));
     expect(useAutomationEditorStore.getState().draft?.name).toBe("退出前保留");

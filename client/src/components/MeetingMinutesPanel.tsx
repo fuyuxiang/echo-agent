@@ -464,7 +464,7 @@ export function MeetingMinutesPanel({
       const target = await meetingMinutesTarget();
       setMinutesTarget(target);
       if (selectedIdRef.current !== selected.id) return;
-      const replacement = selected.minutes ? "生成后可通过“恢复上次纪要”恢复当前纪要。\n" : "";
+      const replacement = selected.minutes ? "生成后可恢复上次纪要。\n" : "";
       if (!window.confirm(`将「${selected.title}」的标题和转写原文发送给 ${target.modelId}（${target.recipient}）生成纪要。\n${replacement}继续生成？`)) return;
       const record = await meetingRegenerateMinutes(selected.id, target);
       await refreshList(record.id, record.id);
@@ -549,7 +549,7 @@ export function MeetingMinutesPanel({
       onToast?.("请先结束正在进行的录音");
       return;
     }
-    if (!window.confirm(`确定删除《${selected.title}》及其本地录音吗？文件会移入系统回收站。`)) return;
+    if (!window.confirm(`删除《${selected.title}》及本地录音？文件将移入系统回收站。`)) return;
     try {
       await meetingDelete(selected.id);
       meetingRecorder.clearDeletedMeeting(selected.id);
@@ -678,7 +678,7 @@ export function MeetingMinutesPanel({
             <p>可复制原始数据自行恢复；重新开始前会保留本地恢复副本。</p>
             <textarea readOnly aria-label="原始会议草稿数据" value={meetingDrafts.recoveryBytes() ?? ""} />
             <button type="button" onClick={() => {
-              if (!window.confirm("已确认保留原始数据后，重新开始会议草稿？本地将保留恢复副本。")) return;
+              if (!window.confirm("重新开始会议草稿？请先确认原始数据已保留。本机会保留恢复副本。")) return;
               try { meetingDrafts.resetUnreadable(); if (selected) applyRecord(selected); setDraftRevision(value => value + 1); }
               catch (error) { onToast?.(`无法重新开始：${String(error)}`); }
             }}>保留恢复副本并重新开始</button>

@@ -27,9 +27,9 @@ export function useUnsavedClose({
     }
     requestConfirmation({
       title: "舍弃未保存的修改？",
-      description: "当前输入尚未保存。你可以继续编辑，或舍弃修改后关闭。",
+      description: "关闭后将丢失本次修改。",
       cancelLabel: "继续编辑",
-      confirmLabel: "舍弃修改",
+      confirmLabel: "舍弃",
       danger: true,
       action: () => {
         if (!current.current.busy) current.current.onClose();

@@ -50,6 +50,7 @@ import {
   filesystemPickDirectory,
   agentAuthStatus,
   agentsList,
+  automationRecordsDelete,
   automationsDelete,
   automationsRun,
   automationsSetStatus,
@@ -327,7 +328,7 @@ describe("自动化编辑流程与通知导航", () => {
     vi.mocked(automationsDelete).mockReturnValueOnce(new Promise(resolve => { resolveDelete = resolve; }));
     const first = render(<AutomationPanel />); await ready();
     fireEvent.click(screen.getByRole("button", { name: "删除" }));
-    fireEvent.click(screen.getByRole("button", { name: "删除自动化任务" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "删除 原任务？" })).getByRole("button", { name: "删除" }));
     expect(screen.getByRole("button", { name: /保存修改|创建任务|保存中/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: "保存并立即运行" })).toBeDisabled();
     first.unmount(); render(<AutomationPanel />);
@@ -343,7 +344,7 @@ describe("自动化编辑流程与通知导航", () => {
     vi.mocked(automationsDelete).mockReturnValueOnce(new Promise(resolve => { resolveDelete = resolve; }));
     const first = render(<AutomationPanel />); await ready();
     fireEvent.click(screen.getByRole("button", { name: "删除" }));
-    fireEvent.click(screen.getByRole("button", { name: "删除自动化任务" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "删除 原任务？" })).getByRole("button", { name: "删除" }));
     first.unmount();
     useAutomationEditorStore.getState().close();
     useAutomationEditorStore.getState().begin({ ...buildDraft(), name: "新的草稿" });
@@ -357,7 +358,7 @@ describe("自动化编辑流程与通知导航", () => {
     const toast = vi.fn(); render(<AutomationPanel onToast={toast} />); await ready();
     fireEvent.change(screen.getByDisplayValue("原任务"), { target: { value: "删除失败仍保留" } });
     fireEvent.click(screen.getByRole("button", { name: "删除" }));
-    fireEvent.click(screen.getByRole("button", { name: "删除自动化任务" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "删除 原任务？" })).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("磁盘忙")));
     expect(screen.getByDisplayValue("删除失败仍保留")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "删除" })).toBeEnabled();
@@ -378,7 +379,7 @@ describe("自动化编辑流程与通知导航", () => {
     fireEvent.click(screen.getByRole("button", { name: "全选" }));
     fireEvent.click(screen.getByRole("button", { name: "删除" }));
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent("任务草稿也会被舍弃");
+    expect(dialog).toHaveAccessibleDescription("任务将永久删除，后续计划取消，历史结果保留。正在编辑的草稿也将删除。");
     fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     if (fails) await waitFor(() => expect(toast).toHaveBeenCalledWith("已删除 0 个任务，1 个未能删除，请重试"));
     else {
@@ -571,7 +572,7 @@ describe("AutomationPanel（截图 1/3 空态）", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "继续编辑" }));
     expect(screen.getByDisplayValue("不能丢失的定时任务")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
-    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃修改" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃" }));
     expect(await screen.findByText("创建一个定时任务")).toBeInTheDocument();
   });
 
@@ -1032,7 +1033,7 @@ describe("AutomationPanel（有任务/有记录）", () => {
 
     const dialog = screen.getByRole("dialog", { name: `删除 ${baseAutomation.name}？` });
     const cancel = within(dialog).getByRole("button", { name: "取消" });
-    const remove = within(dialog).getByRole("button", { name: "删除自动化任务" });
+    const remove = within(dialog).getByRole("button", { name: "删除" });
     expect(cancel).toHaveFocus();
 
     remove.focus();
@@ -1326,6 +1327,28 @@ describe("AutomationPanel（有任务/有记录）", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "重新运行“失败的任务”" }));
     await waitFor(() => expect(automationsRun).toHaveBeenCalledWith("a1"));
+  });
+
+  it("删除运行记录需确认，失败时明确提示记录删除失败", async () => {
+    snapshot = {
+      automations: [baseAutomation],
+      records: [{
+        id: "r-delete", automationId: baseAutomation.id, automationName: baseAutomation.name,
+        status: "success", startedAt: new Date().toISOString(), archived: false,
+      }],
+    };
+    vi.mocked(automationRecordsDelete).mockClear().mockRejectedValueOnce(new Error("磁盘忙"));
+    const onToast = vi.fn();
+    render(<AutomationPanel onToast={onToast} />);
+    fireEvent.click(await screen.findByText("运行记录"));
+    fireEvent.click(await screen.findByTitle("删除"));
+    const dialog = screen.getByRole("dialog", { name: "删除这条运行记录？" });
+    expect(dialog).toHaveAccessibleDescription("删除后无法恢复。");
+    expect(automationRecordsDelete).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith("删除运行记录失败：磁盘忙"));
+    expect(automationRecordsDelete).toHaveBeenCalledExactlyOnceWith("r-delete");
+    expect(automationsDelete).not.toHaveBeenCalled();
   });
 
   it("排队中的任务展示真实状态并防止重复运行或删除记录", async () => {

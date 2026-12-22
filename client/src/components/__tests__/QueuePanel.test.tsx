@@ -176,12 +176,12 @@ describe("QueuePanel", () => {
     render(<QueuePanel sessionId="s1" onSendNow={send} />);
     expect(screen.getByText("执行失败，等待确认")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "恢复" }));
-    expect(screen.getByRole("dialog", { name: "确认再次发送这条消息？" })).toHaveTextContent("可能已经完成部分操作");
+    expect(screen.getByRole("dialog", { name: "重新发送这条消息？" })).toHaveTextContent("部分操作可能已完成。请先检查任务记录，避免重复执行");
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(queue.getQueue("s1")[0].status).toBe("paused");
     expect(send).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "恢复" }));
-    fireEvent.click(screen.getByRole("button", { name: "已检查，允许再次发送" }));
+    fireEvent.click(screen.getByRole("button", { name: "重新发送" }));
     expect(queue.getQueue("s1")[0]).toMatchObject({ id, status: "queued", promptId: undefined, recovery: undefined });
     expect(send).not.toHaveBeenCalled();
   });

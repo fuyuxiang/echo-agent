@@ -126,11 +126,19 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
 
   const removePlugin = (plugin: PluginEntry) => {
     const uninstall = plugin.management?.uninstallable;
-    const names = plugin.management?.packagePlugins ?? [];
     const label = uninstall ? "卸载插件" : "移除配置";
+    const affected = (uninstall ? plugin.management?.packagePlugins : plugin.management?.pathPlugins) ?? [];
+    const summary = affected.length > 2
+      ? `${affected.slice(0, 2).join("、")}等 ${affected.length} 个插件`
+      : affected.join("、");
     let applied = false;
-    dialog.requestConfirmation({ title: `${label}“${plugin.name}”？`, danger: true, confirmLabel: label,
-      description: uninstall ? (names.length > 1 ? `该安装包包含 ${names.join("、")}，卸载会一并移除这些插件。工作区文件保留。` : "将移除本机安装包及其中的能力。工作区文件保留。") : `将从插件路径配置中移除，原始目录和文件会保留。${(plugin.management?.pathPlugins?.length ?? 0) > 1 ? `此路径还提供：${plugin.management!.pathPlugins!.join("、")}。` : ""}`,
+    dialog.requestConfirmation({
+      title: `${label}“${plugin.name}”？`,
+      danger: true,
+      confirmLabel: uninstall ? "卸载" : "移除",
+      description: uninstall
+        ? `${affected.length > 1 ? `将一并卸载${summary}` : "将删除本机安装包"}，工作区文件保留。`
+        : `${affected.length > 1 ? `移除后将不再加载${summary}` : "仅移除路径配置"}，原目录和文件保留。`,
       action: async () => {
         if (actionInFlight.current) throw new Error("其他插件操作正在进行，请稍后重试");
         actionInFlight.current = true; setBusy(plugin.id ?? plugin.name);

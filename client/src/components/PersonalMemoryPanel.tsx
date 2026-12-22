@@ -105,8 +105,8 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
     const { at, version } = snapshot.dreamUndo;
     requestConfirmation({
       title: "撤销上次记忆整理？",
-      description: `撤销 ${date(at)} 整理对工作区长期记忆的改动。会话原始记录继续保存在本机。`,
-      confirmLabel: "恢复记忆",
+      description: `长期记忆将恢复到 ${date(at)} 整理前，原会话保留。`,
+      confirmLabel: "撤销",
       danger: true,
       action: async () => {
         if (currentCwd.current !== cwd) throw new Error("工作区已变化，请重新查看记忆整理记录");
@@ -141,7 +141,7 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
   const retire = (record: PersonalMemoryRecord, completed = false) => {
     const sourceCwd = cwd;
     requestConfirmation({ title: completed ? "将这件事标记为已完成？" : `忘记“${record.key}”？`,
-      description: completed ? "停止把它作为待办提醒，原聊天记录保留。" : "停止自动引用这条记忆，并排除已知来源会话的自动提取和助手历史检索，防止重新记住。原聊天仍可在历史记录中查看。",
+      description: completed ? "将停止提醒，原聊天记录保留。" : "将停止引用这条记忆，助手也不再检索或自动提取来源会话。原聊天保留。",
       confirmLabel: completed ? "标记完成" : "忘记", danger: !completed,
       action: async () => { setBusy(true); try { await memoryRecordRetire(record, sourceCwd, completed); await reload(true); onToast?.(completed ? "已标记完成" : "已忘记这条记忆"); } finally { setBusy(false); } },
       onError: (e) => setError(message(e)),

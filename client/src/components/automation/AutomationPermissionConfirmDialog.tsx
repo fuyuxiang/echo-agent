@@ -68,11 +68,11 @@ export function AutomationPermissionConfirmDialog({
           <h3 id={titleId} className="automation-permission-confirm__title">确认完全访问？</h3>
         </div>
         <p id={descriptionId} className="automation-permission-confirm__desc">
-          任务可在无人值守时执行以下操作：
+          无人值守时，任务也能执行以下操作
         </p>
         <ul className="automation-permission-confirm__list">
           <li>写入、修改或删除工作目录内的文件</li>
-          <li>自动批准运行过程中工具和连接器发起的可允许请求</li>
+          <li>自动批准符合条件的工具和连接器请求</li>
           <li>执行 Bash 命令、网络请求等敏感操作</li>
         </ul>
         <Checkbox

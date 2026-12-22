@@ -129,7 +129,7 @@ try {
         await correction.getByRole('textbox', { name: '退回原因' }).fill('请补充客户原始反馈，标注三项建议的来源。');
         await page.screenshot({ path: join(output, `${width}-${theme}-revision.png`), fullPage: true });
         await correction.getByRole('button', { name: '取消' }).click();
-        await page.getByRole('button', { name: '舍弃修改', exact: true }).click();
+        await page.getByRole('button', { name: '舍弃', exact: true }).click();
         await correction.waitFor({ state: 'hidden' });
       }
       await preview.getByRole('button', { name: '用于新任务' }).click();

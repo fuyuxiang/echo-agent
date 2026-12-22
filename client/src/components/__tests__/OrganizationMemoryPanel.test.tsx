@@ -470,7 +470,7 @@ describe("OrganizationMemoryPanel", () => {
     const remove = screen.getAllByRole("button", { name: "删除" })[0];
     remove.focus();
     fireEvent.click(remove);
-    const removeDialog = screen.getByRole("alertdialog", { name: "确认删除文档" });
+    const removeDialog = screen.getByRole("alertdialog", { name: "移除文档？" });
     expect(within(removeDialog).getByRole("button", { name: "取消" })).toHaveFocus();
     fireEvent.keyDown(globalThis.document, { key: "Escape" });
     expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -766,7 +766,7 @@ describe("OrganizationMemoryPanel", () => {
     fireEvent.click(within(row).getByRole("button", { name: "下载" }));
     await waitFor(() => expect(api.orgDownloadDocument).toHaveBeenCalledWith("submission-1", true, "报告.md", 7));
     fireEvent.click(within(row).getByRole("button", { name: "删除" }));
-    fireEvent.click(screen.getByRole("button", { name: "确认移除" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "移除" }));
     await waitFor(() => expect(api.orgRemoveOwnSubmission).toHaveBeenCalledWith("submission-1"));
   });
 

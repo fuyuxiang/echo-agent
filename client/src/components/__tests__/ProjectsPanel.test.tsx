@@ -478,14 +478,14 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(within(menu).queryAllByRole("menuitem", { name: "移除本机记录" })).toHaveLength(localProjects.length);
     fireEvent.click(await within(menu).findByRole("menuitem", { name: "删除共享项目" }));
     const dialog = screen.getByRole("alertdialog", { name: "删除共享项目「共享交付」？" });
-    expect(dialog).toHaveTextContent("所有成员都会失去对此项目及其共享任务和资料的访问");
+    expect(dialog).toHaveTextContent("所有成员将失去项目、共享任务和资料的访问权限。操作将记入组织审计。");
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
     expect(trigger).toHaveFocus();
     expect(vi.mocked(teamProjectRequest).mock.calls.some(([action]) => action === "delete")).toBe(false);
 
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: "删除共享项目" }));
-    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除共享项目" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(teamProjectRequest).toHaveBeenCalledWith("delete", shared.id, { expectedRevision: shared.revision }, undefined,
       expect.objectContaining({ expectedGeneration: 1 }));
@@ -516,7 +516,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     const dialog = screen.getByRole("alertdialog", { name: "删除共享项目「共享交付」？" });
     expect(vi.mocked(teamProjectRequest).mock.calls.some(([action]) => action === "delete")).toBe(false);
     fireEvent.focus(window);
-    fireEvent.click(within(dialog).getByRole("button", { name: "删除共享项目" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(teamProjectRequest).toHaveBeenCalledWith("delete", shared.id, { expectedRevision: shared.revision }, undefined,
       expect.objectContaining({ expectedGeneration: 1 })));
     expect(sharedProjectId(useProjectsStore.getState().projects[0], "org")).toBe(shared.id);
@@ -540,7 +540,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(await screen.findByRole("button", { name: "共享交付 更多操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "删除共享项目" }));
     const dialog = screen.getByRole("alertdialog", { name: "删除共享项目「共享交付」？" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "删除共享项目" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("当前组织服务版本尚不支持删除共享项目");
     expect(vi.mocked(teamProjectRequest).mock.calls.some(([action]) => action === "delete")).toBe(false);
     expect(useProjectsStore.getState().projects).toEqual([linked]);
@@ -566,8 +566,8 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: "删除共享项目" }));
     const dialog = screen.getByRole("alertdialog", { name: "删除共享项目「共享交付」？" });
-    expect(dialog).toHaveTextContent("已有的项目记录和资料副本会保留");
-    fireEvent.click(within(dialog).getByRole("button", { name: "删除共享项目" }));
+    expect(dialog).toHaveTextContent("本机项目记录和资料副本会保留");
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     const [saved, savedLegacy] = useProjectsStore.getState().projects;
     expect(saved).toMatchObject({ id: kept.id, tasks: [task], assets: [asset], deletedSharedProjects: { org: shared.id } });
@@ -589,7 +589,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await openFromSidebar(linked.id);
     fireEvent.click(await screen.findByRole("button", { name: "共享交付 更多操作" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "删除共享项目" }));
-    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除共享项目" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("本机关联保存失败")));
     fireEvent.click(screen.getByRole("button", { name: "返回项目列表" }));
     const retry = await screen.findByRole("button", { name: "重试保存" });
@@ -612,7 +612,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "移除本机记录" }));
     const dialog = screen.getByRole("alertdialog", { name: "移除「共享交付」的本机记录？" });
     expect(dialog).toHaveTextContent("组织端的共享项目仍可访问");
-    fireEvent.click(within(dialog).getByRole("button", { name: "移除本机记录" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "移除" }));
     await waitFor(() => expect(onToast).toHaveBeenCalledWith("已移除本机记录。组织端的共享项目仍可访问。"));
     expect(screen.getByRole("heading", { name: "项目" })).toBeVisible();
     expect(useProjectsStore.getState().projects).toEqual([]);
@@ -732,9 +732,9 @@ describe("ProjectsPanel 项目操作菜单", () => {
 
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
-    const dialog = screen.getByRole("alertdialog", { name: "确定删除项目「测试项目」？" });
-    expect(dialog).toHaveTextContent("本机讨论和专家工作记忆会删除");
-    fireEvent.click(within(dialog).getByRole("button", { name: "删除项目" }));
+    const dialog = screen.getByRole("alertdialog", { name: "删除项目「测试项目」？" });
+    expect(dialog).toHaveTextContent("将删除本机的项目任务、设置、讨论和专家工作记忆");
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
 
     await waitFor(() => expect(projectsSave).toHaveBeenCalledWith([], undefined, ["project-1"]));
     await waitFor(() => expect(useProjectsStore.getState().projects).toEqual([]));
@@ -752,8 +752,8 @@ describe("ProjectsPanel 项目操作菜单", () => {
     try {
       fireEvent.click(screen.getByRole("button", { name: "测试项目 更多操作" }));
       fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
-      const dialog = screen.getByRole("alertdialog", { name: "确定删除项目「测试项目」？" });
-      fireEvent.click(within(dialog).getByRole("button", { name: "删除项目" }));
+      const dialog = screen.getByRole("alertdialog", { name: "删除项目「测试项目」？" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
       await waitFor(() => expect(projectsSave).toHaveBeenCalledWith([], undefined, [project.id]));
       expect(await within(dialog).findByText("磁盘空间不足")).toBeVisible();
       expect(useProjectsStore.getState().projects).toEqual([project]);
@@ -774,9 +774,9 @@ describe("ProjectsPanel 项目操作菜单", () => {
 
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
-    const dialog = screen.getByRole("alertdialog", { name: "确定删除项目「测试项目」？" });
+    const dialog = screen.getByRole("alertdialog", { name: "删除项目「测试项目」？" });
     const cancel = within(dialog).getByRole("button", { name: "取消" });
-    const remove = within(dialog).getByRole("button", { name: "删除项目" });
+    const remove = within(dialog).getByRole("button", { name: "删除" });
     expect(cancel).toHaveFocus();
 
     remove.focus();
@@ -784,7 +784,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(within(dialog).getByRole("button", { name: "关闭对话框" })).toHaveFocus();
 
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("alertdialog", { name: /确定删除项目/ })).toBeNull();
+    expect(screen.queryByRole("alertdialog", { name: /删除项目/ })).toBeNull();
     expect(trigger).toHaveFocus();
   });
 

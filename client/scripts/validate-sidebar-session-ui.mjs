@@ -244,7 +244,7 @@ async function verifyBatchTaskActions() {
 
       await enterBatch(2);
       await bar.getByRole("button", { name: "永久删除", exact: true }).click();
-      await page.getByRole("alertdialog", { name: "永久删除 1 项任务？" }).getByRole("button", { name: "永久删除", exact: true }).click();
+      await page.getByRole("alertdialog", { name: "永久删除 1 项任务？" }).getByRole("button", { name: "删除", exact: true }).click();
       await bar.waitFor({ state: "hidden" });
       await sidebar.locator('[data-session-id="bulk-2"]').waitFor({ state: "detached" });
       assert.deepEqual(await page.evaluate(() => window.batchTaskCalls), [

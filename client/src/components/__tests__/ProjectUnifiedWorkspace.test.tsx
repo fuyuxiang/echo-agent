@@ -131,7 +131,7 @@ it("allocates a missing working directory and preserves legacy instructions, una
 it("discards a cancelled settings draft without changing the project",async()=>{
  render(<ProjectSettingsDialog project={project} workspace={workspace()} picker={picker} onClose={vi.fn()}/>);
  fireEvent.change(screen.getByRole("textbox",{name:/^项目指令/}),{target:{value:"不保存"}});fireEvent.click(screen.getByRole("button",{name:"取消"}));
- const confirmation=await screen.findByRole("alertdialog",{name:"舍弃未保存的修改？"});await act(async()=>fireEvent.click(within(confirmation).getByRole("button",{name:"舍弃修改"})));
+ const confirmation=await screen.findByRole("alertdialog",{name:"舍弃未保存的修改？"});await act(async()=>fireEvent.click(within(confirmation).getByRole("button",{name:"舍弃"})));
  expect(useProjectsStore.getState().projects[0].instructions).toBe("原指令");
 });
 it("reuses a saved draft task after reopening the project instead of publishing a duplicate",async()=>{

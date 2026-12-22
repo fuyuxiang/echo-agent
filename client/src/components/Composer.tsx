@@ -1164,7 +1164,7 @@ export function Composer({
     const epoch = scopeEpochRef.current;
     confirmWorkspaceChange({
       title: "更改草稿的工作目录？",
-      description: "草稿中的相对 @ 引用会按新目录解释，请在发送前核对这些引用。",
+      description: "相对 @ 引用将按新目录解析，请在发送前核对。",
       confirmLabel: "切换目录",
       returnFocus: trigger,
       action: () => { if (isCurrentDraftEpoch(epoch)) onSelectWorkspace?.(next, trigger); },

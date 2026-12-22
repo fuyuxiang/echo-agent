@@ -4,7 +4,7 @@ import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayou
 import { createPortal } from "react-dom";
 import { Check, Download, FolderClosed, FolderOpen, Minus, Pencil, Settings2, SquarePen } from "lucide-react";
 import { openWorkBackup } from "@/lib/work-backup";
-import { deleteSessionWithSideChats, SIDE_CHAT_DELETION_NOTICE } from "@/lib/side-chat-lifecycle";
+import { deleteSessionWithSideChats, SESSION_DELETION_NOTICE } from "@/lib/side-chat-lifecycle";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stores/sessions-store";
 import { useProjectsStore, type ProjectPanelRequest } from "@/stores/projects-store";
@@ -989,26 +989,17 @@ export function Sidebar({
   }, [archiveSession, onToast]);
 
   const requestDeleteSession = useCallback((sessionId: string) => {
-    const title = contextMenu?.sessionId === sessionId
-      ? contextMenu.sessionTitle
-      : allSessions.find((session) => session.sessionId === sessionId)?.title || "未命名会话";
     // The confirmation dialog owns focus next; do not return it behind the modal.
     skipMenuFocusRestoreRef.current = true;
     requestConfirmation({
-      title: `永久删除对话“${title}”？`,
-      description: (
-        <>
-          该对话的全部历史记录和自动生成的会话摘要将被永久删除，且无法恢复。
-          {SIDE_CHAT_DELETION_NOTICE}
-          项目资产和工作区原始文件不会被删除。
-        </>
-      ),
-      confirmLabel: "永久删除",
+      title: "永久删除该任务？",
+      description: SESSION_DELETION_NOTICE,
+      confirmLabel: "删除",
       danger: true,
       returnFocus: contextMenu?.returnFocus,
       action: () => handleDelete(sessionId),
     });
-  }, [allSessions, contextMenu, handleDelete, requestConfirmation]);
+  }, [contextMenu, handleDelete, requestConfirmation]);
 
   const detachFromProject = useCallback((projectId: string, sessionId: string) => {
     const project = useProjectsStore.getState().projects.find((item) => item.id === projectId);
@@ -1024,7 +1015,7 @@ export function Sidebar({
       skipMenuFocusRestoreRef.current = true;
       requestConfirmation({
         title: `将“${session?.title || "未命名会话"}”移出项目？`,
-        description: `会话关联的工作项“${linkedItems.join("”、“")}”将解除关联。工作项和对话历史都会保留。`,
+        description: `将解除与“${linkedItems.join("”、“")}”的关联，保留工作项和对话记录。`,
         confirmLabel: "移出项目",
         returnFocus: contextMenu?.returnFocus,
         action: perform,
@@ -1218,9 +1209,9 @@ export function Sidebar({
     requestConfirmation({
       title: `${label} ${selected.length} 项任务？`,
       description: remove
-        ? `所选任务的对话记录和自动生成的会话摘要将永久删除。${SIDE_CHAT_DELETION_NOTICE}项目资产和工作区原始文件会保留。`
-        : "任务会从侧边栏移除。可在「设置 → 数据管理 → 已归档会话」中恢复。",
-      confirmLabel: label,
+        ? SESSION_DELETION_NOTICE
+        : "任务将从侧栏隐藏，可在「设置 → 数据管理 → 已归档会话」恢复。",
+      confirmLabel: remove ? "删除" : "归档",
       danger: remove,
       returnFocus,
       action: async () => {

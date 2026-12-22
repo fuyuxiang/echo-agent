@@ -178,8 +178,8 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
     const work = worksById.get(id);
     const blocked = work?.status === "completed" && groupWorkAutoBlocked(group, id);
     if (blocked || work?.status === "uncertain") dialog.requestConfirmation({
-      title: blocked ? "检查后继续未完成工作？" : "检查后继续工作",
-      description: "成员会先检查已有文件与执行结果，再继续未完成部分。后续操作使用当前专家团权限，需要授权时会显示审批卡片。",
+      title: blocked ? "检查后继续未完成工作？" : "检查后继续工作？",
+      description: "成员将核对已有成果，再按当前权限继续工作。需要授权时仍会请求审批。",
       confirmLabel: "检查后继续", action: () => control("retry", id),
     });
     else void control("retry", id);

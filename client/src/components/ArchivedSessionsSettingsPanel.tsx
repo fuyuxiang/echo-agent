@@ -17,7 +17,7 @@ import { useSessionsStore } from "@/stores/sessions-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useSettingsDraft } from "@/lib/settings-drafts";
 import { openWorkBackup } from "@/lib/work-backup";
-import { SIDE_CHAT_DELETION_NOTICE } from "@/lib/side-chat-lifecycle";
+import { SESSION_DELETION_NOTICE } from "@/lib/side-chat-lifecycle";
 import type { SessionStatus } from "@/lib/types";
 import { useAppDialog } from "./AppDialog";
 import { SettingsSection } from "./SettingsSections";
@@ -242,9 +242,9 @@ export function ArchivedSessionsSettingsPanel({
     if (!onRestoreSession || selectedEntries.length === 0 || bulkBusy) return;
     const snapshot = [...selectedEntries];
     requestConfirmation({
-      title: `恢复所选 ${snapshot.length} 个归档会话？`,
-      description: "所选会话将重新出现在原来的任务或项目中，其他归档会话保持不变。",
-      confirmLabel: `恢复 ${snapshot.length} 个会话`,
+      title: `恢复 ${snapshot.length} 个会话？`,
+      description: "所选会话将恢复到原任务或项目中。",
+      confirmLabel: "恢复",
       action: async () => {
         setBulkAction("restore");
         setError(null);
@@ -277,9 +277,9 @@ export function ArchivedSessionsSettingsPanel({
     if (!onDeleteSession || selectedEntries.length === 0 || bulkBusy) return;
     const snapshot = [...selectedEntries];
     requestConfirmation({
-      title: `永久删除所选 ${snapshot.length} 个对话？`,
-      description: `对话历史与应用内关联信息将被删除且无法恢复。${SIDE_CHAT_DELETION_NOTICE}项目资产和工作区原始文件不会被删除。`,
-      confirmLabel: `永久删除 ${snapshot.length} 个对话`,
+      title: `永久删除 ${snapshot.length} 个会话？`,
+      description: SESSION_DELETION_NOTICE,
+      confirmLabel: "删除",
       danger: true,
       action: async () => {
         setBulkAction("delete");
@@ -312,9 +312,9 @@ export function ArchivedSessionsSettingsPanel({
   const requestDelete = (entry: ArchivedSessionEntry) => {
     if (!onDeleteSession || busyIds.has(entry.sessionId) || bulkBusy) return;
     requestConfirmation({
-      title: `永久删除对话“${entry.title}”？`,
-      description: `对话历史与应用内关联信息将被删除且无法恢复。${SIDE_CHAT_DELETION_NOTICE}项目资产和工作区原始文件不会被删除。`,
-      confirmLabel: "永久删除",
+      title: "永久删除该会话？",
+      description: SESSION_DELETION_NOTICE,
+      confirmLabel: "删除",
       danger: true,
       action: async () => {
         markBusy(entry.sessionId, true);

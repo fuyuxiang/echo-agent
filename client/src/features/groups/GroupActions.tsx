@@ -109,7 +109,7 @@ export function GroupActionsHost({ onFeedback }: { onFeedback?: (message: string
         if (save) notify("专家团模板已保存");
       }) });
     } else if (kind === "delete") {
-      dialog.requestConfirmation({ title: `删除专家团“${target.name}”？`, description: <><p>将永久删除这个专家团的聊天、工作、决定记录及该专家团的记忆，无法恢复。个人专家、已保存模板和工作区文件会保留。</p>{target.sourceSessionId && <p>来源任务与团队记录会保留。</p>}<p>{active ? "当前还有未结束的工作，将先停止工作，确认停止后再删除。" : "如果确认前有新的工作开始，将先停止工作后删除。"}</p></>, danger: true, confirmLabel: active ? "停止工作并删除" : "永久删除", returnFocus, action: () => run(target.id, async () => {
+      dialog.requestConfirmation({ title: `删除专家团“${target.name}”？`, description: <><p>群聊、工作记录、群约定和记忆将永久删除，无法恢复。个人专家、模板和工作区文件保留。</p>{target.sourceSessionId && <p>来源任务和团队记录保留。</p>}<p>{active ? "将先停止进行中的工作。" : "如有新工作启动，将先停止。"}</p></>, danger: true, confirmLabel: active ? "停止并删除" : "删除", returnFocus, action: () => run(target.id, async () => {
         await useGroupStore.getState().remove(target.id, true);
         requestAnimationFrame(() => {
           const next = document.querySelector<HTMLButtonElement>(".sidebar__nav-item--active");
@@ -123,7 +123,7 @@ export function GroupActionsHost({ onFeedback }: { onFeedback?: (message: string
         await refreshGroup(target.id);
         notify(`专家团“${target.name}”已归档`, [{ label: "撤销", onClick: () => perform(async () => { await groupMetadata(target.id, { archived: false }); await refreshGroup(target.id); }) }]);
       });
-      if (active) dialog.requestConfirmation({ title: "停止工作并归档？", description: `“${target.name}”还有未结束的工作。停止后归档，已有聊天与工作结果会保留。`, confirmLabel: "停止工作并归档", returnFocus, action: archive });
+      if (active) dialog.requestConfirmation({ title: "停止工作并归档？", description: `将停止“${target.name}”的工作，保留聊天和工作成果。`, confirmLabel: "停止并归档", returnFocus, action: archive });
       else perform(archive);
     }
   };

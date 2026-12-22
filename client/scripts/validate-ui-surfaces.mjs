@@ -96,7 +96,7 @@ page.setDefaultNavigationTimeout(60000);
         await page.screenshot({ path: join(output, `personal-memory-${width}-${theme}.png`) });
         layouts += 1;
         await page.getByRole("button", { name: "取消", exact: true }).click();
-        await page.getByRole("alertdialog").getByRole("button", { name: "舍弃修改", exact: true }).click();
+        await page.getByRole("alertdialog").getByRole("button", { name: "舍弃", exact: true }).click();
         await page.getByRole("button", { name: "返回记忆设置", exact: true }).click();
         const settingsSearch = page.getByRole("combobox", { name: "搜索设置" });
         await settingsSearch.fill("记忆状态");

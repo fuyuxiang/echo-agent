@@ -104,7 +104,7 @@ try {
     const dialog=page.getByRole("alertdialog",{name:"清除该任务的浏览器数据？"});await dialog.waitFor();
     await dialog.getByRole("button",{name:"取消",exact:true}).click();
     assert.equal((await browserCalls()).length,1);
-    await clear.click();await dialog.getByRole("button",{name:"清除数据",exact:true}).click();
+    await clear.click();await dialog.getByRole("button",{name:"清除",exact:true}).click();
     await page.getByText("该任务的浏览器数据已清除。",{exact:true}).waitFor();
     assert.deepEqual((await browserCalls())[1].args,{sessionId:"review-conversation"});
     assert.equal(await clear.isEnabled(),false);

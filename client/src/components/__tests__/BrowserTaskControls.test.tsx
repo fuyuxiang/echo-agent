@@ -62,7 +62,7 @@ describe("当前任务的网页侧栏",()=>{
     expect(client.automationClearBrowserData).not.toHaveBeenCalled();
 
     fireEvent.click(clear());
-    const confirm = screen.getByRole("button", { name: "清除数据" });
+    const confirm = screen.getByRole("button", { name: "清除" });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
     expect(client.automationClearBrowserData).toHaveBeenCalledExactlyOnceWith("b");
@@ -82,7 +82,7 @@ describe("当前任务的网页侧栏",()=>{
     const { rerender } = render(<CurrentTask />);
     fireEvent.click(await screen.findByRole("button", { name: "清除任务浏览器数据" }));
     rerender(<CurrentTask turnPending />);
-    fireEvent.click(screen.getByRole("button", { name: "清除数据" }));
+    fireEvent.click(screen.getByRole("button", { name: "清除" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("请先停止任务");
     expect(client.automationClearBrowserData).not.toHaveBeenCalled();
   });
@@ -106,7 +106,7 @@ describe("当前任务的网页侧栏",()=>{
     vi.mocked(client.automationClearBrowserData).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
     const { rerender } = render(<CurrentTask />);
     fireEvent.click(await screen.findByRole("button", { name: "清除任务浏览器数据" }));
-    fireEvent.click(screen.getByRole("button", { name: "清除数据" }));
+    fireEvent.click(screen.getByRole("button", { name: "清除" }));
     rerender(<CurrentTask sessionId="b" />);
     fireEvent.click(await screen.findByRole("checkbox"));
     await screen.findByText("访问范围已更新。");

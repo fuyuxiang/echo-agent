@@ -572,7 +572,7 @@ export function BrowserPreview({
         sessionId={sessionId} active={active} expanded={active && tools} turnPending={turnPending} automation={automation}
         onBrowserChange={() => setBrowserRevision(revision => revision + 1)} />}
       {confirmClear && <div className="browser-preview__status browser-preview__status-actions" role="group" aria-label="清除浏览数据确认">
-        <span>清除当前账号在内置浏览器中的登录、缓存和浏览记录，并关闭各会话中的公网网页标签{view?.profileTabCount ? `（${view.profileTabCount} 个）` : ""}。网页上尚未提交的内容可能丢失。</span>
+        <span>将清除当前账号在内置浏览器的登录状态、缓存和历史，关闭各会话中的公网网页标签{view?.profileTabCount ? `（${view.profileTabCount} 个）` : ""}。未提交的内容可能丢失。</span>
         <button type="button" disabled={busy || sharedBusy} onClick={() => {
           setConfirmClear(false);
           void run({ kind: "clearBrowsingData" });

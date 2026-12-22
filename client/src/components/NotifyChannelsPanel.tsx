@@ -179,7 +179,7 @@ export function ExternalNotificationChannels({ onToast }: { onToast?: (msg: stri
   const discardEditor = (action: () => void) => {
     if (mutationInFlight.current) return;
     if (!editorDirty) { action(); return; }
-    requestConfirmation({ title: "舍弃通知渠道的修改？", description: "当前渠道尚未保存。已保存的通知配置不会改变。", confirmLabel: "舍弃修改", danger: true, action });
+    requestConfirmation({ title: "舍弃通知渠道的修改？", description: "将保留上次保存的配置。", confirmLabel: "舍弃", danger: true, action });
   };
 
   const load = useCallback(async () => {
@@ -262,7 +262,7 @@ export function ExternalNotificationChannels({ onToast }: { onToast?: (msg: stri
   const remove = (channel: NotifyChannel) => {
     requestConfirmation({
       title: "移除通知渠道？",
-      description: `将移除“${channel.label}”的本机配置，之后不再向该渠道发送通知。`,
+      description: `将删除“${channel.label}”的本机配置并停止向该渠道发通知。`,
       confirmLabel: "移除",
       danger: true,
       action: async () => {

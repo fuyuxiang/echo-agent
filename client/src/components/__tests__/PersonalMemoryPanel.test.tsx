@@ -148,7 +148,7 @@ describe("记忆设置与二级管理", () => {
     fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
     expect(screen.getByLabelText("记忆内容")).toHaveValue("先给结论");
     fireEvent.click(screen.getByRole("button", { name: "返回记忆设置" }));
-    fireEvent.click(screen.getByRole("button", { name: "舍弃修改" }));
+    fireEvent.click(screen.getByRole("button", { name: "舍弃" }));
     expect(screen.getByRole("button", { name: "管理" })).toBeInTheDocument();
     expect(api.memoryRecordSave).not.toHaveBeenCalled();
   });
@@ -287,7 +287,7 @@ describe("按需访问原有记忆状态", () => {
     render(<PersonalMemoryPanel initialView="support" cwd="/project-a" onToast={onToast} />);
     fireEvent.click(await screen.findByRole("button", { name: "撤销上次记忆整理" }));
     expect(api.memoryDreamUndo).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "恢复记忆" }));
+    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
     await waitFor(() => expect(api.memoryDreamUndo).toHaveBeenCalledWith("/project-a", "first-workspace-memory"));
     await waitFor(() => expect(screen.queryByRole("button", { name: "撤销上次记忆整理" })).toBeNull());
     expect(onToast).toHaveBeenCalledWith("已恢复整理前的工作区记忆");

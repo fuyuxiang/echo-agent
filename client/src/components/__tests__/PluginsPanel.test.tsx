@@ -95,17 +95,17 @@ describe("PluginsPanel load states", () => {
 
 it("managed package removal lists affected plugins and retries refresh without uninstalling twice", async () => {
   vi.clearAllMocks();
-  const plugin={id:"user/managed/review",name:"代码评审",enabled:true,management:{uninstallable:true,removable:false,packagePlugins:["代码评审","文档检查"]}};
+  const plugin={id:"user/managed/review",name:"代码评审",enabled:true,management:{uninstallable:true,removable:false,packagePlugins:["代码评审","文档检查","资料整理"]}};
   vi.mocked(pluginsList).mockResolvedValueOnce({plugins:[plugin]}).mockResolvedValue({plugins:[]});
   vi.mocked(pluginsAction).mockResolvedValueOnce({status:"success"}).mockRejectedValueOnce(new Error("重新加载失败")).mockResolvedValue({status:"success"});
   render(<PluginsPanel sessionId="managed-session" />);
   fireEvent.click(await screen.findByRole("button",{name:"插件 代码评审更多操作"}));
   fireEvent.click(screen.getByRole("menuitem",{name:"卸载插件 代码评审"}));
   const dialog=screen.getByRole("alertdialog");
-  expect(dialog).toHaveTextContent("文档检查");
-  fireEvent.click(screen.getByRole("button",{name:"卸载插件"}));
+  expect(dialog).toHaveAccessibleDescription("将一并卸载代码评审、文档检查等 3 个插件，工作区文件保留。");
+  fireEvent.click(screen.getByRole("button",{name:"卸载"}));
   expect(await screen.findByRole("alert")).toHaveTextContent("重新加载失败");
-  fireEvent.click(screen.getByRole("button",{name:"卸载插件"}));
+  fireEvent.click(screen.getByRole("button",{name:"卸载"}));
   expect(await screen.findByText("暂无插件。")).toBeInTheDocument();
   expect(vi.mocked(pluginsAction).mock.calls.filter(([,action])=>(action as {type:string}).type==="uninstall")).toHaveLength(1);
 });
@@ -121,7 +121,7 @@ it("卸载后的迟到列表不能覆盖切换后的会话，包括切换回同�
   const {rerender}=render(<PluginsPanel sessionId="old" />);
   fireEvent.click(await screen.findByRole("button",{name:"插件 旧插件更多操作"}));
   fireEvent.click(screen.getByRole("menuitem",{name:"卸载插件 旧插件"}));
-  fireEvent.click(screen.getByRole("button",{name:"卸载插件"}));
+  fireEvent.click(screen.getByRole("button",{name:"卸载"}));
   await waitFor(()=>expect(finish).toBeTypeOf("function"));
   rerender(<PluginsPanel sessionId="new" />);
   await screen.findByText("新项目插件");
@@ -141,9 +141,9 @@ it("从无任务开始卸载时，自动创建会话不会关闭失败重试弹�
   vi.mocked(ensureSession).mockImplementation(async()=>{rerender(<PluginsPanel sessionId="auto-session" />);return "auto-session";});
   fireEvent.click(await screen.findByRole("button",{name:"插件 自动会话插件更多操作"}));
   fireEvent.click(screen.getByRole("menuitem",{name:"卸载插件 自动会话插件"}));
-  fireEvent.click(screen.getByRole("button",{name:"卸载插件"}));
+  fireEvent.click(screen.getByRole("button",{name:"卸载"}));
   await waitFor(()=>expect(reject).toBeTypeOf("function"));
   await act(async()=>reject(new Error("安装目录暂时不可写")));
   expect(screen.getByRole("alertdialog")).toHaveTextContent("安装目录暂时不可写");
-  expect(screen.getByRole("button",{name:"卸载插件"})).toBeEnabled();
+  expect(screen.getByRole("button",{name:"卸载"})).toBeEnabled();
 });

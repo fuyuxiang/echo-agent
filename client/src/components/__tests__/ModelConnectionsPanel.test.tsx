@@ -436,7 +436,7 @@ describe("ModelConnectionsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "删除连接 工作连接" }));
     const dialog = screen.getByRole("alertdialog", { name: "删除连接「工作连接」？" });
     expect(dialog).toHaveTextContent("API Key");
-    fireEvent.click(within(dialog).getByRole("button", { name: "删除连接" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     expect(await screen.findByText("连接已删除。")).toBeVisible();
     expect(mocks.providersDeleteProvider).toHaveBeenCalledExactlyOnceWith(importProvider.id, true);
   });
@@ -860,7 +860,7 @@ describe("ModelConnectionsPanel", () => {
     await waitForModelList();
     fireEvent.click(openMenu(screen, "模型操作 model-a").getByRole("menuitem", { name: "删除" }));
     const confirmation = screen.getByRole("alertdialog", { name: "删除模型“model-a”？" });
-    fireEvent.click(within(confirmation).getByRole("button", { name: "删除模型" }));
+    fireEvent.click(within(confirmation).getByRole("button", { name: "删除" }));
     expect(await screen.findByText(/shell refresh failed/)).toHaveTextContent("配置已保存");
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(mocks.providersDeleteModel).toHaveBeenCalledExactlyOnceWith(model.modelId);

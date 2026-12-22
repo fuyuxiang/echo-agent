@@ -174,7 +174,7 @@ export function PublishTeamProjectButton({ project, onPublished, onLinked, colla
       identity.assertCurrent();
       if (!mounted.current || currentKey.current !== key) return;
       const candidates = projects.filter(item => item.role === "admin");
-      requestInput({ title: "恢复项目发布", description: "上次创建请求的结果尚未确认。请选择已创建的目标，核对后继续发布；确认服务端未创建时才选择重新创建。", fields: [{ name: "target", label: "发布目标", defaultValue: "", required: true, options: [{ value: "", label: "请选择目标项目" }, ...candidates.map(item => ({ value: item.id, label: `${item.name} · ${item.id.slice(-8)}` })), { value: "new", label: "已核对，没有创建成功，重新创建" }] }], action: async values => {
+      requestInput({ title: "恢复项目发布", description: "上次创建结果未知。请核对已有项目，确认未创建后再重建。", fields: [{ name: "target", label: "发布目标", defaultValue: "", required: true, options: [{ value: "", label: "请选择目标项目" }, ...candidates.map(item => ({ value: item.id, label: `${item.name} · ${item.id.slice(-8)}` })), { value: "new", label: "已核对，没有创建成功，重新创建" }] }], action: async values => {
         identity.assertCurrent();
         if (!values.target || (values.target !== "new" && !candidates.some(item => item.id === values.target))) throw new Error("请选择有效目标");
         save({ ...pending.current, projectId: values.target === "new" ? undefined : values.target, creating: false });
@@ -192,8 +192,8 @@ export function PublishTeamProjectButton({ project, onPublished, onLinked, colla
     const assetShared = (asset: ProjectMeta["assets"][number]) => state.files.includes(asset.id)
       || !!state.projectId && asset.sharedAssets?.[account]?.projectId === state.projectId && !!asset.sharedAssets[account].documentId;
     requestConfirmation({ title: collaborationMode ? state.projectId ? "共享项目内容" : "开启项目协作" : state.projectId ? "继续发布项目内容" : "发布为团队项目", confirmLabel: collaborationMode ? "确认共享" : "发布并管理成员", description: <>
-      <p>项目目标和所选内容将共享给项目成员。个人任务会话、本机备注和专家工作记忆保存在本机。</p>
-      <p>{state.projectId ? "继续发布到已有团队项目，不会重复创建。" : "发布后可邀请组织成员。"}</p>
+      <p>成员可见项目目标和所选内容。个人会话、备注和专家工作记忆仅留在本机。</p>
+      <p>{state.projectId ? "将更新已有团队项目。" : "发布后可邀请组织成员。"}</p>
       {live.assets.filter(a => a.kind === "file" && a.path && canShare(a.originShared)).map(a => <label key={a.id} style={{ display: "block" }}><input type="checkbox" defaultChecked={assetShared(a) || selectedFiles.has(a.id)} disabled={assetShared(a)} onChange={e => { if (e.target.checked) selectedFiles.add(a.id); else selectedFiles.delete(a.id); }} /> {a.name}{assetShared(a) && "（已发布）"}</label>)}
       {live.tasks.filter(t => canShare(t.originShared)).map(t => <label key={t.id} style={{ display: "block" }}><input type="checkbox" defaultChecked={taskShared(t) || selectedTasks.has(t.id)} disabled={taskShared(t)} onChange={e => { if (e.target.checked) selectedTasks.add(t.id); else selectedTasks.delete(t.id); }} /> 任务：{t.title}{taskShared(t) && "（已发布）"}</label>)}
       {collaborationMode && <DiscussionExcerptPicker projectId={project.id} selected={selectedMessages} previewed={previewed} published={state.createdMessages} />}

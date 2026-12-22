@@ -166,7 +166,7 @@ export function WorkspaceTerminal({ sessionId, active, toolbarTarget }: {
   const retry = () => { restartRequested.current = sessionId ?? null; setAttempt(value => value + 1); };
   const actions = running && <ActionMenu label="终端操作" menuLabel="终端操作" trigger={<MoreHorizontal size={17} aria-hidden />}>
     {({ close }) => <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
-      close(); requestConfirmation({ title: "结束终端", description: "当前终端会话将结束。", confirmLabel: "结束终端", danger: true,
+      close(); requestConfirmation({ title: "结束终端会话？", description: "正在运行的命令可能中断。", confirmLabel: "结束", danger: true,
         action: () => run({ kind: "close" }, true) });
     }}><Square size={14} aria-hidden />结束终端</button>}
   </ActionMenu>;

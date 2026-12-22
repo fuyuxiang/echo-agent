@@ -190,8 +190,8 @@ export function SettingsPanel({
       : undefined;
     requestConfirmation({
       title: isMemory ? "舍弃未保存的记忆？" : "舍弃未保存的修改？",
-      description: isMemory ? "记忆编辑或导入尚未保存。继续将丢失这些修改。" : `${[...new Set(dirty.map(draft => draft.label ?? "编辑内容"))].join("、")}尚未保存。继续将丢失这些修改。`,
-      confirmLabel: "舍弃修改",
+      description: isMemory ? "未保存的编辑和导入内容将丢失。" : `${[...new Set(dirty.map(draft => draft.label ?? "编辑内容"))].join("、")}中未保存的修改将丢失。`,
+      confirmLabel: "舍弃",
       danger: true,
       returnFocus,
       action: () => { if (!isBusy()) action(); },

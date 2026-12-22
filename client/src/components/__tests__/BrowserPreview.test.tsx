@@ -143,7 +143,9 @@ describe("BrowserPreview", () => {
     click("网页工具");
     await waitFor(() => expect(screen.getByRole("button", { name: "清除浏览数据" })).toBeEnabled());
     click("清除浏览数据");
-    expect(screen.getByRole("group", { name: "清除浏览数据确认" })).toHaveTextContent("各会话中的公网网页标签（3 个）");
+    const confirmation = screen.getByRole("group", { name: "清除浏览数据确认" });
+    expect(confirmation).toHaveTextContent("各会话中的公网网页标签（3 个）");
+    expect(confirmation).toHaveTextContent("未提交的内容可能丢失");
     expect(call("clearBrowsingData")).toHaveLength(0);
     expect(onClearWebTabs).not.toHaveBeenCalled();
     click("清除");

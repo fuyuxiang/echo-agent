@@ -333,7 +333,7 @@ export function ProjectTasks(props: Props) {
   });
   const requestStart = (row: UnifiedTask) => {
     const takingOver = row.remote?.assigneeId && row.remote.assigneeId !== session?.user?.id;
-    if (takingOver) requestConfirmation({ title: "接手并执行任务？", description: "负责人将变更为你，并创建新的执行会话。历史记录和报告会保留。", confirmLabel: "开始执行", action: () => start(row) });
+    if (takingOver) requestConfirmation({ title: "接手并执行任务？", description: "你将成为负责人并在新会话中执行。历史记录和报告保留。", confirmLabel: "开始执行", action: () => start(row) });
     else void start(row);
   };
   const taskStatus = (row: UnifiedTask) => PROJECT_TASK_STATES[state(row)].label;
@@ -563,7 +563,7 @@ export function ProjectTasks(props: Props) {
         {current.sessionId && current.private && onOpenSession && <button className={state(current) === "review" ? "pd-btn" : "pd-btn pd-btn--primary"} disabled={busy} onClick={() => void run(() => continueLocalTask(current, current.sessionId!))}>{archived(current) ? "恢复并继续任务" : "继续任务"}</button>}
         {canPause(current) && (current.private || current.remote && writable) && <button className="pd-btn" disabled={busy} onClick={() => void run(() => pauseProjectSession(current.sessionId!))}><Pause size={14} />暂停任务</button>}
         {canPause(current) && canManage && <button type="button" className="pd-btn" disabled={busy}
-          onClick={() => requestConfirmation({ title: "停止本轮执行？", description: "停止后仍保留原会话和已有工作记录。", confirmLabel: "停止执行",
+          onClick={() => requestConfirmation({ title: "停止本轮执行？", description: "原会话和工作记录保留。", confirmLabel: "停止",
             action: async () => { ensureCurrent(current); await pauseProjectSession(current.sessionId!, "stop"); } })}><Square size={14} />停止执行</button>}
         {canReview && state(current) === "review" && <button className="pd-btn pd-btn--primary" disabled={busy || waiting} onClick={() => accept(current)}>确认验收</button>}
         {canReview && (current.private || props.sharedConversationEnabled || legacyReview && reviewDocuments) && ["review", "completed"].includes(state(current)) && <button type="button" className="pd-btn" disabled={busy} onClick={() => returnForRework(current)}>退回修改</button>}
@@ -601,7 +601,7 @@ export function ProjectTasks(props: Props) {
           {props.onDecision && <button className="pd-btn" disabled={busy} onClick={() => props.onDecision?.(current)}>记录项目决定</button>}
         </>}
       {current.private && current.sessionId && onArchiveSession && <button className="pd-btn" disabled={busy} onClick={() => void run(() => onArchiveSession(current.sessionId!, !archived(current)))}>{archived(current) ? "恢复任务" : "归档任务"}</button>}
-      {current.private && current.local && <button className="pd-btn" disabled={busy} onClick={() => requestConfirmation({ title: "从项目移除任务？", description: "仅移除项目中的任务关联，历史会话和原文件会保留。", confirmLabel: "移除任务", danger: true, action: () => { useProjectsStore.getState().removeTask(project.id, current.local!.id); select(undefined); } })}>移除任务</button>}
+      {current.private && current.local && <button className="pd-btn" disabled={busy} onClick={() => requestConfirmation({ title: "从项目移除任务？", description: "仅解除项目关联，会话和原文件保留。", confirmLabel: "移除", danger: true, action: () => { useProjectsStore.getState().removeTask(project.id, current.local!.id); select(undefined); } })}>移除任务</button>}
         </div>
       </details>}
       {error && <p role="alert" className="project-inline-error">{error}</p>}

@@ -183,7 +183,7 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
       {confirmingAlways && enableAlways ? <div className="perm-inline__confirm" role="alertdialog" aria-label={`确认${scope}免审批`}
         onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelConfirmation(); } }}>
         <strong>允许{scope}后续免审批？</strong>
-        <span>{groupScope ? "将为协调员与全部成员开启免审批，设置会保留到你再次修改。只读讨论、组织策略及网页与电脑操作的授权限制仍生效。" : "本任务的待审批操作将重新检查，符合条件的操作会自动执行。新任务也将默认使用完全访问权限。网页与电脑操作仍遵守各自的授权规则。"}</span>
+        <span>{groupScope ? "协调员与全部成员将持续免审批，直到你修改设置。只读讨论、组织策略及网页与电脑授权限制仍有效。" : "本任务待审批的操作经复核后，符合条件的将自动执行。新任务默认完全访问。网页与电脑操作仍遵守各自的授权规则。"}</span>
         <div className="perm-inline__confirm-actions">
           <button ref={confirmCancelRef} type="button" className="perm-inline__action" onClick={cancelConfirmation}>取消</button>
           <button type="button" className="perm-inline__action perm-inline__action--allow" onClick={() => void resolve(enableAlways)}>确认并允许</button>

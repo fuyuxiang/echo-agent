@@ -5,7 +5,7 @@ import { getSideChatThread, sideChatDraftKey, useSessionsStore } from "@/stores/
 
 type DeleteSession = (id: string, cwd?: string) => Promise<void>;
 
-export const SIDE_CHAT_DELETION_NOTICE = "关联的侧边聊天历史、未发送草稿和草稿附件记录也会永久删除。";
+export const SESSION_DELETION_NOTICE = "删除后，对话、摘要、侧边聊天和草稿均无法恢复。项目资料和原文件保留。";
 
 const workByThread = new Map<string, Promise<void>>();
 const closingThreads = new Map<string, Promise<void>>();

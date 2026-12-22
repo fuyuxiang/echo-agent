@@ -240,7 +240,7 @@ try {
   assert.equal(await page.getByRole('button',{name:'我的发布',exact:true}).getAttribute('aria-pressed'),'true');
   await page.getByRole('button',{name:'查看专家 本机评审专家 详情'}).click();
   await expertDetail.getByRole('button',{name:'撤回发布',exact:true}).click();
-  await page.getByRole('alertdialog',{name:'确认撤回专家'}).getByRole('button',{name:'确认撤回',exact:true}).click();
+  await page.getByRole('alertdialog',{name:'确认撤回专家'}).getByRole('button',{name:'撤回',exact:true}).click();
   await expertDetail.getByText(/已撤回/).first().waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'已发布',exact:true}).click();

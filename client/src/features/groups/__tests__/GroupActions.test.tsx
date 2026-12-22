@@ -60,11 +60,12 @@ it("删除失败保留群聊和草稿，重试成功后清理当前选择及持�
   fireEvent.click(screen.getByRole("button",{name:`管理专家团 ${id}`}));
   fireEvent.click(screen.getByRole("menuitem",{name:"删除专家团…"}));
   const dialog=screen.getByRole("alertdialog");
-  fireEvent.click(within(dialog).getByRole("button",{name:"永久删除"}));
+  expect(dialog).toHaveTextContent("群聊、工作记录、群约定和记忆将永久删除，无法恢复");
+  fireEvent.click(within(dialog).getByRole("button",{name:"删除"}));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("尚未确认停止");
   expect(useGroupStore.getState().drafts[id]).toBe("正文");
   expect(screen.getByRole("button",{name:`管理专家团 ${id}`})).toBeInTheDocument();
-  fireEvent.click(within(dialog).getByRole("button",{name:"永久删除"}));
+  fireEvent.click(within(dialog).getByRole("button",{name:"删除"}));
   await waitFor(()=>expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(useGroupStore.getState().groups).toHaveLength(0);
   expect(useGroupStore.getState().drafts[id]).toBeUndefined();

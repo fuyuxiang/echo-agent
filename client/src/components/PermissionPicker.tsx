@@ -15,10 +15,10 @@ const MODES = [
 ] as const;
 
 const FULL_ACCESS_DETAILS = [
-  { icon: Folder, title: "文件和文件夹", text: "读取和修改当前系统账户有权访问的文件，包括工作区外的文件。" },
-  { icon: Terminal, title: "终端命令", text: "在工作区外运行命令，仍须遵守系统和组织策略。" },
-  { icon: Globe2, title: "互联网和浏览器", text: "使用工具访问互联网。控制浏览器需要有效连接和当前任务授权，上传和提交按操作确认。" },
-  { icon: Monitor, title: "桌面和已连接的应用", text: "控制桌面需要系统授权及当前任务的应用范围。发送数据等高影响操作按操作确认。" },
+  { icon: Folder, title: "文件和文件夹", text: "可读写当前账户有权访问的文件，包括工作区外的文件。" },
+  { icon: Terminal, title: "终端命令", text: "可在工作区外运行命令，仍受系统和组织策略限制。" },
+  { icon: Globe2, title: "互联网和浏览器", text: "可联网。控制浏览器需有效连接和当前任务授权，上传和提交需逐次确认。" },
+  { icon: Monitor, title: "桌面和已连接的应用", text: "需系统授权，且仅限本任务允许的应用。发送数据等高影响操作需逐次确认。" },
 ];
 
 export function PermissionPicker({
@@ -255,9 +255,9 @@ export function PermissionPicker({
           <ul>{FULL_ACCESS_DETAILS.map(({ icon: Icon, title, text }) =>
             <li key={title}><Icon size={19} aria-hidden="true" /><div><strong>{title}</strong><p>{text}</p></div></li>,
           )}</ul>
-          <p id={`${id}-scope`}>{sessionId && !groupId && deferred && "下次发送时生效。"}{groupId ? "此设置对本专家团的协调员与全部成员生效。" : sessionId
-            ? "当前任务的待审批操作将重新检查，符合条件的操作会自动执行。新任务也将默认使用完全访问权限，其他已有任务不受影响。"
-            : "新任务将默认使用完全访问权限，重启后继续生效。已有任务不受影响。"}</p>
+          <p id={`${id}-scope`}>{sessionId && !groupId && deferred && "下次发送时生效。"}{groupId ? "对本专家团的协调员与全部成员生效。" : sessionId
+            ? "本任务待审批的操作经复核后，符合条件的将自动执行。新任务默认完全访问，其他已有任务不受影响。"
+            : "新任务默认完全访问，重启后仍生效。已有任务不受影响。"}</p>
           {error && <p role="alert">{error}</p>}
           <div className="permission-picker__confirm-actions">
             <button type="button" className="btn btn--ghost" disabled={busy} onClick={dismissConfirmation}>取消</button>

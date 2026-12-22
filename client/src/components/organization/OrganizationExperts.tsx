@@ -225,8 +225,8 @@ export function OrganizationExperts({
         busy={busy} onClose={() => { setConfirmWithdrawal(false); setActionError(undefined); }}
         icon={<OrganizationResourceIcon kind="expert" name={detail.name} />}
         footer={<><Button disabled={busy} onClick={() => { setConfirmWithdrawal(false); setActionError(undefined); }}>取消</Button>
-          <Button variant="danger-solid" loading={busy} onClick={() => void withdraw(detail)}>确认撤回</Button></>}>
-        <p>撤回后，「{detail.scopeName}」的成员将无法继续从组织获取该专家。成员已下载的本机副本由各自管理。</p>
+          <Button variant="danger-solid" loading={busy} onClick={() => void withdraw(detail)}>撤回</Button></>}>
+        <p>「{detail.scopeName}」的成员将无法再下载该专家，已下载的副本保留。</p>
         {actionError && <p role="alert">{actionError} <Button onClick={() => setSelection({ ...detail })}>刷新详情</Button></p>}
       </OrganizationDetailDialog>}
       {uploadOpen && <ExpertUpload scopes={scopes.filter(scope => scope.canPublishDocuments === true)}

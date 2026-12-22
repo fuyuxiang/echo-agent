@@ -140,11 +140,11 @@ export function DataSettingsPanel({ onOpenArchived, archivedCount, recoveryReque
         title: "恢复备份并重启？",
         description: (
           <>
-            <p>备份创建于 {createdAt}，已校验 {preview.fileCount} 个文件（约 {size} MB）。</p>
-            {Boolean(preview.portableArtifactCount) && <p>包含 {preview.portableArtifactCount} 个工作区成果副本，恢复后可在本机数据目录中打开。</p>}
-            <p>恢复会停止当前任务、替换同名记录并重启应用。原文件保留在本地数据目录中，文件夹名称以 restore-previous- 开头。</p>
-            <p>备份中的项目目录关联也会恢复，请只恢复可信来源的备份。定时任务和待发送消息会暂停，检查后可手动恢复。</p>
-            <p>电脑和浏览器操作权限按此设备当前设置执行。</p>
+            <p>{createdAt} 的备份，已校验 {preview.fileCount} 个文件（约 {size} MB）。</p>
+            {Boolean(preview.portableArtifactCount) && <p>含 {preview.portableArtifactCount} 个工作区成果副本，恢复至本机数据目录。</p>}
+            <p>将停止当前任务、替换同名记录并重启。原文件将移至本机数据目录下以 restore-previous- 开头的文件夹。</p>
+            <p>项目目录关联也会恢复，请只使用可信备份。定时任务和待发送消息会暂停，核对后可手动恢复。</p>
+            <p>电脑和浏览器权限沿用本机设置。</p>
           </>
         ),
         confirmLabel: "恢复并重启",

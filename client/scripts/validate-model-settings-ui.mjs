@@ -190,7 +190,7 @@ try {
       assert.equal(await effort.count(), 0);
       await capture(page, `reasoning-off-${width}-${theme}`);
       await add.getByRole("button", { name: "取消", exact: true }).click();
-      await page.getByRole("button", { name: "舍弃修改", exact: true }).click();
+      await page.getByRole("button", { name: "舍弃", exact: true }).click();
     }
 
     await page.goto(`${origin}&modelLongCatalog=1&initialModelId=review-personal/main&theme=${theme}`, { waitUntil: "networkidle" });

@@ -303,11 +303,11 @@ export function SkillsTab({ pills, onToast, onOpenMeetingMinutes, cwd }: Props) 
     requestConfirmation({
       title: `${action}技能“${skill.displayName || skill.name}”？`,
       description: shared > 1
-        ? `该路径共提供 ${shared} 个技能，移除后它们都将不再加载。`
+        ? `此路径的 ${shared} 个技能将全部停用，原文件保留。`
         : skill.managed
-          ? "技能包将从本机卸载，之后可以重新安装。"
-          : "该路径将从技能配置中移除，原文件不会被删除。",
-      confirmLabel: action,
+          ? "本机技能包将卸载，可重新安装。"
+          : "仅移除配置，原文件保留。",
+      confirmLabel: skill.managed ? "卸载" : "移除",
       danger: true,
       action: async () => {
         if (skill.managed) await skillsUninstallPackage(removablePath);

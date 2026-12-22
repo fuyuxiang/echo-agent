@@ -68,9 +68,9 @@ export function McpConfigEditor({
       return;
     }
     requestConfirmation({
-      title: "放弃未保存的修改？",
-      description: "MCP 配置编辑器中的更改将丢失，原配置文件保持不变。",
-      confirmLabel: "放弃修改",
+      title: "舍弃未保存的修改？",
+      description: "本次修改将丢失，原配置文件不变。",
+      confirmLabel: "舍弃",
       danger: true,
       action: onBack,
     });

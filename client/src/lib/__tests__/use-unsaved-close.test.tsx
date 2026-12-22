@@ -43,7 +43,7 @@ describe("useUnsavedClose", () => {
     expect(content).toHaveValue("保留草稿");
     expect(content).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "关闭编辑器" }));
-    fireEvent.click(screen.getByRole("button", { name: "舍弃修改" }));
+    fireEvent.click(screen.getByRole("button", { name: "舍弃" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(opener).toHaveFocus();
   });

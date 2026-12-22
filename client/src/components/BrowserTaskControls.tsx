@@ -103,8 +103,8 @@ export function BrowserTaskControls({
   function confirmClear() {
     requestConfirmation({
       title: "清除该任务的浏览器数据？",
-      description: "将关闭当前任务的网页标签，并清除该任务的下载文件和专用浏览器数据。",
-      confirmLabel: "清除数据",
+      description: "将关闭网页标签，删除该任务的下载文件和专用浏览器数据。",
+      confirmLabel: "清除",
       danger: true,
       action: () => {
         if (!canMaintain.current) throw new Error("请先停止任务再清除浏览器数据。");

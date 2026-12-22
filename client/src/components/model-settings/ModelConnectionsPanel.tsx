@@ -192,11 +192,11 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
     const label = modelName(model);
     requestConfirmation({
       title: `删除模型“${label}”？`,
-      description: catalog.models.length === 1 ? "这是最后一个模型。删除后需添加模型才能继续对话。"
+      description: catalog.models.length === 1 ? "这是最后一个模型。删除后需添加新模型才能对话。"
         : defaultModel?.saved === model.modelId
-        ? "删除后应用将自动选择默认模型。已引用此模型的任务可能需要重新选模。"
-        : "该模型将从当前连接中移除，且不再可用于新对话。",
-      confirmLabel: "删除模型",
+        ? "将切换到默认模型，相关任务可能需要重选模型。"
+        : "新对话将无法使用此连接下的该模型。",
+      confirmLabel: "删除",
       danger: true,
       action: () => runMutation(async () => {
         await providersDeleteModel(model.modelId);
@@ -226,8 +226,8 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
   const deleteEmptyConnection = (provider: ModelProviderEntry) => {
     requestConfirmation({
       title: `删除连接「${connectionName(provider)}」？`,
-      description: "将移除此连接和保存在此连接中的 API Key。",
-      confirmLabel: "删除连接",
+      description: "此连接保存的 API Key 也会删除。",
+      confirmLabel: "删除",
       danger: true,
       action: () => runMutation(async () => {
         await providersDeleteProvider(provider.id, true);

@@ -190,8 +190,8 @@ export function McpModal({
     }
     requestConfirmation({
       title: `删除 MCP 服务“${server.displayName || server.name}”？`,
-      description: "将移除本地服务配置。如需撤销第三方授权，还需前往对应服务处理。",
-      confirmLabel: "删除服务",
+      description: "仅删除本机配置。第三方授权需到对应服务撤销。",
+      confirmLabel: "删除",
       danger: true,
       action: async () => {
         setMutating(server.name);

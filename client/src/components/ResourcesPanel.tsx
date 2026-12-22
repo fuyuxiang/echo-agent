@@ -163,9 +163,9 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
     requestConfirmation({
       title: isSummary ? "删除这条会话摘要？" : `删除${scopeLabel(entry.scope)}记忆文件？`,
       description: isSummary
-        ? `将永久删除“${entry.path}”及其检索索引。原会话和已整理进长期记忆的内容不会随之删除。`
-        : `将永久删除“${entry.path}”中的全部长期记忆，此操作无法撤销。`,
-      confirmLabel: isSummary ? "删除摘要" : "删除记忆",
+        ? `“${entry.path}”将永久删除。原会话和长期记忆保留。`
+        : `“${entry.path}”中的全部长期记忆将永久删除，无法恢复。`,
+      confirmLabel: "删除",
       danger: true,
       action: async () => {
         setBusy(true);
@@ -192,8 +192,8 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
     }
     requestConfirmation({
       title: "清空当前工作区的会话摘要？",
-      description: "将删除所有自动摘要、已整理归档和对应检索索引。原会话和长期记忆不受影响。",
-      confirmLabel: "清空摘要",
+      description: "所有摘要及归档将永久删除。原会话和长期记忆保留。",
+      confirmLabel: "清空",
       danger: true,
       action: async () => {
         setBusy(true);
@@ -233,8 +233,8 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
     }
     requestConfirmation({
       title: "整理历史会话摘要？",
-      description: "Agent 会把历史会话摘要归纳到长期记忆中，可能会修改现有记忆内容。",
-      confirmLabel: "开始整理",
+      description: "摘要将并入长期记忆，可能更改已有内容。",
+      confirmLabel: "整理",
       action: async () => {
         setBusy(true);
         try {

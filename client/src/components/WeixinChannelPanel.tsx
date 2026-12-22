@@ -238,7 +238,7 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected }: {
 
   const disconnect = () => requestConfirmation({
     title: "解除微信绑定？",
-    description: "本机将停止接收微信指令，并删除本机的绑定凭据。之后可重新扫码绑定。",
+    description: "本机将停止收发微信消息并删除绑定凭据，可重新扫码绑定。",
     confirmLabel: "解除绑定", danger: true,
     action: async () => {
       const current = ++generation.current;

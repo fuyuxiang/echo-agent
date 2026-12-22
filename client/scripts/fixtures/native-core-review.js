@@ -496,11 +496,14 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
           originalCwdUnchanged: (await ownSession(e.sessionId)).cwd === scope.cwd, switchedThroughUi: true };
       });
       await stage('core-delete-owned-session-ui', async () => {
-        const trash = await fork(); e.deletedSessionId = trash.sessionId; await menu(trash.sessionId, '永久删除');
+        const trash = await fork(); e.deletedSessionId = trash.sessionId;
+        const title = document.querySelector(`[data-session-id="${CSS.escape(trash.sessionId)}"] .sidebar__conv-title`);
+        assert(e.title && title?.textContent.includes(e.title), 'Unexpected deletion target title');
+        await menu(trash.sessionId, '永久删除');
         (await wait(() => {
           const dialog = [...document.querySelectorAll('[role="alertdialog"]')]
-            .find(el => visible(el) && el.textContent.includes('永久删除对话') && el.textContent.includes(e.title));
-          return button(dialog, '永久删除');
+            .find(el => visible(el) && el.querySelector('h2')?.textContent === '永久删除该任务？');
+          return selected() === trash.sessionId && button(dialog, '删除');
         }, 'explicit permanent delete dialog')).click();
         await wait(async () => !(await catalog()).some((item) => item.sessionId === trash.sessionId)
           && !document.querySelector(`[data-session-id="${CSS.escape(trash.sessionId)}"]`), 'native deletion + UI absent');
@@ -608,7 +611,7 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
         (await wait(() => button(document, '取消'), 'explicitly cancel synthetic draft')).click();
         const discard = await wait(() => [...document.querySelectorAll('[role="alertdialog"]')]
           .find(node => visible(node) && node.textContent.includes('舍弃未保存的修改？')), 'actual draft discard confirmation');
-        button(discard, '舍弃修改').click();
+        button(discard, '舍弃').click();
         await wait(() => !document.querySelector('.atm-modal-input') && !visible(discard), 'synthetic draft discarded via UI');
         assert((await call('automations_snapshot')).automations.length === 0, 'Editing a draft created an actual task');
         await select(e.sessionId);

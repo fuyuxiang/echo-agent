@@ -299,10 +299,10 @@ export async function validateWorkspacePresentation(browser, base) {
     await page.evaluate(() => { window.workspaceAuditRejectTerminalClose = true; });
     await panel.getByRole("button", { name: "终端操作", exact: true }).click();
     await page.getByRole("menuitem", { name: "结束终端", exact: true }).click();
-    const closeTerminal = page.getByRole("alertdialog", { name: "结束终端" });
-    await closeTerminal.getByRole("button", { name: "结束终端", exact: true }).click();
+    const closeTerminal = page.getByRole("alertdialog", { name: "结束终端会话？" });
+    await closeTerminal.getByRole("button", { name: "结束", exact: true }).click();
     await closeTerminal.getByText("终端尚未退出，请重试").waitFor();
-    await closeTerminal.getByRole("button", { name: "结束终端", exact: true }).click();
+    await closeTerminal.getByRole("button", { name: "结束", exact: true }).click();
     await panel.getByRole("button", { name: "启动新终端", exact: true }).waitFor();
     await chooseLauncher();
     await panel.getByRole("button", { name: "侧边聊天", exact: true }).click();

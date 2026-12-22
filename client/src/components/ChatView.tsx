@@ -735,11 +735,11 @@ export function ChatView({
         description: (
           <div className="retry-confirmation">
             <p>
-              本轮使用过 {tools.length} 个工具
+              本轮调用了 {tools.length} 次工具
               {toolSummary ? `（${toolSummary}${tools.length > 3 ? "等" : ""}）` : ""}。
               重新执行可能再次修改文件、运行命令或触发外部操作。
             </p>
-            <p>将从当前工作区状态开始；本轮已产生的文件修改不会被撤销。</p>
+            <p>将从当前工作区状态开始，已有修改不会撤销。</p>
           </div>
         ),
         confirmLabel: "重新执行",

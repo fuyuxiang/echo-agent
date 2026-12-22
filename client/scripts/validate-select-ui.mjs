@@ -213,8 +213,8 @@ try {
       await page.getByRole("button", { name: "客户交付 更多操作", exact: true }).click();
       await projectMenu.getByRole("menuitem", { name: "删除共享项目" }).click();
       const deleteConfirmation = page.getByRole("alertdialog", { name: "删除共享项目「客户交付」？" });
-      assert.match(await deleteConfirmation.innerText(), /所有成员都会失去/);
-      await deleteConfirmation.getByRole("button", { name: "删除共享项目", exact: true }).click();
+      assert.match(await deleteConfirmation.innerText(), /所有成员将失去/);
+      await deleteConfirmation.getByRole("button", { name: "删除", exact: true }).click();
       await deleteConfirmation.waitFor({ state: "hidden" });
       await page.getByText("共享项目已删除", { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.reviewCalls.filter(call => call.args?.action === "delete").length), 1);
@@ -225,7 +225,7 @@ try {
       await page.getByRole("menuitem", { name: "删除共享项目", exact: true }).click();
       const linkedDeletion = page.getByRole("alertdialog", { name: "删除共享项目「产品需求梳理」？" });
       assert.match(await linkedDeletion.innerText(), /资料副本会保留/);
-      await linkedDeletion.getByRole("button", { name: "删除共享项目", exact: true }).click();
+      await linkedDeletion.getByRole("button", { name: "删除", exact: true }).click();
       await linkedDeletion.waitFor({ state: "hidden" });
       await page.getByRole("tab", { name: "任务", exact: true }).click();
       await page.getByText("共享项目已删除", { exact: true }).waitFor();

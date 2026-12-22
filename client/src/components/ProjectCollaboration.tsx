@@ -68,7 +68,7 @@ export function ProjectCollaboration({ messageId, link, failure, onRetry }: {
     if (action === "retry") {
       requestConfirmation({
         title: "核对后继续这项工作？",
-        description: "请先查看本次任务已有的结果和文件，再继续处理未完成的部分。",
+        description: "请先检查已有结果和文件，避免重复操作。",
         confirmLabel: "继续工作",
         action: perform,
       });

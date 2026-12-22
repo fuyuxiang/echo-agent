@@ -178,9 +178,9 @@ function AppActionDialog({
     if (request.kind === "prompt" && request.fields.some((field) => values[field.name] !== (field.defaultValue ?? ""))) {
       confirmDiscard({
         title: "舍弃未保存的修改？",
-        description: "当前输入尚未保存。关闭后将丢失这些修改。",
+        description: "关闭后将丢失本次修改。",
         cancelLabel: "继续编辑",
-        confirmLabel: "舍弃修改",
+        confirmLabel: "舍弃",
         danger: true,
         action: () => onClose(false),
       });

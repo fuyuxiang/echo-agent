@@ -131,7 +131,7 @@ describe("ResourcesPanel", () => {
     await screen.findByText("MEMORY.md");
     await user.click(screen.getByRole("tab", { name: /会话摘要/ }));
     await user.click(screen.getByRole("button", { name: /整理到长期记忆/ }));
-    await user.click(within(screen.getByRole("dialog", { name: "整理历史会话摘要？" })).getByRole("button", { name: "开始整理" }));
+    await user.click(within(screen.getByRole("dialog", { name: "整理历史会话摘要？" })).getByRole("button", { name: "整理" }));
     await waitFor(() => expect(onToast).toHaveBeenCalledWith("本次未更新长期记忆，可在记忆页面查看处理状态"));
   });
 
@@ -271,7 +271,7 @@ describe("ResourcesPanel", () => {
     await screen.findByText("MEMORY.md");
     await user.click(screen.getByRole("tab", { name: /会话摘要/ }));
     await user.click(screen.getByTitle("删除摘要"));
-    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除摘要" }));
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除" }));
 
     await waitFor(() => {
       expect(api.memoryDelete).toHaveBeenCalledWith(
@@ -289,7 +289,7 @@ describe("ResourcesPanel", () => {
     await screen.findByText("MEMORY.md");
     await user.click(screen.getByRole("tab", { name: /会话摘要/ }));
     await user.click(screen.getByRole("button", { name: "清空摘要" }));
-    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "清空摘要" }));
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "清空" }));
 
     await waitFor(() => {
       expect(api.memoryClearSessionSummaries).toHaveBeenCalledWith("/repo");

@@ -222,7 +222,7 @@ try {
       await row.getByRole("button", { name: "已重命名的项目", exact: true }).waitFor();
       await more.click();
       await menu.getByRole("menuitem", { name: "删除项目" }).click();
-      const removal = projects.getByRole("alertdialog", { name: /确定删除项目/ });
+      const removal = projects.getByRole("alertdialog", { name: /删除项目/ });
       await removal.getByRole("button", { name: "取消" }).click();
       await row.getByRole("button", { name: "已重命名的项目", exact: true }).waitFor();
       await create.click();

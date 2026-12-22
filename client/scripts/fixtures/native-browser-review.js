@@ -342,7 +342,7 @@ window.__echoNativeBrowserReview = async ({ home, nonce } = {}) => {
         button(dialog, '取消')?.click();
         assert((await call('automation_status', { sessionId })).browserHasData, 'Cancel removed browser data');
         (await wait(() => button(controls, '清除任务浏览器数据'), 'clear retry')).click();
-        (await wait(() => button([...document.querySelectorAll('[role="alertdialog"]')].find(el => visible(el) && el.textContent.includes('清除该任务的浏览器数据')), '清除数据'), 'explicit clear data')).click();
+        (await wait(() => button([...document.querySelectorAll('[role="alertdialog"]')].find(el => visible(el) && el.textContent.includes('清除该任务的浏览器数据')), '清除'), 'explicit clear data')).click();
         const state = await wait(async () => { const s = await call('automation_status', { sessionId }); return s.paused && !s.browserRunning && !s.browserHasData ? s : null; }, 'actual profile removal + paused');
         closeBrowserTools(); return { state, cancelPreservedProfile: true, clearConfirmedViaUi: true, selectedTask: sessionId };
       });

@@ -124,9 +124,9 @@ export function QueuePanel({
             onDown={() => mutate(() => reorder(sessionId, index, waiting[idx + 1]?.index ?? index))}
             onTogglePause={() => {
               if (item.recovery === "uncertain" || item.recovery === "failed") {
-                requestConfirmation({ title: "确认再次发送这条消息？", description: item.recovery === "failed"
-                  ? "这条消息的执行失败，可能已经完成部分操作。请先查看任务记录。继续会再次发送，可能重复修改文件或其他操作。"
-                  : "上次执行未能确认成功，可能已经部分执行。请先查看任务记录。继续会再次发送，可能重复修改文件或其他操作。", confirmLabel: "已检查，允许再次发送", action: async () => { mutate(() => setStatus(sessionId, item.id, "queued")); } });
+                requestConfirmation({ title: "重新发送这条消息？", description: item.recovery === "failed"
+                  ? "上次执行失败，部分操作可能已完成。请先检查任务记录，避免重复执行。"
+                  : "上次执行结果未知。请先检查任务记录，避免重复执行。", confirmLabel: "重新发送", action: async () => { mutate(() => setStatus(sessionId, item.id, "queued")); } });
               } else { mutate(() => setStatus(sessionId, item.id, item.status === "paused" ? "queued" : "paused")); }
             }}
             onCommitEdit={(text) => mutate(() => update(sessionId, item.id, text))}

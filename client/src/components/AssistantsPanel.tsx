@@ -163,8 +163,8 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   const handleDelete = useCallback((agent: AgentEntry, returnFocus?: HTMLButtonElement) => {
     requestConfirmation({
       title: `删除专家“${agent.name}”？`,
-      description: "该专家的本地配置将被删除，此操作无法撤销。",
-      confirmLabel: "删除专家",
+      description: "删除后，本机专家配置无法恢复。",
+      confirmLabel: "删除",
       danger: true,
       returnFocus,
       action: async () => {
@@ -192,7 +192,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   const uninstallExpert = (agent: AgentEntry, returnFocus?: HTMLButtonElement) => {
     requestConfirmation({
       title: `卸载专家“${agent.name}”？`,
-      description: "卸载后可在内置目录重新安装。已安装的关联技能仍可单独使用。",
+      description: "可从内置目录重装，已安装的关联技能仍可使用。",
       confirmLabel: "卸载",
       danger: true,
       returnFocus,

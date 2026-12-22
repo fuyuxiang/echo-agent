@@ -1683,9 +1683,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         if (!isCurrent()) return;
         await confirmAutomationEditorExit(() => confirmAutomationExit({
         title: "退出前舍弃自动化草稿？",
-        description: "自动化任务还有未保存的输入。继续编辑会保留草稿；确认退出后，这些输入将被舍弃。",
+        description: "退出后将丢失未保存的修改。",
         cancelLabel: "继续编辑",
-        confirmLabel: "舍弃修改并退出",
+        confirmLabel: "舍弃并退出",
         danger: true,
         }));
         if (!isCurrent()) return;
@@ -1693,9 +1693,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         catch (error) {
           const discard = await confirmAutomationExit({
             title: "会议草稿尚未保存",
-            description: `${String(error).replace(/^Error:\s*/, "")}。可以取消退出并重试保存，或退出且不保存本次校对和纪要修改。`,
-            cancelLabel: "取消退出，继续编辑",
-            confirmLabel: "不保存本次修改并退出",
+            description: `${String(error).replace(/^Error:\s*/, "")}。退出后将丢失本次校对和纪要修改。`,
+            cancelLabel: "继续编辑",
+            confirmLabel: "不保存并退出",
             danger: true,
           });
           if (!discard) throw new Error("已取消退出，会议草稿仍保留在当前窗口");
@@ -2050,7 +2050,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           if (assistantScope.weixinConnected) {
             confirmWeixinDisconnect({
               title: "解除微信绑定？",
-              description: "解绑后，这台设备会停止微信收发。之后可以重新扫码连接。",
+              description: "本机将停止收发微信消息并删除绑定凭据，可重新扫码绑定。",
               confirmLabel: "解除绑定",
               danger: true,
               action: async () => {
