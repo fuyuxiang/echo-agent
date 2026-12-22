@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use dashmap::DashSet;
 use gix::bstr::BString;
 use gix::status::index_worktree::Item;
-use gix_status::index_as_worktree::{Change, EntryStatus};
+use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
 
 use crate::copy::DirtyFilesReport;
 

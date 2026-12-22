@@ -34,7 +34,6 @@ dashmap = { workspace = true }
 dunce = { workspace = true }
 echo-agent-home = { workspace = true }
 gix = { workspace = true, features = ["status", "parallel"] }
-gix-status = { version = "0.30.0" }
 globset = { workspace = true }
 ignore = { workspace = true }
 libc = { workspace = true }

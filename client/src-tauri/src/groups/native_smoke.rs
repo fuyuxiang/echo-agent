@@ -478,9 +478,9 @@ desktop_permission_mode = "ask"
             "Native read-only MCP probe {probe} failed ({}): {captured}; tool result: {last_tool_result:?}", completion.stop_reason
         );
     }
-    // Change the desktop preference while the actor stays resident. Ungranted
-    // MCP tools require approval in every mode, and full access preserves the
-    // read-only allowlist.
+    // Change the desktop preference while the actor stays resident. Ask and
+    // Auto prompt for an ungranted MCP tool. Full Access skips the prompt for
+    // an allowed tool and still enforces the read-only allowlist.
     for (index, mode) in ["auto", "always-approve", "ask"].into_iter().enumerate() {
         crate::providers::update_config_checked(|config| {
             config["ui"]["desktop_permission_mode"] = toml::Value::String(mode.into());
@@ -517,10 +517,14 @@ desktop_permission_mode = "ask"
         .unwrap();
         assert!(
             chunks.lock().unwrap()[output_start..].contains("READ_ONLY_TOOL_PROBE_OK"),
-            "mode {mode} must finish the actual tool after approval"
+            "mode {mode} must finish the allowed tool"
         );
         let after_allowed = approvals.load(std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(after_allowed - before, 1, "mode {mode} must prompt for MCP");
+        assert_eq!(
+            after_allowed - before,
+            usize::from(mode != "always-approve"),
+            "unexpected MCP approval count in mode {mode}"
+        );
         if mode == "always-approve" {
             db().unwrap()
                 .update(&gid, |group| {

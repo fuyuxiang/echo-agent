@@ -13,10 +13,10 @@ mod attachment_preview;
 mod automation;
 mod automations;
 mod backup;
+mod desktop_capabilities;
 #[cfg(test)]
 #[path = "../build/desktop_catalog.rs"]
 mod desktop_catalog_build_tests;
-mod desktop_capabilities;
 #[cfg(test)]
 #[path = "../../agent/crates/echo-agent-runtime/src/session/acp_session_impl/desktop_delivery.rs"]
 mod desktop_delivery_tests;

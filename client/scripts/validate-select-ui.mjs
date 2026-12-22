@@ -144,7 +144,7 @@ try {
 
       await page.goto(`${url}&linked=1`);
       await openProject(page, "review-local-project");
-      await page.getByRole("button", { name: "工作台", exact: true }).click();
+      await page.getByRole("tab", { name: "任务", exact: true }).click();
       await page.getByText("暂时无法连接组织服务", { exact: true }).waitFor();
       assert.equal(await page.getByRole("button", { name: "问项目", exact: true }).isEnabled(), false);
       await page.getByRole("tab", { name: "资料与成果" }).click();
@@ -153,12 +153,12 @@ try {
       await page.screenshot({ path: join(output, `${width}-${theme}-shared-project-offline.png`) });
       await page.evaluate(() => window.reviewSetOrganizationOffline(false));
       await page.getByRole("button", { name: "重试", exact: true }).click();
-      await page.getByText("已同步", { exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "问项目", exact: true }).isEnabled(), true);
+      await page.getByText("暂时无法连接组织服务", { exact: true }).waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "问项目", exact: true }).and(page.locator(":enabled")).waitFor();
 
       await page.goto(`${url.replace("organization=offline", "organization=online")}&linked=1&linkedDeleted=1`);
       await openProject(page, "review-local-project");
-      await page.getByRole("button", { name: "工作台", exact: true }).click();
+      await page.getByRole("tab", { name: "任务", exact: true }).click();
       await page.getByText("共享项目已删除", { exact: true }).waitFor();
       await page.getByRole("tab", { name: "资料与成果" }).click();
       await materials.getByRole("button", { name: "需求说明.md", exact: true }).waitFor();
@@ -174,7 +174,6 @@ try {
       await page.getByRole("button", { name: "重试", exact: true }).click();
       await openProject(page, "shared:00000000-0000-4000-8000-000000000002");
       assert.equal(await page.locator(".project-connection-notice").count(), 0);
-      await page.getByRole("button", { name: "工作台", exact: true }).click();
       await page.getByRole("tab", { name: "任务", exact: true }).click();
       assert.equal(await page.getByRole("button", { name: "添加待办", exact: true }).isEnabled(), false);
       await page.getByRole("button", { name: "客户交付 更多操作", exact: true }).click();
@@ -184,7 +183,10 @@ try {
       await openProject(page, "shared:00000000-0000-4000-8000-000000000002");
       await page.getByRole("button", { name: "客户交付 更多操作", exact: true }).click();
       const projectMenu = page.getByRole("menu", { name: "客户交付 操作菜单" });
-      assert.deepEqual(await projectMenu.getByRole("menuitem").allTextContents(), ["进入项目", "重命名", "移除本机记录", "删除共享项目"]);
+      assert.deepEqual(await projectMenu.getByRole("menuitem").allTextContents(), [
+        "进入项目", "项目设置", "项目指令与工作目录", "项目记忆与决定", "定时工作", "活动记录",
+        "备份项目", "重命名", "移除本机记录", "删除共享项目",
+      ]);
       assert.equal(await page.evaluate(() => window.reviewCalls.filter(call => call.args?.action === "delete").length), 0);
       await page.screenshot({ path: join(output, `${width}-${theme}-shared-project-menu.png`) });
       await page.keyboard.press("Escape");
@@ -222,7 +224,7 @@ try {
       assert.match(await linkedDeletion.innerText(), /资料副本会保留/);
       await linkedDeletion.getByRole("button", { name: "删除共享项目", exact: true }).click();
       await linkedDeletion.waitFor({ state: "hidden" });
-      await page.getByRole("button", { name: "工作台", exact: true }).click();
+      await page.getByRole("tab", { name: "任务", exact: true }).click();
       await page.getByText("共享项目已删除", { exact: true }).waitFor();
       await page.getByRole("tab", { name: "资料与成果" }).click();
       await materials.getByRole("button", { name: "需求说明.md", exact: true }).waitFor();

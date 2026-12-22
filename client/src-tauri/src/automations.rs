@@ -4943,7 +4943,8 @@ fn selected_expert_identity(automation: &Automation) -> Result<Option<ExpertIden
 }
 
 fn migrate_builtin_expert(automation: &mut Automation) -> bool {
-    let Ok(Some(ExpertIdentity::Local { name, path })) = selected_expert_identity(automation) else {
+    let Ok(Some(ExpertIdentity::Local { name, path })) = selected_expert_identity(automation)
+    else {
         return false;
     };
     let Some(expert) = crate::desktop_capabilities::legacy_expert(Path::new(path), name) else {

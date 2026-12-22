@@ -1474,11 +1474,17 @@ async fn handle_client_message(
 
             // Normal prompts for scoped lookups and a user-requested new file
             // can be resolved without a second confirmation.
-            let explicit_approval = req.tool_call.meta.as_ref()
+            let explicit_approval = req
+                .tool_call
+                .meta
+                .as_ref()
                 .and_then(|meta| meta.get("echo.agent/explicitApprovalRequired"))
-                .and_then(Value::as_bool) == Some(true);
-            if !explicit_approval && (is_builtin_live_info_permission(&req.tool_call)
-                || echo_artifact_permission(app, &state, &session_id_str, &req.tool_call)) {
+                .and_then(Value::as_bool)
+                == Some(true);
+            if !explicit_approval
+                && (is_builtin_live_info_permission(&req.tool_call)
+                    || echo_artifact_permission(app, &state, &session_id_str, &req.tool_call))
+            {
                 if let Some(opt) = options.iter().find(|option| option.kind == "allow") {
                     let response = acp::RequestPermissionResponse::new(
                         acp::RequestPermissionOutcome::Selected(
@@ -2863,7 +2869,11 @@ fn echo_artifact_permission(
     if !crate::assistant::is_assistant_session(session_id) {
         return false;
     }
-    let Some(meta) = call.meta.as_ref().and_then(|meta| meta.get("echo.agent/tool")) else {
+    let Some(meta) = call
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("echo.agent/tool"))
+    else {
         return false;
     };
     let Some(raw) = call.fields.raw_input.as_ref() else {
@@ -2873,30 +2883,45 @@ fn echo_artifact_permission(
         return false;
     };
     let declared = meta.get("name").and_then(Value::as_str);
-    let trusted = match (meta.get("namespace").and_then(Value::as_str), raw.get("variant").and_then(Value::as_str)) {
+    let trusted = match (
+        meta.get("namespace").and_then(Value::as_str),
+        raw.get("variant").and_then(Value::as_str),
+    ) {
         (Some("echo_agent_build"), Some("UseTool")) => declared == Some("use_tool"),
         (Some("mcp"), Some("MCPTool")) => declared == Some(target),
         _ => false,
     };
-    let Some(args) = raw.get("tool_input").and_then(Value::as_object).filter(|_| trusted) else {
+    let Some(args) = raw
+        .get("tool_input")
+        .and_then(Value::as_object)
+        .filter(|_| trusted)
+    else {
         return false;
     };
     match target {
-        "echoagent-office__assistant_files" => args.keys().all(|key| key == "target")
-            && args.get("target").is_none_or(|value| value.as_str() == Some(session_id)),
+        "echoagent-office__assistant_files" => {
+            args.keys().all(|key| key == "target")
+                && args
+                    .get("target")
+                    .is_none_or(|value| value.as_str() == Some(session_id))
+        }
         "echoagent-office__office_create" => {
             let Some(format) = args.get("format").and_then(Value::as_str) else {
                 return false;
             };
-            let Some(output) = args.get("outputPath").and_then(Value::as_str).map(std::path::Path::new) else {
+            let Some(output) = args
+                .get("outputPath")
+                .and_then(Value::as_str)
+                .map(std::path::Path::new)
+            else {
                 return false;
             };
             crate::assistant::permits_requested_creation(app, session_id, format)
                 && args.get("pdfPages").is_none_or(Value::is_null)
                 && output.is_absolute()
-                && state.session_workspace(session_id).is_ok_and(|workspace| {
-                    output.starts_with(dunce::simplified(&workspace))
-                })
+                && state
+                    .session_workspace(session_id)
+                    .is_ok_and(|workspace| output.starts_with(dunce::simplified(&workspace)))
                 && matches!(output.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         }
         _ => false,

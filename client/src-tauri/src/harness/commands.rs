@@ -1734,7 +1734,9 @@ pub async fn agent_recover_session(
     drop(_permission_transition_guard);
     // Reuse only an attachment that this desktop Runtime already admitted.
     let resident_session_id = resident_session_id.filter(|_| {
-        state.session_workspace(&session_id).is_ok_and(|bound| bound == Path::new(&cwd))
+        state
+            .session_workspace(&session_id)
+            .is_ok_and(|bound| bound == Path::new(&cwd))
     });
     let mut attachment = agent_runtime::load_session_attachment(
         &tx,
@@ -2176,8 +2178,8 @@ async fn agent_send_impl(
         .await?;
     let attachments = local_inputs.as_ref().map(|v| v.paths()).unwrap_or_default();
     let display = display_text.as_deref().unwrap_or(&text).trim();
-    let assistant_request = (assistant_workspace && prompt_mode == Some("agent"))
-        .then(|| display.to_owned());
+    let assistant_request =
+        (assistant_workspace && prompt_mode == Some("agent")).then(|| display.to_owned());
     let read_query = if assistant_workspace
         && attachments.is_empty()
         && edit_target.is_none()
@@ -2224,7 +2226,8 @@ async fn agent_send_impl(
             crate::assistant::check_read_access(&session_id, weixin_audience.as_deref())?;
             None
         } else {
-            crate::assistant::check_send_access(&app, &session_id, weixin_audience.as_deref()).await?;
+            crate::assistant::check_send_access(&app, &session_id, weixin_audience.as_deref())
+                .await?;
             Some(assistant_default_model_id(&app, &state).await?)
         }
     } else {
@@ -2292,7 +2295,8 @@ async fn agent_send_impl(
     } else if assistant_workspace {
         // Use the request-local context rail for the old Echo journals so
         // reference messages are never persisted as new user input.
-        crate::assistant::legacy_prompt_context(&app, &session_id, weixin_audience.as_deref()).await?
+        crate::assistant::legacy_prompt_context(&app, &session_id, weixin_audience.as_deref())
+            .await?
     } else {
         crate::projects::session_prompt_context(&session_id)?
     };
@@ -2485,8 +2489,10 @@ async fn agent_send_impl(
                     posting,
                     weixin_audience,
                     assistant_request.as_deref(),
-                    || agent_runtime::enqueue_prepared_prompt(&tx, prepared_prompt)
-                        .map_err(|error| error.to_string()),
+                    || {
+                        agent_runtime::enqueue_prepared_prompt(&tx, prepared_prompt)
+                            .map_err(|error| error.to_string())
+                    },
                 )
             })
             .ok_or("agent not initialized")??;
@@ -3028,7 +3034,10 @@ async fn apply_assistant_model(
     .map_err(|_| "暂时无法确认 Echo 的模型，请重试")?
     .map_err(|error| error.to_string())?;
     if info.get("model").and_then(serde_json::Value::as_str) == Some(model_id)
-        && info.get("modelUnavailable").and_then(serde_json::Value::as_bool) != Some(true)
+        && info
+            .get("modelUnavailable")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
     {
         return Ok(());
     }

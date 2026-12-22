@@ -238,7 +238,11 @@ fn read_agent_entry(
     let fm = parse_frontmatter(&raw);
     let name = fm
         .name
-        .or_else(|| path.file_stem().and_then(|name| name.to_str()).map(String::from))
+        .or_else(|| {
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .map(String::from)
+        })
         .unwrap_or_else(|| "unnamed".into());
     Ok(AgentEntry {
         name,
@@ -423,7 +427,7 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
                     definition.scope == echo_agent_core::config::AgentScope::Bundled
                 })
                 .filter_map(|definition| {
-                    let path = definition.source_path?.canonicalize().ok()?;
+                    let path = dunce::canonicalize(definition.source_path?).ok()?;
                     Some((definition.name, path))
                 })
                 .collect();

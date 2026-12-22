@@ -77,13 +77,21 @@ try {
   await backup.getByRole("button", { name: "选择成果", exact: true }).click();
   const selection = backup.locator("summary").filter({ hasText: "已选择 64 个文件" });
   await selection.waitFor();
-  assert(await saveBackup.evaluate(button => button.getBoundingClientRect().bottom < innerHeight));
+  const assertBackupInView = async () => {
+    await saveBackup.scrollIntoViewIfNeeded();
+    assert(await saveBackup.evaluate(button => {
+      const bounds = button.getBoundingClientRect();
+      const pane = button.closest(".settings-modal__page").getBoundingClientRect();
+      return bounds.top >= Math.max(0, pane.top) && bounds.bottom <= Math.min(innerHeight, pane.bottom);
+    }), "The export action must fit within the settings scroll area");
+  };
+  await assertBackupInView();
   await selection.focus();
   await backup.keyboard.press("Enter");
   const files = backup.getByRole("list", { name: "将收录的成果" });
   assert.equal(await files.getByRole("listitem").count(), 64);
   assert(await files.evaluate(list => list.scrollHeight > list.clientHeight));
-  assert(await saveBackup.evaluate(button => button.getBoundingClientRect().bottom < innerHeight));
+  await assertBackupInView();
   await files.getByRole("button", { name: "移除 成果-64.md", exact: true }).focus();
   await backup.keyboard.press("Enter");
   assert(await files.getByRole("button", { name: "移除 成果-63.md", exact: true })

@@ -212,6 +212,7 @@ const MeetingRecordingIndicator = lazy(() => import("./components/MeetingRecordi
 type SessionSelectionIntent =
   | { kind: "subagent"; source: SubagentOpenContext }
   | { kind: "return"; point: SubagentReturnPoint }
+  | { kind: "search" }
   | { kind: "project-work-item"; projectId: string };
 
 type SessionRestore = { sessionId: string; generation: number } & (
@@ -2883,7 +2884,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     const selectedModelId = resolveSessionModelId(models, persistedModelId);
     if (!preservePlaceholder) {
       setPlaceholderView(null);
-      setSearchOpen(false);
+      // Search owns dismissal so it can show the load error and retry.
+      if (intent?.kind !== "search") setSearchOpen(false);
     }
     if (intent?.kind === "project-work-item") {
       setProjectWorkItemSource({ projectId: intent.projectId, sessionId });
@@ -3002,8 +3004,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   };
 
   notificationNavigatorRef.current = (sessionId) => handleSelectSession(sessionId, undefined, false, true);
-  // Catalog surfaces close only after history has actually loaded. Deliberate
-  // cancellation keeps their selection available without an error banner.
   const openCatalogSession = (sessionId: string, cwd?: string) => handleSelectSession(sessionId, cwd, false, true);
   useDesktopTray(Boolean(init?.ok), async (action) => {
     if (action.kind === "session") {
@@ -4212,7 +4212,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           <SearchOverlay
             open
             onClose={() => setSearchOpen(false)}
-            onSelect={openCatalogSession}
+            onSelect={(sessionId, cwd) => handleSelectSession(sessionId, cwd, false, true, { kind: "search" })}
           />
         </Suspense>
       )}

@@ -105,7 +105,14 @@ impl ProjectQuery {
                 .iter()
                 .filter_map(|project| project.team_source.clone())
                 .collect();
-            weixin::scope_project_reply(app, session_id, prompt_id, &scope.audience, team_sources, true)?;
+            weixin::scope_project_reply(
+                app,
+                session_id,
+                prompt_id,
+                &scope.audience,
+                team_sources,
+                true,
+            )?;
         }
         Ok(reply)
     }
@@ -142,7 +149,8 @@ impl ProjectQuery {
                     while let Some(snapshot) = snapshots.next().await {
                         match snapshot {
                             Ok(snapshot) => {
-                                if let Some(project) = team_project(&snapshot, reader.account_id()) {
+                                if let Some(project) = team_project(&snapshot, reader.account_id())
+                                {
                                     merge_team_project(&mut projects, project);
                                 }
                             }
@@ -228,14 +236,25 @@ impl ProjectQuery {
     }
 }
 
-pub(super) async fn catalog_metadata(app: &AppHandle) -> Result<(Value, Vec<ProjectSessionBinding>), String> {
-    let query = ProjectQuery { target: None, view: ProjectView::Overview };
+pub(super) async fn catalog_metadata(
+    app: &AppHandle,
+) -> Result<(Value, Vec<ProjectSessionBinding>), String> {
+    let query = ProjectQuery {
+        target: None,
+        view: ProjectView::Overview,
+    };
     let (projects, incomplete) = query.catalog(app).await?;
-    let sources = projects.iter().filter_map(|project| project.team_source.clone()).collect();
+    let sources = projects
+        .iter()
+        .filter_map(|project| project.team_source.clone())
+        .collect();
     let projects: Vec<_> = projects.into_iter().map(|project| {
         serde_json::json!({"id":project.id, "name":project.name, "scope":project.scope})
     }).collect();
-    Ok((serde_json::json!({"projects":projects, "incomplete":incomplete}), sources))
+    Ok((
+        serde_json::json!({"projects":projects, "incomplete":incomplete}),
+        sources,
+    ))
 }
 
 struct ProjectOverview {
@@ -601,7 +620,8 @@ mod tests {
         let snapshot = json!({"id":"launch", "name":"发布准备", "tasks":[
             {"id":"shared-task", "title":"团队验收", "status":"accepted"}
         ]});
-        let mut projects = vec![personal_project(&personal, &HashMap::new(), Some("team")).unwrap()];
+        let mut projects =
+            vec![personal_project(&personal, &HashMap::new(), Some("team")).unwrap()];
         merge_team_project(&mut projects, team_project(&snapshot, "team").unwrap());
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].tasks.len(), 2);

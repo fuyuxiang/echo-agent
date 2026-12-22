@@ -40,12 +40,14 @@ pub(super) fn find_converted_path(worktree: &Path, snapshot: &str) -> Option<Kee
         let Some(path) = record.get(3..).filter(|path| !path.is_empty()) else {
             continue;
         };
-        let path = gix::path::from_byte_slice(path).to_owned();
+        let Ok(path) = gix::path::from_byte_slice(path) else {
+            return Some(KeepReason::CheckFailed);
+        };
         // A stat error here would silently drop the path from the round-trip
         // comparison and could let the gate delete; keep instead. NotFound is
         // fine (status listed a file removed since).
-        match std::fs::symlink_metadata(worktree.join(&path)) {
-            Ok(meta) if meta.is_file() => paths.push(path),
+        match std::fs::symlink_metadata(worktree.join(path)) {
+            Ok(meta) if meta.is_file() => paths.push(path.to_owned()),
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -108,8 +110,10 @@ fn find_converted_path_in(
         return Some(KeepReason::CheckFailed);
     };
     for (path, raw) in paths.iter().zip(raw) {
-        let asked = gix::path::into_bstr(path.as_path());
-        let Some(stored) = by_path.get(&asked as &[u8]) else {
+        let Ok(asked) = gix::path::os_str_into_bstr(path.as_os_str()) else {
+            return Some(KeepReason::CheckFailed);
+        };
+        let Some(stored) = by_path.get(asked as &[u8]) else {
             continue;
         };
         if *stored == raw {

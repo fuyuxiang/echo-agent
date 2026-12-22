@@ -74,8 +74,15 @@ pub(super) fn find_dying_stores(
     for store in DyingStore::ALL {
         // Both sides resolve from the same variant, so a store can never be
         // compared against the survivor's other store.
-        let ours = store.path_in(repo);
-        let theirs = surviving.map(|survivor| store.path_in(survivor));
+        let (Ok(ours), Ok(theirs)) = (
+            store.path_in(repo),
+            surviving
+                .map(|survivor| store.path_in(survivor))
+                .transpose(),
+        ) else {
+            tracing::warn!(git_dir = %repo.git_dir().display(), store = store.label(), "invalid store path");
+            return Some(KeepReason::CheckFailed);
+        };
         match find_missing_file(&ours, theirs.as_deref()) {
             Ok(None) => {}
             Ok(Some(missing)) => {
@@ -103,9 +110,9 @@ enum DyingStore {
 impl DyingStore {
     const ALL: [DyingStore; 2] = [DyingStore::Submodules, DyingStore::LfsObjects];
 
-    fn path_in(self, repo: &gix::Repository) -> PathBuf {
+    fn path_in(self, repo: &gix::Repository) -> gix::Result<PathBuf> {
         match self {
-            DyingStore::Submodules => repo.git_dir().join("modules"),
+            DyingStore::Submodules => Ok(repo.git_dir().join("modules")),
             DyingStore::LfsObjects => lfs_objects_dir(repo),
         }
     }
@@ -121,16 +128,17 @@ impl DyingStore {
 
 /// Where git-lfs keeps the bytes its pointers stand for. `lfs.storage` moves it;
 /// a relative value is read against the common directory.
-fn lfs_objects_dir(repo: &gix::Repository) -> PathBuf {
+fn lfs_objects_dir(repo: &gix::Repository) -> gix::Result<PathBuf> {
     let config = repo.config_snapshot();
     let configured = config
         .string("lfs.storage")
-        .map(|storage| gix::path::from_bstr(storage.as_ref()).into_owned());
-    match configured {
+        .map(gix::path::from_bstr)
+        .transpose()?;
+    Ok(match configured {
         Some(storage) if storage.is_absolute() => storage.join("objects"),
         Some(storage) => repo.common_dir().join(storage).join("objects"),
         None => repo.common_dir().join("lfs").join("objects"),
-    }
+    })
 }
 
 pub(super) fn find_local_refs(repo: &gix::Repository) -> Option<KeepReason> {

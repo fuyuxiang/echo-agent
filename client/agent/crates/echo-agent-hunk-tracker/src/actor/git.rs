@@ -108,10 +108,10 @@ impl HunkTrackerActor {
             discovered: Option<Result<(Arc<gix::ThreadSafeRepository>, PathBuf), ()>>,
         }
 
-        let task_result = tokio::task::spawn_blocking(move || {
+        let task_result = tokio::task::spawn_blocking(move || -> gix::Result<GitResult> {
             let Some((repo, prefix, discovered)) = open_or_discover(&cached_state, &working_dir)
             else {
-                return GitResult {
+                return Ok(GitResult {
                     dirty_files: HashSet::new(),
                     staged_files: HashSet::new(),
                     discovered: if matches!(cached_state, GitRepoState::Unknown) {
@@ -119,7 +119,7 @@ impl HunkTrackerActor {
                     } else {
                         None
                     },
-                };
+                });
             };
 
             // Guard against empty index files — gix-index panics when the file
@@ -128,11 +128,11 @@ impl HunkTrackerActor {
             let index_path = repo.git_dir().join("index");
             if index_path.metadata().map_or(true, |m| m.len() == 0) {
                 tracing::debug!("index file is empty or missing, skipping git status");
-                return GitResult {
+                return Ok(GitResult {
                     dirty_files: HashSet::new(),
                     staged_files: HashSet::new(),
                     discovered,
-                };
+                });
             }
 
             let mut dirty_files = HashSet::new();
@@ -144,11 +144,11 @@ impl HunkTrackerActor {
                     .untracked_files(gix::status::UntrackedFiles::Files),
                 Err(_) => {
                     // Git status failed - return empty but keep cache
-                    return GitResult {
+                    return Ok(GitResult {
                         dirty_files: HashSet::new(),
                         staged_files: HashSet::new(),
                         discovered,
-                    };
+                    });
                 }
             };
 
@@ -156,23 +156,20 @@ impl HunkTrackerActor {
             // prepends a process-cwd-derived prefix (`Repository::prefix`),
             // which is unrelated to this actor's working_dir. `literal` stops
             // path bytes from being interpreted as globs. `into_bstr` is
-            // byte-preserving on unix; on Windows it requires UTF-8 (a panic
-            // there aborts under panic=abort; with unwind it is a JoinError and
-            // we keep previous caches). Separators must be `/` for gix paths.
-            let pathspecs: Vec<BString> = scope
-                .map(|rels| {
-                    rels.iter()
-                        .map(|rel| {
-                            let repo_rel = gix::path::to_unix_separators_on_windows(
-                                gix::path::into_bstr(prefix.join(rel)),
-                            );
-                            let mut spec = BString::from(":(top,literal)");
-                            spec.extend_from_slice(&repo_rel);
-                            spec
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            // byte-preserving on Unix. On Windows, keep the previous caches if
+            // conversion fails. Separators must be `/` for gix paths.
+            let mut pathspecs = Vec::new();
+            if let Some(rels) = scope {
+                pathspecs.reserve(rels.len());
+                for rel in rels {
+                    let repo_rel = gix::path::to_unix_separators_on_windows(gix::path::into_bstr(
+                        prefix.join(rel),
+                    )?);
+                    let mut spec = BString::from(":(top,literal)");
+                    spec.extend_from_slice(&repo_rel);
+                    pathspecs.push(spec);
+                }
+            }
 
             // Use the combined iterator which yields both:
             // - Item::IndexWorktree: index vs worktree changes (dirty/untracked)
@@ -180,11 +177,11 @@ impl HunkTrackerActor {
             let iter = match status.into_iter(pathspecs) {
                 Ok(it) => it,
                 Err(_) => {
-                    return GitResult {
+                    return Ok(GitResult {
                         dirty_files: HashSet::new(),
                         staged_files: HashSet::new(),
                         discovered,
-                    };
+                    });
                 }
             };
 
@@ -208,16 +205,16 @@ impl HunkTrackerActor {
                 }
             }
 
-            GitResult {
+            Ok(GitResult {
                 dirty_files,
                 staged_files,
                 discovered,
-            }
+            })
         })
         .await;
 
-        let Ok(git_result) = task_result else {
-            // spawn_blocking was cancelled or panicked
+        let Ok(Ok(git_result)) = task_result else {
+            // Keep the previous caches when a path could not be converted or the task stopped.
             return;
         };
 

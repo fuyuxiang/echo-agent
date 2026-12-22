@@ -312,8 +312,10 @@ fn validate_content(request: &DocumentExportRequest) -> Result<(), String> {
         return Err("文档标题过长".into());
     }
     if is_text_export_format(&request.format) {
-        if request.pdf_pages.is_some() || request.workbook.is_some()
-            || request.slides.is_some() || request.document.is_some()
+        if request.pdf_pages.is_some()
+            || request.workbook.is_some()
+            || request.slides.is_some()
+            || request.document.is_some()
         {
             return Err("文本文件只接受文本内容".into());
         }
@@ -646,10 +648,13 @@ mod tests {
         ] {
             let output = root.path().join(format!("agent.{format}"));
             std::fs::write(&output, content).unwrap();
-            assert_eq!(validate_output(&output, format).unwrap(), (
-                content.len() as u64,
-                hex::encode(Sha256::digest(content.as_bytes())),
-            ));
+            assert_eq!(
+                validate_output(&output, format).unwrap(),
+                (
+                    content.len() as u64,
+                    hex::encode(Sha256::digest(content.as_bytes())),
+                )
+            );
         }
         let invalid = root.path().join("invalid.json");
         std::fs::write(&invalid, "{\"name\":}").unwrap();

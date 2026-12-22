@@ -107,15 +107,16 @@ pub(super) fn find_working_tree_content(
                         });
                         false
                     }
-                    DirEntryStatus::Pruned
-                        if entry.rela_path != ".git"
-                            && pruned_path_holds_something(
-                                &workdir.join(gix::path::from_byte_slice(&entry.rela_path)),
-                            ) =>
-                    {
-                        let holder = entry.rela_path.to_string();
-                        let holder = holder.strip_suffix("/.git").unwrap_or(&holder);
-                        return Some(KeepReason::EmbeddedRepo(holder.to_string()));
+                    DirEntryStatus::Pruned if entry.rela_path != ".git" => {
+                        let Ok(relative) = gix::path::from_byte_slice(&entry.rela_path) else {
+                            return Some(KeepReason::CheckFailed);
+                        };
+                        if pruned_path_holds_something(&workdir.join(relative)) {
+                            let holder = entry.rela_path.to_string();
+                            let holder = holder.strip_suffix("/.git").unwrap_or(&holder);
+                            return Some(KeepReason::EmbeddedRepo(holder.to_string()));
+                        }
+                        false
                     }
                     DirEntryStatus::Pruned | DirEntryStatus::Tracked => false,
                 }
@@ -138,8 +139,10 @@ pub(super) fn find_gitlink_content(repo: &gix::Repository) -> Option<KeepReason>
         }
     };
     for entry in index.entries().iter().filter(|e| e.mode.is_submodule()) {
-        let relative = gix::path::from_bstr(entry.path(&index)).into_owned();
-        let path = workdir.join(&relative);
+        let Ok(relative) = gix::path::from_byte_slice(entry.path(&index)) else {
+            return Some(KeepReason::CheckFailed);
+        };
+        let path = workdir.join(relative);
         match has_any_file(&path) {
             Ok(false) => {}
             Ok(true) => {

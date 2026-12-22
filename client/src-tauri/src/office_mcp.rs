@@ -473,7 +473,9 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
     let mut request = arguments.document;
     request.pdf_pages = arguments.pdf_pages;
     if let Some(content) = arguments.content {
-        if !crate::document_export::is_text_export_format(&request.format) || !request.markdown.is_empty() {
+        if !crate::document_export::is_text_export_format(&request.format)
+            || !request.markdown.is_empty()
+        {
             return Err("content 仅用于 MD、TXT、CSV 或 JSON，请提供一种内容来源".into());
         }
         request.markdown = content;

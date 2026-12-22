@@ -567,7 +567,8 @@ fn assistant_integration_tools() -> Vec<String> {
             crate::live_info_mcp::tools_list(),
         ),
     ];
-    catalogs.iter()
+    catalogs
+        .iter()
         .flat_map(|(server, catalog)| {
             catalog["tools"]
                 .as_array()
