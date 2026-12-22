@@ -7417,7 +7417,7 @@ button.diff__path {
 .sidebar__node--project:hover {
   background: color-mix(in srgb, var(--echo-palette-black-100) 5%, transparent);
 }
-/* "+" action button on a project node (visible on hover). */
+/* Action buttons on a project node. */
 .sidebar__node-action {
   flex: none;
   display: inline-flex;
@@ -7427,12 +7427,8 @@ button.diff__path {
   height: 20px;
   border-radius: 4px;
   color: var(--echo-text-tertiary);
-  opacity: 0;
   transition: opacity 0.15s;
   cursor: pointer;
-}
-.sidebar__node--project:hover .sidebar__node-action {
-  opacity: 1;
 }
 .sidebar__node-action:hover {
   color: var(--echo-text-strong);

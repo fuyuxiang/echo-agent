@@ -389,12 +389,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   border-radius: 4px;
   background: transparent;
 }
-.sidebar__node--project:focus-within .sidebar__node-action,
-.sidebar__node-action--more[aria-expanded="true"] { opacity: 1; }
 .sidebar__node-action:hover { background: var(--echo-bg-active); }
-@media (hover: none) {
-  .sidebar__node--project .sidebar__node-action { opacity: 1; }
-}
 
 .sidebar__node-open,
 .sidebar__node-action {
@@ -484,8 +479,8 @@ body.vscode-dark #sidebar-task-filter-menu {
 }
 
 @media (hover: hover) {
-  .sidebar__conv:not(:hover, :focus-within:where(:root:not([data-input-modality="pointer"]) *))
-    > .sidebar__conv-action[aria-expanded="false"] {
+  :is(.sidebar__node--project, .sidebar__conv):not(:hover, :focus-within:where(:root:not([data-input-modality="pointer"]) *))
+    :is(.sidebar__node-action, .sidebar__conv-action):not([aria-expanded="true"]) {
     opacity: 0;
     pointer-events: none;
   }

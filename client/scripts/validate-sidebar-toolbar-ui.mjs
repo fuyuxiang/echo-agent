@@ -207,11 +207,19 @@ try {
       assert.equal(await projectName.getAttribute("aria-expanded"), "false");
       await projectName.click();
       await row.getByRole("button", { name: "讨论会话" }).waitFor();
+      await projects.mouse.move(width - 8, 8);
+      assert.equal(await opacity(more), "0", "clicking the project name must not keep its action visible after the pointer leaves");
       await projectName.hover();
       assert.equal(await opacity(more), "1");
       assert.equal(await opacity(row.getByRole("button", { name: /中新建任务$/ })), "1");
+      await projects.mouse.move(width - 8, 8);
+      await projectName.press("Tab");
+      assert.ok(await more.evaluate(button => button === document.activeElement));
+      assert.equal(await opacity(more), "1", "keyboard focus must reveal the action without hovering");
       await more.press("ArrowDown");
       const menu = projects.getByRole("menu", { name: /项目菜单$/ });
+      await menu.waitFor();
+      assert.equal(await opacity(more), "1", "the open menu must keep its action visible without hovering");
       await menu.getByRole("menuitem", { name: "打开工作文件夹" }).click();
       assert.equal(await projects.evaluate(() => window.openedWorkspacePaths.at(-1)), "/review/project-0");
       await more.press("ArrowDown");
@@ -220,6 +228,7 @@ try {
       await rename.getByRole("textbox", { name: "项目名称" }).fill("已重命名的项目");
       await rename.getByRole("button", { name: "保存", exact: true }).click();
       await row.getByRole("button", { name: "已重命名的项目", exact: true }).waitFor();
+      await projectName.hover();
       await more.click();
       await menu.getByRole("menuitem", { name: "删除项目" }).click();
       const removal = projects.getByRole("alertdialog", { name: /删除项目/ });
