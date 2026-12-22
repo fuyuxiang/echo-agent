@@ -52,17 +52,24 @@ export function useProjectAutomations(project: ProjectMeta) {
   return { ...snapshot, error, loading, refresh };
 }
 
-export function ProjectAutomationsDialog({ project, data, models, defaultModelId, onClose, onOpenSession }: {
+export function ProjectAutomationsDialog({ project, seed, data, models, defaultModelId, onClose, onOpenSession }: {
+  seed?: { name: string; prompt: string };
   project: ProjectMeta; data: ReturnType<typeof useProjectAutomations>; models: ModelOption[]; defaultModelId?: string;
   onClose: () => void; onOpenSession?: (id: string, cwd?: string) => void;
 }) {
-  const [editing, setEditing] = useState<Automation | "new">();
-  const [name, setName] = useState("项目周报");
-  const [prompt, setPrompt] = useState(weeklyReportPrompt);
-  const [weeklyReport, setWeeklyReport] = useState(true);
+  const [editing, setEditing] = useState<Automation | "new" | undefined>(seed ? "new" : undefined);
+  const [name, setName] = useState(seed?.name ?? "项目周报");
+  const [prompt, setPrompt] = useState(seed?.prompt ?? weeklyReportPrompt);
+  const [weeklyReport, setWeeklyReport] = useState(!seed);
   const [cwd, setCwd] = useState(project.cwd ?? "");
   const [additionalCwds, setAdditionalCwds] = useState<string[]>([]);
-  const [day, setDay] = useState("FR");
+  const [day, setDay] = useState(() => {
+    const text = seed?.prompt ?? "";
+    const weekday = text.match(/每(?:周|星期)([一二三四五六日天])/);
+    if (weekday) return ["MO", "TU", "WE", "TH", "FR", "SA", "SU", "SU"]["一二三四五六日天".indexOf(weekday[1])];
+    return /每个?工作日/.test(text) ? "WORKDAY" : /每[天日]/.test(text) ? "DAILY" : /每月/.test(text) ? "MONTHLY" : "FR";
+  });
+  const [monthDay, setMonthDay] = useState(() => Number(seed?.prompt.match(/每月([1-9]|[12]\d|3[01])[日号]/)?.[1]) || 1);
   const [time, setTime] = useState("09:00");
   const [modelId, setModelId] = useState(defaultModelId ?? "");
   const [busy, setBusy] = useState(false);
@@ -86,6 +93,7 @@ export function ProjectAutomationsDialog({ project, data, models, defaultModelId
     setModelId(automation ? automation.modelId ?? "" : defaultModelId ?? "");
     setWeeklyReport(!automation || automation.projectWeeklyReport === true);
     setAdditionalCwds(automation?.cwds.slice(1) ?? []);
+    setMonthDay(1);
     setDay(automation?.schedule.byday[0] ?? "FR"); setTime(`${String(automation?.schedule.byhour ?? 9).padStart(2, "0")}:${String(automation?.schedule.byminute ?? 0).padStart(2, "0")}`);
   };
   const save = () => run(async () => {
@@ -99,8 +107,11 @@ export function ProjectAutomationsDialog({ project, data, models, defaultModelId
     const selectedSkills = weeklyReport ? [] : original?.skills ?? project.skills.map(s => s.id);
     const skills = selectedSkills.length && cwd && (original?.status ?? "ACTIVE") === "ACTIVE"
       ? resolveAutomationSkills(selectedSkills, await skillsList(cwd)) : selectedSkills;
-    const schedule = canEditWeeklySchedule
-      ? { ...draft.schedule, freq: "WEEKLY" as const, interval: 1, byday: [day], byhour: hour, byminute: minute }
+    const frequency = day === "MONTHLY" ? "MONTHLY" : day === "DAILY" ? "DAILY" : "WEEKLY";
+    const schedule: Automation["schedule"] = canEditWeeklySchedule
+      ? { ...draft.schedule, freq: frequency, interval: 1,
+          byday: day === "WORKDAY" ? ["MO", "TU", "WE", "TH", "FR"] : frequency === "WEEKLY" ? [day] : draft.schedule.byday,
+          bymonthday: frequency === "MONTHLY" ? [monthDay] : [], byhour: hour, byminute: minute }
       : draft.schedule;
     const saved = await automationsSave({ ...draft, projectId: project.id, projectWeeklyReport: weeklyReport, name: name.trim(), prompt: prompt.trim(), cwds: weeklyReport || !cwd ? [] : [cwd, ...additionalCwds], modelId: modelId || undefined, status: original?.status ?? "ACTIVE", newSessionEachRun: weeklyReport || (original?.newSessionEachRun ?? true),
       skills, connectorIds: weeklyReport ? [] : original?.connectorIds ?? project.connectors.map(c => c.id),
@@ -114,12 +125,18 @@ export function ProjectAutomationsDialog({ project, data, models, defaultModelId
     if (busy) return;
     if (editing) requestConfirmation({ title: "舍弃定时工作草稿？", description: "尚未保存的内容会被舍弃。", confirmLabel: "舍弃修改", action: onClose }); else onClose();
   };
-  return <><TaskDrawer title="项目定时工作" onClose={close}><p className="project-workspace-hint">电脑需要保持运行。每次执行的结果可从本项目打开。</p>
+  return <><TaskDrawer title="项目定时工作" onClose={close}><p className="project-workspace-hint">「{project.name}」在本机定时执行，需保持客户端运行。新建计划的成果保留在任务工作目录，需手动发布到项目。</p>
     {data.loading && <p role="status">正在读取定时工作…</p>}{data.error && <p role="alert">{data.error}<button className="pd-btn" onClick={() => void data.refresh()}>重试</button></p>}
-    {!editing ? <><button className="pd-btn" onClick={() => edit()}><Plus size={15} />新建定时工作</button>{data.automations.map(a => <article className="project-automation-row" key={a.id}><CalendarClock size={18} /><div><strong>{a.name}</strong><small>{describeSchedule(a)} · {a.status === "ACTIVE" ? "已启用" : "已暂停"}</small></div><button className="pd-btn" disabled={busy} onClick={() => edit(a)}>编辑</button><button className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsSetStatus(a.id, a.status === "ACTIVE" ? "PAUSED" : "ACTIVE"); })}>{a.status === "ACTIVE" ? <Pause size={14} /> : <Play size={14} />}{a.status === "ACTIVE" ? "暂停" : "启用"}</button><button className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsRun(a.id); })}>立即运行</button><button className="pd-btn pd-btn--ghost" aria-label={`删除定时工作 ${a.name}`} disabled={busy} onClick={() => requestConfirmation({ title: `删除「${a.name}」？`, description: "之后不再自动运行，已有执行记录与文件保留。", confirmLabel: "删除定时工作", danger: true, action: () => run(() => automationsDelete(a.id)) })}><Trash2 size={14} /></button></article>)}
+    {!editing ? <><button className="pd-btn" onClick={() => edit()}><Plus size={15} />新建定时工作</button>{data.automations.map(a => <article className="project-automation-row" key={a.id}><CalendarClock size={18} /><div><strong>{a.name}</strong><small>{describeSchedule(a)} · {a.status === "ACTIVE" ? "已启用" : "已暂停"}</small>
+        {a.nextRunAt && a.status === "ACTIVE" && <small>下次执行 · {new Date(a.nextRunAt).toLocaleString()}</small>}
+        <small>{a.projectWeeklyReport ? "读取本机周报记录" : a.cwds.join("、") || "默认任务目录"}</small>
+        </div><button className="pd-btn" disabled={busy} onClick={() => edit(a)}>编辑</button><button className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsSetStatus(a.id, a.status === "ACTIVE" ? "PAUSED" : "ACTIVE"); })}>{a.status === "ACTIVE" ? <Pause size={14} /> : <Play size={14} />}{a.status === "ACTIVE" ? "暂停" : "启用"}</button><button className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsRun(a.id); })}>立即运行</button><button className="pd-btn pd-btn--ghost" aria-label={`删除定时工作 ${a.name}`} disabled={busy} onClick={() => requestConfirmation({ title: `删除「${a.name}」？`, description: "之后不再自动运行，已有执行记录与文件保留。", confirmLabel: "删除定时工作", danger: true, action: () => run(() => automationsDelete(a.id)) })}><Trash2 size={14} /></button></article>)}
       <h4>最近执行</h4>{!data.records.length && <p className="project-workspace-hint">尚无执行记录。</p>}{data.records.slice(0, 10).map(r => <div className="project-automation-record" key={r.id}><span>{r.automationName}<small>{new Date(r.startedAt).toLocaleString()} · {({ queued: "排队中", running: "执行中", success: "本轮已结束", failed: "失败", stopped: "已停止", interrupted: "已中断" } as Record<string, string>)[r.status] ?? r.status}</small>{r.error && <small role="alert">{r.error}</small>}</span>{r.sessionId && onOpenSession && <button className="pd-btn" onClick={() => onOpenSession(r.sessionId!, r.cwd)}>打开任务</button>}</div>)}</> : <div className="project-settings-fields">
       <label className="project-settings-field">工作类型
-        <Select value={weeklyReport ? "report" : "custom"} onChange={event => setWeeklyReport(event.target.value === "report")}>
+        <Select value={weeklyReport ? "report" : "custom"} onChange={event => {
+          setWeeklyReport(event.target.value === "report");
+          if (event.target.value === "report" && ["MONTHLY", "DAILY", "WORKDAY"].includes(day)) setDay("FR");
+        }}>
           <option value="report">项目周报</option>
           <option value="custom">自定义定时工作</option>
         </Select>
@@ -128,6 +145,7 @@ export function ProjectAutomationsDialog({ project, data, models, defaultModelId
       {weeklyReport && editing !== "new" && editing.projectWeeklyReport !== true && (
         <p className="project-workspace-hint">保存后移除这项工作的目录、技能、连接器及专家配置，已有执行记录可继续查看。</p>
       )}
+      <p className="project-workspace-hint">{original ? "本机计划" : "由你创建，使用当前桌面账户执行"} · {weeklyReport ? "仅使用项目周报上下文" : "按所选目录和已有权限执行，讨论附件不会自动加入"} · 成果保留在本机，发布需另行确认</p>
       <label className="project-settings-field">名称
         <input value={name} maxLength={100} onChange={e => setName(e.target.value)} />
       </label>
@@ -136,8 +154,14 @@ export function ProjectAutomationsDialog({ project, data, models, defaultModelId
       </label>
       {canEditWeeklySchedule ? <div className="project-task-actions">
         <label>重复<Select value={day} onChange={e => setDay(e.target.value)}>
+          {!weeklyReport && <option value="DAILY">每天</option>}
+          {!weeklyReport && <option value="WORKDAY">每个工作日</option>}
+          {!weeklyReport && <option value="MONTHLY">每月</option>}
           {[["MO", "周一"], ["TU", "周二"], ["WE", "周三"], ["TH", "周四"], ["FR", "周五"], ["SA", "周六"], ["SU", "周日"]].map(([id, label]) => <option value={id} key={id}>每{label}</option>)}
         </Select></label>
+        {day === "MONTHLY" && <label>日期<Select value={String(monthDay)} onChange={e => setMonthDay(Number(e.target.value))}>
+          {Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1} 日</option>)}
+        </Select></label>}
         <label>时间<input type="time" value={time} onChange={e => setTime(e.target.value)} /></label>
       </div> : original && <div className="project-settings-field">执行计划
         <span>{describeSchedule(original)}</span>

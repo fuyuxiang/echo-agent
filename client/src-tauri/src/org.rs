@@ -4,6 +4,8 @@
 //! Access tokens stay in Rust memory; React receives session metadata but never
 //! bearer tokens. All authorization decisions remain on echo-agent-server.
 
+pub mod project_workflow;
+
 use base64::Engine;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use fs2::FileExt;
@@ -2562,7 +2564,26 @@ pub async fn org_project_request(
     }
     let (method, mut path) =
         project_request_route(&action, project_id.as_deref(), resource_id.as_deref())?;
-    let body = if matches!(
+    let body = if matches!(action.as_str(), "reviewDelivery" | "publishDelivery") {
+        let mut data = body.ok_or("缺少成果版本")?;
+        let id = data
+            .as_object_mut()
+            .and_then(|o| o.remove("deliveryId"))
+            .ok_or("缺少成果 ID")?;
+        let delivery =
+            uuid::Uuid::parse_str(id.as_str().unwrap_or_default()).map_err(|_| "成果 ID 无效")?;
+        let suffix = if action == "reviewDelivery" {
+            "reviews"
+        } else {
+            "publish"
+        };
+        path.push_str(&format!("/{delivery}/{suffix}"));
+        Some(data)
+    } else if action == "projectEvents" {
+        let after = body.as_ref().and_then(|b| b["after"].as_u64()).unwrap_or(0);
+        path.push_str(&format!("?after={after}"));
+        None
+    } else if matches!(
         action.as_str(),
         "memberCandidates" | "searchConversationDocuments"
     ) {
@@ -2759,6 +2780,25 @@ fn project_request_route(
         "addMember" => (Method::POST, format!("{base}/members")),
         "memberCandidates" => (Method::GET, format!("{base}/member-candidates")),
         "createTask" => (Method::POST, format!("{base}/tasks")),
+        "planAssignments" => (Method::POST, format!("{base}/assignments/plan")),
+        "createAssignments" => (Method::POST, format!("{base}/assignments")),
+        "projectEvents" => (Method::GET, format!("{base}/events")),
+        "updateTaskDependencies"
+        | "grantExecution"
+        | "revokeExecution"
+        | "submitDelivery"
+        | "reviewDelivery"
+        | "publishDelivery" => {
+            let task = uuid::Uuid::parse_str(resource.ok_or("缺少任务 ID")?)
+                .map_err(|_| "任务 ID 无效")?;
+            let (method, suffix) = match action {
+                "updateTaskDependencies" => (Method::PATCH, "dependencies"),
+                "grantExecution" => (Method::POST, "grant"),
+                "revokeExecution" => (Method::DELETE, "grant"),
+                _ => (Method::POST, "deliveries"),
+            };
+            (method, format!("{base}/tasks/{task}/{suffix}"))
+        }
         "createDecision" => (Method::POST, format!("{base}/decisions")),
         "createComment" => (Method::POST, format!("{base}/comments")),
         "ask" => (Method::POST, format!("{base}/ask")),
@@ -4323,6 +4363,25 @@ pub async fn org_download_document(
         Some(generation) => project_operation_context(&state.inner, generation).await?,
         None => active_account_context(&state.inner).await?,
     };
+    let path = if submission {
+        format!(
+            "/api/v1/document-submissions/{}/raw",
+            urlencoding::encode(&resource_id)
+        )
+    } else {
+        format!("/api/v1/docs/{}/raw", urlencoding::encode(&resource_id))
+    };
+    save_organization_download(app, window, state, suggested_name, context, path).await
+}
+
+async fn save_organization_download(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, OrgState>,
+    suggested_name: String,
+    context: AccountContext,
+    path: String,
+) -> Result<Option<String>, String> {
     let suggested_name = suggested_name.replace(['/', '\\'], "_");
     let suggested_name = suggested_name
         .trim()
@@ -4361,14 +4420,6 @@ pub async fn org_download_document(
         .map_err(|error| format!("无法访问保存目录：{error}"))?;
     let file_name = destination.file_name().ok_or("保存文件名无效")?;
     let destination = parent.join(file_name);
-    let path = if submission {
-        format!(
-            "/api/v1/document-submissions/{}/raw",
-            urlencoding::encode(&resource_id)
-        )
-    } else {
-        format!("/api/v1/docs/{}/raw", urlencoding::encode(&resource_id))
-    };
     let authenticated =
         authenticated_response_for_context(&state.inner, Method::GET, &path, None, Some(&context))
             .await?;

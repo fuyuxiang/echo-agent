@@ -2,7 +2,7 @@ import type { AssistantChatUpdate, AssistantLegacyMessage } from "@/lib/assistan
 import { documentEditFromPrompt, documentEditPrompt, documentSession, type DocumentEditContext } from "@/lib/document-workspace";
 import { useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
-import { SessionWorkspaceDirectory, SessionWorkspaceNotice } from "./SessionWorkspace";
+import { SessionWorkspaceDirectory } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
 import { ArrowDown, Play, X } from "lucide-react";
@@ -139,7 +139,6 @@ export function ChatView({
   onOpenContinuationSession,
   conversationNavigation,
   onToast,
-  workspaceSurfaceSessionId,
   onSelectExpert,
   onOpenSubagentSession,
   subagentScrollRestore,
@@ -213,8 +212,6 @@ export function ChatView({
   conversationNavigation?: ConversationNavigationRequest | null;
   /** Surface transient feedback from the rewind/fork toolbar. */
   onToast?: (msg: string) => void;
-  /** Session currently owning the visible task surface; workspace checks pause while covered. */
-  workspaceSurfaceSessionId?: string | null;
   onSelectExpert?: (agent: AgentEntry) => void;
   /** Open the child ACP session behind a subagent record. */
   onOpenSubagentSession?: (sessionId: string, cwd: string | undefined, source: SubagentOpenContext) => void | Promise<void>;
@@ -281,10 +278,8 @@ export function ChatView({
   const taskRunning = streaming || computerTaskRunning(automation.status);
   const runtimeErrorContext = useSessionStore(s => s.runtimeErrorContext);
   const workspaceRefreshSignal = useMemo(() => ({error, revision:taskRefreshSignal}), [error, taskRefreshSignal]);
-  const workspaceSurfaceVisible = workspaceSurfaceSessionId === undefined || workspaceSurfaceSessionId === sessionId;
   const workspace = useSessionWorkspace(sessionId, cwd, {
-    sessionRestoring, sessionNeedsModelSetup, sessionRestoreError, surfaceVisible: workspaceSurfaceVisible,
-    refreshSignal: workspaceRefreshSignal, onReload: onReloadWorkspace, onToast,
+    sessionRestoring, sessionNeedsModelSetup, refreshSignal: workspaceRefreshSignal, onReload: onReloadWorkspace, onToast,
   });
   const workspaceChecking = workspace.checking || workspace.busy;
   const managedTaskWorkspace = isManagedTaskWorkspace(workspace.cwd, defaultWorkspaceCwd);
@@ -862,9 +857,6 @@ export function ChatView({
   const conversationTurns = useMemo(() => buildConversationTurns(messages, questions, liveSubagents), [messages, questions, liveSubagents]);
   const searchable = messages.some(m => m.parts.some(p => p.kind === "text" && p.text.trim()));
   const hasContent = messages.some(m => m.parts.length > 0 || m.attachments?.length);
-  const continueInWorkspace = onContinueInWorkspace && sessionId && workspace.cwd && workspace.value?.continuable === true && hasContent && !continuationPending && !taskRunning
-    ? () => { void onContinueInWorkspace(sessionId, workspace.cwd!); }
-    : undefined;
   const [undoableEmptySession, setUndoableEmptySession] = useState<string | null>(null);
   useEffect(() => {
     setUndoableEmptySession(null);
@@ -1284,16 +1276,6 @@ export function ChatView({
       if (input) input.setSelectionRange(input.value.length, input.value.length);
     });
   };
-  // Removing the workspace notice must not drop keyboard focus onto the page
-  // body; hand it back to the composer unless the user already moved elsewhere.
-  const workspaceNoticeOwner = useRef<string | null>(null);
-  useEffect(() => {
-    const previous = workspaceNoticeOwner.current;
-    workspaceNoticeOwner.current = workspace.notice && sessionId ? sessionId : null;
-    if (previous && !workspace.notice && previous === sessionId && document.activeElement === document.body) {
-      focusComposer(".chatview__main");
-    }
-  }, [workspace.notice, sessionId]);
   const appendWorkspaceContext = (text: string) => {
     if (!sessionId) return;
     const current = useSessionStore.getState().sessionId;
@@ -1634,7 +1616,7 @@ export function ChatView({
           <span>{traceLoadError}</span>
           <button type="button" disabled={draftOnly} onClick={() => { if (sessionId) void restoreKnowledgeTraces(sessionId); }}>重试恢复知识来源</button>
         </div>}
-        {workspace.restoreErrorBannerVisible && sessionRestoreError && <div className="chatview__error-banner" role="alert">
+        {sessionRestoreError && sessionRestoreError !== workspace.value?.message && <div className="chatview__error-banner" role="alert">
           <span className="chatview__error-text">{formatAgentError(sessionRestoreError) ?? sessionRestoreError}</span>
           <button type="button" onClick={onRetrySessionRestore}>重试恢复会话</button>
         </div>}
@@ -1766,16 +1748,16 @@ export function ChatView({
                   onClick={() => void controlGoal("clear")}>清除目标</button>
               </>}
           </div>}
-          <SessionWorkspaceNotice workspace={workspace} managedTaskWorkspace={managedTaskWorkspace} onContinueInWorkspace={continueInWorkspace} />
           <Composer
-            streaming={taskRunning}
+            streaming={taskRunning && !sessionRestoring}
             assistantChat={assistantChat}
             placeholder={assistantChat ? "发送消息" : undefined}
             inputLabel={assistantChat ? "发送消息" : undefined}
-            sendDisabled={draftOnly || !workspace.canSend || workspace.busy || replacingTurn || continuationPending}
+            sendDisabled={(!sessionRestoring && (draftOnly || !workspace.canSend)) || workspace.busy || replacingTurn || continuationPending}
             disabled={control?.phase === "pausing" || control?.phase === "stopping"}
             apiReady={apiReady}
             draftOnly={draftOnly}
+            sendWaitHint={sessionRestoring ? "正在恢复会话，请稍候再发送" : undefined}
             setupHint={setupHint}
             allowDraftModelSetup={setupRequiresSettings}
             onOpenSettings={setupRequiresSettings ? onOpenSettings : undefined}
@@ -1807,10 +1789,10 @@ export function ChatView({
                 : undefined
             }
             onCancel={() => cancelTask("stop")}
-            onControl={handleTextControl}
+            onControl={sessionRestoring ? undefined : handleTextControl}
             cancelling={cancellationPending}
             modelId={modelId}
-            modelLoading={modelLoading}
+            modelLoading={modelLoading && !sessionRestoring}
             models={models}
             onModelChange={onModelChange}
             cwd={workspace.cwd}
@@ -1839,7 +1821,7 @@ export function ChatView({
             onClientSlashCommand={onClientSlashCommand}
             activeExpertName={activeExpertName}
             activeExpertAvatar={activeExpertAvatar}
-            usageSessionId={sessionId ?? undefined}
+            usageSessionId={sessionRestoring ? undefined : sessionId ?? undefined}
             usageRefreshSignal={usageRefreshSignal}
           />
         </div>
@@ -1887,8 +1869,10 @@ export function ChatView({
           appendWorkspaceContext(`请修改 HTML 产物 ${JSON.stringify(path)} 中的元素 ${target}。\n具体修改要求：`);
         }}
         navigationRequestId={workspaceNavigationId}
-        workspaceInfo={fullView => <SessionWorkspaceDirectory workspace={workspace} managedTaskWorkspace={managedTaskWorkspace}
-          onOpen={openWorkspaceDirectory} showActions={fullView} onContinueInWorkspace={continueInWorkspace} />}
+        workspaceInfo={<SessionWorkspaceDirectory workspace={workspace} managedTaskWorkspace={managedTaskWorkspace}
+          onOpen={openWorkspaceDirectory}
+          onContinueInWorkspace={onContinueInWorkspace && sessionId && cwd && hasContent && !continuationPending && !taskRunning
+            ? () => { void onContinueInWorkspace(sessionId, cwd); } : undefined} />}
         workspaceStatus={workspaceChecking ? "checking" : workspace.needsModelSetup ? "model-setup" : workspace.available ? "ready" : "unavailable"}
         cwd={cwd}
         messages={messages}

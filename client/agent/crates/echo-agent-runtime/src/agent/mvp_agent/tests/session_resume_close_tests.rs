@@ -45,6 +45,48 @@ fn expected_load(meta: serde_json::Value) -> acp::LoadSessionRequest {
     .mcp_servers(mcp_servers())
     .meta(meta_of(meta))
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+fn desktop_reuses_the_same_actor_and_rejects_a_stale_incarnation() {
+    super::run_local_for_bridge_test(|| async {
+        use crate::agent::config::{EndpointsConfig, ModelEntry};
+        let agent = super::build_minimal_agent_for_tests();
+        let model = "resident-model";
+        agent.models_manager.insert_test_entry(
+            model,
+            ModelEntry::fallback(model, &EndpointsConfig::default()),
+        );
+        let sid = acp::SessionId::new("desktop-resident");
+        let workspace = tempfile::tempdir().unwrap();
+        let mut handle = super::make_test_handle(model, false, Some("echo-agent-desktop"));
+        let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        handle.cmd_tx = cmd_tx;
+        handle.info.cwd = workspace.path().to_string_lossy().into_owned();
+        *handle.current_prompt_id.lock().unwrap() = Some("current-turn".into());
+        let resident_id = handle.resident_session_id;
+        agent.insert_resident(&sid, handle);
+        let request = |id| {
+            acp::LoadSessionRequest::new(sid.clone(), workspace.path().to_path_buf()).meta(meta_of(
+                json!({ "echo.agent/desktopResidentSessionId": id, "desktopCatchup": true, "cursor": "cached" }),
+            ))
+        };
+
+        let response = agent.load_session_inner(request(resident_id)).await.unwrap();
+        assert_eq!(response.models.unwrap().current_model_id.0.as_ref(), model);
+        assert_eq!(response.meta.unwrap()["echo.agent/runningPromptId"], "current-turn");
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(crate::session::SessionCommand::UpdateMcpServers { .. })
+        ));
+        assert!(commands.try_recv().is_err());
+
+        // Full-load fallback reaches the missing initialize check in this fixture.
+        assert!(agent.load_session_inner(request(uuid::Uuid::new_v4())).await.is_err());
+        assert!(commands.try_recv().is_err());
+    });
+}
+
 /// The load path drops these, so resume must refuse rather than pretend. The
 /// message is asserted because a test agent has several ways to reach
 /// `invalid_params`, and the generic code alone passes without the guard.

@@ -216,8 +216,6 @@ export interface SessionWorkspaceStatus {
   status: "ready" | "missing" | "unavailable";
   message?: string | null;
   recoverable?: boolean;
-  /** Missing directory and the session may open a continuation in another folder. */
-  continuable?: boolean;
 }
 
 export async function agentSessionWorkspaceStatus(sessionId: string, cwd: string): Promise<SessionWorkspaceStatus> {
@@ -231,6 +229,7 @@ interface SessionAttachment {
   activePromptId?: string | null;
   cursorRejected?: boolean;
   historyOnly?: boolean;
+  residentSessionId?: string;
 }
 
 interface SessionLoad {
@@ -249,8 +248,8 @@ export function agentLoadSession(sessionId: string, cwd: string): Promise<string
   catch (error) { return Promise.reject(error); }
 }
 
-export async function agentRecoverSession(sessionId: string, cwd: string, forSend = false): Promise<SessionAttachment> {
-  const attachment = await attachSession(sessionId, cwd, forSend).attachment;
+export async function agentRecoverSession(sessionId: string, cwd: string, forSend = false, options?: { forceReplay?: boolean }): Promise<SessionAttachment> {
+  const attachment = await attachSession(sessionId, cwd, forSend, !options?.forceReplay && !forSend).attachment;
   // Sending can join a read-only replay started by navigation. Its replay
   // must finish before the Runtime is attached for the outgoing message.
   return forSend && attachment.historyOnly
@@ -258,7 +257,7 @@ export async function agentRecoverSession(sessionId: string, cwd: string, forSen
     : attachment;
 }
 
-function attachSession(sessionId: string, cwd: string, forSend = false): SessionLoad {
+function attachSession(sessionId: string, cwd: string, forSend = false, reuseResident = false): SessionLoad {
   const pending = sessionLoads.get(sessionId);
   if (pending) {
     if (pending.cwd !== cwd) throw new Error("会话正在加载，请使用该会话绑定的工作目录重试");
@@ -266,21 +265,22 @@ function attachSession(sessionId: string, cwd: string, forSend = false): Session
   }
   // Register ownership before touching stores or invoking native replay. Any
   // reentrant navigation then joins the same projection and request.
-  let successful = false;
+  let attached: SessionAttachment | undefined;
   const generation = runtimeGeneration;
   const attachment = Promise.resolve().then(async () => {
     requireRuntimeGeneration(generation);
-    const result = await loadSessionHistory(sessionId, cwd, generation, forSend);
+    const result = await loadSessionHistory(sessionId, cwd, generation, forSend, reuseResident);
     requireRuntimeGeneration(generation);
-    successful = true;
+    attached = result;
     return result;
   }).finally(() => {
     if (sessionLoads.get(sessionId)?.attachment !== attachment) return;
     sessionLoads.delete(sessionId);
     // Citations have their own request ownership. A later open must read the
     // current model from the runtime even while those citations are loading.
-    if (successful) void restoreKnowledgeTraces(sessionId);
-    useSessionStore.getState().finishHistoryReplay(sessionId, successful);
+    if (attached) void restoreKnowledgeTraces(sessionId);
+    const id = attached?.cursorRejected ? undefined : attached?.residentSessionId;
+    useSessionStore.getState().finishHistoryReplay(sessionId, Boolean(attached), id ? { id, generation } : undefined);
   });
   let model: Promise<string | null> | undefined;
   const load: SessionLoad = {
@@ -314,7 +314,10 @@ export async function agentReloadSession(sessionId: string, cwd: string): Promis
   return agentLoadSession(sessionId, cwd);
 }
 
-async function loadSessionHistory(sessionId: string, cwd: string, generation: number, forSend: boolean): Promise<SessionAttachment> {
+async function loadSessionHistory(sessionId: string, cwd: string, generation: number, forSend: boolean, reuseResident: boolean): Promise<SessionAttachment> {
+  const cached = useSessionStore.getState().transcripts[sessionId];
+  const residentSessionId = reuseResident && !cached?.incompleteReplay && !cached?.pendingSendNowPromptId
+    && cached?.residentSession?.generation === generation ? cached.residentSession.id : undefined;
   useSessionStore.getState().beginHistoryReplay(sessionId);
   const transcript = useSessionStore.getState().transcripts[sessionId];
   const cursor = transcript?.incompleteReplay || transcript?.pendingSendNowPromptId ? undefined : transcript?.completionCursor;
@@ -326,15 +329,16 @@ async function loadSessionHistory(sessionId: string, cwd: string, generation: nu
   invalidateAgentKnowledgeSourceSync(sessionId);
   // Share the full attachment across callers. Recovery can join an ordinary
   // load after IPC dispatch and still needs the resident turn identity.
-  const recover = async (replayCursor?: string) => {
+  const recover = async (replayCursor?: string, residentId?: string) => {
     requireRuntimeGeneration(generation);
     const result = await invoke<SessionAttachment>("agent_recover_session", {
       sessionId, cwd, ...(replayCursor ? { cursor: replayCursor } : {}), ...(forSend ? { forSend } : {}),
+      ...(residentId ? { residentSessionId: residentId } : {}),
     });
     requireRuntimeGeneration(generation);
     return result;
   };
-  const result = await recover(cursor);
+  const result = await recover(cursor, cursor ? residentSessionId : undefined);
   if (cursor && result.cursorRejected) {
     // A rewind or missing record can invalidate an otherwise complete cache.
     // Rebuild the projection only if no new local turn claimed it meanwhile.
@@ -1381,8 +1385,8 @@ export async function agentsSave(name: string, raw: string): Promise<AgentEntry>
   return invoke<AgentEntry>("agents_save", { name, raw });
 }
 
-export async function projectAssetsUse(projectId: string, paths: string[], purpose?: "share"): Promise<string[]> {
-  return invoke<string[]>("project_assets_use", { projectId, paths, ...(purpose ? { purpose } : {}) });
+export async function projectAssetsUse(projectId: string, paths: string[], purpose?: "share", expectedRevisions?: Record<string, string>): Promise<string[]> {
+  return invoke<string[]>("project_assets_use", { projectId, paths, ...(purpose ? { purpose } : {}), ...(expectedRevisions ? { expectedRevisions } : {}) });
 }
 
 /** Update one existing file; rejects stale contents and name collisions. */
@@ -2141,6 +2145,7 @@ export async function projectsPrepareWorkspace(projectId: string): Promise<strin
 }
 
 export interface ImportedProjectAsset {
+  fileRevision?: string;
   name: string;
   path: string;
   kind: "file" | "folder";

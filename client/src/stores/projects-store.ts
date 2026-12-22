@@ -39,6 +39,7 @@ export type ProjectPanelRequest = { kind: "create" } | { kind: "rename" | "remov
 export const canonicalProjectTab = (tab?: ProjectTab): ProjectTab => tab ?? "overview";
 
 export interface LocalProjectDecision {
+  sourceTaskId?: string;
   id: string;
   content: string;
   rationale: string;
@@ -75,6 +76,37 @@ export interface PlanCard {
 }
 
 export interface TaskItem {
+  assignmentSources?: { id: string; revision: number }[];
+  collaboratorIds?: string[];
+  inputRevisions?: Record<string, string>;
+  sourceMessageIds?: string[];
+  sourceAuthorId?: string;
+  sourceAuthorName?: string;
+  sourceReferenceIds?: { kind: "message" | "decision" | "task" | "document"; id: string; title: string }[];
+  dependencyIds?: string[];
+  inputResources?: { id: string; title: string; version?: number }[];
+  /** Exact project copies passed when the last bound session acknowledged its first turn. */
+  executionInputs?: { id: string; title: string; version?: number; fileRevision?: string; familyId?: string; localOnly?: boolean }[];
+  expertIds?: string[];
+  dueAt?: string;
+  reviewerId?: string;
+  creatorId?: string;
+  executor?: "human" | "echo";
+  expectedOutputs?: string;
+  assignmentId?: string;
+  /** Plain task text before the legacy server's human-readable assignment notes. */
+  assignmentDescription?: string;
+  assignmentItemId?: string;
+  delivery?: { id: string; title: string; version?: number };
+  /** The shared task revision that confirmed this file. Private deliveries have no remote receipt. */
+  deliveryReceipt?: { taskId: string; revision: number; status: "review" | "accepted" };
+  submittedAt?: string;
+  reviewHistory?: {
+    at: string;
+    action: "submitted" | "accepted" | "returned";
+    note?: string;
+    assetIds: string[];
+  }[];
   acceptedAt?: string;
   createdAt?: string;
   description?: string;
@@ -101,6 +133,7 @@ export interface TaskItem {
 export interface ProjectOrganizationOrigin { account: string; projectId: string }
 
 export interface AssetItem {
+  fileRevision?: string;
   purpose?: "reference" | "output";
   sourceSessionId?: string;
   sourcePath?: string;
@@ -298,6 +331,9 @@ function persist(list: ProjectMeta[], detachedSessionId?: string, removedProject
           `project:${id}`, `project-workspace:${id}`, `project-assets:${id}`, `project-model:${id}`]) {
           clearDraft(key);
         }
+        for (const key of Object.keys(useSessionsStore.getState().drafts)) {
+          if (["project", "project-workspace", "project-assets", "project-model"].some(prefix => key.startsWith(`${prefix}:${id}:team:`))) clearDraft(key);
+        }
         outstanding.delete(id);
       }
       saveProjectDeletions(outstanding);
@@ -355,9 +391,13 @@ interface ProjectsState {
     patch: Partial<Pick<ProjectMeta, "name" | "description" | "cwd" | "instructions" | "defaultModelId" | "connectors" | "experts" | "skills" | "automationIds">>,
   ) => void;
   recordActivity: (id: string, entry: Omit<LocalProjectActivity, "id" | "createdAt"> & { id?: string }) => void;
-  saveDecision: (id: string, decision: Pick<LocalProjectDecision, "content" | "rationale" | "sourceMessageId">, decisionId?: string) => void;
+  saveDecision: (id: string, decision: Pick<LocalProjectDecision, "content" | "rationale" | "sourceMessageId" | "sourceTaskId">, decisionId?: string) => void;
   setDecisionRetired: (id: string, decisionId: string, retired: boolean) => void;
-  addTask: (id: string, title: string, modelId?: string, details?: Partial<Pick<TaskItem, "description" | "acceptance" | "sourceMessageId" | "assigneeId" | "source" | "originShared" | "sharedTasks">>) => string;
+  addTask: (id: string, title: string, modelId?: string, details?: Partial<Pick<TaskItem,
+    "description" | "acceptance" | "sourceMessageId" | "sourceMessageIds" | "sourceAuthorId" | "sourceAuthorName" | "sourceReferenceIds"
+    | "assignmentSources" | "assigneeId" | "source" | "originShared" | "sharedTasks" | "inputResources" | "inputRevisions" | "collaboratorIds" | "expertIds" | "dependencyIds"
+    | "dueAt" | "reviewerId" | "creatorId" | "executor" | "expectedOutputs">>) => string;
+  addAssignment: (id: string, items: TaskItem[]) => Promise<void>;
   updateTask: (id: string, taskId: string, patch: Partial<TaskItem>) => void;
   linkSharedTask: (id: string, taskId: string, account: string, link: SharedTaskLink) => Promise<void>;
   linkSharedAsset: (id: string, assetId: string, account: string, link: SharedAssetLink) => Promise<void>;
@@ -517,6 +557,18 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
       return { ...p, decisions: [decision, ...(p.decisions ?? []).filter(d => d.id !== decision.id)] };
     }),
     setDecisionRetired: (id, decisionId, retired) => patch(id, p => ({ ...p, decisions: p.decisions?.map(d => d.id === decisionId ? { ...d, status: retired ? "retired" : "active", updatedAt: new Date().toISOString() } : d) })),
+    addAssignment: async (id, items) => {
+      const project = get().projects.find(p => p.id === id);
+      const key = items[0]?.assignmentId;
+      if (!project || !key || items.some(item => item.assignmentId !== key)) throw new Error("项目或分工已变化，请重新提取。");
+      // Commit requests and their local dependency IDs together, before any remote write.
+      if (!project.tasks.some(task => task.assignmentId === key)) {
+        patch(id, p => ({ ...p, tasks: [...p.tasks, ...items] }));
+      } else if (get().persistError) {
+        await get().retryPersist();
+      }
+      await flushProjectPersistence();
+    },
     addTask: (id, title, modelId, details) => {
       const taskId = uid("task");
       patch(id, p => ({ ...p, tasks: [...p.tasks, {
@@ -576,6 +628,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
             updatedAt: a.updatedAt ?? new Date().toISOString(),
             path: a.path,
             sizeBytes: a.sizeBytes,
+            fileRevision: a.fileRevision,
             purpose: a.purpose, sourceSessionId: a.sourceSessionId, sourcePath: a.sourcePath,
             sourceUpdatedAt: a.sourceUpdatedAt, sourceToolCallId: a.sourceToolCallId,
             originShared: a.originShared, localDocumentSource: a.localDocumentSource,
@@ -599,6 +652,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
             updatedAt: asset.updatedAt ?? now,
             path: asset.path,
             sizeBytes: asset.sizeBytes,
+            fileRevision: asset.fileRevision,
             purpose: asset.purpose, sourceSessionId: asset.sourceSessionId, sourcePath: asset.sourcePath,
             sourceUpdatedAt: asset.sourceUpdatedAt, sourceToolCallId: asset.sourceToolCallId,
             originShared: asset.originShared, localDocumentSource: asset.localDocumentSource,

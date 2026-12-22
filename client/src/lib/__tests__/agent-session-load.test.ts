@@ -58,6 +58,32 @@ it("恢复加入正在进行的普通加载时仍能接收本轮活动身份", a
   expect(nativeLoads()).toHaveLength(1);
 });
 
+it("使用当前投影复用驻留会话，引擎切换后重新恢复", async () => {
+  const id = "resident-history";
+  const cwd = "/workspace";
+  const store = useSessionStore.getState();
+  store.setSession(id);
+  store.applyUpdate({
+    __sessionId: id, sessionUpdate: "turn_completed", prompt_id: "old", stop_reason: "end_turn",
+    _meta: { eventId: "resident-history-29" },
+  });
+  vi.mocked(invoke).mockImplementation(async command => command === "agent_recover_session"
+    ? { ...attachment("model-a"), residentSessionId: "first-actor" } : null);
+
+  await agentRecoverSession(id, cwd);
+  await agentRecoverSession(id, cwd);
+  await agentRecoverSession(id, cwd, false, { forceReplay: true });
+  await agentInit();
+  await agentRecoverSession(id, cwd);
+
+  expect(nativeLoads().map(([, args]) => args)).toEqual([
+    { sessionId: id, cwd, cursor: "resident-history-29" },
+    { sessionId: id, cwd, cursor: "resident-history-29", residentSessionId: "first-actor" },
+    { sessionId: id, cwd, cursor: "resident-history-29" },
+    { sessionId: id, cwd, cursor: "resident-history-29" },
+  ]);
+});
+
 it("发送在只读历史加载结束后共用一次原会话恢复", async () => {
   const id = "missing-workspace";
   const cwd = "/workspace/Tasks/task";

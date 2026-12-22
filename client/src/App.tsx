@@ -1,3 +1,4 @@
+import { useExecutionGrants } from "@/lib/project-execution-grants";
 import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
 import { AssistantWelcome, AssistantWeixinDialog } from "@/components/AssistantWelcome";
 import { assistantChatUpdates, assistantChatVisible, assistantLegacyMessages, assistantOpen, assistantPreferences, assistantSessionScope, assistantUnreadCount, type AssistantChatUpdate, type AssistantLegacyMessage, type AssistantPreferences, type AssistantSessionScope } from "@/lib/assistant-client";
@@ -2880,7 +2881,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
     const persistedModelId = entry.currentModelId;
     const selectedModelId = resolveSessionModelId(models, persistedModelId);
-    if (!preservePlaceholder) setPlaceholderView(null);
+    if (!preservePlaceholder) {
+      setPlaceholderView(null);
+      setSearchOpen(false);
+    }
     if (intent?.kind === "project-work-item") {
       setProjectWorkItemSource({ projectId: intent.projectId, sessionId });
     } else if (!isSubagentNavigation && !refreshingFocusedSession) {
@@ -2920,7 +2924,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       // The catalog can lag behind work admitted by the native scheduler or
       // another client. Use the resident turn identity even for an entry
       // whose last persisted status is idle.
-      const attachment = await agentRecoverSession(sessionId, entry.cwd);
+      const attachment = preservePlaceholder
+        ? await agentRecoverSession(sessionId, entry.cwd, false, { forceReplay: true })
+        : await agentRecoverSession(sessionId, entry.cwd);
       if (attachment.activePromptId
           && !sessionsStore.getState().deletedSessionIds.includes(sessionId)
           && sessionStore.getState().adoptRecoveredTurn(sessionId, attachment.activePromptId)
@@ -3663,6 +3669,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     const selection = selectionGenerationRef.current;
     const localProject = capability?.localProjectId ? useProjectsStore.getState().projects.find(p => p.id === capability.localProjectId) : undefined;
     if (capability?.localProjectId && !localProject) throw new Error("原项目已删除");
+    capability?.autoGrant?.assertCurrent();
     const attachments = await capability?.options?.prepareAttachments?.() ?? [];
     identity.assertCurrent();
     const permissionMode = capability?.options?.expectedPermissionMode ?? "ask";
@@ -3674,15 +3681,20 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     let groupId: string | undefined;
     const claim = async () => {
       identity.assertCurrent();
+      capability?.autoGrant?.assertCurrent();
       claimAttempted = true;
-      const updated = await teamProjectRequest<TeamProjectSnapshot>("claimTask", project.id, { expectedRevision: task.revision }, task.id, identity);
+      const updated = await teamProjectRequest<TeamProjectSnapshot>("claimTask", project.id, {
+        expectedRevision: task.revision,
+        ...(project.executionLeases && { sessionId: sessionId ?? groupId }),
+        ...(capability?.autoGrant && { grantId: capability.autoGrant.id, deviceId: capability.autoGrant.deviceId }),
+      }, task.id, identity);
       identity.assertCurrent();
       claimed = true;
       const current = updated.tasks.find(item => item.id === task.id);
       if (!current) throw new Error("任务已不存在，请刷新项目");
-      const feedback = current.reviewNote?.trim();
+      const feedback = (current.delivery?.status === "returned" ? current.delivery.reviewNote : current.reviewNote)?.trim();
       const goal = updated.goal?.trim();
-      return `项目：${updated.name}${goal ? `\n项目目标：${goal}` : ""}\n任务：${current.title}\n${current.description}\n验收要求：${current.acceptance || "请与项目负责人确认"}${feedback ? `\n本次返工要求：${feedback}` : ""}\n请先核对项目最新依据，再执行此工作。执行完成后请说明成果文件和待验收事项。本轮公开输出会作为执行报告共享给项目成员；本机文件需要在项目资料中明确发布。`;
+      return `项目：${updated.name}${goal ? `\n项目目标：${goal}` : ""}\n任务：${current.title}\n${current.description}\n预期交付：${current.expectedOutputs || "按任务要求完成"}\n验收要求：${current.acceptance || "请与项目负责人确认"}${feedback ? `\n本次返工要求：${feedback}` : ""}\n请先核对项目最新依据，再执行此工作。执行完成后请说明成果文件和待验收事项。本轮公开输出会作为执行报告共享给项目成员；本机文件需要在项目资料中明确发布。`;
     };
     try {
       if (capability?.team) {
@@ -3696,10 +3708,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         identity.assertCurrent();
         await groupSend(group.id, { id: crypto.randomUUID(), text: prompt, memberIds: [], discussion: false, attachments, replyTo: null });
         identity.assertCurrent();
-        if (selectionGenerationRef.current === selection) {
+        if (!capability?.autoGrant && selectionGenerationRef.current === selection) {
           const selectedGroup = await useGroupStore.getState().select(group.id);
           identity.assertCurrent();
-          if (selectionGenerationRef.current === selection) {
+          if (!capability?.autoGrant && selectionGenerationRef.current === selection) {
             try {
               showProjectCollaboration(requireSelectedGroup(selectedGroup).id);
             } catch (error) {
@@ -3726,7 +3738,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         originShared: { account, projectId: project.id, taskId: task.id },
       });
       sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, currentModelId: actualModel, permissionMode, status: "working" });
-      if (selectionGenerationRef.current === selection) {
+      if (!capability?.autoGrant && selectionGenerationRef.current === selection) {
         if (localProject) setProjectWorkItemSource({ projectId: localProject.id, sessionId });
         sessionsStore.getState().setCurrent(sessionId); sessionStore.getState().setSession(sessionId); setCurrentModelId(actualModel); setPlaceholderView(null);
       }
@@ -3755,6 +3767,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       throw new Error(`${claimed ? "任务已接手，执行启动未确认；可打开已有执行检查后继续。" : claimAttempted ? "接手结果未确认，请刷新项目核对负责人后重试。" : "任务尚未接手。"}${friendlyError(error)}`);
     }
   };
+
+  useExecutionGrants(handleStartTeamWork, error => showToast(`自动启动未确认，请核对任务。${friendlyError(error)}`));
 
   const handleOpenTeamExecution: OpenTeamExecution = async (project, run) => {
     const identity = captureTeamProjectOperation();
@@ -3830,9 +3844,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   }, [assistantWorkspaceCandidate, placeholderView]);
 
   const chatVisible = Boolean(currentSessionId && !placeholderView && !settingsOpen && !searchOpen && !assistantWeixinMode);
-  // The task surface whose workspace state is visible; checks pause while another surface covers it.
-  const workspaceSurfaceSessionId = currentSessionId && !placeholderView && !capabilityVisit && !settingsOpen && !searchOpen && !assistantWeixinMode && !aboutOpen
-    ? currentSessionId : null;
   useEffect(() => {
     if (!viewingAssistant || !currentSessionId || !("__TAURI_INTERNALS__" in window)) return;
     let active = true;
@@ -4111,7 +4122,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   onOpenContinuationSession={(id, target) => { void handleOpenContinuationSession(id, target); }}
                   conversationNavigation={conversationNavigation}
                   onToast={showToast}
-                  workspaceSurfaceSessionId={workspaceSurfaceSessionId}
                   onSelectExpert={handleStartWithExpert}
                   onOpenSubagentSession={handleOpenSubagentSession}
                   subagentScrollRestore={subagentScrollRestore}

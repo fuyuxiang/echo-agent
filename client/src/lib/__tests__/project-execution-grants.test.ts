@@ -1,0 +1,101 @@
+import { beforeEach, it, expect, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
+import { useOrgSessionStore } from "@/stores/org-session-store";
+import { authorizeExecution, localApproval, processExecutionGrant, revokeExecution } from "../project-execution-grants";
+import { type TeamTask, type StartTeamWork, type TeamProjectSnapshot } from "../team-project-client";
+import { projectFeed } from "../project-workspace-model";
+import { taskInputs } from "../project-task-inputs";
+import { projectTaskRows, taskIsWaiting } from "../project-tasks";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const project = { id: "local", sharedProjects: { acct: "team" }, tasks: [], conversations: [], assets: [] } as unknown as ProjectMeta;
+const doc = { id: "published", version: 2, title: "矩阵.md" };
+let snapshot: TeamProjectSnapshot, task: TeamTask, key: string;
+beforeEach(async () => {
+  localStorage.clear();
+  useProjectsStore.setState({ projects: [project] });
+  useOrgSessionStore.setState({ boundaryRevision: 3, session: {
+    loggedIn: true, accountId: "acct", user: { id: "a" }, accountGeneration: 2,
+  } as NonNullable<ReturnType<typeof useOrgSessionStore.getState>["session"]> });
+  task = { id: "brief", title: "汇总", assignmentId: "batch", status: "pending", executor: "echo",
+    assigneeId: "a", dependencyIds: ["first"], revision: 1 } as TeamTask;
+  snapshot = { id: "team", role: "admin", executionLeases: true, reviewDocuments: true, taskDependencies: true,
+    members: [], assets: [], tasks: [{ id: "first", title: "矩阵", status: "accepted", assignmentId: "batch" }, task] } as unknown as TeamProjectSnapshot;
+  vi.mocked(invoke).mockImplementation(async (_cmd, args) => {
+    const { action, body } = args as {action: string; body: Record<string,string>};
+    if (action === "snapshot") return snapshot;
+    if (action === "grantExecution") {
+      key = body.clientRequestId;
+      return task.executionGrant = { id: key, deviceId: body.deviceId, expiresAt: Date.now() + 3600000, revision: 1 };
+    }
+    if (action === "revokeExecution") return { revoked: true };
+    throw new Error("unexpected call");
+  });
+  await authorizeExecution("team", "local", task, "model-A");
+});
+it("maps dependencies on another device and only admits the exact published version", async () => {
+  const start = vi.fn<StartTeamWork>().mockResolvedValue("session");
+  await processExecutionGrant(key, start);
+  expect(start).not.toHaveBeenCalled();
+  snapshot.tasks[0].publishedDocument = doc;
+  const rows = projectTaskRows(project, snapshot, "acct");
+  expect(rows[1].local?.dependencyIds).toEqual([rows[0].id]);
+  expect(taskIsWaiting(rows[1])).toBe(false);
+  expect(taskInputs(rows[1], rows, project)).toEqual([doc]);
+  task.dependencyIssue = "版本失效";
+  await processExecutionGrant(key, start);
+  expect(start).not.toHaveBeenCalled();
+  delete task.dependencyIssue;
+  await Promise.all([processExecutionGrant(key, start), processExecutionGrant(key, start)]);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start.mock.calls[0][2]).toBe("model-A");
+  expect(start.mock.calls[0][3]).toMatchObject({ autoGrant: {id:key}, options: { expectedPermissionMode:"ask", cwd:null } });
+  expect(localApproval(key)).toBeUndefined();
+  expect(project.tasks).toEqual([]);
+});
+it("never adopts server-only grants, cancelled approvals or changed tasks", async () => {
+  snapshot.tasks[0].publishedDocument = doc;
+  const start = vi.fn<StartTeamWork>();
+  await revokeExecution("team", "brief", key);
+  await processExecutionGrant(key, start);
+  await authorizeExecution("team", "local", task, "model-A");
+  task.revision++;
+  await processExecutionGrant(key, start);
+  expect(start).not.toHaveBeenCalled();
+  expect(localApproval(key)).toBeUndefined();
+});
+it("rechecks account boundaries before claim and never repeats uncertain starts", async () => {
+  snapshot.tasks[0].publishedDocument = doc;
+  const start = vi.fn<StartTeamWork>(async (_project, _task, _model, capability) => {
+    useOrgSessionStore.setState({boundaryRevision:4});
+    capability!.autoGrant!.assertCurrent();
+    return "unexpected";
+  });
+  await expect(processExecutionGrant(key, start)).rejects.toThrow(/组织身份/);
+  expect(localApproval(key)?.failed).toBe(true);
+  await processExecutionGrant(key, start);
+  expect(start).toHaveBeenCalledTimes(1);
+});
+it("does not launch after a local project was unlinked", async () => {
+  snapshot.tasks[0].publishedDocument = doc;
+  useProjectsStore.setState({projects:[]});
+  const start = vi.fn<StartTeamWork>();
+  await processExecutionGrant(key,start);
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("hides linked local titles when the server withholds a task", () => {
+  const cached = { ...project, tasks: [{ id: "cached", title: "曾经可见的资料", status: "pending" as const,
+    scope: "shared" as const, source: "assignment", originShared: { account: "acct", projectId: "team" },
+    sharedTasks: { acct: { projectId: "team", taskId: "removed" } } }] };
+  const rows = projectTaskRows(cached, snapshot, "acct");
+  expect(rows.some(row => row.id === "cached")).toBe(false);
+});
+
+it("links the public event to a task without displaying draft metadata", () => {
+  snapshot.events = [{ id: "event", actorName: "陈昊", createdAt: 1, resourceId: task.id, kind: "delivery_returned" }];
+  const [event] = projectFeed(project, snapshot, []);
+  expect(event.content).toBe("退回了审核稿「汇总」");
+  expect(event.taskId).toBe("shared:brief");
+});

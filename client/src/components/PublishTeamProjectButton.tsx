@@ -320,7 +320,9 @@ export function PublishTeamProjectButton({ project, onPublished, onLinked, colla
             let uploaded: { docId: string; familyId?: string } | undefined = value.createdAssets?.[asset.id]
               ? { docId: value.createdAssets[asset.id], familyId: value.createdAssetFamilies?.[asset.id] } : undefined;
             if (!uploaded) {
-              const [path] = await projectAssetsUse(project.id, [asset.path], "share");
+              const [path] = asset.fileRevision
+                ? await projectAssetsUse(project.id, [asset.path], "share", { [asset.path]: asset.fileRevision })
+                : await projectAssetsUse(project.id, [asset.path], "share");
               identity.assertCurrent();
               if (!path) throw new Error("所选文件不可用，请重新添加文件");
               const currentLink = latest().assets.find(a => a.id === asset.id)?.sharedAssets?.[account];

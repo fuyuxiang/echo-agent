@@ -46,6 +46,8 @@ pub const SCHEDULER_BACKGROUND_LOOPS_META_KEY: &str = "echo.agent/schedulerBackg
 #[derive(Clone)]
 pub struct SessionHandle {
     pub cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+    #[cfg(feature = "desktop")]
+    pub(crate) resident_session_id: uuid::Uuid,
     /// Persistence channel shared with the actor (used by extension handlers).
     pub(crate) persistence_tx: mpsc::UnboundedSender<PersistenceMsg>,
     /// Current running prompt/turn id, if any.

@@ -5,17 +5,12 @@ import { friendlyError } from "./error-format";
 
 /** Checks metadata and access only; never enumerates the task's files. */
 export function useSessionWorkspace(sessionId: string | null, cwd: string | undefined, {
-  sessionRestoring, sessionNeedsModelSetup, sessionRestoreError, surfaceVisible = true,
-  refreshSignal, onReload, onToast,
+  sessionRestoring, sessionNeedsModelSetup, refreshSignal, onReload, onToast,
 }: {
   sessionRestoring: boolean;
   sessionNeedsModelSetup?: boolean;
-  sessionRestoreError?: string;
-  /** False while another surface (settings, search, a capability page) covers this task. */
-  surfaceVisible?: boolean;
   refreshSignal: unknown;
   onReload?: (cwd: string) => Promise<void>;
-  /** Transient feedback for recovery actions (wrong folder, reload failure), not status. */
   onToast?: (message: string) => void;
 }) {
   const key = `${sessionId ?? ""}:${cwd ?? ""}`;
@@ -23,54 +18,39 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
   owner.current = key;
   const sequence = useRef(0);
   const [result, setResult] = useState<{ key: string; value: SessionWorkspaceStatus }>();
-  const [validatedKey, setValidatedKey] = useState<string | null>(null);
   const [recovering, setRecovering] = useState(new Set<string>());
   const operations = useRef(new Set<string>());
-  const surfaceVisibleRef = useRef(surfaceVisible);
-  surfaceVisibleRef.current = surfaceVisible;
+  const lastNotice = useRef<{ key: string; message: string } | null>(null);
   const callbacks = useRef({ onReload, onToast });
   callbacks.current = { onReload, onToast };
-  const requestStatus = useCallback(async (claimedCwd: string): Promise<SessionWorkspaceStatus> => {
-    try {
-      const value = await agentSessionWorkspaceStatus(sessionId!, claimedCwd);
-      if (!value || !["ready", "missing", "unavailable"].includes(value.status)) throw new Error("无法获取任务目录状态，请重试");
-      return value;
-    } catch (error) {
-      return { cwd: claimedCwd, status: "unavailable", message: friendlyError(error) };
-    }
-  }, [sessionId]);
-  const check = useCallback(async (claimedCwd: string | undefined = cwd) => {
+  const check = useCallback(async (claimedCwd = cwd) => {
     if (!sessionId || !cwd || !isTauriAvailable()) return true;
     const request = ++sequence.current;
-    const value = await requestStatus(claimedCwd ?? cwd);
-    // Recovery decides from this probe's own result, even if another check
-    // superseded it; only the latest request may publish UI state.
-    if (owner.current === key && request === sequence.current) {
+    try {
+      const value = await agentSessionWorkspaceStatus(sessionId, claimedCwd!);
+      if (!value || !["ready", "missing", "unavailable"].includes(value.status)) throw new Error("无法获取任务目录状态，请重试");
+      if (owner.current !== key || request !== sequence.current) return false;
       setResult({ key, value });
-      if (surfaceVisibleRef.current) setValidatedKey(key);
+      return value.status === "ready";
+    } catch (error) {
+      if (owner.current === key && request === sequence.current) {
+        setResult({ key, value: { cwd, status: "unavailable", message: friendlyError(error) } });
+      }
+      return false;
     }
-    return value.status === "ready";
-  }, [sessionId, cwd, key, requestStatus]);
+  }, [sessionId, cwd, key]);
 
   useEffect(() => {
     if (sessionRestoring) {
       // A valid directory can report loaded=false until the session is attached.
       setResult(undefined);
-      setValidatedKey(null);
-      return;
-    }
-    // While another surface covers this task there is nothing to update.
-    // Leaving discards pending UI writes and invalidates the shown result;
-    // checking resumes fresh when the task surface returns.
-    if (!surfaceVisible) {
-      setValidatedKey(null);
       return;
     }
     void check();
     const focus = () => { if (!operations.current.has(key)) void check(); };
     window.addEventListener("focus", focus);
     return () => { ++sequence.current; window.removeEventListener("focus", focus); };
-  }, [check, refreshSignal, key, sessionRestoring, surfaceVisible]);
+  }, [check, refreshSignal, key, sessionRestoring]);
 
   const recover = async (authorize = false) => {
     if (operations.current.has(key) || !cwd) return;
@@ -101,21 +81,27 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
   const value = !sessionRestoring && result?.key === key ? result.value : undefined;
   const unbound = value?.status === "ready" && value.loaded === false;
   const needsModelSetup = unbound && sessionNeedsModelSetup === true;
-  const refreshing = Boolean(value) && validatedKey !== key;
-  const busy = recovering.has(key) || refreshing;
-  // ChatView renders the restore-error banner only when it says more than the
-  // workspace status already does. Only then does it replace the generic
-  // "not attached" notice; missing/unavailable directories remain distinct
-  // diagnoses that a restore retry alone cannot fix.
-  const restoreErrorBannerVisible = Boolean(sessionRestoreError) && sessionRestoreError !== value?.message;
-  const notice = !value || value.recoverable || needsModelSetup || (unbound && restoreErrorBannerVisible) ? undefined
+  const busy = recovering.has(key);
+  const notice = !value || busy || value.recoverable || needsModelSetup ? undefined
     : value.status === "missing" ? "此对话的工作目录可能已被重命名或删除"
     : unbound ? "此对话尚未连接，请重新连接工作目录"
     : value.status === "unavailable" ? "此对话的工作目录暂时无法访问" : undefined;
-  const checking = sessionRestoring || Boolean(sessionId && cwd && isTauriAvailable() && (!value || refreshing));
+  useEffect(() => {
+    if (!notice) {
+      if (!busy && (value || lastNotice.current?.key !== key)) lastNotice.current = null;
+      return;
+    }
+    // Rechecking on window focus or retry must not keep resurfacing the same
+    // toast. A different session, changed cause or a new failure after recovery
+    // is a new notice. Never include the raw path or diagnostics in this toast.
+    if (lastNotice.current?.key === key && lastNotice.current.message === notice) return;
+    if (!callbacks.current.onToast) return;
+    lastNotice.current = { key, message: notice };
+    callbacks.current.onToast(notice);
+  }, [key, notice, value, busy]);
+  const checking = sessionRestoring || Boolean(sessionId && cwd && isTauriAvailable() && !value);
   const available = !checking && !unbound && (!value || value.status === "ready");
-  return { cwd: value?.cwd ?? cwd, value, checking, busy, available, needsModelSetup, notice,
-    restoreErrorBannerVisible,
+  return { cwd: value?.cwd ?? cwd, value, checking, busy, available, needsModelSetup,
     canSend: available || value?.recoverable === true,
     retry: () => recover(), authorize: () => recover(true) };
 }

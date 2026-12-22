@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+// Opt-in integration test. Use the built sibling's dist directory and a matching Node ABI.
+// A transport adapter replaces Tauri and captures the start request. Fastify supplies all HTTP responses.
+import { expect, it, vi } from "vitest";
+import { randomUUID, webcrypto } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createRequire } from "node:module";
+
+const bridge = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", async load => ({ ...await load(), invoke: bridge }));
+
+const dist = process.env.ECHO_TEST_SERVER_DIST;
+it.skipIf(!dist)("connects real desktop assignment, authorization and task projection to Fastify", async () => {
+  const requireServer = createRequire(resolve(dist, "app.js"));
+  const load = filename => requireServer("./" + filename + ".js");
+  const { buildApp } = load("app");
+  const { openDb } = load("db/index");
+  const { ensureOrgScope } = load("server");
+  const { testConfig } = load("config");
+  const { createUser } = load("dao/users");
+  const { drain } = load("kb/ingest/worker");
+  const { useProjectsStore } = await import("../src/stores/projects-store");
+  const { useOrgSessionStore } = await import("../src/stores/org-session-store");
+  const { parseAssignment } = await import("../src/lib/project-assignment");
+  const { commitAssignment, confirmedAssignmentTask } = await import("../src/lib/project-assignment-actions");
+  const { projectTaskRows } = await import("../src/lib/project-tasks");
+  const { taskInputs } = await import("../src/lib/project-task-inputs");
+  const { authorizeExecution, processExecutionGrant } = await import("../src/lib/project-execution-grants");
+  const { teamProjectRequest } = await import("../src/lib/team-project-client");
+
+  const folder = mkdtempSync(join(tmpdir(), "echo-client-server-"));
+  const db = openDb({ path: ":memory:" });
+  let app;
+  vi.stubGlobal("crypto", webcrypto);
+  try {
+    ensureOrgScope(db);
+    app = buildApp({ db, cfg: testConfig({ storageDir: folder }), serveWeb: false });
+    const users = {};
+    for (const username of ["owner", "author"]) {
+      const password = randomUUID();
+      const { id } = await createUser(db, { username, role: "member", password });
+      const login = await app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { username, password, deviceId: randomUUID() } });
+      users[username] = { id, authorization: "Bearer " + login.json().data.accessToken };
+    }
+    const request = async (method, url, payload, who = "owner", headers = {}) => {
+      const res = await app.inject({ method, url, headers: { ...headers, authorization: users[who].authorization }, payload });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json().data;
+    };
+    const root = "/api/v1/projects";
+    const { id } = await request("POST", root, { name: "评审", goal: "汇总评审材料" });
+    const base = root + "/" + id;
+    await request("POST", base + "/members", { username: "author", role: "collaborator" });
+    await request("POST", base + "/conversation", { clientRequestId: randomUUID(), text: "请准备材料，发布后由 Echo 汇总。", mentionIds: [users.author.id] });
+    const read = () => request("GET", base);
+    const state = await read();
+    const project = { id: "local", name: "本机", createdAt: "2026-01-01", tasks: [], assets: [],
+      members: [], experts: [], connectors: [], conversations: [], plans: [], skills: [], sharedProjects: { account: id } };
+    useProjectsStore.setState({ projects: [project], persistError: null });
+    useOrgSessionStore.setState({ boundaryRevision: 1, session: { loggedIn: true, accountId: "account",
+      accountGeneration: 1, user: { id: users.owner.id, username: "owner" } } });
+
+    bridge.mockImplementation(async (command, args) => {
+      if (command === "projects_save") return;
+      expect(command).toBe("org_project_request");
+      const { action, projectId, resourceId, body } = args;
+      if (action === "capabilities") return request("GET", root + "/capabilities");
+      expect(projectId).toBe(id);
+      switch (action) {
+        case "conversation": return request("GET", base + "/conversation?before=" + body.before);
+        case "snapshot": return read();
+        case "createAssignments": return request("POST", base + "/assignments", body);
+        case "grantExecution": return request("POST", base + "/tasks/" + resourceId + "/grant", body);
+        case "claimTask": return request("POST", base + "/tasks/" + resourceId + "/claim", body);
+        default: throw new Error("Unexpected operation " + action);
+      }
+    });
+
+    const page = await request("GET", base + "/conversation");
+    const source = page.messages.find(m => m.text.includes("汇总"));
+    const context = { sources: [source], people: state.members.map(m => ({ kind: "human", id: m.userId, name: m.displayName, username: m.username })),
+      experts: [], documents: [] };
+    const { items } = parseAssignment(JSON.stringify({ tasks: [
+      { id: "first", title: "准备材料", owner: users.author.id, reviewer: users.owner.id, sourceMessageIds: [source.id] },
+      { id: "brief", title: "汇总", owner: users.owner.id, executor: "echo", dependencies: ["first"], sourceMessageIds: [source.id] },
+    ] }), context);
+    const scope = { project, account: "account", sharedId: id, assertCurrent() {},
+      workspace: { snapshot: state, refresh: read, mutate: (action, body, resourceId) => teamProjectRequest(action, id, body, resourceId) } };
+    await commitAssignment(scope, context, items);
+    const assigned = await read();
+    expect(assigned.tasks).toHaveLength(2);
+    expect(confirmedAssignmentTask(assigned, id, [source])).toBeTruthy();
+    const first = assigned.tasks.find(t => t.title === "准备材料");
+    const brief = assigned.tasks.find(t => t.title === "汇总");
+    expect(brief.dependencyIds).toEqual([first.id]);
+    await authorizeExecution(id, project.id, brief, "test-model");
+    const grant = (await read()).tasks.find(t => t.id === brief.id).executionGrant;
+    const sessionId = randomUUID();
+    const start = vi.fn(async (snapshot, task, _model, capability) => {
+      capability.autoGrant.assertCurrent();
+      const rows = projectTaskRows(project, snapshot, "account", {}, users.owner.id);
+      expect(taskInputs(rows.find(r => r.remoteId === task.id), rows, project)).toMatchObject([{ title: "source.txt", version: 1 }]);
+      await teamProjectRequest("claimTask", id, { expectedRevision: task.revision, sessionId, grantId: capability.autoGrant.id,
+        deviceId: capability.autoGrant.deviceId }, task.id);
+      return sessionId;
+    });
+    await processExecutionGrant(grant.id, start);
+    expect(start).not.toHaveBeenCalled();
+
+    const path = base + "/tasks/" + first.id + "/deliveries";
+    const boundary = randomUUID();
+    const payload = Object.entries({ clientRequestId: randomUUID(), expectedRevision: first.revision }).map(([k,v]) =>
+      `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`).join("") +
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="source.txt"\r\nContent-Type: text/plain\r\n\r\n评审输入\r\n--${boundary}--\r\n`;
+    const draft = await request("POST", path, Buffer.from(payload), "author", { "content-type": "multipart/form-data; boundary=" + boundary });
+    const target = path + "/" + draft.delivery.id;
+    const approved = await request("POST", target + "/reviews", { clientRequestId: randomUUID(), expectedRevision: draft.revision, decision: "accepted" });
+    await processExecutionGrant(grant.id, start);
+    expect(start).not.toHaveBeenCalled();
+    await request("POST", target + "/publish", { clientRequestId: randomUUID(), expectedRevision: approved.revision });
+    await drain(app.deps);
+    await processExecutionGrant(grant.id, start);
+    expect(start).toHaveBeenCalledOnce();
+    expect((await read()).tasks.find(t => t.id === brief.id)).toMatchObject({ executionBusy: true, status: "in_progress" });
+  } finally {
+    vi.unstubAllGlobals();
+    await app?.close();
+    db.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 45000);

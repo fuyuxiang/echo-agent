@@ -59,11 +59,11 @@ window.__echoNativeProjectReview = async scope => {
     return !document.querySelector('.project-task-drawer');
   }, 'Task drawer closed or unmounted');
   const hasSourceMarker = content => /SOURCE[-=:：]\s*[a-f0-9]{32}/.test(content);
-  const tab = async name => (await wait(() => [...document.querySelectorAll('[role="tab"]')].find(t => visible(t) && t.getAttribute('aria-label') === name), `Project tab ${name}`)).click();
-  const openWorkbench = async () => {
-    const workspace = await wait(() => document.querySelector('.project-workspace'), 'Actual project workspace');
-    if (workspace.querySelector('.project-conversation-shell')) await click(() => workspace, '工作台');
-  };
+  const tab = async name => (await wait(() => [...document.querySelectorAll('.project-workspace [role="tab"]')].find(t => visible(t) && t.getAttribute('aria-label') === name), `Project tab ${name}`)).click();
+  const waitProject = () => wait(() => {
+    const heading = document.querySelector('.project-workspace .project-surface-heading h1');
+    return visible(heading) && heading.textContent.trim() === report.expected.name;
+  }, 'Actual project workspace');
   const openProjectsList = async () => {
     document.querySelector('.window-sidebar-toggle[aria-expanded="false"]')?.click();
     const heading = await wait(() => {
@@ -74,8 +74,8 @@ window.__echoNativeProjectReview = async scope => {
   };
   const openProject = async () => {
     const crumb = document.querySelector('.session-header__project-name');
-    if (visible(crumb)) { crumb.click(); await openWorkbench(); return; }
-    if (document.querySelector('.project-workspace')) { await openWorkbench(); return; }
+    if (visible(crumb)) { crumb.click(); await waitProject(); return; }
+    if (document.querySelector('.project-workspace')) { await waitProject(); return; }
     await openProjectsList();
     const projectDiscussion = await wait(() => {
       const row = [...document.querySelectorAll('#sidebar-project-list [data-catalog-project]')]
@@ -86,9 +86,13 @@ window.__echoNativeProjectReview = async scope => {
       return visible(discussion) && discussion;
     }, 'Owned project discussion');
     projectDiscussion.click();
-    await openWorkbench();
+    await waitProject();
   };
-  const showContext = async () => { const b = document.querySelector('[aria-label="展开项目上下文"]'); if (visible(b)) b.click(); };
+  const showContext = async () => {
+    const control = await wait(() => document.querySelector('.project-workspace .project-details-trigger'), 'Project details control');
+    if (control.getAttribute('aria-pressed') !== 'true') control.click();
+    return wait(() => document.querySelector('.project-side-panel .project-person-details'), 'Project details panel');
+  };
   const read = path => call('read_text_file', { path, cwd: scope.cwd });
   const ownedSessions = () => report.expected?.sessionIds ?? [];
   const allowedFile = path => {
@@ -234,7 +238,7 @@ window.__echoNativeProjectReview = async scope => {
         await click(() => d, '创建项目');
         const p = await wait(async () => (await projects()).find(p => p.name === e.name), 'Native durable project creation');
         projectId = e.projectId = p.id; assert(p.cwd === scope.cwd, 'Project did not use the explicitly selected folder');
-        await openWorkbench();
+        await waitProject();
         (await wait(() => document.querySelector('[aria-label="邀请与项目参与者"]'), 'Project participants')).click();
         await click(() => dialog('项目参与者'), '开启协作并选择共享内容');
         await click(() => dialog('开启项目协作'), '确认共享');
@@ -287,11 +291,11 @@ window.__echoNativeProjectReview = async scope => {
         await stage('native-asset-published-to-discussion', async () => {
           await openProject();
           await tab('任务');
-          if (button(document, '发布到项目讨论') == null && document.querySelector('.project-task-list')) await selectCollaborationTask();
-          await click(() => document.querySelector('.project-unified-tasks'), '发布到项目讨论');
-          const confirm = await wait(() => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')]
-            .find(d => button(d, '发布成果')), 'Explicit confirmation to publish project output');
-          await click(() => confirm, '发布成果');
+          await selectCollaborationTask();
+          const artifact = () => [...document.querySelectorAll('.project-task-inline .project-output-grid > div')]
+            .find(item => item.querySelector('strong')?.textContent.trim() === 'project-result.md');
+          await click(artifact, '共享给全体成员评审');
+          await click(() => dialog('共享待审核文件给全体项目成员？'), '共享评审稿');
           e.documentId = await wait(async () => {
             const shared = await snapshot();
             const document = shared.assets.find(asset => asset.title === 'project-result.md');
@@ -306,6 +310,7 @@ window.__echoNativeProjectReview = async scope => {
         return;
       }
       await stage('real-project-task-and-file', async () => {
+        await tab('任务');
         const id = await send('读取当前工作目录的 source.csv，计算 amount 列中数值项的总和，并提取 source_marker 行的原值。使用文件写入工具生成 project-result.md，内容包含 TOTAL=<实际总和>、source_marker 原值和当前项目指令中的 CONTEXT 标记。不要使用 shell、外部互联网、子代理或访问其他文件。完成后简短说明实际文件路径。');
         const result = await finish(id, 'project-result.md', e.contextInitial);
         await wait(async () => { const s = await snapshot(); return s.runs?.some(r => r.sessionId === id && r.status === 'completed') && s.tasks.some(t => t.status === 'review'); }, 'Real public execution report synchronized', 60000);
@@ -335,15 +340,19 @@ window.__echoNativeProjectReview = async scope => {
         const shared = await snapshot(), item = shared.tasks.find(t => shared.runs.some(r => r.taskId === t.id && r.sessionId === e.sessionIds[1]));
         assert(item, 'Actual reuse task not associated with its public run');
         (await wait(() => [...document.querySelectorAll('.project-task-row')].find(r => r.textContent.includes(item.title)), 'Reuse task row')).click();
-        const status = await wait(() => document.querySelector('select[aria-label="任务状态"]'), 'Real shared task acceptance control');
-        set(status, 'accepted'); await click(() => dialog('确认验收任务？'), '确认验收');
-        await wait(async () => (await snapshot()).tasks.some(t => t.status === 'accepted'), 'Server persisted explicit acceptance');
+        await click(() => document.querySelector('.project-task-inline'), '确认验收');
+        await click(() => dialog('确认验收任务？'), '确认验收');
+        await wait(async () => (await snapshot()).tasks.some(t => t.id === item.id && t.status === 'accepted'), 'Server persisted explicit acceptance');
         return { documentId: e.documentId, accepted: true };
       });
       await stage('scheduled-project-work-actual-due', async () => {
-        await tab('概览'); await showContext();
+        await tab('讨论'); await showContext();
         (await wait(() => document.querySelector('[aria-label="管理项目定时工作"]'), 'Project schedule entry')).click();
         await click(() => document.querySelector('.project-task-drawer'), '新建定时工作');
+        set(await wait(() => {
+          const drawer = document.querySelector('.project-task-drawer');
+          return drawer && field(drawer, '工作类型');
+        }, 'Custom schedule type'), 'custom');
         const d = await wait(() => {
           const d = document.querySelector('.project-task-drawer'); return d && field(d, '执行内容') && d;
         }, 'Project schedule editor fields');
@@ -358,11 +367,14 @@ window.__echoNativeProjectReview = async scope => {
         const a = await wait(async () => (await call('automations_snapshot')).automations.find(a => a.name === e.scheduleName), 'Real saved project scheduler binding');
         e.automationId = a.id; assert(a.projectId === projectId && Date.parse(a.nextRunAt) === e.dueEpoch, 'Native project schedule due time differs');
         await closeTaskDialog();
-        (await wait(() => document.querySelector('[aria-label="项目设置"]'), 'Project settings')).click();
+        const context = await showContext();
+        await click(() => [...context.querySelectorAll('.project-context-heading')]
+          .find(row => row.querySelector('h3')?.textContent.trim() === '项目设置'), '查看');
         const settings = await wait(() => dialog('项目设置'), 'Project settings dialog mounted');
         set(field(settings, '本机项目指令'), `仅使用当前验收工作目录、明确附带的项目文件和当前项目内的共享记录。禁止外部消息、shell、knowledge_feedback 和 knowledge_submit。项目知识只读查询仅限当前项目。本次验收以任务描述的文件和字段为准；未单独填写验收字段不构成阻塞，无需追问。输出文件中包含本项目标记 ${e.contextLatest}。`);
         await click(() => settings, '保存设置');
         await wait(async () => (await project()).instructions.includes(e.contextLatest), 'Latest project instructions saved before trigger');
+        await showContext();
         (await wait(() => document.querySelector('[aria-label="管理项目定时工作"]'), 'Schedule monitoring')).click();
         const record = await wait(async () => (await call('automations_snapshot')).records.find(r => r.automationId === a.id && r.sessionId), 'Actual due trigger without manual run', 240000);
         e.recordId = record.id; e.sessionIds.push(record.sessionId); activeSessionId = record.sessionId;

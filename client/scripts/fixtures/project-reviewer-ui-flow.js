@@ -9,8 +9,6 @@ window.__echoProjectReviewerUi = (() => {
     return ctx.visible(row) ? row : undefined;
   };
   const messageRow = id => document.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
-  const namedElement = (ctx, selector, label, root = document) => [...root.querySelectorAll(selector)]
-    .find(el => ctx.visible(el) && el.textContent.trim() === label);
 
   async function openProjects(ctx) {
     document.querySelector('.window-sidebar-toggle[aria-expanded="false"]')?.click();
@@ -58,7 +56,10 @@ window.__echoProjectReviewerUi = (() => {
       const entry = projects.find(row => row.id === state.remoteProjectId);
       return entry?.unreadCount === 0 && entry.lastReadSequence >= newest.latestSequence && entry;
     }, 'Opening the focused discussion acknowledged its unread messages', 25000);
-    await ctx.click(workspace, '项目');
+    (await ctx.wait(() => {
+      const control = workspace()?.querySelector('button[aria-label="返回项目列表"]');
+      return ctx.visible(control) && control;
+    }, 'Return to the project list')).click();
     await ctx.wait(() => {
       const item = projectRow(ctx, state);
       return item && !item.querySelector('.project-unread-badge');
@@ -97,7 +98,7 @@ window.__echoProjectReviewerUi = (() => {
       return ctx.visible(body) && markers.every(marker => body.textContent.includes(marker));
     }, 'Review preview contains the real computed result and source marker');
     (await ctx.wait(() => {
-      const close = ctx.dialog(title)?.querySelector('[aria-label="关闭文件预览"]');
+      const close = ctx.dialog(title)?.closest('.project-side-panel')?.querySelector('[aria-label="关闭文件预览"]');
       return ctx.visible(close) && !close.disabled && close;
     }, 'Close the artifact preview before downloading')).click();
 
@@ -142,7 +143,6 @@ window.__echoProjectReviewerUi = (() => {
         && row.references.some(reference => reference.kind === 'document' && reference.id === state.documentId));
     }, 'The shared artifact is linked to the same source discussion');
 
-    await ctx.click(workspace, '工作台');
     const artifact = await downloadArtifact(ctx, state);
     if (intent) ctx.assert(intent.acceptanceArtifactSha256 === artifact.sha256, 'The reviewed download differs from the saved acceptance intent');
     await tab(ctx, '任务');
@@ -159,19 +159,7 @@ window.__echoProjectReviewerUi = (() => {
     if (task.status === 'review') {
       ctx.assert(!intent || intent.acceptanceTaskId === task.id && intent.acceptanceRevision === task.revision,
         'Task changed after the previous acceptance intent; review its state before retrying');
-      const status = await ctx.wait(() => {
-        const control = details()?.querySelector('select[aria-label="任务状态"]');
-        return ctx.visible(control) && !control.disabled && control;
-      }, 'Second account task status control');
-      status.focus();
-      status.click();
-      const accept = await ctx.wait(() => {
-        const list = document.getElementById(status.getAttribute('aria-controls'));
-        if (!list) return null;
-        const option = namedElement(ctx, '[role="option"]', '已验收', list);
-        return option?.getAttribute('aria-disabled') !== 'true' && option;
-      }, 'Authorized 已验收 option in the production status menu');
-      accept.click();
+      await ctx.click(details, '确认验收');
       const confirm = await ctx.wait(() => ctx.button(ctx.dialog('确认验收任务？'), '确认验收'), 'Ready to confirm reviewer acceptance');
       await ctx.checkpoint('reviewer-acceptance-intent', {
         acceptanceTaskId: task.id, acceptanceRevision: task.revision, acceptanceActorId: member.userId, acceptanceArtifactSha256: artifact.sha256,

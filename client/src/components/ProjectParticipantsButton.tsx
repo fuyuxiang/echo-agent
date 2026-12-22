@@ -13,13 +13,14 @@ import "@/styles/project-collaboration.css";
 const roles: Record<ProjectRole, string> = { admin: "管理员", collaborator: "可编辑", viewer: "仅查看" };
 interface ParticipantProps {
   label?: string;
+  onChanged?: () => void;
   sharedId?: string; project?: ProjectMeta; onLinked?: (id: string) => Promise<void> | void; onOpenOrganization?: () => void;
 }
 export function ProjectParticipantsButton(props: ParticipantProps) {
   const boundary = useOrgSessionStore(state => state.boundaryRevision);
   return <ProjectParticipantsControl key={`${boundary}:${props.project?.id ?? props.sharedId ?? "local"}`} {...props} />;
 }
-function ProjectParticipantsControl({ sharedId, project, onLinked, onOpenOrganization, label = "参与者" }: ParticipantProps) {
+function ProjectParticipantsControl({ onChanged, sharedId, project, onLinked, onOpenOrganization, label = "参与者" }: ParticipantProps) {
   const session = useOrgSessionStore(state => state.session), boundary = useOrgSessionStore(state => state.boundaryRevision);
   const [open, setOpen] = useState(false), [snapshot, setSnapshot] = useState<TeamProjectSnapshot | null>(null);
   const [capabilities, setCapabilities] = useState<ProjectCollaborationCapabilities | null>(null);
@@ -69,14 +70,14 @@ function ProjectParticipantsControl({ sharedId, project, onLinked, onOpenOrganiz
       await teamProjectRequest(action, sharedId, body, memberId, identity);
       const value = await teamProjectRequest<TeamProjectSnapshot>("snapshot", sharedId, undefined, undefined, identity);
       identity.assertCurrent();
-      if (current === generation.current) { setSnapshot(value); setQuery(""); setCandidate(null); setCandidates([]); setNotice("项目参与者已更新"); }
+      if (current === generation.current) { setSnapshot(value); setQuery(""); setCandidate(null); setCandidates([]); setNotice("项目参与者已更新"); onChanged?.(); }
     } catch (failure) { if (current === generation.current) { setError(projectCollaborationError(failure)); if (/失去成员|无权|403|404/.test(String(failure))) setSnapshot(null); } }
     finally { if (current === generation.current) { operation.current = false; setBusy(false); } }
   };
   const canManage = snapshot?.role === "admin";
   const username = capabilities?.memberSearch ? candidate?.username : query.trim();
   return <>
-    <button type="button" className="capability-button project-participants-trigger" aria-label={label === "参与者" ? undefined : "邀请与项目参与者"} onClick={() => setOpen(true)}><Users size={16} aria-hidden="true" />{label}{label === "参与者" ? snapshot ? ` · ${snapshot.members.length}` : !sharedId ? " · 1" : "" : ""}</button>
+    <button type="button" className="capability-button project-participants-trigger" aria-label={label === "参与者" ? undefined : label === "邀请同事" ? label : "邀请与项目参与者"} onClick={() => setOpen(true)}><Users size={16} aria-hidden="true" />{label}{label === "参与者" ? snapshot ? ` · ${snapshot.members.length}` : !sharedId ? " · 1" : "" : ""}</button>
     {open && createPortal(<div className="modal-overlay" onClick={() => setOpen(false)}>
       <div ref={dialogRef} className="create-colleague-dialog project-participants-dialog" role="dialog" aria-modal="true" aria-label="项目参与者" onClick={event => event.stopPropagation()}>
         <div className="create-colleague-header"><h3>项目参与者</h3><button type="button" className="create-colleague-close" aria-label="关闭参与者" onClick={() => setOpen(false)}>×</button></div>

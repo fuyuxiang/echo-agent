@@ -179,6 +179,8 @@ export interface SessionTranscript {
   replacedPromptIds?: string[];
   /** Durable boundary usable only while this transcript projection is retained. */
   completionCursor?: string;
+  /** Only this Runtime actor can reuse the current in-memory projection. */
+  residentSession?: { id: string; generation: number };
   /** Public completion effects (queue/status) run once, even after durable completion. */
   handledPromptCompletionIds?: string[];
   /** An admitted background turn is waiting for its canonical user echo.
@@ -267,7 +269,7 @@ interface SessionState {
   clearReplaySuppression: (id?: string) => void;
   /** Begin/end the one owned native replay; refocusing must not fence its tail. */
   beginHistoryReplay: (id: string) => void;
-  finishHistoryReplay: (id: string, successful?: boolean) => void;
+  finishHistoryReplay: (id: string, successful?: boolean, resident?: SessionTranscript["residentSession"]) => void;
   adoptRecoveredTurn: (id: string, promptId: string) => boolean;
   /** Finish only a replay-created, unterminated historical tail after
    *  agentLoadSession returns. A process exit can leave the durable log at a
@@ -1508,13 +1510,14 @@ export const useSessionStore = create<SessionState>((set, get) => {
       }));
     },
 
-    finishHistoryReplay: (id, successful = true) => {
+    finishHistoryReplay: (id, successful = true, resident) => {
       historyReplays.delete(id);
       const cached = get().transcripts[id];
-      if (!successful && cached && !cached.suppressReplay && cached.messages.length) {
-        applyToTranscript(id, t => ({ ...t, incompleteReplay: true }));
+      if (!cached) return;
+      const incompleteReplay = cached.incompleteReplay || (!successful && !cached.suppressReplay && cached.messages.length > 0);
+      if (cached.suppressReplay || cached.incompleteReplay !== incompleteReplay || cached.residentSession || resident) {
+        applyToTranscript(id, t => ({ ...t, suppressReplay: false, incompleteReplay, residentSession: resident }));
       }
-      get().clearReplaySuppression(id);
     },
 
     adoptRecoveredTurn: (id, promptId) => {

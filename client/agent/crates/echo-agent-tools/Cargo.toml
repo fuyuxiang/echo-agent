@@ -11,7 +11,6 @@ arc-swap = { workspace = true }
 dirs = { workspace = true }
 derive_more = { workspace = true, features = ["from", "try_into"] }
 dunce = { workspace = true }
-encoding_rs = { workspace = true, optional = true }
 fs2 = { workspace = true }
 educe = { workspace = true, features = ["Debug"] }
 async-openai = { workspace = true }
@@ -105,7 +104,8 @@ libc = { workspace = true }
 # AssignProcessToJobObject, TerminateJobObject) and process creation flags
 # (CREATE_NO_WINDOW, DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP).
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+encoding_rs = { workspace = true }
+windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_Globalization"] }
 
 [dev-dependencies]
 dirs = { workspace = true }

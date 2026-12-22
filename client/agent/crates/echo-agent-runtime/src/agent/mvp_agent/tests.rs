@@ -1269,6 +1269,8 @@ pub(crate) fn make_test_handle(
     );
     crate::session::SessionHandle {
         cmd_tx,
+        #[cfg(feature = "desktop")]
+        resident_session_id: uuid::Uuid::new_v4(),
         persistence_tx,
         current_prompt_id: std::sync::Arc::new(std::sync::Mutex::new(None)),
         pending_interactions: std::sync::Arc::new(std::sync::Mutex::new(

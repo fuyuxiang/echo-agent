@@ -20,6 +20,7 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::computer::local::cgroup::{
     CgroupGuard, CgroupMemoryConfig, MemoryMonitor, PROCESS_OOM_EXIT_CODE,
 };
+use crate::computer::output_decode::{OutputDecoder, decode_output_bytes};
 use crate::computer::task_log;
 use crate::computer::types::{
     BackgroundHandle, BackgroundedForeground, ComputerError, KillOutcome, KillSource, TaskSnapshot,
@@ -263,8 +264,12 @@ struct ProcessState {
     /// the `ProcessState` is removed (the JobObject HANDLE has no recyclable pid,
     /// so dropping early at reap is unnecessary).
     process_group: Option<std::sync::Arc<crate::util::ProcessGroup>>,
-    /// Accumulated output buffer — tail portion (may be truncated)
+    /// Accumulated output buffer — tail portion (may be truncated).
+    /// Always normalized to UTF-8 by the stream decoders at ingestion.
     output_buffer: Vec<u8>,
+    /// Incremental decoders that normalize stdout/stderr bytes to UTF-8.
+    stdout_decoder: OutputDecoder,
+    stderr_decoder: OutputDecoder,
     /// Front portion of output, captured before truncation kicks in.
     /// Once the total char count exceeds the limit, the first half of the
     /// budget is frozen here and only the tail is kept in `output_buffer`.
@@ -364,7 +369,12 @@ impl ProcessState {
     ///
     /// The two halves are re-joined by `to_result()` with a separator.
     fn maybe_truncate(&mut self) {
-        let s = String::from_utf8_lossy(&self.output_buffer);
+        // Ingestion already normalizes output to UTF-8; avoid copying the
+        // buffer on every poll tick in the common (already-valid) case.
+        let s: std::borrow::Cow<'_, str> = match std::str::from_utf8(&self.output_buffer) {
+            Ok(text) => std::borrow::Cow::Borrowed(text),
+            Err(_) => std::borrow::Cow::Owned(decode_output_bytes(&self.output_buffer)),
+        };
         let char_count = s.chars().count();
         if char_count <= self.output_byte_limit {
             return;
@@ -480,10 +490,10 @@ impl ProcessState {
         match self.front_buffer.as_ref() {
             Some(front) => format!(
                 "{}{FRONT_BACK_TRUNCATION_MARKER}{}",
-                String::from_utf8_lossy(front).trim_end(),
-                String::from_utf8_lossy(&self.output_buffer).trim_start()
+                decode_output_bytes(front).trim_end(),
+                decode_output_bytes(&self.output_buffer).trim_start()
             ),
-            None => String::from_utf8_lossy(&self.output_buffer).into_owned(),
+            None => decode_output_bytes(&self.output_buffer),
         }
     }
 }
@@ -1213,6 +1223,8 @@ impl LocalTerminalActor {
             child,
             process_group: Some(self.enroll_spawned(process_group)),
             output_buffer: Vec::new(),
+            stdout_decoder: OutputDecoder::new(),
+            stderr_decoder: OutputDecoder::new(),
             front_buffer: None,
             truncated: false,
             total_bytes: 0,
@@ -1356,6 +1368,8 @@ impl LocalTerminalActor {
             child,
             process_group: Some(self.enroll_spawned(process_group)),
             output_buffer: Vec::new(),
+            stdout_decoder: OutputDecoder::new(),
+            stderr_decoder: OutputDecoder::new(),
             front_buffer: None,
             truncated: false,
             total_bytes: 0,
@@ -1861,6 +1875,8 @@ impl LocalTerminalActor {
         // Data from both streams is collected into `new_bytes`, then written
         // to the output file in a single batch + flush at the end.
 
+        let mut stdout_raw: Vec<u8> = Vec::new();
+        let mut stderr_raw: Vec<u8> = Vec::new();
         let mut new_bytes: Vec<u8> = Vec::new();
 
         // Read all available stdout (non-blocking)
@@ -1874,7 +1890,7 @@ impl LocalTerminalActor {
                         break;
                     }
                     Some(Ok(n)) => {
-                        new_bytes.extend_from_slice(&buf[..n]);
+                        stdout_raw.extend_from_slice(&buf[..n]);
                     }
                     Some(Err(_)) => {
                         stdout_eof = true;
@@ -1896,7 +1912,7 @@ impl LocalTerminalActor {
                         break;
                     }
                     Some(Ok(n)) => {
-                        new_bytes.extend_from_slice(&buf[..n]);
+                        stderr_raw.extend_from_slice(&buf[..n]);
                     }
                     Some(Err(_)) => {
                         stderr_eof = true;
@@ -1905,6 +1921,24 @@ impl LocalTerminalActor {
                     None => break, // No data available right now — move on
                 }
             }
+        }
+
+        // Normalize raw bytes to UTF-8 before buffering, logging, or
+        // streaming. Decoder state carries split multi-byte characters
+        // across poll ticks.
+        if !stdout_raw.is_empty() || stdout_eof {
+            let mut decoded = process.stdout_decoder.decode(&stdout_raw);
+            if stdout_eof {
+                decoded.push_str(&process.stdout_decoder.finish());
+            }
+            new_bytes.extend_from_slice(decoded.as_bytes());
+        }
+        if !stderr_raw.is_empty() || stderr_eof {
+            let mut decoded = process.stderr_decoder.decode(&stderr_raw);
+            if stderr_eof {
+                decoded.push_str(&process.stderr_decoder.finish());
+            }
+            new_bytes.extend_from_slice(decoded.as_bytes());
         }
 
         // Batch write to file + flush so the output is visible to readers
@@ -3000,22 +3034,15 @@ fn send_sigkill_to_group(process: &mut ProcessState) {
 /// Bounded by `DRAIN_TIMEOUT` so a backgrounded child holding the
 /// pipe open cannot block the actor loop indefinitely.
 async fn drain_remaining_output(process: &mut ProcessState) {
+    let mut stdout_raw = Vec::new();
+    let mut stderr_raw = Vec::new();
     let timed_out = tokio::time::timeout(DRAIN_TIMEOUT, async {
         if let Some(stdout) = process.child.stdout.as_mut() {
             let mut buf = [0u8; READ_BUFFER_SIZE];
             loop {
                 match stdout.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        process.output_buffer.extend_from_slice(&buf[..n]);
-                        process.total_bytes += n;
-                        if let Some(ref mut file) = process.file_handle {
-                            if let Err(error) = file.write_all(&buf[..n]).await {
-                                tracing::warn!(%error, "Terminal log drain failed");
-                                process.file_handle = None;
-                            }
-                        }
-                    }
+                    Ok(n) => stdout_raw.extend_from_slice(&buf[..n]),
                 }
             }
         }
@@ -3025,16 +3052,7 @@ async fn drain_remaining_output(process: &mut ProcessState) {
             loop {
                 match stderr.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        process.output_buffer.extend_from_slice(&buf[..n]);
-                        process.total_bytes += n;
-                        if let Some(ref mut file) = process.file_handle {
-                            if let Err(error) = file.write_all(&buf[..n]).await {
-                                tracing::warn!(%error, "Terminal log drain failed");
-                                process.file_handle = None;
-                            }
-                        }
-                    }
+                    Ok(n) => stderr_raw.extend_from_slice(&buf[..n]),
                 }
             }
         }
@@ -3054,34 +3072,50 @@ async fn drain_remaining_output(process: &mut ProcessState) {
     process.child.stdout.take();
     process.child.stderr.take();
 
+    let mut decoded = process.stdout_decoder.decode(&stdout_raw);
+    decoded.push_str(&process.stderr_decoder.decode(&stderr_raw));
+    decoded.push_str(&process.stdout_decoder.finish());
+    decoded.push_str(&process.stderr_decoder.finish());
+    append_decoded_output(process, decoded.as_bytes()).await;
     process.maybe_truncate();
+}
+
+/// Append already-normalized UTF-8 output bytes to both the in-memory buffer
+/// and the log file.
+async fn append_decoded_output(process: &mut ProcessState, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    process.output_buffer.extend_from_slice(bytes);
+    process.total_bytes += bytes.len();
+    if let Some(ref mut file) = process.file_handle {
+        if let Err(error) = file.write_all(bytes).await {
+            tracing::warn!(%error, "Terminal log write failed");
+            process.file_handle = None;
+        }
+    }
 }
 
 /// Take the output already sitting in the pipes, then drop the handles.
 /// Never waits: a live pipe would hold the single threaded actor for the
 /// full drain timeout, so this is safe on a process that is still running.
 async fn take_available_output(process: &mut ProcessState) {
-    let mut collected = Vec::new();
+    let mut stdout_raw = Vec::new();
+    let mut stderr_raw = Vec::new();
     if let Some(stdout) = process.child.stdout.as_mut() {
-        read_available(stdout, &mut collected);
+        read_available(stdout, &mut stdout_raw);
     }
     if let Some(stderr) = process.child.stderr.as_mut() {
-        read_available(stderr, &mut collected);
+        read_available(stderr, &mut stderr_raw);
     }
     process.child.stdout.take();
     process.child.stderr.take();
 
-    if collected.is_empty() {
-        return;
-    }
-    process.output_buffer.extend_from_slice(&collected);
-    process.total_bytes += collected.len();
-    if let Some(file) = process.file_handle.as_mut() {
-        if let Err(error) = file.write_all(&collected).await {
-            tracing::warn!(%error, "Final terminal log write failed");
-            process.file_handle = None;
-        }
-    }
+    let mut decoded = process.stdout_decoder.decode(&stdout_raw);
+    decoded.push_str(&process.stderr_decoder.decode(&stderr_raw));
+    decoded.push_str(&process.stdout_decoder.finish());
+    decoded.push_str(&process.stderr_decoder.finish());
+    append_decoded_output(process, decoded.as_bytes()).await;
     process.maybe_truncate();
 }
 

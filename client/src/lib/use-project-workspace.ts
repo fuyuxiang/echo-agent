@@ -57,6 +57,31 @@ export function useProjectWorkspace(projectId?: string, checked?: CheckedProject
     window.addEventListener("focus", update);
     return () => { ++sequence.current; clearInterval(timer); window.removeEventListener("focus", update); };
   }, [key, refresh, projectId, loggedIn]);
+  const eventsEnabled = state.key === key && state.snapshot?.deliveryEvents === true;
+  const revision = useRef<number | undefined>(undefined);
+  revision.current = state.key === key ? state.snapshot?.revision : undefined;
+  useEffect(() => {
+    if (!eventsEnabled || !projectId || !loggedIn) return;
+    const identity = captureTeamProjectOperation();
+    let cursor = 0, stopped = false, timer: number | undefined;
+    const read = async () => {
+      if (stopped) return;
+      let more = false;
+      try {
+        if (document.visibilityState === "hidden" || !navigator.onLine) return;
+        const delta = await teamProjectRequest<{ cursor: number; projectRevision: number; hasMore: boolean }>(
+          "projectEvents", projectId, { after: cursor }, undefined, identity);
+        identity.assertCurrent();
+        if (stopped || current.current !== key || !Number.isSafeInteger(delta.cursor)) return;
+        cursor = delta.cursor;
+        more = delta.hasMore && cursor > 0;
+        if (!more && delta.projectRevision !== revision.current) await refresh();
+      } catch { /* Full refresh remains authoritative if the cursor is unavailable. */ }
+      finally { if (!stopped) timer = window.setTimeout(read, more ? 300 : 4000); }
+    };
+    timer = window.setTimeout(read, 3000);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [eventsEnabled, key, projectId, loggedIn, refresh]);
   const mutate = async <T,>(action: ProjectAction, body?: unknown, resourceId?: string): Promise<T> => {
     if (!projectId) throw new Error("项目尚未开启协作");
     if (current.current !== key || useOrgSessionStore.getState().boundaryRevision !== boundary) throw new Error("组织身份已变化，请重新打开项目");

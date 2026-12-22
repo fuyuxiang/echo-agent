@@ -1,0 +1,70 @@
+.project-assignment {
+  container: assignment / inline-size;
+  width: 100%;
+  min-width: 0;
+  margin-block: .7rem;
+  border: 1px solid var(--echo-brand-border);
+  border-radius: .75rem;
+  padding: .75rem 1rem;
+  background: color-mix(in srgb, var(--echo-brand-soft) 48%, var(--echo-bg-primary));
+  color: var(--echo-text-strong);
+  font-size: var(--echo-body-size);
+  overflow-wrap: anywhere;
+}
+.project-assignment > :is(header,footer), .project-assignment-retry, .project-assignment-dialog footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.project-assignment header strong, .project-assignment footer small { margin-right: auto; }
+.project-assignment header { padding-bottom: .35rem; }
+.project-assignment :is(small,p), .project-assignment-head, .project-assignment-dialog p {
+  margin-block: .25rem;
+  font-size: var(--echo-caption-size);
+  color: var(--echo-text-medium);
+}
+.project-assignment header small { color: var(--echo-color-text-warning-default); }
+.project-assignment-line { display: grid; grid-template-columns: 1.65fr 1fr 1.3fr 1fr; gap: .6rem; padding-block: .35rem; }
+.project-assignment-line:not(:has(> :nth-child(4))) { grid-template-columns: 1.65fr 1.3fr 1fr; }
+.project-assignment-line > * { min-width: 0; }
+.project-assignment-note { display: block; }
+.project-assignment-line > :last-child { text-align: right; }
+.project-assignment .project-assignment-head { border-top: 1px solid var(--echo-border-default); padding-top: .7rem; }
+.project-assignment > footer { border-top: 1px solid var(--echo-border-default); padding-top: .65rem; margin-top: .65rem; }
+.project-assignment-retry { justify-content: space-between; padding-block: .4rem; }
+.project-assignment-retry span, .project-assignment .project-inline-error, .project-assignment-dialog .project-inline-error { color: var(--echo-color-text-error-default); }
+@container assignment (max-width: 430px) {
+  .project-assignment .project-assignment-head { display: none; }
+  .project-assignment .project-assignment-line { grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--echo-border-default); }
+  .project-assignment-line > :first-child { grid-column: 1/-1; }
+  .project-assignment-line > :last-child { grid-column: 1/-1; text-align: left; color: var(--echo-text-medium); }
+  .project-assignment > footer small { width: 100%; }
+}
+.create-colleague-dialog.project-assignment-dialog { width: 760px; max-height: calc(100dvh - 40px); font-size: var(--echo-body-size); }
+.project-assignment-dialog .create-colleague-body { min-height: 0; gap: .85rem; }
+.project-assignment-dialog fieldset { border: 0; border-bottom: 1px solid var(--echo-border-weak); min-width: 0; padding: 0 0 .8rem; margin: 0; }
+.project-assignment-dialog label { display: grid; gap: .35rem; min-width: 0; font-size: var(--echo-caption-size); color: var(--echo-text-medium); }
+.project-assignment-dialog label :is(input:not([type=checkbox]),select,textarea) {
+  width: 100%; min-width: 0; border: 1px solid var(--echo-border-default); border-radius: .45rem;
+  padding: .45rem .55rem; background: var(--echo-bg-primary); color: var(--echo-text-strong); font-size: var(--echo-ui-text-size);
+}
+.project-assignment-dialog textarea { resize: vertical; min-height: 3rem; }
+.project-assignment-dialog .project-inline-error { padding-inline: 1.25rem; overflow-wrap: anywhere; max-height: 20vh; overflow: auto; }
+.project-assignment-dialog .pd-btn { flex-shrink: 0; display: inline-flex; justify-content: center; align-items: center; gap: .4rem; }
+.project-assignment-fields { display: grid; grid-template-columns: 2fr 1.2fr 1fr 1.45fr auto; align-items: end; gap: .55rem; }
+.project-assignment-fields:not(:has(> :nth-child(5))) { grid-template-columns: 2fr 1fr 1.45fr auto; }
+.project-assignment-dialog details > * { margin-top: .65rem; }
+.project-assignment-dialog summary { display: flex; align-items: center; gap: .35rem; color: var(--echo-control-selected-fg); cursor: pointer; font-size: var(--echo-caption-size); }
+.project-assignment-dialog details:not([open]) summary svg { transform: rotate(-90deg); }
+.project-assignment-options { display: flex; gap: .45rem .8rem; flex-wrap: wrap; font-size: var(--echo-caption-size); max-height: 9rem; overflow: auto; }
+.project-assignment-options label { display: flex; align-items: center; overflow-wrap: anywhere; }
+.project-assignment-options input { flex: none; }
+.project-assignment-dialog footer { justify-content: flex-end; padding: 1rem 1.25rem; border-top: 1px solid var(--echo-border-default); }
+@media (max-width: 730px) {
+  .project-assignment-dialog .project-assignment-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .project-assignment-fields label:first-child { grid-column: 1/-1; }
+}
+@media (max-width: 440px) {
+  .project-assignment-dialog .project-assignment-fields { grid-template-columns: minmax(0, 1fr); }
+}

@@ -72,7 +72,7 @@ it("reports the actual project tab for navigation and clears selection on unmoun
 
   fireEvent.click(screen.getByRole("tab", { name: "任务" }));
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "task" });
-  fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
+  fireEvent.click(screen.getByRole("tab", { name: "讨论" }));
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "conversation" });
 
   view.rerender(<ProjectDetailView {...props} initialTab="asset" navigationRequest={1} />);
@@ -133,6 +133,53 @@ it("explains an unconfirmed local start instead of silently resetting the task",
  expect(await screen.findByRole("alert")).toHaveTextContent("任务尚未启动");expect(useProjectsStore.getState().projects[0].tasks[0].status).toBe("pending");
 });
 
+it("只向讨论任务传入已确认的文件版本，保留独立草稿及其资料", async () => {
+  const project: ProjectMeta = {
+    ...baseProject, defaultModelId: "model-a",
+    assets: [
+      { id: "a", kind: "file", path: "/private-project/A.md", name: "A.md", fileRevision: "rev-a" },
+      { id: "b", kind: "file", path: "/private-project/B.md", name: "B.md" },
+    ],
+    tasks: [{ id: "work", title: "整理讨论", source: "manual", sourceMessageId: "msg-1", status: "pending",
+      scope: "personal", inputResources: [{ id: "a", title: "A.md" }], inputRevisions: { a: "rev-a" } }],
+  };
+  resetStores(project);
+  vi.mocked(projectAssetsUse).mockClear();
+  const store = useSessionsStore.getState();
+  store.setDraft("project-assets:p1", '["b"]');
+  store.setDraft("project:p1", "单独的草稿");
+  const start = vi.fn<StartProjectConversation>().mockImplementation(async (_id, _message, _model, options) => {
+    expect(await options?.prepareAttachments?.()).toEqual(["/private-project/A.md"]);
+    return "msg-run";
+  });
+  render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} onStartConversation={start} models={models} picker={picker} />);
+  fireEvent.click(screen.getByRole("button", { name: /整理讨论/ }));
+  const run = screen.getByRole("button", { name: "开始执行" });
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
+  await waitFor(() => expect(useProjectsStore.getState().projects[0].tasks[0].sessionId).toBe("msg-run"));
+  expect(useProjectsStore.getState().projects[0].tasks[0].executionInputs).toEqual([{ id: "a", title: "A.md", fileRevision: "rev-a" }]);
+  expect(projectAssetsUse).toHaveBeenCalledExactlyOnceWith("p1", ["/private-project/A.md"], undefined, { "/private-project/A.md": "rev-a" });
+  expect(useSessionsStore.getState().drafts).toMatchObject({ "project-assets:p1": '["b"]', "project:p1": "单独的草稿" });
+});
+
+it("本机提交材料的内容变化时不能验收旧版本", async () => {
+  const project: ProjectMeta = { ...baseProject,
+    assets: [{ id: "asset", name: "A.md", path: "/private-project/A.md", fileRevision: "rev-a", kind: "file" }],
+    tasks: [{ id: "task", title: "手工交付", status: "pending", scope: "personal", source: "manual",
+      submittedAt: "2026-01-01", delivery: { id: "asset", title: "A.md" } }],
+  };
+  resetStores(project);
+  render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} picker={picker} />);
+  fireEvent.click(screen.getByRole("button", { name: /手工交付/ }));
+  fireEvent.click(screen.getByRole("button", { name: "确认验收" }));
+  vi.mocked(projectAssetsUse).mockRejectedValueOnce(new Error("交付副本内容已变化"));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "确认验收任务？" })).getByRole("button", { name: "确认验收" }));
+  expect(await screen.findByText(/交付副本内容已变化/)).toBeVisible();
+  expect(projectAssetsUse).toHaveBeenLastCalledWith("p1", ["/private-project/A.md"], undefined, { "/private-project/A.md": "rev-a" });
+  expect(useProjectsStore.getState().projects[0].tasks[0].acceptedAt).toBeUndefined();
+});
+
 it("accepts a manual task again after returning it for rework", async () => {
   const project: ProjectMeta = { ...baseProject, tasks: [{ id: "task", title: "手工交付", status: "completed", scope: "personal", source: "manual" }] };
   resetStores(project);
@@ -161,6 +208,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     vi.mocked(projectAssetsUse).mockResolvedValue(["/private-project/A.md"]);
     const start = vi.fn<StartProjectConversation>().mockImplementation(async (_id, _message, _modelId, options) => {
       expect(await options?.prepareAttachments?.()).toEqual(["/private-project/A.md"]);
+      useProjectsStore.getState().addConversation("p1", { sessionId: "s-asset", title: "引用资料", createdAt: "2026-01-01" });
       return "s-asset";
     });
     render(<ProjectDetailView project={project} onBack={vi.fn()} onStartConversation={start} models={models} defaultModelId="model-a" picker={picker} />);
@@ -175,6 +223,8 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     await waitFor(() => expect(start).toHaveBeenCalledWith("p1", "use chosen evidence", "model-a", expect.objectContaining({ cwd: "/workspace" })));
     await waitFor(() => expect(screen.queryByRole("button", { name: "移除本次资料 A.md" })).toBeNull());
     expect(projectAssetsUse).toHaveBeenLastCalledWith("p1", ["/private-project/A.md"]);
+    expect(useProjectsStore.getState().projects[0].tasks.find(t => t.sessionId === "s-asset")?.executionInputs)
+      .toEqual([{ id: "a", title: "A.md" }]);
   });
 
   it("allows stale and valid project selections to be removed with no model configured", () => {

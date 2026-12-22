@@ -301,6 +301,21 @@ fn invocation_for(shell: &WindowsShell, command: &str) -> ShellInvocation {
         ("PYTHONUTF8", "1"),
         ("PYTHONIOENCODING", "utf-8:surrogateescape"),
     ];
+    // Force the shell's own redirected stdout/stderr to UTF-8. On Chinese
+    // Windows PowerShell 5.1 defaults to the OEM code page (CP936/GBK), so
+    // `Write-Output "进度"` emits GBK bytes that downstream UTF-8 decoders turn
+    // into replacement characters. Setting Console.OutputEncoding also sets
+    // the console code page, so child processes started by this PowerShell
+    // inherit UTF-8 output as well. No BOM (`$false`) so the first line stays
+    // clean. `$OutputEncoding` covers data piped to native commands.
+    const POWERSHELL_UTF8_PREAMBLE: &str = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+         $OutputEncoding = [System.Text.UTF8Encoding]::new($false); ";
+    // cmd.exe has no profile hook; switch its console code page so native
+    // child processes inherit UTF-8. cmd's own builtins keep the code page
+    // they started with, so their legacy bytes are handled by the terminal
+    // capture decoder (UTF-8 first, then the Windows OEM code page).
+    const CMD_UTF8_PREAMBLE: &str = "chcp 65001>nul & ";
+    let powershell_command = || format!("{POWERSHELL_UTF8_PREAMBLE}{command}");
     match shell {
         WindowsShell::GitBash(path) => ShellInvocation {
             program: path.clone(),
@@ -320,7 +335,7 @@ fn invocation_for(shell: &WindowsShell, command: &str) -> ShellInvocation {
                 "-NoProfile".to_string(),
                 "-NonInteractive".to_string(),
                 "-Command".to_string(),
-                command.to_string(),
+                powershell_command(),
             ],
             env: utf8_env.to_vec(),
         },
@@ -330,13 +345,13 @@ fn invocation_for(shell: &WindowsShell, command: &str) -> ShellInvocation {
                 "-NoProfile".to_string(),
                 "-NonInteractive".to_string(),
                 "-Command".to_string(),
-                command.to_string(),
+                powershell_command(),
             ],
             env: utf8_env.to_vec(),
         },
         WindowsShell::Cmd => ShellInvocation {
             program: "cmd".to_string(),
-            args: vec!["/C".to_string(), command.to_string()],
+            args: vec!["/C".to_string(), format!("{CMD_UTF8_PREAMBLE}{command}")],
             env: utf8_env.to_vec(),
         },
     }
@@ -678,5 +693,53 @@ mod tests {
             "{:?}",
             inv.env
         );
+    }
+
+    /// PowerShell/Pwsh prepend a UTF-8 output-encoding setup; cmd switches its
+    /// console code page for descendants; Git Bash already emits UTF-8 and
+    /// keeps the command untouched.
+    #[cfg(not(unix))]
+    #[test]
+    fn invocation_for_forces_utf8_output_on_windows_shells() {
+        for shell in [WindowsShell::Pwsh, WindowsShell::PowerShell] {
+            let inv = invocation_for(&shell, "echo hi");
+            let script = inv.args.last().expect("command arg");
+            assert!(
+                script.starts_with(
+                    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false);"
+                ),
+                "expected UTF-8 preamble for {shell:?}, got {script:?}"
+            );
+            assert!(script.ends_with("echo hi"), "{script:?}");
+        }
+
+        let cmd = invocation_for(&WindowsShell::Cmd, "echo hi");
+        assert_eq!(
+            cmd.args,
+            vec!["/C".to_string(), "chcp 65001>nul & echo hi".to_string()]
+        );
+
+        let bash = invocation_for(
+            &WindowsShell::GitBash("C:\\Program Files\\Git\\bin\\bash.exe".into()),
+            "echo hi",
+        );
+        assert_eq!(bash.args, vec!["-c".to_string(), "echo hi".to_string()]);
+    }
+
+    /// End-to-end check that the PowerShell preamble makes redirected output
+    /// strict UTF-8 for CJK text (the regression was CP936/GBK bytes).
+    #[cfg(not(unix))]
+    #[test]
+    fn powershell_command_emits_utf8_stdout() {
+        let inv = invocation_for(&WindowsShell::PowerShell, "Write-Output '进度 1/20'");
+        let mut cmd = std::process::Command::new(&inv.program);
+        cmd.args(&inv.args)
+            .envs(inv.env.iter().copied())
+            .stdin(std::process::Stdio::null());
+        let output = cmd.output().expect("run powershell.exe");
+        assert!(output.status.success(), "status: {:?}", output.status);
+        let text = std::str::from_utf8(&output.stdout)
+            .unwrap_or_else(|e| panic!("stdout was not UTF-8: {e}; bytes={:?}", output.stdout));
+        assert!(text.contains("进度 1/20"), "stdout: {text:?}");
     }
 }

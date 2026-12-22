@@ -646,7 +646,7 @@ pub async fn load_session(
     cwd: &Path,
     permission_mode: &str,
 ) -> Result<Option<String>> {
-    load_session_attachment(tx, session_id, cwd, permission_mode, None)
+    load_session_attachment(tx, session_id, cwd, permission_mode, None, None)
         .await
         .map(|attachment| attachment.model_id)
 }
@@ -660,6 +660,8 @@ pub struct SessionAttachment {
     pub cursor_rejected: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub history_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resident_session_id: Option<uuid::Uuid>,
 }
 
 pub async fn load_session_attachment(
@@ -668,6 +670,7 @@ pub async fn load_session_attachment(
     cwd: &Path,
     permission_mode: &str,
     cursor: Option<&str>,
+    resident_session_id: Option<uuid::Uuid>,
 ) -> Result<SessionAttachment> {
     load_session_with_servers(
         tx,
@@ -676,6 +679,7 @@ pub async fn load_session_attachment(
         permission_mode,
         current_desktop_mcp_servers(),
         cursor,
+        resident_session_id,
     )
     .await
 }
@@ -687,6 +691,7 @@ async fn load_session_with_servers(
     permission_mode: &str,
     servers: Vec<acp::McpServer>,
     cursor: Option<&str>,
+    resident_session_id: Option<uuid::Uuid>,
 ) -> Result<SessionAttachment> {
     crate::sessions::require_migrated_model(session_id, cwd).map_err(|error| anyhow!(error))?;
     let mut req = acp::LoadSessionRequest::new(
@@ -700,6 +705,12 @@ async fn load_session_with_servers(
         let meta = req.meta.get_or_insert_with(Default::default);
         meta.insert("cursor".into(), serde_json::json!(cursor));
         meta.insert("desktopCatchup".into(), serde_json::json!(true));
+        if let Some(id) = resident_session_id {
+            meta.insert(
+                "echo.agent/desktopResidentSessionId".into(),
+                serde_json::json!(id),
+            );
+        }
     }
     if let Some(profile) =
         crate::agents_store::session_profile(session_id).map_err(|e| anyhow!(e))?
@@ -724,6 +735,12 @@ async fn load_session_with_servers(
         .and_then(|meta| meta.get("echo.agent/desktopCursorRejected"))
         .and_then(serde_json::Value::as_bool)
         == Some(true);
+    let resident_session_id = response
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("echo.agent/desktopResidentSessionId"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| uuid::Uuid::parse_str(id).ok());
     Ok(SessionAttachment {
         model_id: response
             .models
@@ -731,6 +748,7 @@ async fn load_session_with_servers(
         active_prompt_id,
         cursor_rejected,
         history_only: false,
+        resident_session_id,
     })
 }
 
@@ -1809,6 +1827,7 @@ mod tests {
                 "auto",
                 servers,
                 None,
+                None,
             )
             .await
         });
@@ -1878,6 +1897,7 @@ mod tests {
                 "ask",
                 Vec::new(),
                 Some("restored-session-55"),
+                None,
             )
             .await
         });

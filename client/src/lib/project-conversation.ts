@@ -10,6 +10,7 @@ export interface ProjectChatAuthor {
   id: string;
   name: string;
   kind: "human" | "expert" | "echo" | "system";
+  avatarUrl?: string;
 }
 
 export interface ProjectChatReference {
@@ -31,8 +32,10 @@ export interface ProjectChatMessage {
   text: string;
   createdAt: number;
   replyTo?: string | null;
+  mentionIds?: string[];
   references?: ProjectChatReference[];
   attachments?: ProjectChatAttachment[];
+  missingDocuments?: boolean;
   revision?: number;
   retracted?: boolean;
   editedAt?: number;
@@ -64,6 +67,7 @@ export interface ProjectChatDraft {
 export interface ProjectChatComposition {
   mentions: { id: string; start: number; end: number }[];
   replyTo?: string;
+  taskIds?: string[];
   text: string;
 }
 
@@ -75,7 +79,9 @@ export function readProjectChatComposition(raw: string | undefined, draft: strin
     const mentions = value.mentions.filter(item => typeof item?.id === "string"
       && Number.isSafeInteger(item.start) && Number.isSafeInteger(item.end)
       && item.start >= 0 && item.start < item.end && item.end <= draft.length && draft[item.start] === "@");
-    return { text: draft, mentions, replyTo: typeof value.replyTo === "string" ? value.replyTo : undefined };
+    const taskIds = Array.isArray(value.taskIds)
+      ? [...new Set(value.taskIds.filter(id => typeof id === "string" && id.length > 0))] : [];
+    return { text: draft, mentions, ...(taskIds.length && { taskIds }), replyTo: typeof value.replyTo === "string" ? value.replyTo : undefined };
   } catch {
     return undefined;
   }
@@ -83,8 +89,13 @@ export function readProjectChatComposition(raw: string | undefined, draft: strin
 
 type OutgoingMessage = ProjectChatDraft & { clientRequestId: string };
 
+type SharedMessage = ProjectChatMessage & { withdrawn?: boolean; mentions?: string[] };
+export function sharedChatMessage({ withdrawn, mentions, ...message }: SharedMessage): ProjectChatMessage {
+  return { ...message, mentionIds: message.mentionIds ?? mentions, retracted: message.retracted || withdrawn };
+}
+
 export function sendLocalProjectConversation(projectId: string, message: OutgoingMessage, modelId?: string, allowReplies = false) {
-  return invoke("project_conversation_send", { projectId, message, modelId, allowReplies });
+  return invoke<ProjectChatMessage>("project_conversation_send", { projectId, message, modelId, allowReplies });
 }
 
 export interface ProjectConversationPage extends Partial<ProjectReadState> {
@@ -108,7 +119,11 @@ export const echoProjectMember: ProjectChatAuthor = { id: "echo", name: "Echo", 
 
 export async function readLocalProjectConversation(projectId: string, before?: number, resumeReplies = true): Promise<ProjectConversationPage> {
   await flushProjectPersistence();
-  return invoke<ProjectConversationPage>("project_conversation_snapshot", { projectId, before, resumeReplies });
+  const page = await invoke<ProjectConversationPage & { missingDocumentMessages?: string[] }>(
+    "project_conversation_snapshot", { projectId, before, resumeReplies });
+  if (!page?.missingDocumentMessages?.length) return page;
+  const missing = new Set(page.missingDocumentMessages);
+  return { ...page, messages: page.messages.map(item => missing.has(item.id) ? { ...item, missingDocuments: true } : item) };
 }
 
 export async function findProjectConversationDocuments(projectId: string, sharedId: string | undefined, query: string): Promise<{ ids: string[]; incomplete?: boolean }> {
@@ -143,29 +158,30 @@ interface Options {
 export function useProjectConversation({ projectId, sharedId, scope, enabled, poll = enabled, modelId }: Options) {
   const [stored, setStored] = useState(() => emptyConversation(scope, enabled));
   const current = useRef({ scope, enabled });
-  current.current = { scope, enabled };
+  if (current.current.scope !== scope || current.current.enabled !== enabled) current.current = { scope, enabled };
+  const generation = current.current;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const pending = useRef<{ scope: string; request: Promise<void>; readAgain: boolean }>();
+  const pending = useRef<{ scope: string; generation: typeof generation; request: Promise<void>; readAgain: boolean }>();
   const marking = useRef<{ scope: string; confirmed: number; pending?: number }>();
-  const state = stored.scope === scope ? stored : emptyConversation(scope, enabled);
-  const active = useCallback(() => mounted.current && current.current.scope === scope && current.current.enabled, [scope]);
+  const state = enabled && stored.scope === scope ? stored : emptyConversation(scope, enabled);
+  const active = useCallback(() => mounted.current && current.current === generation && generation.enabled, [generation]);
 
   const read = useCallback(async (before?: number) => {
     if (!sharedId) return readLocalProjectConversation(projectId, before);
     const identity = captureTeamProjectOperation();
-    const data = await teamProjectRequest<Omit<ProjectConversationPage, "messages"> & { messages: (ProjectChatMessage & { withdrawn?: boolean })[] }>("conversation", sharedId, { before }, undefined, identity);
+    const data = await teamProjectRequest<Omit<ProjectConversationPage, "messages"> & { messages: SharedMessage[] }>("conversation", sharedId, { before }, undefined, identity);
     identity.assertCurrent();
-    return { ...data, messages: data.messages.map(({ withdrawn, ...message }) => ({ ...message, retracted: message.retracted || withdrawn })) };
+    return { ...data, messages: data.messages.map(sharedChatMessage) };
   }, [projectId, sharedId]);
 
   const refresh = useCallback((afterChange = false) => {
     if (!active()) return Promise.resolve();
-    if (pending.current?.scope === scope) {
+    if (pending.current?.scope === scope && pending.current.generation === generation) {
       if (afterChange) pending.current.readAgain = true;
       return pending.current.request;
     }
-    const entry = { scope, request: Promise.resolve(), readAgain: false };
+    const entry = { scope, generation, request: Promise.resolve(), readAgain: false };
     const applyPage = (page: ProjectConversationPage) => {
       if (!active()) return;
       if (!page || !Array.isArray(page.messages) || !Array.isArray(page.experts)) throw new Error("项目对话数据不可用，请刷新后重试");
@@ -191,7 +207,7 @@ export function useProjectConversation({ projectId, sharedId, scope, enabled, po
     })().finally(() => { if (pending.current === entry) pending.current = undefined; });
     pending.current = entry;
     return entry.request;
-  }, [active, read, scope]);
+  }, [active, generation, read, scope]);
 
   const markRead = useCallback((throughSequence: number) => {
     if (!sharedId || !active() || state.lastReadSequence === undefined) return;
@@ -247,8 +263,7 @@ export function useProjectConversation({ projectId, sharedId, scope, enabled, po
     await work();
     if (!active()) return;
     // An overlapping read may have started before the write was acknowledged.
-    await pending.current?.request;
-    await refresh();
+    await refresh(true);
   };
 
   const findMessage = async (id: string) => {
@@ -275,13 +290,18 @@ export function useProjectConversation({ projectId, sharedId, scope, enabled, po
     return found;
   };
 
-  const send = (message: OutgoingMessage, allowReplies = true) => mutate(async () => {
-    if (sharedId) {
-      const identity = captureTeamProjectOperation();
-      await teamProjectRequest("sendConversationMessage", sharedId, message, undefined, identity);
-      identity.assertCurrent();
-    } else await sendLocalProjectConversation(projectId, message, modelId, allowReplies);
-  });
+  const send = async (message: OutgoingMessage, allowReplies = true): Promise<ProjectChatMessage | undefined> => {
+    let saved: ProjectChatMessage | undefined;
+    await mutate(async () => {
+      if (sharedId) {
+        const identity = captureTeamProjectOperation();
+        const reply = await teamProjectRequest<SharedMessage>("sendConversationMessage", sharedId, message, undefined, identity);
+        identity.assertCurrent();
+        if (reply) saved = sharedChatMessage(reply);
+      } else saved = await sendLocalProjectConversation(projectId, message, modelId, allowReplies);
+    });
+    return active() && saved?.id && saved.author?.kind === "human" && !saved.retracted ? saved : undefined;
+  };
 
   const saveExpert = (expert: ProjectChatExpert, definition?: { agentPath: string; instructions?: string }) => mutate(async () => {
     const { id, name, role, mode } = expert;

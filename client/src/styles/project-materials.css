@@ -1,0 +1,29 @@
+.project-unified-materials {
+  container-type: inline-size;
+  min-width: 0;
+}
+.project-unified-materials .project-file-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--echo-radius-md);
+  color: var(--echo-accent);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.project-unified-materials .project-file-glyph[data-type="sheet"] { color: var(--echo-success); }
+.project-unified-materials .project-file-glyph[data-type="pdf"] { color: var(--echo-danger); }
+.project-unified-materials .project-file-glyph[data-type="slides"] { color: var(--echo-warning); }
+.project-unified-materials .project-material-actions { max-width: 52%; justify-content: flex-end; }
+.project-unified-materials .project-material-name small { line-height: 1.5; }
+.project-unified-materials .project-material-name .project-material-notice,
+.project-unified-materials .project-material-changes summary { color: var(--echo-warning); }
+.project-material-changes summary, .project-check-inputs { cursor: pointer; margin-top: .4rem; font: inherit; font-size: var(--echo-caption-size); }
+.project-check-inputs { color: var(--echo-accent); background: transparent; border: 0; padding: 0; }
+.project-sharing-file-list { overflow-wrap: anywhere; max-height: 12rem; padding-left: 1.4rem; overflow: auto; }
+@container (max-width: 640px) {
+  .project-unified-materials .project-material-row { align-items: flex-start; }
+  .project-unified-materials .project-material-row .project-material-actions { padding-left: 2.95rem; width: 100%; max-width: 100%; justify-content: flex-start; }
+  .project-unified-materials .project-material-toolbar .project-state-filters { flex-wrap: wrap; }
+  .project-unified-materials .project-material-search .pd-search-inline { width: 100%; }
+}

@@ -149,6 +149,7 @@ export function Composer({
   onDismissPrediction,
   apiReady: sessionApiReady = true,
   draftOnly = false,
+  sendWaitHint,
   allowDraftModelSetup = false,
   setupHint = "暂无可用模型",
   onOpenSettings,
@@ -253,6 +254,8 @@ export function Composer({
   onDismissPrediction?: () => void;
   apiReady?: boolean;
   draftOnly?: boolean;
+  /** Report a pending recovery when the user submits a draft. */
+  sendWaitHint?: string;
   allowDraftModelSetup?: boolean;
   /** Message shown when the composer is unavailable. */
   setupHint?: string;
@@ -1240,6 +1243,10 @@ export function Composer({
   const send = async () => {
     const t = textRef.current.trim();
     if ((!t && attachmentsRef.current.length === 0 && !allowContextOnly) || sending || disabled || sendDisabled || cancelling || stopPendingRef.current !== null || workspacePickingRef.current || awaitingQuestion || submissionLock.current === scopeEpochRef.current) return;
+    if (sendWaitHint) {
+      onToast?.(sendWaitHint);
+      return;
+    }
     if (t && attachmentsRef.current.length === 0 && onControl && parseSessionControlCommand(t)) {
       await dispatchControlCommand(t);
       return;
@@ -1444,7 +1451,13 @@ export function Composer({
     // and keyCode=229. Do not send, choose a menu row or navigate
     // history until composition has actually finished.
     if (composingRef.current || e.isComposing || e.keyCode === 229) return;
-    if (draftOnly) return;
+    if (draftOnly) {
+      if (sendWaitHint && matchesShortcut("send", e)) {
+        e.preventDefault();
+        if (!e.repeat) void send();
+      }
+      return;
+    }
     if (voiceReady && voiceBinding !== "Alt" && matchesShortcut("voice", e) && !isGlobalShortcutBlocked()) {
       e.preventDefault();
       if (!e.repeat) toggleVoice();
@@ -1561,9 +1574,9 @@ export function Composer({
     : controlCommand ? `${controlCommand === "pause" ? "暂停" : "停止"}任务` : streaming ? "加入队列" : "发送";
   const primaryDisabled = stopAction
     ? stopDisabled
-    : Boolean(disabled || sendDisabled || workspacePicking || !apiReady || sending || stopBusy || awaitingQuestion || sendNowPending || !hasDraft || streaming && !onEnqueue && !controlCommand);
+    : Boolean(disabled || sendDisabled || workspacePicking || !(apiReady || sendWaitHint) || sending || stopBusy || awaitingQuestion || sendNowPending || !hasDraft || streaming && !onEnqueue && !controlCommand);
   const primaryTitle = stopAction ? (onControl ? "停止当前执行，保留会话记录。输入 /pause 可暂停任务" : "停止当前执行，保留会话记录")
-    : !apiReady ? setupHint
+    : !apiReady && !sendWaitHint ? setupHint
     : controlCommand ? `${controlCommand === "pause" ? "暂停" : "停止"}当前执行`
     : streaming ? "加入队列，当前任务完成后发送（Enter）"
     : sending ? "正在发送" : "发送消息";
@@ -1614,7 +1627,7 @@ export function Composer({
           }
         }}
       >
-        {!apiReady && (
+        {!apiReady && !sendWaitHint && (
           <div className="echo-composer__setup-hint">
             <span role="status">{setupHint}</span>
             {openSetup && <Button size="compact" onClick={openSetup}>打开模型设置</Button>}

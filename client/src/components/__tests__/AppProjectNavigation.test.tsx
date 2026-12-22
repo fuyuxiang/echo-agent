@@ -317,7 +317,7 @@ it("把项目页面的实际位置传到侧栏，离开页面后清理选中位�
 
   fireEvent.click(screen.getByRole("tab", { name: "资料与成果" }));
   expect(location).toHaveTextContent("project-no-cwd:asset");
-  fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
+  fireEvent.click(screen.getByRole("tab", { name: "讨论" }));
   await screen.findByRole("textbox", { name: "项目消息" });
   expect(location).toHaveTextContent("project-no-cwd:conversation");
 
@@ -470,7 +470,7 @@ it("创建对话期间返回项目列表，迟到结果只注册原项目", asyn
   fireEvent.click(screen.getByRole("button", { name: "查看项目" }));
   act(() => useProjectsStore.getState().setActiveProjectId("project-no-cwd", false, "conversation"));
   await screen.findByRole("button", { name: "返回项目列表" });
-  fireEvent.click(screen.getByRole("button", { name: "工作台" }));
+  fireEvent.click(screen.getByRole("tab", { name: "任务" }));
   let finish!: (id: string) => void;
   vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await sendProjectDraft();
@@ -532,7 +532,7 @@ it("未进入全局历史首屏的项目任务可以直接验收", async () => {
   }]);
   fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
   fireEvent.click(await screen.findByRole("tab", { name: "任务" }));
-  fireEvent.click(screen.getByRole("button", { name: "待验收" }));
+  fireEvent.click(screen.getByRole("button", { name: "待审核" }));
   fireEvent.click(await screen.findByRole("button", { name: /早期交付/ }));
   fireEvent.click(await screen.findByRole("button", { name: "确认验收" }));
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认验收" }));

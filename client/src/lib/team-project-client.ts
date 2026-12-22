@@ -40,7 +40,14 @@ export interface ProjectConversationSettings {
 }
 export interface ProjectMember { userId: string; username: string; displayName: string; role: ProjectRole; status: string }
 export interface ProjectMemberCandidate { userId: string; username: string; displayName: string }
-export interface ProjectCollaborationCapabilities { taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
+export interface ProjectWorkflowFeatures {
+  assignmentBatches?: boolean;
+  taskDependencies?: boolean;
+  reviewDocuments?: boolean;
+  executionLeases?: boolean;
+  deliveryEvents?: boolean;
+}
+export interface ProjectCollaborationCapabilities extends ProjectWorkflowFeatures { taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
 export const PROJECT_DELETED_MESSAGE = "共享项目已删除";
 export function projectCollaborationError(error: unknown): string {
   const text = String(error).replace(/^Error:\s*/, "");
@@ -54,16 +61,33 @@ export function projectConnectionIssue(error: string) {
   if (/error sending request|fetch|network|connect|unreachable|offline|timed?\s*out|timeout|dns|certificate|tls|ssl|服务不可用|\bHTTP 5\d\d\b/i.test(error)) return "connection";
   return undefined;
 }
-export interface TeamTask { id: string; title: string; description: string; acceptance: string; assigneeId: string | null; assigneeName: string | null; status: TeamTaskStatus; revision: number; updatedAt: number; sourceMessageId?: string | null; reviewNote?: string }
+export interface ProjectDelivery {
+  messageId?: string;
+  id: string; title: string; version: number; status: "submitted" | "accepted" | "returned" | "published";
+  submitterId: string; reviewerId?: string | null; reviewedBy?: string | null; submittedAt: number; reviewedAt?: number;
+  reviewNote?: string; note?: string; documentId?: string; byteSize: number; publishedAt?: number;
+}
+export interface TaskDocument { id: string; title: string; version?: number }
+export interface TeamTask {
+  assignmentSources?: { id: string; revision: number }[];
+  assignmentId?: string; assignmentItemId?: string; creatorId?: string; reviewerId?: string;
+  executor?: "human" | "echo"; collaboratorIds?: string[]; expertIds?: string[]; dueAt?: string;
+  expectedOutputs?: string; dependencyIds?: string[]; sourceMessageIds?: string[]; inputResources?: TaskDocument[];
+  delivery?: ProjectDelivery; deliveries?: ProjectDelivery[]; deliveryStatus?: ProjectDelivery["status"];
+  publishedDocument?: TaskDocument; dependencyIssue?: string; executionBusy?: boolean;
+  executionGrant?: { id: string; deviceId: string; expiresAt: number; revision: number };
+  id: string; title: string; description: string; acceptance: string; assigneeId: string | null; assigneeName: string | null; status: TeamTaskStatus; revision: number; updatedAt: number; sourceMessageId?: string | null; reviewNote?: string }
 export interface ProjectDecision { id: string; content: string; rationale: string; status: "proposed" | "active" | "superseded" | "retired"; sourceTaskId: string | null; sourceDocumentId: string | null; supersedesId: string | null; revision: number; sourceMessageId?: string | null; history?: {content: string; rationale: string; updatedAt: number; revision: number; status: string}[] }
 export interface SharedAsset { id: string; familyId: string; title: string; version: number; status: string; failReason?: string; ftsStatus: string; byteSize: number; currentDocumentId: string | null; updatedAt: number }
 export interface ProjectRun { id: string; taskId: string; actorId: string; sessionId: string; status: "running" | "completed" | "failed" | "cancelled"; modelId: string | null; expertName: string | null; expertVersion: string | null; summary: string; updatedAt: number }
-export interface TeamProjectSnapshot extends TeamProject { comments?: {id: string; content: string; createdAt: number; actorName: string}[]; runs?: ProjectRun[]; members: ProjectMember[]; tasks: TeamTask[]; decisions: ProjectDecision[]; assets: SharedAsset[]; events: { id: string; kind: string; resourceId: string; createdAt: number; actorName: string }[] }
+export interface TeamProjectSnapshot extends TeamProject, ProjectWorkflowFeatures { comments?: {id: string; content: string; createdAt: number; actorName: string}[]; runs?: ProjectRun[]; members: ProjectMember[]; tasks: TeamTask[]; decisions: ProjectDecision[]; assets: SharedAsset[]; events: { id: string; kind: string; resourceId: string; createdAt: number; actorName: string }[] }
 export interface ProjectCitation { id: string; title: string; quote: string; resourceId: string; kind: string; openUrl: string }
 export interface ProjectAnswer { answer: string; verification: string; insufficient: boolean; projectRevision: number; updatedAt: number; gaps: string[]; citations: ProjectCitation[] }
-export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
+export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { autoGrant?: {id: string; deviceId: string; assertCurrent: () => void}; expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
 export type OpenTeamExecution = (project: TeamProjectSnapshot, run: ProjectRun) => Promise<void>;
-export type ProjectAction = "createComment" | "capabilities" | "memberCandidates" | "updateMember" | "list" | "create" | "snapshot" | "update" | "delete" | "addMember" | "removeMember" | "createTask" | "updateTask" | "claimTask" | "createDecision" | "updateDecision" | "ask" | "conversation" | "sendConversationMessage" | "searchConversationDocuments" | "setConversationExpert" | "removeConversationExpert" | "clearConversationExpertMemory" | "retryConversationReply" | "editConversationMessage" | "retractConversationMessage" | "conversationSettings" | "updateConversationSettings" | "readConversation";
+export type ProjectAction = "planAssignments" | "createAssignments" | "updateTaskDependencies"
+  | "grantExecution" | "revokeExecution" | "projectEvents"
+  | "submitDelivery" | "reviewDelivery" | "publishDelivery" | "createComment" | "capabilities" | "memberCandidates" | "updateMember" | "list" | "create" | "snapshot" | "update" | "delete" | "addMember" | "removeMember" | "createTask" | "updateTask" | "claimTask" | "createDecision" | "updateDecision" | "ask" | "conversation" | "sendConversationMessage" | "searchConversationDocuments" | "setConversationExpert" | "removeConversationExpert" | "clearConversationExpertMemory" | "retryConversationReply" | "editConversationMessage" | "retractConversationMessage" | "conversationSettings" | "updateConversationSettings" | "readConversation";
 export function teamProjectRequest<T>(action: ProjectAction, projectId?: string, body?: unknown, resourceId?: string, operation = captureTeamProjectOperation()): Promise<T> {
   operation.assertCurrent();
   return invoke<T>("org_project_request", { action, projectId: projectId ?? null, resourceId: resourceId ?? null, body: body ?? null, expectedGeneration: operation.expectedGeneration }).catch(error => { throw new Error(projectCollaborationError(error)); });
@@ -74,7 +98,7 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     const value = await teamProjectRequest<ProjectCollaborationCapabilities>("capabilities", undefined, undefined, undefined, operation);
     if (!value || !Number.isInteger(value.version) || value.version < 1) throw new Error("协作服务返回的功能版本不兼容，请联系管理员更新服务。");
     const capabilities = { version: value.version, memberSearch: value.memberSearch === true, memberRoles: value.memberRoles === true, idempotentCreate: value.idempotentCreate === true } as ProjectCollaborationCapabilities;
-    for (const feature of ["taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectConversationSettings", "projectUnread"] as const) {
+    for (const feature of ["taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
       if (value[feature] === true) capabilities[feature] = true;
     }
     return capabilities;
@@ -99,3 +123,27 @@ export const bindTeamProjectSession = (sessionId: string, projectId: string, tas
   operation.assertCurrent();
   return invoke<void>("org_bind_project_session", { sessionId, projectId, taskId: taskId ?? null, expectedGeneration: operation.expectedGeneration });
 };
+
+export async function teamSubmitDelivery(projectId: string, taskId: string, filePath: string,
+  body: { expectedRevision: number; clientRequestId: string; note?: string }, operation = captureTeamProjectOperation()) {
+  operation.assertCurrent();
+  const result = await invoke<{ delivery: ProjectDelivery; revision: number }>("org_project_submit_delivery", {
+    request: { projectId, taskId, filePath, ...body }, expectedGeneration: operation.expectedGeneration,
+  });
+  operation.assertCurrent();
+  return result;
+}
+
+export async function teamReadDelivery(projectId: string, taskId: string, deliveryId: string, operation = captureTeamProjectOperation()) {
+  operation.assertCurrent();
+  const data = await invoke<ArrayBuffer>("org_project_read_delivery", { projectId, taskId, deliveryId, expectedGeneration: operation.expectedGeneration });
+  operation.assertCurrent();
+  return new Uint8Array(data);
+}
+
+export async function teamSaveDelivery(projectId: string, taskId: string, deliveryId: string, title: string, operation = captureTeamProjectOperation()) {
+  operation.assertCurrent();
+  const path = await invoke<string | null>("org_project_save_delivery", { projectId, taskId, deliveryId, suggestedName: title, expectedGeneration: operation.expectedGeneration });
+  operation.assertCurrent();
+  return path;
+}

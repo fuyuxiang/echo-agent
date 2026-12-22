@@ -105,10 +105,20 @@ window.__echoTwoAccountProjectUi = async scope => {
   const workspace = () => document.querySelector('.project-workspace');
   const localProject = async () => (await call('projects_load')).find(project => project.name === state.projectName);
   const snapshot = () => team('snapshot');
-  const tab = async label => (await wait(() => {
-    const item = workspace()?.querySelector(`[role="tab"][aria-label="${CSS.escape(label)}"]`);
-    return visible(item) && item;
-  }, `Workbench tab ${label}`)).click();
+  const tab = async label => {
+    const selector = `[role="tablist"][aria-label="项目内容"] [role="tab"][aria-label="${CSS.escape(label)}"]`;
+    const selected = () => workspace()?.querySelector(selector)?.getAttribute('aria-selected') === 'true';
+    const item = await wait(() => {
+      const candidate = workspace()?.querySelector(selector);
+      return visible(candidate) && candidate;
+    }, `Project tab ${label}`);
+    if (!selected()) {
+      const close = workspace()?.querySelector('.project-side-panel[role="dialog"] .project-panel-close');
+      if (visible(close)) close.click();
+      item.click();
+    }
+    await wait(selected, `Selected project tab ${label}`);
+  };
 
   async function accountReady() {
     const account = await wait(async () => {
@@ -169,15 +179,9 @@ window.__echoTwoAccountProjectUi = async scope => {
     await wait(() => visible(workspace()) && [...workspace().querySelectorAll('h1')].some(title => text(title) === state.projectName), 'Selected exact project workspace');
   }
 
-  async function workbench() {
-    await openProject();
-    if (visible(workspace()?.querySelector('.project-conversation-shell'))) await click(workspace, '工作台');
-    await wait(() => visible(workspace()?.querySelector('[role="tablist"]')), 'Real project workbench rendered');
-  }
-
   async function conversation() {
     await openProject();
-    if (!visible(workspace()?.querySelector('.project-conversation-shell'))) await click(workspace, '项目对话');
+    await tab('讨论');
     await wait(() => visible(workspace()?.querySelector('.project-conversation__composer textarea')), 'Real shared conversation rendered');
   }
 
@@ -202,8 +206,8 @@ window.__echoTwoAccountProjectUi = async scope => {
   }
 
   async function participants() {
-    await workbench();
-    const trigger = await wait(() => [...(workspace()?.querySelectorAll('.project-participants-trigger') ?? [])].find(visible), 'Participant management UI');
+    await openProject();
+    const trigger = await wait(() => [...(workspace()?.querySelectorAll('.project-surface-heading .project-participants-trigger') ?? [])].find(visible), 'Participant management UI');
     trigger.click();
     return wait(() => dialog('项目参与者'), 'Participant dialog');
   }
@@ -274,7 +278,7 @@ window.__echoTwoAccountProjectUi = async scope => {
   }
 
   async function taskDetails() {
-    await workbench();
+    await openProject();
     await tab('任务');
     const panel = () => [...(workspace()?.querySelectorAll('.project-task-inline,[role="dialog"]') ?? [])]
       .find(item => visible(item) && item.getAttribute('aria-label') === `任务：${state.taskTitle}`);
@@ -388,9 +392,9 @@ window.__echoTwoAccountProjectUi = async scope => {
     if (!existing) {
       const panel = await taskDetails();
       const action = await wait(() => [...panel.querySelectorAll('.project-output-grid > div')]
-        .find(item => text(item.querySelector('strong')) === state.fileName && button(item, '发布到项目讨论')), 'Real generated artifact publish button');
-      await click(() => action, '发布到项目讨论');
-      await click(() => dialog('将成果发布到项目讨论？'), '发布成果');
+        .find(item => text(item.querySelector('strong')) === state.fileName && button(item, '共享给全体成员评审')), 'Real generated artifact publish button');
+      await click(() => action, '共享给全体成员评审');
+      await click(() => dialog('共享待审核文件给全体项目成员？'), '共享评审稿');
     }
     const asset = await wait(readReady, 'Organization indexed the file published through the desktop UI', 200_000);
     await conversation();

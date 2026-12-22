@@ -335,10 +335,10 @@ async fn handle_notification_checked(
             } else {
                 (chunk.base.output.clone(), None)
             };
+            let decoded_output =
+                echo_agent_tools::computer::output_decode::decode_output_bytes(&chunk.base.output);
             let bash_output = ToolOutput::Bash(BashOutput {
-                output_for_prompt: BashOutput::make_output_for_prompt(&String::from_utf8_lossy(
-                    &chunk.base.output,
-                )),
+                output_for_prompt: BashOutput::make_output_for_prompt(&decoded_output),
                 output,
                 exit_code: 0,
                 command: chunk.base.command.clone(),
@@ -357,9 +357,7 @@ async fn handle_notification_checked(
                 acp::ToolCallUpdateFields::new()
                     .status(Some(acp::ToolCallStatus::InProgress))
                     .content(Some(vec![acp::ToolCallContent::from(
-                        acp::ContentBlock::Text(acp::TextContent::new(
-                            String::from_utf8_lossy(&chunk.base.output).into_owned(),
-                        )),
+                        acp::ContentBlock::Text(acp::TextContent::new(decoded_output)),
                     )]))
                     .raw_output(serde_json::to_value(&bash_output).ok()),
             ));

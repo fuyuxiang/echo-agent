@@ -1,5 +1,6 @@
 // Isolated UI acceptance data; never imported by the production application.
 import React from "react";
+import { assignmentReview } from "./project-assignment-review";
 import { createRoot } from "react-dom/client";
 import "../../src/styles/index.css";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
@@ -33,7 +34,8 @@ const shared:TeamProjectSnapshot = {id:"00000000-0000-4000-8000-000000000001",na
 const remote:TeamProjectSnapshot = {...structuredClone(shared),id:"00000000-0000-4000-8000-000000000002",name:"客户交付",role:params.has("remoteAdmin") ? "admin" : "viewer"};
 shared.comments=[]; remote.comments=[];
 const workspaceReview=params.get("surface")==="workspace";
-const scopeReview=params.has("discussionScopes");
+const assignment = params.get("surface") === "assignment" ? assignmentReview(project, shared) : undefined;
+const scopeReview=params.has("discussionScopes") || !!assignment;
 const projectMessages: ProjectChatMessage[] = workspaceReview || scopeReview ? [{
  id: "review-project-topic", sequence: 1, createdAt: Date.now() - 2000, text: "本轮验收使用项目需求说明中的三项关键场景。",
  author: { id: "self", name: "我", kind: "human" },
@@ -54,7 +56,11 @@ const deletedProjects = new Set(params.has("linkedDeleted") ? [shared.id] : []);
 const callbacks = new Map<number, unknown>();
 Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:boolean)=>{organizationOffline=offline;},__TAURI_INTERNALS__:{metadata:{currentWindow:{label:"main"},currentWebview:{label:"main"}},transformCallback:(callback:unknown)=>{const id=callbacks.size+1;callbacks.set(id,callback);return id;},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(command:string,args:any={})=>{
  calls.push({command,args});
+ if(assignment && ["org_project_publish_discussion_output", "read_text_file", "org_preview_document"].includes(command)){
+   return assignment(command,args.request ?? args,args.resourceId);
+ }
  switch(command){
+  case "agents_get":if(assignment)return expert.raw;return [];
   case "agents_list":return params.has("projectPicker") ? [expert, ...pickerExperts] : [expert];
   case "agents_definition_settings":return structuredClone(settings);
   case "agents_configure_definition":settings=args.settings;return args.raw;
@@ -67,7 +73,11 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
    if(organizationOffline)throw new Error("refresh organization session: error sending request for url (https://isolated.example/api/v1/auth/refresh)");
    if(params.get("service")==="unsupported")throw new Error("接口不存在");
    if(args.action==="list")return structuredClone([...(created?[shared]:[]),remote].filter(project=>!deletedProjects.has(project.id)));
-   if(args.action==="capabilities")return {version:5,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
+   if(args.action==="capabilities")return {version:6,assignmentBatches:!!assignment,taskDependencies:!!assignment,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
+   if (assignment && args.projectId === shared.id) {
+     const result = assignment(args.action, args.body, args.resourceId);
+     if (result !== undefined) return result;
+   }
    if(args.action==="conversation"&&scopeReview)return {messages:[{id:"org-discussion",sequence:1,createdAt:Date.now(),author:{id:"a",name:"项目负责人",kind:"human"},text:"这条消息只在组织讨论中显示。"}],experts:[],hasOlder:false};
    if(args.action==="delete"){
     const target=args.projectId===remote.id?remote:args.projectId===shared.id?shared:undefined;

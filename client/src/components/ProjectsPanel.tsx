@@ -355,7 +355,7 @@ export function ProjectsPanel({
         <ProjectDetailView
           key={openProject.id}
           project={openProject}
-          actions={<ProjectActions name={name} onEnter={() => navigateProject(openProject.id)} onStart={start}
+          actions={items => <ProjectActions items={items} name={name} onEnter={() => navigateProject(openProject.id)} onStart={start}
             onRename={!sharedId || shared?.role === "admin" ? () => handleRename(name, openProject, sharedId) : undefined}
             onDelete={returnFocus => confirmLocalRemoval(openProject, name, sharedRecord, returnFocus)}
             onDeleteShared={shared?.role === "admin" ? returnFocus => confirmSharedDeletion(shared, returnFocus) : undefined}
@@ -417,8 +417,9 @@ export function ProjectsPanel({
 // Project actions
 // ============================================================
 
-function ProjectActions({ name, onEnter, onStart, onRename, onDelete, onDeleteShared, deleteLabel }: {
+function ProjectActions({ items, name, onEnter, onStart, onRename, onDelete, onDeleteShared, deleteLabel }: {
   name: string;
+  items?: { label: string; action: () => void; disabled?: boolean }[];
   onEnter: () => void;
   onStart?: (returnFocus: HTMLButtonElement | null) => void;
   onRename?: () => void;
@@ -433,6 +434,8 @@ function ProjectActions({ name, onEnter, onStart, onRename, onDelete, onDeleteSh
     {({ close, triggerRef }) => <>
       <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onEnter(); }}>进入项目</button>
       {onStart && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onStart(triggerRef.current); }}>发起项目任务</button>}
+      {items?.map(item => <button type="button" key={item.label} role="menuitem" className="topbar-actions__item"
+        disabled={item.disabled} onClick={() => { close(true); item.action(); }}>{item.label}</button>)}
       {onRename && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onRename(); }}>重命名</button>}
       {(onDelete || onDeleteShared) && <div className="project-card2__menu-sep" role="separator" />}
       {onDelete && <button type="button" role="menuitem" className="topbar-actions__item resource-action--danger" onClick={() => { close(true); onDelete(triggerRef.current); }}>{deleteLabel}</button>}

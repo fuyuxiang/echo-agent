@@ -10,8 +10,9 @@ const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/exper
 let browser;
 try {
   browser = await (await reviewChromium()).launch({ headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) });
-  for (const [width, height] of [[1280, 800], [1024, 680], [420, 900]]) for (const theme of ['light', 'dark']) {
+  for (const [width, height] of [[1280, 720], [1366, 768], [1440, 900], [1920, 1080], [1024, 680], [420, 900]]) for (const theme of ['light', 'dark']) {
     const page = await browser.newPage({ viewport: { width, height } });
+    page.setDefaultTimeout(18000);
     const errors = []; page.on('pageerror', e => errors.push(e.message));
     try {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=workspace&theme=${theme}`);
@@ -40,27 +41,40 @@ try {
       await projectDocument.click();
       const projectPreview = page.getByRole('dialog', { name: '预览：需求说明.md' });
       await projectPreview.getByText('项目上下文复用、进度呈现和成果管理应形成完整流程。', { exact: true }).waitFor();
-      await projectPreview.getByRole('button', { name: '关闭文件预览' }).click();
+      await page.getByRole('button', { name: '关闭文件预览' }).click();
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '查看文档 需求说明.md 版本 1');
       await page.screenshot({ path: join(output, `${width}-${theme}-conversation.png`), fullPage: true });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `conversation overflow at ${width}/${theme}`);
       const chatBeforeDetails = await conversation.boundingBox();
       const detailsTrigger = page.getByRole('button', { name: '项目详情', exact: true });
       await detailsTrigger.click();
-      const projectDetails = page.getByRole('dialog', { name: '项目详情' });
+      const projectDetails = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '项目详情' });
       await projectDetails.getByRole('heading', { name: '项目文档' }).waitFor();
-      assert.deepEqual(await conversation.boundingBox(), chatBeforeDetails, 'Opening details must not resize the discussion');
-      assert.equal((await projectDetails.boundingBox()).width, Math.min(384, width), 'Details retain the approved overlay width');
+      const withDetails = await conversation.boundingBox();
+      if (width < 880) assert.deepEqual(withDetails, chatBeforeDetails, 'Drawer keeps discussion width');
+      else assert.equal(Math.round(withDetails.width + (await projectDetails.boundingBox()).width), Math.round(chatBeforeDetails.width), 'Docked panel and discussion share available space');
+      const panelWidth = (await projectDetails.boundingBox()).width;
+      assert.ok(panelWidth >= 280 && panelWidth <= 320, 'Context panel fits the project width');
       assert.ok(await projectDetails.getByRole('button', { name: '关闭项目详情' }).evaluate(button => button === document.activeElement), 'Drawer close control receives keyboard focus');
       await page.screenshot({ path: join(output, `${width}-${theme}-conversation-details.png`), fullPage: true });
       await page.keyboard.press('Escape');
       await projectDetails.waitFor({ state: 'hidden' });
       assert.ok(await detailsTrigger.evaluate(button => button === document.activeElement), 'Escape restores details trigger focus');
       await detailsTrigger.click();
-      const overlay = await page.locator('.project-conversation-details__overlay').boundingBox();
-      await page.mouse.click(overlay.x + 4, overlay.y + overlay.height / 2);
+      if (width < 880) {
+        const overlay = await page.locator('.project-panel-overlay').boundingBox();
+        await page.mouse.click(overlay.x + 4, overlay.y + overlay.height / 2);
+      } else await detailsTrigger.click();
       await projectDetails.waitFor({ state: 'hidden' });
       await detailsTrigger.click();
+      if (width === 1440 || width === 420) {
+        await projectDetails.getByRole('button', { name: '管理项目记忆与决定' }).click();
+        const decisions = page.getByRole('dialog', { name: /项目记忆与文档/ });
+        await decisions.getByText(/需求排序统一采用/).first().waitFor();
+        await page.screenshot({ path: join(output, `${width}-${theme}-decisions.png`), fullPage: true });
+        await page.keyboard.press('Escape');
+        await decisions.waitFor({ state: 'hidden' });
+      }
       await projectDetails.getByRole('button', { name: '关闭项目详情' }).click();
       if (width === 1280 && theme === 'light') {
         const origin = conversation.locator('[data-msg-id="review-project-topic"]');
@@ -76,9 +90,9 @@ try {
         await page.waitForFunction(() => document.activeElement?.getAttribute('data-msg-id') === 'review-project-topic');
         await origin.getByRole('button', { name: '任务 · 核对讨论中的验收事项' }).waitFor();
       }
-      await page.getByRole('button', { name: '工作台', exact: true }).click();
-      assert.equal(await page.getByRole('tab', { name: '概览', exact: true }).getAttribute('aria-selected'), 'true');
-      assert.equal(await page.getByRole('tab').count(), 4);
+      assert.equal(await page.getByRole('tab', { name: '讨论', exact: true }).getAttribute('aria-selected'), 'true');
+      assert.equal(await page.getByRole('tab').count(), 3);
+      await page.locator('.project-resume > summary').click();
       if (width === 420) {
         for (const narrowWidth of [360, 420]) {
           await page.setViewportSize({ width: narrowWidth, height });
@@ -107,6 +121,17 @@ try {
       const preview = page.getByRole('dialog', { name: '预览：竞品分析报告.md' });
       await preview.getByText('项目上下文复用、进度呈现和成果管理应形成完整流程。', { exact: true }).waitFor();
       await page.screenshot({ path: join(output, `${width}-${theme}-preview.png`), fullPage: true });
+      const review = preview.getByRole('group', { name: '审核任务成果' });
+      await review.getByRole('button', { name: '确认验收' }).waitFor();
+      if (width === 1440 || width === 420) {
+        await review.getByRole('button', { name: '退回修改' }).click();
+        const correction = page.getByRole('dialog', { name: '退回任务修改' });
+        await correction.getByRole('textbox', { name: '退回原因' }).fill('请补充客户原始反馈，标注三项建议的来源。');
+        await page.screenshot({ path: join(output, `${width}-${theme}-revision.png`), fullPage: true });
+        await correction.getByRole('button', { name: '取消' }).click();
+        await page.getByRole('button', { name: '舍弃修改', exact: true }).click();
+        await correction.waitFor({ state: 'hidden' });
+      }
       await preview.getByRole('button', { name: '用于新任务' }).click();
       await page.getByRole('group', { name: '本次项目资料' }).waitFor();
       const draft = page.getByRole('textbox', { name: '输入问题或任务' });
@@ -119,6 +144,7 @@ try {
       assert.match(started.args.attachments[0], /^\/review\/project-files\//);
       await page.getByRole('tab', { name: '任务', exact: true }).click();
       await page.locator('.project-task-row').filter({ hasText: '形成下一季度产品路线图' }).click();
+      if (width === 1440 || width === 420) await page.screenshot({ path: join(output, `${width}-${theme}-running.png`), fullPage: true });
       await page.getByRole('button', { name: '暂停任务', exact: true }).click();
       await page.waitForFunction(() => window.reviewCalls.some(c => c.command === 'agent_cancel' && c.args.sessionId === 'roadmap-session' && c.args.cancelAction === 'pause'));
       await page.getByRole('button', { name: '继续任务', exact: true }).click();
@@ -127,10 +153,13 @@ try {
       await page.locator('.project-task-row').filter({ hasText: '竞品分析与产品机会点' }).click();
       await page.getByRole('button', { name: '确认验收', exact: true }).click();
       await page.getByRole('dialog', { name: '确认验收任务？' }).getByRole('button', { name: '确认验收', exact: true }).click();
-      await page.getByRole('tab', { name: '动态', exact: true }).click();
+      await page.getByRole('button', { name: '返回任务列表' }).click();
+      await page.getByRole('button', { name: /更多操作$/ }).first().click();
+      await page.getByRole('menuitem', { name: '活动记录' }).click();
       await page.getByRole('textbox', { name: '给项目留个言' }).fill('下周优先验证成果复用流程。');
       await page.getByRole('button', { name: '发布留言' }).click();
       await page.getByText('下周优先验证成果复用流程。', { exact: false }).waitFor();
+      await page.getByRole('button', { name: '关闭活动记录' }).click();
       const closedContext = page.getByRole('button', { name: '展开项目上下文' });
       if (await closedContext.count()) await closedContext.click();
       await page.getByRole('button', { name: '管理项目定时工作' }).click();
@@ -160,7 +189,7 @@ try {
       assert.deepEqual(report.skills, []);
       assert.deepEqual(report.connectorIds, []);
       await schedules.getByRole('button', { name: '关闭任务详情' }).click();
-      await page.getByRole('button', { name: '收起项目上下文' }).first().click();
+      await page.locator('.project-side-panel').getByRole('button', { name: '收起项目上下文' }).click();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `overflow at ${width}/${theme}`);
       assert.deepEqual(errors, []);
       console.log(`PASS ${width}x${height} ${theme}: @Echo → source → versioned preview; task reference; pause; accept; comment; schedule`);
@@ -182,7 +211,7 @@ try {
       const discussion = page.getByRole('region', { name: '项目对话', exact: true });
       await discussion.getByRole('heading', { name: '开始项目讨论', exact: true }).waitFor();
       await page.evaluate(() => document.fonts.ready);
-      assert.equal(await page.getByRole('button', { name: '讨论会话', exact: true }).getAttribute('aria-current'), 'page');
+      assert.equal(await page.getByRole('tab', { name: '讨论', exact: true }).getAttribute('aria-selected'), 'true');
       const input = discussion.getByRole('textbox', { name: '项目消息', exact: true });
       await discussion.getByRole('button', { name: '提及成员', exact: true }).click();
       assert.equal(await input.inputValue(), '@');
@@ -218,7 +247,7 @@ try {
       await discussion.locator('.project-conversation__empty').click();
       await page.screenshot({ path: join(output, `${width}-${theme}-empty-discussion.png`), fullPage: true });
       await page.getByRole('button', { name: '项目详情', exact: true }).click();
-      const details = page.getByRole('dialog', { name: '项目详情', exact: true });
+      const details = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '项目详情', exact: true });
       await details.getByRole('heading', { name: '项目文档', exact: true }).waitFor();
       await page.screenshot({ path: join(output, `${width}-${theme}-empty-details.png`), fullPage: true });
       await page.keyboard.press('Escape');
@@ -257,8 +286,8 @@ try {
       assert.equal(await input.inputValue(), '组织讨论草稿');
       await personal.click();
       assert.equal(await input.inputValue(), '本机讨论草稿');
-      await page.getByRole('button', { name: '工作台', exact: true }).click();
-      await page.getByRole('button', { name: '讨论会话', exact: true }).click();
+      await page.getByRole('tab', { name: '任务', exact: true }).click();
+      await page.getByRole('tab', { name: '讨论', exact: true }).click();
       await thread.getByText(localText).waitFor();
       assert.equal(await input.inputValue(), '本机讨论草稿');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);

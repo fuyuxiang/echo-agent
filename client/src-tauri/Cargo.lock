@@ -3982,6 +3982,7 @@ dependencies = [
  "echo-agent-version",
  "echo-agent-workspace-types",
  "educe",
+ "encoding_rs",
  "flate2",
  "fs2",
  "futures",

@@ -40,23 +40,23 @@ try {
     await page.getByRole("button", {name:"关闭面板",exact:true}).click();
 
     await page.goto(`${base}?surface=workbench&workspace=missing&theme=${theme}`);
-    const workspaceNotice = page.getByRole("region", { name: "工作目录状态" });
-    await workspaceNotice.waitFor();
+    const warning = page.locator(".toast").filter({ hasText: "此对话的工作目录可能已被重命名或删除" });
+    await warning.waitFor();
+    await warning.hover();
     if (width < 900) await page.getByRole("button", {name:"收起侧边栏",exact:true}).click();
-    assert.ok(await workspaceNotice.getByText("此对话的工作目录可能已被重命名或删除", { exact: true }).isVisible());
-    assert.ok(await workspaceNotice.getByRole("button", { name: "在新目录继续", exact: true }).isVisible());
-    assert.ok(await workspaceNotice.getByText("在新目录继续会创建新的接续对话，只保留对话记录，不会迁移原目录中的文件或成果。").isVisible());
-    assert.equal(await page.locator(".toast").filter({ hasText: "此对话的工作目录可能已被重命名或删除" }).count(), 0,
-      "Workspace state must stay beside the composer instead of timing out as a toast");
+    await warning.hover();
+    assert.equal(await warning.locator(".toast__message").textContent(), "此对话的工作目录可能已被重命名或删除");
+    assert.equal(await warning.locator("details,.toast__actions").count(), 0, "Missing directory feedback must stay one sentence");
     assert.equal(await page.locator(".session-workspace-warning").count(), 0, "The large inline warning must be removed");
-    const noticeBounds = await workspaceNotice.boundingBox();
-    assert.ok(noticeBounds.x >= 0 && noticeBounds.x + noticeBounds.width <= width + 1,
-      "The persistent workspace notice must fit desktop and narrow windows");
-    await page.screenshot({path:join(output, `missing-notice-${width}-${theme}.png`)});
+    const toastBounds = await warning.boundingBox();
+    assert.ok(toastBounds.x >= 0 && toastBounds.x + toastBounds.width <= width + 1 && toastBounds.y > 750,
+      "The ordinary bottom toast must fit desktop and narrow windows");
+    await page.screenshot({path:join(output, `missing-toast-${width}-${theme}.png`)});
+    await warning.getByRole("button", { name: "关闭提示", exact: true }).click();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await page.waitForFunction(() => window.workbenchCalls.filter(c => c.command === "agent_session_workspace_status").length >= 2);
-    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "review_toast").length), 0,
-      "A repeated workspace check must not raise a toast");
+    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "review_toast").length), 1,
+      "A repeated workspace check must not resurface the dismissed warning");
     const input = page.getByRole("textbox").last();
     await input.fill("保留这条草稿");
     await input.press("Enter");
@@ -68,21 +68,13 @@ try {
     await openWorkspaceView(page, "文件");
     const openFolder = directory.getByRole("button", {name:"打开文件夹",exact:true});
     assert.ok(await openFolder.isDisabled());
-    if (await workspaceNotice.isVisible()) {
-      assert.equal(await directory.getByRole("button", { name: "恢复连接", exact: true }).count(), 0,
-        "The directory panel must not duplicate the composer notice actions while both are visible");
-    } else {
-      await directory.getByRole("button", { name: "恢复连接", exact: true }).waitFor();
-    }
-    await page.getByRole("button", {name:"关闭面板",exact:true}).click();
-    await workspaceNotice.getByRole("button", { name: "恢复连接", exact: true }).click();
-    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "review_toast").length), 0);
+    await directory.getByRole("button", { name: "恢复连接", exact: true }).click();
+    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "review_toast").length), 1);
     await page.screenshot({path:join(output, `missing-${width}-${theme}.png`)});
     await page.evaluate(() => { window.workspaceReady = true; });
-    await workspaceNotice.getByRole("button", { name: "恢复连接", exact: true }).click();
+    await page.getByRole("button", {name:"恢复连接",exact:true}).click();
     await page.waitForFunction(() => window.workspaceReloaded);
-    await page.locator(".chatview__workspace-notice").waitFor({ state: "detached" });
-    await openWorkspaceView(page, "文件");
+    await directory.getByRole("button", { name: "恢复连接", exact: true }).waitFor({ state: "detached" });
     await openFolder.click();
     await page.waitForFunction(() => window.workbenchCalls.some(c => c.command === "open_path" && c.args.path.includes("desktop-client")));
     await page.getByRole("button", {name:"关闭面板",exact:true}).click();

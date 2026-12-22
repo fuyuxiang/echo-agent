@@ -61,3 +61,18 @@ it("编辑工作内容时保留原有的非每周计划", async () => {
   await waitFor(() => expect(api.save).toHaveBeenCalledOnce());
   expect(api.save.mock.calls[0][0]).toMatchObject({ prompt: "整理结果", schedule });
 });
+
+it.each([
+  ["每天汇总待审核的交付", { freq: "DAILY" }],
+  ["每周三整理进展", { freq: "WEEKLY", byday: ["WE"] }],
+  ["每月15日检查项目资料", { freq: "MONTHLY", bymonthday: [15] }],
+])("以讨论中的周期要求生成待确认的本机计划 %s", async (prompt, expected) => {
+  render(<ProjectAutomationsDialog project={project} seed={{ name: "跟进", prompt }}
+    data={{ automations: [], records: [], loading: false, error: "", refresh: vi.fn().mockResolvedValue(undefined) }}
+    models={[{ id: "m", label: "模型" }]} defaultModelId="m" onClose={vi.fn()} />);
+  expect(api.save).not.toHaveBeenCalled();
+  expect(screen.getByRole("textbox", { name: "执行内容" })).toHaveValue(prompt);
+  fireEvent.click(screen.getByRole("button", { name: "保存定时工作" }));
+  await waitFor(() => expect(api.save).toHaveBeenCalledOnce());
+  expect(api.save.mock.calls[0][0]).toMatchObject({ projectId: "p", prompt, schedule: expected, projectWeeklyReport: false });
+});

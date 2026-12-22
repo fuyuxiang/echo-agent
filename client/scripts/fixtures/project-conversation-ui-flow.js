@@ -5,7 +5,7 @@
   const conversation = () => workspace()?.querySelector(".project-conversation-shell");
   const composer = () => conversation()?.querySelector(".project-conversation__composer textarea");
   const details = () => conversation()?.querySelector('aside[aria-label="项目详情"]');
-  const selectedAttachment = () => conversation()?.querySelector('[aria-label="即将发送的资料"]');
+  const selectedAttachment = () => conversation()?.querySelector('[aria-label="即将发送的资料和提及"]');
   const rowById = id => [...(conversation()?.querySelectorAll("article[data-msg-id]") ?? [])]
     .find(row => row.dataset.msgId === id);
   const rows = kind => [...(conversation()?.querySelectorAll("article[data-msg-id]") ?? [])]
@@ -25,7 +25,8 @@
 
   async function openConversation(ctx) {
     await ctx.wait(() => ctx.visible(workspace()), "已打开当前验收项目");
-    if (!ctx.visible(conversation())) await ctx.click(workspace, "项目对话");
+    if (!ctx.visible(conversation())) (await waitButton(ctx, workspace, "讨论")).click();
+    if (details()?.getAttribute("role") === "dialog") (await waitButton(ctx, details, "关闭项目详情")).click();
     return ctx.wait(() => ctx.visible(composer()) && composer(), "项目讨论输入框");
   }
 
@@ -88,10 +89,14 @@
   async function publishExpert(ctx, state) {
     const name = configuredName(ctx, state);
     await openConversation(ctx);
-    if (!ctx.visible(details())) await ctx.click(workspace, "项目详情");
+    if (!ctx.visible(details())) (await waitButton(ctx, workspace, "项目详情")).click();
     await ctx.wait(() => ctx.visible(details()), "项目详情中的专家");
-    const listed = () => [...(details()?.querySelectorAll(".project-conversation-details__expert strong") ?? [])]
-      .some(el => text(el) === name || text(el).startsWith(`${name} · v`));
+    const listed = () => {
+      const experts = [...(details()?.querySelectorAll(".project-person-details section") ?? [])]
+        .find(section => text(section.querySelector("h3")).startsWith("AI 专家"));
+      return [...(experts?.querySelectorAll("button.project-person strong") ?? [])]
+        .some(el => text(el) === name || text(el).startsWith(`${name} · v`));
+    };
     if (state.usePublishedExpert || state.resume && listed()) {
       await ctx.wait(listed, `已添加到此项目的专家“${name}”`);
       return name;
@@ -254,7 +259,7 @@
     const title = taskName(ctx, state);
     ctx.assert(source, "验收任务需要已发送的来源消息 ID");
     const taskCard = () => rows("system").find(row => referenceButtons(row)
-      .some(button => text(button) === `任务 · ${title}`));
+      .some(button => button.getAttribute("aria-label") === `任务 · ${title}`));
     const existing = state.resume && taskCard();
     if (existing) {
       await openQuoted(ctx, existing.dataset.msgId, source);
@@ -336,7 +341,7 @@
       ctx.assert(!ctx.visible(error), `真实文档预览失败：${text(error)}`);
       return ctx.visible(body) && text(body).includes(fileNeedle);
     }, "打开 Echo 引用并核对实际发布的文档正文", 90000);
-    (await waitButton(ctx, () => ctx.dialog(title), "关闭文件预览")).click();
+    (await waitButton(ctx, () => ctx.dialog(title)?.closest(".project-side-panel"), "关闭文件预览")).click();
     return { echoQuestionId: sent.id, echoMessageId: answerId, echoText: messageText(answer),
       originalMessageId: source, openedDocument: fileName, verifiedFileNeedle: fileNeedle, extractiveFallback: extracted };
   }

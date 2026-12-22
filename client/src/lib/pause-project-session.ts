@@ -8,25 +8,25 @@ import { usePermissionStore } from "@/stores/permission-store";
 import { useQuestionStore } from "@/stores/question-store";
 
 /** Exactly the selected session is fenced; acknowledge only after native cancellation. */
-export async function pauseProjectSession(sessionId: string) {
+export async function pauseProjectSession(sessionId: string, action: "pause" | "stop" = "pause") {
   const transcript = useSessionStore.getState().transcripts[sessionId];
   const previousStatus = useSessionsStore.getState().independent.find(s => s.sessionId === sessionId)?.status;
   const activePromptId = transcript?.messages.find(m => m.id === transcript.streamingMessageId)?.promptId;
   const promptId = transcript?.pendingSendNowPromptId ?? activePromptId;
-  const request = useSessionStore.getState().requestControl(sessionId, "pause", promptId);
-  useSessionsStore.getState().upsert({ sessionId, status: "pausing" });
+  const request = useSessionStore.getState().requestControl(sessionId, action, promptId);
+  useSessionsStore.getState().upsert({ sessionId, status: action === "pause" ? "pausing" : "stopping" });
   try {
     if (transcript?.pendingSendNowPromptId && activePromptId) {
-      await agentCancel(sessionId, "pause", promptId, activePromptId);
+      await agentCancel(sessionId, action, promptId, activePromptId);
     } else {
-      await agentCancel(sessionId, "pause", promptId);
+      await agentCancel(sessionId, action, promptId);
     }
     const receipt = sessionControlReceiptState(sessionId, request);
     if (!receipt) return;
-    if (receipt === "pending") useSessionStore.getState().confirmControl(sessionId, "pause");
+    if (receipt === "pending") useSessionStore.getState().confirmControl(sessionId, action);
     useMessageQueueStore.getState().pauseQueued(sessionId);
     useMessageQueueStore.getState().settleSending(sessionId, "consume", promptId);
-    useSessionsStore.getState().upsert({ sessionId, status: "paused", updatedAt: new Date().toISOString() });
+    useSessionsStore.getState().upsert({ sessionId, status: action === "pause" ? "paused" : "stopped", updatedAt: new Date().toISOString() });
     const permissions = usePermissionStore.getState();
     for (const r of permissions.queues[sessionId] ?? []) permissions.close(r.requestId, sessionId);
     const questions = useQuestionStore.getState();
@@ -35,7 +35,7 @@ export async function pauseProjectSession(sessionId: string) {
     const receipt = sessionControlReceiptState(sessionId, request);
     if (!receipt) return;
     if (receipt === "pending") {
-      useSessionStore.getState().rejectControl(sessionId, "pause");
+      useSessionStore.getState().rejectControl(sessionId, action);
       const live = useSessionStore.getState().transcripts[sessionId];
       const stillActive = isAgentOwnedActiveStatus(previousStatus) || live?.streamingMessageId || live?.pendingSendNowPromptId;
       const fallback = previousStatus === "planning" ? "planning" : stillActive ? "working" : "pending";

@@ -41,13 +41,14 @@ pub struct BashNotificationBase {
 }
 
 impl BashNotificationBase {
-    /// Lossy UTF-8 conversion of the raw `output` bytes.
+    /// Convert the raw `output` bytes to text.
     ///
-    /// Bytes that are not valid UTF-8 (e.g. a delta that begins or ends
-    /// mid–multi-byte sequence) are replaced with the Unicode replacement
-    /// character. Suitable for human-readable log display.
+    /// Tries strict UTF-8 first, then falls back to the active Windows OEM
+    /// code page for legacy shell output (e.g. CP936/GBK). Invalid bytes are
+    /// replaced with the Unicode replacement character. Suitable for
+    /// human-readable log display.
     pub fn output_lossy(&self) -> String {
-        String::from_utf8_lossy(&self.output).into_owned()
+        crate::computer::output_decode::decode_output_bytes(&self.output)
     }
 }
 

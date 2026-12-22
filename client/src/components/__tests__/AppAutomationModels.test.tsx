@@ -44,11 +44,13 @@ vi.mock("../FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
 vi.mock("../Sidebar", () => ({ Sidebar: ({
   onSelect,
   onNavigate,
+  onOpenSearch,
   onArchiveSession,
   sessionHistory,
 }: {
   onSelect: (id: string) => void;
   onNavigate: (label: string) => void;
+  onOpenSearch: () => void;
   onArchiveSession: (sessionId: string, archived: boolean) => Promise<void>;
   sessionHistory: import("@/lib/types").SessionHistoryControls;
 }) => (
@@ -56,6 +58,7 @@ vi.mock("../Sidebar", () => ({ Sidebar: ({
     <button onClick={() => onSelect("auto-1")}>打开自动化</button>
     <button onClick={() => onSelect("other")}>打开其他任务</button>
     <button onClick={() => onNavigate("项目")}>打开项目页</button>
+    <button onClick={onOpenSearch}>搜索任务</button>
     <button onClick={() => void onArchiveSession("unpaged", true)}>归档未加载任务</button>
     {sessionHistory.hasMore && <button disabled={sessionHistory.loading} onClick={sessionHistory.loadMore}>加载更多历史</button>}
   </>
@@ -1854,7 +1857,7 @@ describe("自动化会话模型同步", () => {
     vi.mocked(invoke).mockImplementation(async (command, args) => {
       if (command === "agent_session_workspace_status") {
         return (args as { sessionId: string }).sessionId === id
-          ? { cwd, status: "missing", loaded: false, continuable: true }
+          ? { cwd, status: "missing", loaded: false }
           : { cwd: destination, status: "ready", loaded: true };
       }
       if (command === "filesystem_pick_directory") return destination;
@@ -1871,9 +1874,6 @@ describe("自动化会话模型同步", () => {
     fireEvent.click(screen.getByText("打开其他任务"));
     expect(await screen.findByText("自选目录的旧聊天")).toBeVisible();
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
-    const workspaceNotice = await screen.findByRole("region", { name: "工作目录状态" });
-    expect(within(workspaceNotice).getByText("此对话的工作目录可能已被重命名或删除")).toBeVisible();
-    expect(workspaceNotice).toHaveTextContent("不会迁移原目录中的文件或成果");
 
     const expand = screen.queryByRole("button", { name: "展开工作区" });
     if (expand) fireEvent.click(expand);
@@ -1882,71 +1882,12 @@ describe("自动化会话模型同步", () => {
     const files = within(panel).queryByRole("button", { name: "任务文件" });
     if (!files) fireEvent.click(within(panel).getByText("更多工具"));
     fireEvent.click(files ?? within(panel).getByRole("button", { name: "任务文件" }));
-    fireEvent.click(within(workspaceNotice).getByRole("button", { name: "在新目录继续" }));
+    fireEvent.click(await screen.findByRole("button", { name: "在新目录继续" }));
     await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("continued"));
     expect(invoke).toHaveBeenCalledWith("session_continue_in_workspace", {
       sessionId: id, cwd, destination, requestId: expect.any(String),
     });
     expect(useSessionsStore.getState().independent.find(entry => entry.sessionId === id)?.cwd).toBe(cwd);
-  });
-
-  it("绑定项目的会话目录丢失时不提供在新目录继续", async () => {
-    chatViewHarness.actual = actualChatView;
-    const id = "other";
-    const cwd = "/project-bound";
-    vi.mocked(sessionCatalog).mockResolvedValue([{ sessionId: id, cwd, title: "项目任务", currentModelId: "model-a" }]);
-    vi.mocked(invoke).mockImplementation(async (command, args) => {
-      if (command === "agent_session_workspace_status") {
-        return (args as { sessionId: string }).sessionId === id
-          ? { cwd, status: "missing", loaded: false, continuable: false }
-          : { cwd: "/elsewhere", status: "ready", loaded: true };
-      }
-      return null;
-    });
-    vi.mocked(client.agentRecoverSession).mockImplementationOnce(async () => {
-      handlers.onUpdate?.({ __sessionId: id, sessionUpdate: "user_message_chunk",
-        content: { type: "text", text: "项目里的旧聊天" }, _meta: { promptId: "old", isReplay: true } });
-      return { modelId: "model-a", historyOnly: true };
-    });
-    await start();
-    vi.stubGlobal("__TAURI_INTERNALS__", { metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } } });
-    fireEvent.click(screen.getByText("打开其他任务"));
-    expect(await screen.findByText("项目里的旧聊天")).toBeVisible();
-    const workspaceNotice = await screen.findByRole("region", { name: "工作目录状态" });
-    expect(workspaceNotice).toHaveTextContent("此对话只能在原工作目录继续，无法切换到新目录。原目录恢复后再点「恢复连接」。");
-    expect(within(workspaceNotice).queryByRole("button", { name: "在新目录继续" })).toBeNull();
-  });
-
-  it("工作目录恢复后把焦点交还输入框", async () => {
-    chatViewHarness.actual = actualChatView;
-    const id = "other";
-    const cwd = "/user-selected";
-    let ready = false;
-    vi.mocked(sessionCatalog).mockResolvedValue([{ sessionId: id, cwd, title: "旧任务", currentModelId: "model-a" }]);
-    vi.mocked(invoke).mockImplementation(async (command, args) => {
-      if (command === "agent_session_workspace_status") {
-        return (args as { sessionId: string }).sessionId === id && !ready
-          ? { cwd, status: "missing", loaded: false, continuable: true }
-          : { cwd, status: "ready", loaded: true };
-      }
-      return null;
-    });
-    vi.mocked(client.agentRecoverSession).mockImplementationOnce(async () => {
-      handlers.onUpdate?.({ __sessionId: id, sessionUpdate: "user_message_chunk",
-        content: { type: "text", text: "可恢复的旧聊天" }, _meta: { promptId: "old", isReplay: true } });
-      return { modelId: "model-a", historyOnly: true };
-    });
-    await start();
-    vi.stubGlobal("__TAURI_INTERNALS__", { metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } } });
-    fireEvent.click(screen.getByText("打开其他任务"));
-    expect(await screen.findByText("可恢复的旧聊天")).toBeVisible();
-    const workspaceNotice = await screen.findByRole("region", { name: "工作目录状态" });
-    const restore = within(workspaceNotice).getByRole("button", { name: "恢复连接" });
-    restore.focus();
-    ready = true;
-    fireEvent.click(restore);
-    await waitFor(() => expect(screen.queryByRole("region", { name: "工作目录状态" })).toBeNull());
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "输入问题或任务" })).toHaveFocus());
   });
 
   it.each(["慢读取", "读取失败"])("历史引用%s时可先写草稿，并在恢复后用会话模型发送", async traceOutcome => {
@@ -1975,21 +1916,34 @@ describe("自动化会话模型同步", () => {
     vi.stubGlobal("__TAURI_INTERNALS__", { metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } } });
     const scheduled = traceOutcome === "读取失败";
     const id = scheduled ? "auto-1" : "other";
-    if (scheduled) created("model-a");
-    else act(() => useSessionsStore.getState().upsert({ sessionId: id, cwd: "/workspace", currentModelId: "model-a", status: "completed" }));
-    fireEvent.click(screen.getByText(scheduled ? "打开自动化" : "打开其他任务"));
+    if (scheduled) {
+      created("model-a");
+      fireEvent.click(screen.getByText("打开自动化"));
+    } else {
+      act(() => useSessionsStore.getState().upsert({ sessionId: id, cwd: "/workspace", title: "旧任务", currentModelId: "model-a", status: "completed" }));
+      fireEvent.click(screen.getByRole("button", { name: "搜索任务" }));
+      const search = await screen.findByRole("dialog", { name: "搜索会话" });
+      fireEvent.click(within(search).getByRole("button", { name: /旧任务/ }));
+    }
 
     const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
-    expect(screen.getByText("正在恢复会话…")).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("dialog", { name: "搜索会话" })).not.toBeInTheDocument();
+    const waitHint = "正在恢复会话，请稍候再发送";
+    expect(screen.queryByText(/正在恢复会话/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "模型 A" })).toBeDisabled();
     expect(input).toBeEnabled();
+    act(() => handlers.onUpdate?.({ __sessionId: id, sessionUpdate: "user_message_chunk",
+      content: { type: "text", text: "历史消息已显示" }, _meta: { promptId: "old", isReplay: true } }));
+    expect(screen.getByText("历史消息已显示")).toBeVisible();
     fireEvent.change(input, { target: { value: "停止" } });
     fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByText(waitHint)).toBeVisible();
     expect(input).toHaveValue("停止");
     fireEvent.change(input, { target: { value: "继续解释" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+    const send = screen.getByRole("button", { name: "发送" });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
     expect(useSessionsStore.getState().drafts[id]).toBe("继续解释");
-    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
     expect(client.agentSend).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalledWith("agent_cancel", expect.anything());
 
@@ -2003,7 +1957,6 @@ describe("自动化会话模型同步", () => {
       await act(async () => rejectTraces(new Error("引用磁盘读取失败")));
       expect(screen.getByText(/引用磁盘读取失败/)).toBeVisible();
     }
-    const send = screen.getByRole("button", { name: "发送" });
     await waitFor(() => expect(send).toBeEnabled());
     expect(invoke).toHaveBeenCalledWith("agent_session_workspace_status", { sessionId: id, cwd: "/workspace" });
     expect(screen.queryByText("此对话尚未连接，请重新连接工作目录")).toBeNull();

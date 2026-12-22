@@ -1,35 +1,37 @@
+import { ProjectExecutionGrant } from "./ProjectExecutionGrant";
 import { ProjectParticipantsButton } from "./ProjectParticipantsButton";
 import { ProjectTasks } from "./ProjectTasks";
 import { ProjectMaterials } from "./ProjectMaterials";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { ProjectConversationSettingsDialog, projectConversationModelLabel } from "./ProjectConversationSettingsDialog";
-import { ProjectOverview, ProjectContextSidebar, ProjectActivity, ProjectDecisionsDialog } from "./ProjectWorkspaceSections";
+import { ProjectOverview, ProjectStatus, ProjectActivity, ProjectDecisionsDialog } from "./ProjectWorkspaceSections";
 import { ProjectResourcePreview, type ProjectResource } from "./ProjectResourcePreview";
 import { ProjectAutomationsDialog, useProjectAutomations } from "./ProjectAutomationsDialog";
 import { ProjectQuestionsDialog } from "./ProjectQuestionsDialog";
 import { useProjectArtifacts } from "@/lib/use-project-artifacts";
-import { isProjectOriginVisible, projectAssetRows, projectTaskRows, taskDiscussionSource, type UnifiedTask } from "@/lib/project-tasks";
+import { isProjectOriginVisible, projectAssetRows, projectReviewOutputs, projectTaskRows, unarchivedProjectOutputs, taskDiscussionSource, type UnifiedTask } from "@/lib/project-tasks";
 import { projectPublicationLinks } from "@/lib/project-sharing";
 import { importProjectOutput, isPersonalProjectDocument } from "@/lib/project-files";
 import type { TaskArtifact } from "@/lib/artifact-catalog";
 import { orgDownloadDocument } from "@/lib/org-client";
-import { PanelRight, Settings2, Users, LockKeyhole, Check, LayoutDashboard, SquareCheck, Activity } from "lucide-react";
+import { PanelRight, Settings2, Users, MessagesSquare, SquareCheck, ChevronDown, ListChecks } from "lucide-react";
 import { useProjectWorkspace, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
 import { useSharedProjectId, projectSharingAccount } from "@/lib/project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
-import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, teamProjectUpload, type TeamProjectSnapshot, type TeamProjectOperation, type StartTeamWork, type OpenTeamExecution, type ProjectConversationSettings } from "@/lib/team-project-client";
+import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, type TeamProjectSnapshot, type StartTeamWork, type OpenTeamExecution, type ProjectConversationSettings } from "@/lib/team-project-client";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { isConfiguredModelId, resolveConfiguredModelId } from "@/lib/model-selection";
 import { Button } from "./Button";
 import { useSessionsStore } from "@/stores/sessions-store";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ProjectConnectionNotice } from "./ProjectConnectionNotice";
 import {
   useProjectsStore,
   type ProjectMeta,
+  type TaskItem,
   type ProjectTab,
   canonicalProjectTab,
   type RefItem,
@@ -59,10 +61,16 @@ import { ProjectConversation } from "./ProjectConversation";
 import { WorkFolderNotice } from "./WorkFolderNotice";
 import { ProjectConversationDetails } from "./ProjectConversationDetails";
 import { echoProjectMember, readProjectChatComposition, sendLocalProjectConversation, useProjectConversation, type ProjectChatAttachment, type ProjectChatAuthor, type ProjectChatDraft, type ProjectChatMessage, type ProjectChatReference } from "@/lib/project-conversation";
-import { withProjectAssetSharing } from "@/lib/project-asset-sharing";
+import { publishProjectDelivery } from "@/lib/project-delivery";
 import { isQuotaBlocking, loadQuotaConfig, loadUsage } from "@/lib/usage-quota";
 import "@/styles/project-context.css";
+import { openWorkBackup } from "@/lib/work-backup";
+import { projectTaskState, taskNeedsMyAction, projectFeed } from "@/lib/project-workspace-model";
+import { draftProjectInputs, prepareTaskInputs } from "@/lib/project-task-inputs";
+import { ProjectSidePanel, useProjectDrawer, type ProjectPanel } from "./ProjectSidePanel";
+import { useProjectAssignment } from "./ProjectAssignment";
 import "@/styles/project-workspace.css";
+import "@/styles/project-hub.css";
 
 export function ProjectDetailView({
   onTeamPublished,
@@ -92,7 +100,7 @@ export function ProjectDetailView({
   onOpenOrganization,
 }: {
   project: ProjectMeta;
-  actions?: ReactNode;
+  actions?: ReactNode | ((items: { label: string; action: () => void; disabled?: boolean }[]) => ReactNode);
   checkedSnapshot?: CheckedProjectSnapshot;
   onTeamPublished?: (id: string) => void;
   onStartTeamWork?: StartTeamWork;
@@ -125,12 +133,14 @@ export function ProjectDetailView({
   const updateConfig = useProjectsStore((s) => s.updateConfig);
   const sharedId = useSharedProjectId(live);
   const sharingAccount = useOrgSessionStore(state => projectSharingAccount(state.session));
-  const visibleAssets = live.assets.filter(asset => isProjectOriginVisible(asset.originShared, sharingAccount, sharedId));
+  const visibleAssets = useMemo(() => live.assets.filter(asset => isProjectOriginVisible(asset.originShared, sharingAccount, sharedId)), [live.assets, sharingAccount, sharedId]);
 
-  const draftKey = `project:${project.id}`;
-  const workspaceDraftKey = `project-workspace:${project.id}`;
-  const assetDraftKey = `project-assets:${project.id}`;
-  const modelDraftKey = `project-model:${project.id}`;
+  // Keep legacy personal drafts on this device, even when the project is subsequently shared.
+  const draftScope = sharedId ? `${project.id}:team:${JSON.stringify([sharingAccount, sharedId])}` : project.id;
+  const draftKey = `project:${draftScope}`;
+  const workspaceDraftKey = `project-workspace:${draftScope}`;
+  const assetDraftKey = `project-assets:${draftScope}`;
+  const modelDraftKey = `project-model:${draftScope}`;
   const projectDraft = useSessionsStore((state) => state.drafts[draftKey] ?? "");
   const workspaceOverride = useSessionsStore((state) => state.drafts[workspaceDraftKey]);
   const taskCwd = workspaceOverride || live.cwd;
@@ -144,16 +154,28 @@ export function ProjectDetailView({
     useSessionsStore.getState().setDraft(assetDraftKey, ids.length ? JSON.stringify(ids) : "");
   };
   const selectAsset = (id: string) => selectAssets([...new Set([...selectedAssetIds, id])]);
-  const prepareProjectAttachments = async (attachments: string[] = []) => {
+  const prepareProjectAttachments = async (attachments: string[] = [], onReady?: (files: NonNullable<TaskItem["executionInputs"]>) => void) => {
     if (hasInvalidAssetSelection) throw new Error("部分已选项目资料已删除或没有文件，请移除失效选择后重试");
     await flushProjectPersistence();
-    const granted = selectedAssets.length ? await projectAssetsUse(live.id, selectedAssets.map(asset => asset.path!)) : [];
+    const revisions = Object.fromEntries(selectedAssets.flatMap(asset => asset.fileRevision ? [[asset.path!, asset.fileRevision]] : []));
+    const paths = selectedAssets.map(asset => asset.path!);
+    const granted = !paths.length ? [] : Object.keys(revisions).length
+      ? await projectAssetsUse(live.id, paths, undefined, revisions) : await projectAssetsUse(live.id, paths);
+    if (sharedId && (currentScope.current !== scopeKey || !mounted.current)) throw new Error("项目已切换，请重新核对本次资料");
     const all = [...new Set([...attachments, ...granted])];
     if (all.length > 20) throw new Error("本次附件与项目资料合计不能超过20个文件");
+    if (granted.length !== paths.length) throw new Error("部分项目资料未获授权，请移除后重新选择");
     if (granted.length) {
       const stats = await filesystemAttachmentStats(all);
       if (stats.rejected.length) throw new Error(stats.rejected.map(file => file.reason).join("；"));
       if (stats.files.length !== all.length || stats.files.reduce((bytes, file) => bytes + file.sizeBytes, 0) > 64 * 1024 * 1024) throw new Error("本次附件与项目资料总大小不能超过64MB");
+    }
+    if (paths.length) {
+      const identity = sharedId && selectedAssets.some(a => a.originShared?.documentId) ? captureTeamProjectOperation() : undefined;
+      const snapshot = sharedId && identity ? await teamProjectRequest<TeamProjectSnapshot>("snapshot", sharedId, undefined, undefined, identity) : undefined;
+      identity?.assertCurrent();
+      if (sharedId && (currentScope.current !== scopeKey || !mounted.current)) throw new Error("项目已切换，请重新核对本次资料");
+      onReady?.(draftProjectInputs(selectedAssets, sharingAccount, sharedId, snapshot));
     }
     return all;
   };
@@ -163,20 +185,34 @@ export function ProjectDetailView({
   }, [onViewChange, project.id, tab]);
   useEffect(() => () => onViewChange?.(null), [onViewChange]);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [contextOpen, setContextOpen] = useState(() => { if (initialTab === "conversation") return false; try { const saved = localStorage.getItem("echoagent.project-context-hidden"); return saved === null ? window.innerWidth >= 900 : saved !== "1"; } catch { return true; } });
-  const [selectedTaskId, setSelectedTaskId] = useState<string>();
+  const root = useRef<HTMLDivElement>(null);
+  const narrow = useProjectDrawer(root);
+  const [contextOpen, setContextOpen] = useState(() => { if (initialTab === "conversation" && !sharedId) return false; try { const saved = localStorage.getItem("echoagent.project-context-hidden"); return saved === null ? window.innerWidth >= 900 : saved !== "1"; } catch { return true; } });
+  const [panels, setPanels] = useState<ProjectPanel[]>(initialTab === "activity" ? [{ type: "activity" }] : []);
+  const [explicitContext, setExplicitContext] = useState(false);
+  const [memberRequest, setMemberRequest] = useState<{ id: string }>();
+  const [mention, setMention] = useState<{ member: ProjectChatAuthor; text?: string; sequence: number }>();
+  const mentionSequence = useRef(0);
+  const [scheduleSeed, setScheduleSeed] = useState<{ name: string; prompt: string }>();
+  const [decisionTask, setDecisionTask] = useState<UnifiedTask>();
+  const top = panels[panels.length - 1];
+  const panel = top ?? (contextOpen && (!narrow || explicitContext) ? { type: "overview" as const } : undefined);
+  const selectedTaskId = panel?.type === "task" ? panel.id : undefined;
+  const pushPanel = (next: ProjectPanel) => setPanels(previous => [...previous.slice(-10), next]);
+  const popPanel = () => setPanels(previous => previous.slice(0, -1));
+  const changeView = (next: ProjectTab) => {
+    setPanels(next === "activity" ? [{ type: "activity" }] : []);
+    setExplicitContext(false);
+    setTab(next);
+  };
   const appliedNavigation = useRef(navigationRequest);
   useEffect(() => {
     if (appliedNavigation.current === navigationRequest) return;
     appliedNavigation.current = navigationRequest;
-    setTab(canonicalProjectTab(initialTab));
-    setSelectedTaskId(undefined);
+    changeView(canonicalProjectTab(initialTab));
   }, [initialTab, navigationRequest]);
   const [assetFilter, setAssetFilter] = useState<"all" | "reference" | "output">("all");
   const [addFilesRequested, setAddFilesRequested] = useState(false);
-  const [resourceSelection, setResource] = useState<{
-    value: ProjectResource; scope: string; localDiscussion?: boolean; organization?: { boundary: number; operation: TeamProjectOperation };
-  }>();
   const [decisionsOpen, setDecisionsOpen] = useState(false);
   const [decisionSource, setDecisionSource] = useState<ProjectChatMessage>();
   const [selectedDecision, setSelectedDecision] = useState<string>();
@@ -193,18 +229,25 @@ export function ProjectDetailView({
   const organizationBoundary = useOrgSessionStore(state => state.boundaryRevision);
   const deletedSharedId = live.deletedSharedProjects?.[sharingAccount];
   const sharingDeleted = !sharedId && Boolean(deletedSharedId);
-  const scopeKey = `${live.id}:${sharingAccount}:${sharedId ?? ""}`;
+  const scopeKey = JSON.stringify([live.id, sharingAccount, sharedId, organizationBoundary]);
   const currentScope = useRef(scopeKey); currentScope.current = scopeKey;
-  const resource = resourceSelection?.scope === scopeKey
-    && (!resourceSelection.organization || resourceSelection.organization.boundary === organizationBoundary)
-    ? resourceSelection : undefined;
+  const resource = panel?.type === "resource" ? panel : undefined;
   const openResource = (value: ProjectResource, fromLocalDiscussion = false) => {
     const remote = Boolean(value.asset?.remote);
     if (remote && organizationBoundary !== useOrgSessionStore.getState().boundaryRevision) return;
-    setResource({ value, scope: scopeKey, localDiscussion: fromLocalDiscussion, organization: remote
-      ? { boundary: organizationBoundary, operation: captureTeamProjectOperation() } : undefined });
+    pushPanel({ type: "resource", value, localDiscussion: fromLocalDiscussion,
+      organization: remote ? captureTeamProjectOperation() : undefined });
   };
-  useEffect(() => { setResource(undefined); setSettingsOpen(false); setDecisionsOpen(false); setAutomationsOpen(false); setQuestionsOpen(false); setSelectedTaskId(undefined); setTaskSource(undefined); setFocusMessage(undefined); }, [scopeKey, organizationBoundary]);
+  const previousScope = useRef(scopeKey);
+  useLayoutEffect(() => {
+    if (scopeKey === previousScope.current) return;
+    previousScope.current = scopeKey;
+    setPanels([]); setSettingsOpen(false); setDecisionsOpen(false); setAutomationsOpen(false);
+    setQuestionsOpen(false); setTaskSource(undefined); setFocusMessage(undefined); setSourceRequest(undefined);
+    setMemberRequest(undefined); setMention(undefined); setScheduleSeed(undefined); setDecisionTask(undefined);
+    setLocalDiscussion(false); setExplicitContext(false);
+    setSendError(null); setWorkspaceError(undefined); setComposerExpert(null); setAddFilesRequested(false);
+  }, [scopeKey]);
   useEffect(() => {
     // Upgrade the old localStorage association without modifying any source data.
     if (sharedId && live.sharedProjects?.[sharingAccount] !== sharedId) {
@@ -212,13 +255,18 @@ export function ProjectDetailView({
     }
   }, [sharedId, live.id, sharingAccount, live.sharedProjects, onToast]);
   const workspace = useProjectWorkspace(sharedId, checkedSnapshot);
+  useLayoutEffect(() => {
+    if (sharedId && !workspace.snapshot) {
+      setPanels(stack => stack.some(p => p.type === "resource" && p.organization) ? [] : stack);
+    }
+  }, [sharedId, workspace.snapshot]);
   const members = workspace.snapshot?.members ?? (sharedId ? undefined : [{ userId: "self", displayName: "我" }]);
   const { artifacts, error: outputError, refresh: refreshOutputs } = useProjectArtifacts(live);
-  const visibleTasks = live.tasks.filter(task => isProjectOriginVisible(task.originShared, sharingAccount, sharedId));
-  const foreignSessions = new Set([...live.conversations, ...live.tasks]
+  const visibleTasks = useMemo(() => live.tasks.filter(task => isProjectOriginVisible(task.originShared, sharingAccount, sharedId)), [live.tasks, sharingAccount, sharedId]);
+  const foreignSessions = useMemo(() => new Set([...live.conversations, ...live.tasks]
     .filter(item => !isProjectOriginVisible(item.originShared, sharingAccount, sharedId))
-    .map(item => item.sessionId));
-  const outputs = artifacts.filter(output => !foreignSessions.has(output.sessionId));
+    .map(item => item.sessionId)), [live.conversations, live.tasks, sharingAccount, sharedId]);
+  const outputs = useMemo(() => artifacts.filter(output => !foreignSessions.has(output.sessionId)), [artifacts, foreignSessions]);
   const automation = useProjectAutomations(live);
   const openProjectSession = (id: string, cwd?: string) => {
     const actualCwd = useSessionsStore.getState().independent.find(s => s.sessionId === id)?.cwd ?? cwd ?? live.cwd;
@@ -226,12 +274,18 @@ export function ProjectDetailView({
     else onOpenSession?.(id, actualCwd);
   };
   const actorId = useOrgSessionStore(state => state.session?.user?.id);
-  const rows = projectTaskRows(live, workspace.snapshot, sharingAccount, projectPublicationLinks(live.id, sharingAccount, sharedId).tasks, actorId, sharedId);
-  const projectSessionIds = JSON.stringify([...new Set([
+  const summaries = useSessionsStore(state => state.independent);
+  const sessions = useMemo(() => new Map(summaries.map(s => [s.sessionId, s])), [summaries]);
+  const rows = useMemo(() => projectTaskRows(live, workspace.snapshot, sharingAccount,
+    projectPublicationLinks(live.id, sharingAccount, sharedId).tasks, actorId, sharedId, summaries),
+    [live, workspace.snapshot, sharingAccount, actorId, sharedId, summaries]);
+  const status = (row: UnifiedTask) => projectTaskState(row, row.sessionId ? sessions.get(row.sessionId) : undefined);
+  const rowIndex = useMemo(() => new Map(rows.flatMap(row => [[row.id, row] as const, ...(row.remote ? [[row.remote.id, row] as const] : [])])), [rows]);
+  const projectSessionIds = useMemo(() => JSON.stringify([...new Set([
     ...live.conversations.map(item => item.sessionId),
     ...live.plans.map(item => item.sessionId),
     ...rows.map(item => item.sessionId),
-  ].filter((id): id is string => !!id && !foreignSessions.has(id)))].sort());
+  ].filter((id): id is string => !!id && !foreignSessions.has(id)))].sort()), [live.conversations, live.plans, rows, foreignSessions]);
   const [sessionStatusAttempt, setSessionStatusAttempt] = useState(0);
   const [sessionStatusRequest, setSessionStatusRequest] = useState<{ loading: boolean; error?: string }>();
   useEffect(() => {
@@ -264,16 +318,25 @@ export function ProjectDetailView({
   }, [projectSessionIds, scopeKey, sessionStatusAttempt]);
   const persisting = useProjectsStore(state => state.persisting);
   const persistError = useProjectsStore(state => state.persistError);
-  const toggleContext = () => setContextOpen(value => { try { localStorage.setItem("echoagent.project-context-hidden", value ? "1" : "0"); } catch {} return !value; });
-  const openTask = (id: string) => { setSelectedTaskId(rows.find(r => r.id === id || r.remoteId === id.replace(/^shared:/, ""))?.id ?? id); setTab("task"); };
-  const showFiles = (filter: "all" | "reference" | "output" = "all") => { setAssetFilter(filter); setTab("asset"); };
+  const toggleContext = () => {
+    const next = panel?.type !== "overview";
+    setPanels([]); setContextOpen(next); setExplicitContext(next);
+    try { localStorage.setItem("echoagent.project-context-hidden", next ? "0" : "1"); } catch { /* optional preference */ }
+  };
+  const openTask = (id: string) => {
+    const row = rowIndex.get(id) ?? rowIndex.get(id.replace(/^shared:/, ""));
+    if (!row) { onToast?.("任务已移除或当前不可访问。"); return; }
+    if (selectedTaskId !== row.id) pushPanel({ type: "task", id: row.id });
+  };
+  const startDraft = () => { changeView("overview"); setLocalFocus(n => n + 1); };
+  const showFiles = (filter: "all" | "reference" | "output" = "all") => { setAssetFilter(filter); changeView("asset"); };
   const addFiles = () => { showFiles(); setAddFilesRequested(true); };
   const useOutput = async (output: TaskArtifact) => {
     const scope = scopeKey;
     const fromSharedRun = workspace.snapshot?.runs?.some(run => run.sessionId === output.sessionId);
     const asset = await importProjectOutput(live.id, output, sharedId && fromSharedRun ? { account: sharingAccount, projectId: sharedId } : undefined);
     if (currentScope.current !== scope) return;
-    if (asset) { selectAsset(asset.id); setResource(undefined); setTab("overview"); setLocalFocus(n => n + 1); }
+    if (asset) { selectAsset(asset.id); startDraft(); }
   };
   const useResource = async (chosen: ProjectResource) => {
     const scope = scopeKey;
@@ -296,7 +359,7 @@ export function ProjectDetailView({
     }
     if (currentScope.current !== scope) return;
     if (!asset?.path || asset.kind !== "file") throw new Error("当前资料不是可引用的文件");
-    selectAsset(asset.id); setResource(undefined); setTab("overview"); setLocalFocus(n => n + 1);
+    selectAsset(asset.id); startDraft();
   };
   // Composer 失败原因。Composer 内部不持有"失败 alert",必须由调用方展示,
   // 否则用户看到"按了发送但什么都没发生"。
@@ -325,7 +388,7 @@ export function ProjectDetailView({
     : undefined;
 
   const chatSharedId = localDiscussion ? undefined : sharedId;
-  const sharedChatScope = `${scopeKey}:${organizationBoundary}`;
+  const sharedChatScope = scopeKey;
   const localChatScope = `local:${live.id}`;
   const chatScope = chatSharedId ? sharedChatScope : localChatScope;
   const chatDraftKey = chatSharedId ? `project-chat:${sharingAccount}:${chatSharedId}` : `project-chat:${live.id}`;
@@ -339,8 +402,8 @@ export function ProjectDetailView({
     const parsed: unknown = JSON.parse(chatAttachmentsRaw);
     if (Array.isArray(parsed)) chatAttachments = parsed.filter(item => typeof item?.id === "string" && typeof item?.title === "string");
   } catch { /* A malformed cached attachment list does not change the text draft. */ }
-  const useChatTab = tab === "conversation";
-  const settingsProjectId = useChatTab ? chatSharedId : sharedId;
+  const useChatTab = tab === "conversation" || tab === "activity";
+  const settingsProjectId = chatSharedId;
   const [conversationSupport, setConversationSupport] = useState<{ scope: string; supported?: boolean; settings?: boolean; unread?: boolean; error?: string }>();
   const [sharedConversationSettings, setSharedConversationSettings] = useState<{ scope: string; value: ProjectConversationSettings }>();
   const [sharedSettingsOpen, setSharedSettingsOpen] = useState<string>();
@@ -390,8 +453,9 @@ export function ProjectDetailView({
     ...(chatSharedId ? workspace.snapshot?.members ?? [] : []).map(member => [member.userId, `@${member.username}`]),
     ...conversation.experts.filter(expert => expert.role).map(expert => [expert.id, expert.role!]),
   ]);
-  const documentRows = useChatTab || decisionsOpen
-    ? projectAssetRows(live, chatSharedId ? workspace.snapshot : null, sharingAccount, projectPublicationLinks(live.id, sharingAccount, chatSharedId).assets) : [];
+  const assets = useMemo(() => projectAssetRows(live, workspace.snapshot, sharingAccount,
+    projectPublicationLinks(live.id, sharingAccount, sharedId).assets, sharedId), [live, workspace.snapshot, sharingAccount, sharedId]);
+  const documentRows = chatSharedId ? assets : projectAssetRows(live, null, sharingAccount);
   const canUseLocalDocument = (asset: typeof live.assets[number]) => isPersonalProjectDocument(asset)
     && (!conversation.localDocumentIds || conversation.localDocumentIds.includes(asset.id));
   const chatDocuments = documentRows.flatMap<ProjectChatAttachment>(row => chatSharedId
@@ -405,10 +469,10 @@ export function ProjectDetailView({
     useSessionsStore.getState().setDraft(chatAttachmentsKey, attachments.length ? JSON.stringify(attachments) : "");
   };
   const openChatLibrary = (mode: "memory" | "documents", attach = false, decision?: string, source?: ProjectChatMessage) => {
-    setLibrarySharedId(useChatTab ? chatSharedId : sharedId);
+    setLibrarySharedId(chatSharedId);
     setLibraryTab(mode); setLibraryAttach(attach); setSelectedDecision(decision); setDecisionSource(source); setDecisionsOpen(true);
   };
-  const closeChatLibrary = () => { setDecisionsOpen(false); setDecisionSource(undefined); setSelectedDecision(undefined); };
+  const closeChatLibrary = () => { setDecisionTask(undefined); setDecisionsOpen(false); setDecisionSource(undefined); setSelectedDecision(undefined); };
   const addChatAttachment = (item: ProjectChatAttachment) => {
     if (chatAttachments.some(attachment => attachment.id === item.id)) { closeChatLibrary(); return; }
     if (chatAttachments.length >= 10) { onToast?.("一条消息最多添加 10 份资料。"); return; }
@@ -418,37 +482,43 @@ export function ProjectDetailView({
   const openChatDocument = (id: string) => {
     const row = documentRows.find(item => chatSharedId ? item.remote?.id === id : item.local?.id === id && canUseLocalDocument(item.local));
     if (row) { openResource({ asset: row }, !chatSharedId); return; }
-    const item = conversation.messages.flatMap(message => [...(message.attachments ?? []), ...(message.references ?? []).filter(ref => ref.kind === "document")]).find(document => document.id === id);
-    if (chatSharedId && item && workspace.snapshot) {
-      openResource({ asset: { id, name: item.title, remote: { id, title: item.title, familyId: id, version: "version" in item ? item.version ?? 0 : 0, status: "ready", ftsStatus: "", byteSize: 0, currentDocumentId: null, updatedAt: 0 } } });
-    } else onToast?.("此资料已移除或当前无权访问。");
+    onToast?.("此资料已移除、版本已更新或当前无权访问。");
   };
-  const sendChat = async (draft: ProjectChatDraft) => {
+  const sendChat = async (draft: ProjectChatDraft, planning = false) => {
     const store = useSessionsStore.getState();
     const key = `${chatDraftKey}:request`;
     const textRevision = draftRevision(chatDraftKey);
+    const compositionRevision = draftRevision(compositionKey);
     const attachmentRevision = draftRevision(chatAttachmentsKey);
     let previous: { fingerprint?: string; id?: string; draft?: ProjectChatDraft; composition?: string } = {};
     try { previous = JSON.parse(store.drafts[key] ?? "{}"); } catch { /* Replace invalid cached request data. */ }
     if (previous.draft && previous.draft.text === draft.text && previous.draft.collaborate === draft.collaborate
       && JSON.stringify(previous.draft.mentionIds) === JSON.stringify(draft.mentionIds) && previous.draft.replyTo === draft.replyTo
-      && JSON.stringify(previous.draft.attachmentIds) === JSON.stringify(draft.attachmentIds) && previous.composition === composition) {
+      && JSON.stringify(previous.draft.attachmentIds) === JSON.stringify(draft.attachmentIds) && JSON.stringify(previous.draft.references) === JSON.stringify(draft.references) && previous.composition === composition) {
       draft = previous.draft;
     }
     const fingerprint = JSON.stringify(draft);
-    const allowReplies = Boolean(chatSharedId) || !isQuotaBlocking(loadUsage(), loadQuotaConfig());
-    if (!allowReplies && draft.mentionIds.length && previous.fingerprint !== fingerprint) {
+    const allowReplies = !planning && (Boolean(chatSharedId) || !isQuotaBlocking(loadUsage(), loadQuotaConfig()));
+    if (!planning && !allowReplies && draft.mentionIds.length && previous.fingerprint !== fingerprint) {
       throw new Error("已达到本机 Token 限额。请在「用量统计」调整限额，或取消提及后发送消息。");
     }
     const id = previous.fingerprint === fingerprint && previous.id ? previous.id : crypto.randomUUID();
     const receipt = JSON.stringify({ fingerprint, id, draft, composition });
     if (!chatSharedId) await flushProjectPersistence();
     store.setDraft(key, receipt);
-    await conversation.send({ ...draft, clientRequestId: id }, allowReplies);
+    const sent = await conversation.send({ ...draft, clientRequestId: id }, allowReplies);
     const latest = useSessionsStore.getState();
-    if (draftRevision(chatDraftKey) === textRevision && (latest.drafts[chatDraftKey] ?? "").trim() === draft.text) latest.setDraft(chatDraftKey, "");
+    if (latest.drafts[key] !== receipt) return sent;
+    // A tab switch can unmount the composer before a reply or a task-only
+    // message is acknowledged. Consume the persisted composition here, too.
+    if (draftRevision(chatDraftKey) === textRevision && (latest.drafts[chatDraftKey] ?? "").trim() === draft.text
+      && draftRevision(compositionKey) === compositionRevision && latest.drafts[compositionKey] === composition) {
+      latest.setDraft(compositionKey, "");
+      latest.setDraft(chatDraftKey, "");
+    }
     if (draftRevision(chatAttachmentsKey) === attachmentRevision) setChatAttachments(chatAttachments.filter(item => !draft.attachmentIds?.includes(item.id)));
-    if (latest.drafts[key] === receipt) latest.setDraft(key, "");
+    latest.setDraft(key, "");
+    return sent;
   };
   const retryChatReply = (id: string) => {
     if (!chatSharedId && isQuotaBlocking(loadUsage(), loadQuotaConfig())) {
@@ -459,7 +529,7 @@ export function ProjectDetailView({
   const openChatSource = (id: string, shared = Boolean(chatSharedId)) => {
     if (shared && !sharedId) return;
     setLocalDiscussion(!shared);
-    setTab("conversation");
+    changeView("conversation");
     setFocusMessage(undefined);
     setSourceRequest({ id, scope: shared ? sharedChatScope : localChatScope });
   };
@@ -499,50 +569,99 @@ export function ProjectDetailView({
       action: () => conversation.rewriteMessage(message.id, message.revision!),
     });
   };
-  const privateLinks = chatSharedId ? [] : [
-    ...rows.flatMap(row => {
-      const source = taskDiscussionSource({ ...row, remote: undefined }, sharingAccount, sharedId);
-      return source && !source.shared ? [{ source: source.id, reference: { kind: "task" as const, id: row.id, title: row.local?.title ?? row.title } }] : [];
-    }),
-    ...chatDecisions.flatMap(decision => decision.sourceMessageId ? [{ source: decision.sourceMessageId, reference: { kind: "decision" as const, id: decision.id, title: decision.content.slice(0, 60) } }] : []),
-  ];
-  const chatMessages = privateLinks.length ? conversation.messages.map(message => ({ ...message, references: [...(message.references ?? []), ...privateLinks.filter(link => link.source === message.id).map(link => link.reference)] })) : conversation.messages;
+  const chatRows = useMemo(() => rows.filter(row => chatSharedId ? !!row.remote : !!row.local && !row.local.originShared
+    && row.local.scope !== "shared" && (row.private || row.local.localTaskSource)), [rows, chatSharedId]);
+  const taskOptions = useMemo(() => chatRows.map(row => ({
+    id: chatSharedId ? row.remote!.id : row.id, title: chatSharedId ? row.title : row.local!.title,
+  })), [chatRows, chatSharedId]);
+  const chatMessages = useMemo(() => {
+    const byMessage = new Map<string, ProjectChatReference[]>();
+    const link = (id: string, ref: ProjectChatReference) => {
+      const items = byMessage.get(id) ?? [];
+      items.push(ref);
+      byMessage.set(id, items);
+    };
+    for (const row of chatRows) {
+      const source = taskDiscussionSource(chatSharedId ? row : { ...row, remote: undefined }, sharingAccount, sharedId);
+      const ids = new Set(source?.shared === !!chatSharedId ? [source.id] : []);
+      if (!!row.local?.originShared === !!chatSharedId) row.local?.sourceMessageIds?.forEach(id => ids.add(id));
+      for (const id of ids) link(id, { kind: "task", id: chatSharedId ? row.remote!.id : row.id, title: chatSharedId ? row.title : row.local!.title });
+    }
+    for (const decision of chatDecisions) if (decision.sourceMessageId) link(decision.sourceMessageId,
+      { kind: "decision", id: decision.id, title: decision.content.slice(0, 60) });
+    return conversation.messages.map(message => {
+      const extra = byMessage.get(message.id)?.filter(ref => !message.references?.some(old => old.id === ref.id && old.kind === ref.kind));
+      return extra?.length && !message.retracted ? { ...message, references: [...(message.references ?? []), ...extra] } : message;
+    });
+  }, [conversation.messages, chatRows, chatDecisions, chatSharedId, sharingAccount, sharedId]);
+
+  const assignment = useProjectAssignment({ project: live, scope: chatScope, account: sharingAccount, sharedId: chatSharedId,
+    workspace, modelId: projectModelId, messages: chatMessages, members: chatMembers, documents: chatDocuments,
+    canEdit: canSendChat, onOpenTask: openTask });
+  const planTasks = async (messages: ProjectChatMessage[], draft?: ProjectChatDraft) => {
+    if (!draft) return assignment.extract(messages);
+    const sent = await sendChat({ ...draft, mentionIds: draft.mentionIds.filter(id => chatSharedId && chatHumans.some(m => m.id === id)) }, true);
+    if (scopeAtRender.current !== chatScope || !mounted.current) return;
+    return sent?.id ? assignment.extract([...messages, sent]) : assignment.extract(messages, draft);
+  };
+  const mentionMember = (member: ProjectChatAuthor, text?: string) => {
+    changeView("conversation");
+    setMention({ member, text, sequence: ++mentionSequence.current });
+  };
+  const beforeReview = async (row: UnifiedTask, currentOutputs: TaskArtifact[], decision: "accepted" | "returned") => {
+    if (decision === "accepted" && row.private && row.local?.delivery) {
+      const file = live.assets.find(asset => asset.id === row.local?.delivery?.id && isPersonalProjectDocument(asset));
+      if (!file?.path) throw new Error("提交的本机文件已移除，请退回并重新提交");
+      await flushProjectPersistence();
+      const revisions = file.fileRevision ? { [file.path]: file.fileRevision } : undefined;
+      const [validated] = await projectAssetsUse(live.id, [file.path], undefined, revisions);
+      if (!validated) throw new Error("提交文件不可访问，请退回并重新提交");
+    }
+    const ids: string[] = [];
+    for (const output of currentOutputs.filter(file => file.sessionId === row.sessionId && (row.private ||
+      workspace.snapshot?.runs?.some(run => run.actorId === actorId && run.taskId === row.remoteId && run.sessionId === file.sessionId)))) {
+      if (currentScope.current !== scopeKey || !mounted.current) throw new Error("项目已切换，请重新核对成果");
+      const asset = await importProjectOutput(live.id, output, row.remote && sharedId ? { account: sharingAccount, projectId: sharedId } : undefined);
+      if (!asset) throw new Error("成果未存档，请重新授权后再审核");
+      ids.push(asset.id);
+    }
+    if (currentScope.current !== scopeKey || !mounted.current) throw new Error("项目已切换，请重新核对成果");
+    return ids;
+  };
+  const taskAttachments = (row: UnifiedTask, onReady: (inputs: NonNullable<TaskItem["executionInputs"]>) => void) => prepareTaskInputs(row, live.id, sharingAccount, sharedId, actorId, () => {
+    if (currentScope.current !== scopeKey || organizationBoundary !== useOrgSessionStore.getState().boundaryRevision
+      || !mounted.current || useProjectsStore.getState().projects.find(p => p.id === live.id)?.cwd !== live.cwd
+      || (useSessionsStore.getState().drafts[workspaceDraftKey] || live.cwd) !== taskCwd)
+      throw new Error("项目身份或工作目录已更改，请重新核对");
+  }, onReady);
 
   const publishConversationOutput = (output: TaskArtifact, row: UnifiedTask) => {
     const source = taskDiscussionSource(row, sharingAccount, sharedId);
     if (!source || (source.shared ? !sharedId || !row.remote : !row.private)) return;
     const sourceMessageId = source.id;
     const targetId = source.shared ? sharedId : undefined;
+    const forReview = !!targetId && status(row) === "review";
+    if (!forReview && status(row) !== "completed") return;
+    const title = output.path.split(/[\\/]/).pop();
+    const version = new Date(output.producedAt ?? output.updatedAt).toLocaleString();
+    const visibility = targetId ? "文件将上传到组织项目文档，所有项目成员都可查看此版本。" : "副本仅保存在本机项目讨论中。";
+    const assertTarget = () => {
+      if (!mounted.current || currentScope.current !== scopeKey || organizationBoundary !== useOrgSessionStore.getState().boundaryRevision
+        || scopeAtRender.current !== chatScope) throw new Error("项目已切换，请回到原项目继续发布");
+    };
     requestConfirmation({
-      title: "将成果发布到项目讨论？",
-      description: targetId ? "文件将上传到组织项目文档，并在原讨论中发布。项目成员可以打开该版本。" : "文件副本将保存在本机项目，并在原讨论中发布。",
-      confirmLabel: "发布成果",
+      title: forReview ? "共享待审核文件给全体项目成员？" : "将成果发布到项目讨论？",
+      description: `「${title}」 · ${version} 版本，将回复到「${targetId ? workspace.snapshot?.name ?? live.name : live.name}」的原讨论。${visibility}${forReview ? "审核尚未通过，本次操作不会改变审核状态。" : ""}`,
+      confirmLabel: forReview ? "共享评审稿" : "发布成果",
       action: async () => {
+        assertTarget();
         const identity = targetId ? captureTeamProjectOperation() : undefined;
         const asset = await importProjectOutput(live.id, output, targetId ? { account: sharingAccount, projectId: targetId } : undefined);
-        if (!asset?.path) return;
-        if (scopeAtRender.current !== chatScope) throw new Error("项目已切换，请回到原项目继续发布");
+        if (!asset?.path) throw new Error("文件授权已取消，成果尚未发布");
+        assertTarget();
         if (targetId && identity) {
-          await withProjectAssetSharing(live.id, sharingAccount, targetId, asset.id, async () => {
-            identity.assertCurrent();
-            const link = useProjectsStore.getState().projects.find(project => project.id === live.id)?.assets.find(item => item.id === asset.id)?.sharedAssets?.[sharingAccount];
-            if (link?.projectId === targetId && link.discussionSourceId === sourceMessageId) return;
-            if (link?.projectId === targetId && link.documentId) {
-              const store = useProjectsStore.getState();
-              const request = link.discussionRequest?.sourceMessageId === sourceMessageId ? link.discussionRequest : { sourceMessageId, id: crypto.randomUUID() };
-              await store.linkSharedAsset(live.id, asset.id, sharingAccount, { ...link, discussionRequest: request });
-              identity.assertCurrent();
-              await teamProjectRequest("sendConversationMessage", targetId, { clientRequestId: request.id, text: "已发布交付成果。", mentionIds: [], replyTo: sourceMessageId, attachmentIds: [link.documentId], references: row.remoteId ? [{ kind: "task", id: row.remoteId, title: asset.name }] : [] }, undefined, identity);
-              identity.assertCurrent();
-              await store.linkSharedAsset(live.id, asset.id, sharingAccount, { ...link, discussionSourceId: sourceMessageId, discussionRequest: undefined });
-              return;
-            }
-            const [path] = await projectAssetsUse(live.id, [asset.path!], "share");
-            identity.assertCurrent();
-            const result = await teamProjectUpload(targetId, path, undefined, identity, { sourceMessageId, clientRequestId: `output:${asset.id}:${sourceMessageId}` });
-            identity.assertCurrent();
-            await useProjectsStore.getState().linkSharedAsset(live.id, asset.id, sharingAccount, { projectId: targetId, documentId: result.docId, familyId: result.familyId, discussionSourceId: sourceMessageId });
-          });
+          await publishProjectDelivery({ projectId: live.id, account: sharingAccount, actorId, sharedId: targetId,
+            sourceMessageId, asset, row, forReview, identity, assertTarget });
           await workspace.refresh();
         } else {
           await sendLocalProjectConversation(live.id, { clientRequestId: `output-${asset.id}-${sourceMessageId}`, text: "已发布交付成果。", mentionIds: [], replyTo: sourceMessageId, attachmentIds: [asset.id], references: [{ kind: "task", id: row.id, title: asset.name }] }, projectModelId);
@@ -594,6 +713,7 @@ export function ProjectDetailView({
     modelId: string,
     attachments: string[],
     fromDraft: boolean,
+    row?: UnifiedTask,
   ): Promise<string | undefined> => {
     if (!onStartConversation && !(fromDraft && sharedId && onStartTeamWork)) {
       if (!fromDraft) throw new Error("当前项目无法启动会话");
@@ -607,15 +727,19 @@ export function ProjectDetailView({
     }
     setSendError(null);
     setWorkspaceError(undefined);
+    // Legacy manual items can use the visible selection. Discussion tasks have their own inputs.
+    const scopedTask = row && (row.remote || row.local?.sourceMessageId || row.local?.sourceMessageIds?.length
+      || row.local?.assignmentId || row.local?.inputResources || row.local?.dependencyIds?.length);
     const submittedRevision = draftRevision(draftKey);
     const workspaceRevision = draftRevision(workspaceDraftKey);
     const assetRevision = draftRevision(assetDraftKey);
     const modelRevision = draftRevision(modelDraftKey);
     try {
+      let executionInputs: TaskItem["executionInputs"];
       const options = {
         cwd: taskCwd ?? null,
         expectedPermissionMode,
-        prepareAttachments: () => prepareProjectAttachments(attachments),
+        prepareAttachments: () => scopedTask && row ? taskAttachments(row, files => { executionInputs = files; }) : prepareProjectAttachments(attachments, files => { executionInputs = files; }),
         sourceTab: "task" as const,
       };
       let sessionId: string | undefined;
@@ -663,10 +787,16 @@ export function ProjectDetailView({
         if (!fromDraft) throw new Error("任务尚未启动，请检查模型、配额与权限后重试。");
         setSendError(fromDraft ? "消息尚未发送，请查看提示后重试。" : "任务尚未启动，请查看提示后重试。");
       } else {
+        if (executionInputs && (!sharedId || organizationBoundary === useOrgSessionStore.getState().boundaryRevision)) {
+          const store = useProjectsStore.getState();
+          const target = store.projects.find(p => p.id === live.id)?.tasks.find(t =>
+            row?.local ? t.id === row.local.id : t.sessionId === sessionId);
+          if (target && (!target.sessionId || target.sessionId === sessionId)) store.updateTask(live.id, target.id, { executionInputs });
+        }
         const drafts = useSessionsStore.getState();
         const draftUnchanged = draftRevision(draftKey) === submittedRevision;
         const hasSeparateDraft = !fromDraft && Boolean(drafts.drafts[draftKey]?.trim() || draftAttachments(draftKey).length);
-        if (!hasSeparateDraft && draftUnchanged) {
+        if (!scopedTask && !hasSeparateDraft && draftUnchanged) {
           if (draftRevision(workspaceDraftKey) === workspaceRevision) drafts.setDraft(workspaceDraftKey, "");
           if (draftRevision(assetDraftKey) === assetRevision) drafts.setDraft(assetDraftKey, "");
           if (fromDraft && draftRevision(modelDraftKey) === modelRevision) drafts.setDraft(modelDraftKey, "");
@@ -696,56 +826,219 @@ export function ProjectDetailView({
     }
   };
 
+  const openAsset = (id: string, shared: boolean) => {
+    const asset = assets.find(item => shared ? item.remote?.id === id : item.local?.id === id);
+    if (!asset) { onToast?.("资料已移除或当前不可访问。"); return; }
+    openResource({ asset: shared ? asset : { ...asset, remote: undefined } }, !shared);
+  };
+  const schedule = (seed?: { name: string; prompt: string }) => { setScheduleSeed(seed); setAutomationsOpen(true); };
+  const activity = () => pushPanel({ type: "activity" });
+  const taskProps: ComponentProps<typeof ProjectTasks> = {
+    project: live, account: sharingAccount, sharedId, workspace, rows, models, defaultModelId: projectModelId,
+    runDisabled: projectPermissionMode === undefined, selectedTaskId, outputs, inlineDetails: true,
+    executionGrant: row => sharedId && onStartTeamWork && workspace.snapshot?.executionLeases &&
+      workspace.snapshot.reviewDocuments && canEditTeamProject(workspace.snapshot.role) && row.remote?.executor === "echo" &&
+      row.remote.assigneeId === actorId && row.remote.status === "pending" && !row.remote.executionBusy
+      ? <ProjectExecutionGrant key={row.remote.id + row.remote.revision} projectId={sharedId} localId={live.id} task={row.remote}
+          canStart={projectPermissionMode === "ask"} model={projectModelId} refresh={workspace.refresh} /> : null,
+    onSelectedTaskChange: id => {
+      if (!id) { popPanel(); return; }
+      if (tab === "task" || tab === "overview") setPanels([{ type: "task", id }]);
+      else openTask(id);
+    },
+    onCreateTask: startDraft, onPreviewOutput: output => openResource({ output }),
+    onOpenSourceMessage: openChatSource, onPublishOutput: publishConversationOutput, beforeReview, onOpenAsset: openAsset,
+    onScheduleTask: row => schedule({ name: row.title.slice(0, 100), prompt: row.local?.description || row.title }),
+    onDecision: row => { setLibrarySharedId(row.private ? undefined : sharedId); setLibraryTab("memory"); setDecisionTask(row); setDecisionsOpen(true); },
+    sharedConversationEnabled: !!capability?.supported,
+    discussionShared: !!chatSharedId, chatExperts: conversation.experts, sourceMessages: conversation.messages,
+    executionCwd: taskCwd, onSelectExecutionWorkspace: async () => {
+      const path = await filesystemPickDirectory();
+      if (path && currentScope.current === scopeKey) selectWorkspace(path);
+    },
+    onRun: onStartConversation ? (message, modelId, row) => runProjectConversation(message, modelId, [], false, row) : undefined,
+    onStartTeamWork: onStartTeamWork ? async (snapshot, task, modelId, capability) => {
+      const row = rowIndex.get(task.id);
+      if (!row?.remote || row.remote.id !== task.id || !projectPermissionMode) throw new Error("任务或权限已变化，请刷新后重试");
+      let executionInputs: TaskItem["executionInputs"];
+      const sessionId = await onStartTeamWork(snapshot, task, modelId, { ...capability, localProjectId: live.id, options: {
+        cwd: taskCwd ?? null, expectedPermissionMode: projectPermissionMode, prepareAttachments: () => taskAttachments(row, files => { executionInputs = files; }),
+      } });
+      if (sessionId && executionInputs && row.local?.originShared && organizationBoundary === useOrgSessionStore.getState().boundaryRevision) {
+        useProjectsStore.getState().updateTask(live.id, row.local.id, { executionInputs });
+      }
+      return sessionId;
+    } : undefined,
+    onOpenTeamExecution, onOpenSession: onOpenProjectWorkItemSession || onOpenSession ? openProjectSession : undefined,
+    onRenameSession: onRenameSession && ((id, title) => onRenameSession(id, title, sessions.get(id)?.cwd ?? live.cwd)),
+    onArchiveSession: onArchiveSession && ((id, archived) => onArchiveSession(id, archived, sessions.get(id)?.cwd ?? live.cwd)),
+  };
+  const openSettings = () => setSettingsOpen(true);
+  const settingsDisabled = !!settingsProjectId && !workspace.snapshot;
+  const menu = typeof actions === "function" ? actions([
+    { label: "项目设置", action: openSettings, disabled: settingsDisabled },
+    { label: "项目指令与工作目录", action: openSettings, disabled: settingsDisabled },
+    { label: "项目记忆与决定", action: () => openChatLibrary("memory") },
+    { label: "定时工作", action: () => schedule() },
+    { label: "活动记录", action: activity },
+    { label: "备份项目", action: () => openWorkBackup({ mode: "export", projectId: live.id }) },
+  ]) : <>{actions}<button type="button" className="pd-btn pd-btn--ghost" aria-label="项目设置" disabled={settingsDisabled} onClick={openSettings}><Settings2 size={17} /></button></>;
+  const invite = (label: string) => <ProjectParticipantsButton key={deletedSharedId} project={live} sharedId={sharedId}
+    onLinked={onTeamPublished} onOpenOrganization={onOpenOrganization} onChanged={() => void workspace.refresh()} label={label} />;
+  const activeTab = useChatTab ? "conversation" : tab === "asset" ? "asset" : "task";
+  const panelTitle = panel?.type === "task" ? "任务详情" : panel?.type === "activity" ? "活动记录"
+    : panel?.type === "person" ? panel.id === "echo" ? "Echo 项目助手" : conversation.experts.some(e => e.id === panel.id) ? "专家详情" : "成员详情"
+    : useChatTab ? "项目详情" : "项目上下文";
+  const closePanel = () => { if (top) popPanel(); else toggleContext(); };
+  const tasksHere = useChatTab ? chatRows : rows;
+  const syncedCount = rows.filter(row => row.private || row.remote).length;
+  const totalHere = tasksHere.filter(row => row.private || row.remote).length;
+  const delivered = tasksHere.filter(row => status(row) === "completed").length;
+  const attention = tasksHere.filter(row => taskNeedsMyAction(row, status(row), actorId, workspace.snapshot?.role === "admin"));
+  const activeMembers = workspace.snapshot?.members.filter(member => member.status === "active") ?? [];
+  const progress = totalHere > 0 && <section>
+    <div className="project-context-heading"><h3>工作进展</h3><small>{delivered} / {totalHere} 已验收</small></div>
+    <progress max={totalHere} value={delivered} aria-label="任务验收进度" />
+    {attention.length > 0 && <small>待我处理 · {attention.length}</small>}
+    {useChatTab && attention.slice(0, 3).map(row => <button key={row.id} className="project-context-file" aria-label={`查看待办 ${row.title}`} onClick={() => openTask(row.id)}><span>{row.title}</span><ProjectStatus status={status(row)} /></button>)}
+    {activeTab !== "task" && <button className="project-context-file" onClick={() => changeView("task")}>查看任务进度</button>}
+  </section>;
+  const visibleOutputs = useMemo(() => unarchivedProjectOutputs(outputs, visibleAssets), [outputs, visibleAssets]);
+  const latestChange = useMemo(() => projectFeed({
+    ...live, tasks: chatSharedId ? [] : live.tasks.filter(task => !task.originShared),
+    activity: chatSharedId ? [] : live.activity,
+  }, chatSharedId ? workspace.snapshot : null, summaries)[0], [live, workspace.snapshot, summaries, chatSharedId]);
+  const entryRead = useRef<{ scope: string; through?: number }>({ scope: chatScope });
+  if (entryRead.current.scope !== chatScope) entryRead.current = { scope: chatScope };
+  if (conversationEnabled && chatSharedId) entryRead.current.through ??= conversation.lastReadSequence;
+  const missed = chatMessages.filter(message => entryRead.current.through !== undefined && message.sequence > entryRead.current.through
+    && !message.retracted && message.author.id !== actorId);
+  const relatedSessions = useMemo(() => new Set(tasksHere.map(row => row.sessionId).filter(Boolean)), [tasksHere]);
+  const chatRowSet = useMemo(() => new Set(chatRows), [chatRows]);
+  const cardOutputs = useMemo(() => {
+    const files = new Map<string, TaskArtifact[]>();
+    for (const output of outputs) {
+      const list = files.get(output.sessionId);
+      if (list) list.push(output);
+      else files.set(output.sessionId, [output]);
+    }
+    const index = new Map<string, TaskArtifact>();
+    for (const row of chatRows) {
+      const candidates = row.sessionId && files.get(row.sessionId);
+      if (!candidates) continue;
+      const [latest] = projectReviewOutputs(row, candidates, workspace.snapshot, actorId);
+      if (latest) index.set(row.id, latest);
+    }
+    return index;
+  }, [chatRows, outputs, workspace.snapshot, actorId]);
+  const renderCard = (id: string) => {
+    const row = rowIndex.get(id);
+    if (!row || !chatRowSet.has(row)) return null;
+    const state = status(row);
+    const name = chatSharedId ? row.title : row.local!.title;
+    const output = cardOutputs.get(row.id);
+    return <button className="project-linked-task" aria-label={`任务 · ${name}`} onClick={() => openTask(id)}>
+      <SquareCheck size={16} /><strong>{name}</strong><ProjectStatus status={state} />
+      <small>{[row.remote?.assigneeName, row.local?.dueAt, row.local?.delivery?.title,
+        output && output.path.split(/[\\/]/).pop(), row.dependencyStatus?.issue].filter(Boolean).join(" · ")}</small>
+    </button>;
+  };
+  const previewSession = resource?.value.output?.sessionId ?? resource?.value.asset?.local?.sourceSessionId;
+  const previewFile = resource?.value.asset;
+  const previewDocument = previewFile?.remote ? { id: previewFile.remote.id, title: previewFile.name, version: previewFile.remote.version }
+    : previewFile?.local ? { id: previewFile.local.id, title: previewFile.local.name } : undefined;
+  const deliveryRows = previewDocument ? rows.filter(row => row.private === !previewFile?.remote &&
+    row.local?.delivery?.id === previewDocument.id && row.local.delivery.version === previewDocument.version) : [];
+  const previewTask = (previewSession && rows.find(row => row.sessionId === previewSession))
+    || (deliveryRows.length === 1 ? deliveryRows[0] : undefined);
+  const previewSource = previewTask && taskDiscussionSource(previewTask, sharingAccount, sharedId);
+  const previewDoc = previewFile && chatDocuments.find(doc => doc.id === (chatSharedId ? previewFile.remote?.id : previewFile.local?.id));
+  const localReviewOutput = !sharedId && previewTask?.private ? resource?.value.output : undefined;
+  const quotePreview = async () => {
+    if (chatAttachments.length >= 10 && !chatAttachments.some(item => item.id === previewDoc?.id))
+      throw new Error("一条消息最多添加 10 份资料，请先移除其他附件");
+    if (previewDoc) return addChatAttachment(previewDoc);
+    if (!localReviewOutput) throw new Error("当前讨论不可引用这份文件");
+    const copy = await importProjectOutput(live.id, localReviewOutput);
+    if (!copy || !isPersonalProjectDocument(copy) || !mounted.current || currentScope.current !== scopeKey)
+      throw new Error("项目或文件授权已变化，请重新选择");
+    if ((useSessionsStore.getState().drafts[chatAttachmentsKey] ?? "[]") !== chatAttachmentsRaw) throw new Error("讨论附件已修改，请重新核对");
+    addChatAttachment({ id: copy.id, title: copy.name });
+  };
   return (
-    <div className="pd-page project-workspace">
+    <div className="pd-page project-workspace project-hub" ref={root}>
       <header className="project-surface-heading">
-        <Button variant="ghost" size="compact" className="project-surface-heading__back" aria-label="返回项目列表" onClick={onBack}>
-          <ChevronLeftIcon size="md" aria-hidden="true" />项目
-        </Button>
-        <div className="project-surface-heading__title"><h1>{workspace.snapshot?.name ?? live.name}</h1>
-          <p>{sharedId ? "已共享" : "仅自己可见"}{useChatTab && ` · ${chatSharedId ? "组织讨论" : "本机讨论"}`}</p>
+        <div className="project-surface-heading__title">
+          <Button variant="ghost" size="compact" className="project-surface-heading__back" aria-label="返回项目列表" onClick={onBack}><ChevronLeftIcon size="md" aria-hidden="true" /><span className="sr-only">项目</span></Button>
+          <FolderIcon size={21} aria-hidden="true" />
+          <h1 title={workspace.snapshot?.name ?? live.name}>{workspace.snapshot?.name ?? live.name}</h1>
+          <span className="project-kind">{sharedId ? "团队项目" : "个人项目"}</span>
+          {persisting && <small role="status">正在保存…</small>}
         </div>
         <div className="project-detail-members">
-          {actions}
-          {useChatTab && sharedId && capability?.supported !== false && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => {
-            closeChatLibrary(); setFocusMessage(undefined); setSourceRequest(undefined); setLocalDiscussion(!localDiscussion);
-          }}>{chatSharedId ? "本机讨论" : "组织讨论"}</button>}
-          {!useChatTab && <>
-            {members && <span className="project-members-avatars" aria-label={`${members.length} 位参与者`}>{members.slice(0, 3).map(m => <span key={m.userId}>{m.displayName.slice(-1)}</span>)}</span>}
-            <ProjectParticipantsButton key={deletedSharedId} project={live} sharedId={sharedId} onLinked={onTeamPublished} onOpenOrganization={onOpenOrganization} label="邀请" />
-          </>}
-          <button type="button" className="pd-btn project-details-trigger" onClick={toggleContext} aria-label={useChatTab ? undefined : contextOpen ? "收起项目上下文" : "展开项目上下文"} aria-pressed={contextOpen}><PanelRight size={16} />项目详情</button>
-          <button type="button" className="pd-btn pd-btn--ghost" aria-label="项目设置" disabled={!!settingsProjectId && !workspace.snapshot} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
+          {!!activeMembers.length && <span className="project-members-avatars" aria-label={`${activeMembers.length} 位参与者`}>
+            {activeMembers.slice(0, 3).map(m => <span key={m.userId} title={m.displayName}>{m.displayName.slice(0, 1)}</span>)}</span>}
+          {invite("邀请")}
+          <button type="button" className="pd-btn project-details-trigger" onClick={toggleContext}
+            aria-label={useChatTab ? "项目详情" : panel?.type === "overview" ? "收起项目上下文" : "展开项目上下文"} aria-pressed={panel?.type === "overview"}>
+            <PanelRight size={16} /><span>项目详情</span>
+          </button>
+          {menu}
         </div>
       </header>
-      <div className={`pd-body project-unified-body project-workspace-body${contextOpen ? "" : " project-workspace-body--wide"}${useChatTab ? " project-conversation-shell" : ""}`}>
-        <nav className="project-view-tabs" aria-label="项目视图">
-          <button type="button" className={useChatTab ? "project-view-tabs__item project-view-tabs__item--active" : "project-view-tabs__item"} aria-current={useChatTab ? "page" : undefined} onClick={() => {
-            if (sharedId && capability?.supported === false) setLocalDiscussion(true);
-            setTab("conversation"); setSelectedTaskId(undefined);
-          }}>讨论会话</button>
-          <button type="button" className={!useChatTab ? "project-view-tabs__item project-view-tabs__item--active" : "project-view-tabs__item"} aria-current={!useChatTab ? "page" : undefined} onClick={() => { setTab("overview"); setSelectedTaskId(undefined); }}>工作台</button>
-          {sharedId && <button type="button" className="pd-btn pd-btn--ghost project-view-tabs__question" disabled={!workspace.snapshot} onClick={() => setQuestionsOpen(true)}>问项目</button>}
-        </nav>
-        <div className="pd-main">
+      <div className={`pd-body project-unified-body project-workspace-body${panel && !narrow ? "" : " project-workspace-body--wide"}${useChatTab ? " project-conversation-shell" : ""}`} data-panel={panel?.type}>
+        <div className="project-view-tabs">
+          <nav className="pd-tabs" aria-label="项目内容" role="tablist">
+            {([["conversation","讨论",MessagesSquare],["task","任务",SquareCheck],["asset","资料与成果",FolderIcon]] as const).map(([id,label,Icon]) =>
+              <button key={id} type="button" role="tab" id={`project-tab-${id}`} aria-label={label} aria-selected={activeTab === id}
+                aria-controls="project-content-panel" className={`pd-tab-btn${activeTab === id ? " pd-tab-btn--on" : ""}`}
+                onClick={() => {
+                  if (id === "conversation" && sharedId && capability?.supported === false) setLocalDiscussion(true);
+                  changeView(id);
+                }}><Icon size={16} aria-hidden="true" />{label}{id !== "conversation" && <span>{id === "task" ? syncedCount : assets.length + visibleOutputs.length}</span>}</button>)}
+          </nav>
+          {sharedId && <div className="project-hub-sync">
+            {useChatTab && capability?.supported !== false && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => {
+              closeChatLibrary(); setPanels([]); setMention(undefined); setFocusMessage(undefined); setSourceRequest(undefined); setLocalDiscussion(!localDiscussion);
+            }}>{chatSharedId ? "本机讨论" : "组织讨论"}</button>}
+            <button type="button" className="pd-btn pd-btn--ghost" disabled={!workspace.snapshot} onClick={() => setQuestionsOpen(true)}>问项目</button>
+            {!useChatTab && !workspace.error && <button className="pd-btn pd-btn--ghost" disabled={workspace.loading} onClick={() => void workspace.refresh()}>{workspace.loading ? "同步中…" : "刷新"}</button>}
+          </div>}
+        </div>
+        <div className="pd-main" role="tabpanel" id="project-content-panel" aria-labelledby={`project-tab-${activeTab}`}>
+          {persistError && <p className="project-inline-error" role="alert">保存失败：{persistError}<button className="pd-btn" disabled={persisting} onClick={() => void useProjectsStore.getState().retryPersist().catch(() => {})}>重试保存</button></p>}
           {useChatTab ? <>
             {sharingDeleted && <ProjectConnectionNotice error={PROJECT_DELETED_MESSAGE} localRecord />}
             {chatSharedId && workspace.error && <ProjectConnectionNotice error={workspace.error} loading={workspace.loading} localRecord openingProject onRetry={() => void workspace.refresh()} onOpenOrganization={onOpenOrganization} />}
             {chatSharedId && capability?.error && <p className="project-inline-error" role="alert">{capability.error}<button className="pd-btn" type="button" onClick={() => setSupportAttempt(attempt => attempt + 1)}>重试</button></p>}
             {chatSharedId && !workspace.error && !capability?.error && capability?.supported === undefined && <p className="project-workspace-hint" role="status">正在连接共享项目…</p>}
             {!chatSharedId && live.needsWorkspaceLink && <WorkFolderNotice project={live} />}
+            {conversationEnabled && (tasksHere.length > 0 || !!missed.length || !!chatDocuments.length || !!latestChange && latestChange.id !== "created") &&
+              <details className="project-resume">
+                <summary><ListChecks size={16} />工作摘要{attention.length > 0 && <strong>待我处理 {attention.length}</strong>}
+                  <span>{workspace.snapshot?.goal || live.description || tasksHere.find(row => status(row) === "running")?.title}</span><ChevronDown size={14} /></summary>
+                {!!missed.length && <button className="project-context-file" onClick={() => openChatSource(missed[0].id)}>
+                  从上次已读位置继续 · 已加载 {missed.length} 条新消息</button>}
+                {latestChange && latestChange.id !== "created" && <button className="project-context-file" onClick={activity}>{latestChange.actor} · {latestChange.content}</button>}
+                <ProjectOverview project={live} rows={tasksHere} attentionRows={attention} outputs={outputs.filter(file => relatedSessions.has(file.sessionId))} onOpenTask={openTask} onOpenOutput={output => openResource({ output })}
+                  onTasks={() => changeView("task")} onFiles={() => showFiles("output")} onAddFiles={addFiles} />
+              </details>}
             {conversationEnabled && <ProjectConversation key={chatScope} scopeKey={chatScope} messages={chatMessages} members={chatMembers} memberDetails={memberDetails} currentUserId={chatSharedId ? actorId : "self"}
               visibilityLabel={chatSharedId ? "消息对项目成员可见" : "消息仅自己可见"} canSend={canSendChat} draft={chatDraft}
               composition={readProjectChatComposition(composition, chatDraft)}
-              onCompositionChange={value => useSessionsStore.getState().setDraft(compositionKey, value.text || value.replyTo ? JSON.stringify(value) : "")}
-              onDraftChange={value => { touchDraft(chatDraftKey); useSessionsStore.getState().setDraft(chatDraftKey, value); }} onSend={sendChat}
+              onCompositionChange={value => useSessionsStore.getState().setDraft(compositionKey, value.text || value.replyTo || value.taskIds?.length ? JSON.stringify(value) : "")}
+              onDraftChange={value => { touchDraft(chatDraftKey); useSessionsStore.getState().setDraft(chatDraftKey, value); }} onSend={async draft => { await sendChat(draft); }}
+              onNewTask={canSendChat && (!sharedId || !!chatSharedId) ? startDraft : undefined}
+              onPlanTasks={canSendChat ? planTasks : undefined} assignmentCard={assignment.card} assignmentSourceId={assignment.sourceId}
+              taskOptions={taskOptions} renderTaskCard={renderCard} mentionRequest={mention} onMentionHandled={() => setMention(undefined)}
               selectedAttachments={chatAttachments} onRemoveAttachment={id => setChatAttachments(chatAttachments.filter(item => item.id !== id))}
               onAddFiles={canSendChat ? () => openChatLibrary("documents", true) : undefined} onOpenAttachment={openChatDocument}
-              onCreateTask={canSendChat ? message => { setTaskSource({ message, shared: Boolean(chatSharedId) }); setSelectedTaskId(undefined); setTab("task"); } : undefined}
+              onSchedule={canSendChat ? message => schedule({ name: message.text.trim().slice(0, 48), prompt: message.text }) : undefined}
+              onCreateTask={canSendChat ? message => { setTaskSource({ message, shared: Boolean(chatSharedId) }); changeView("task"); } : undefined}
               onProposeDecision={canSendChat ? message => openChatLibrary("memory", false, undefined, message) : undefined}
               onEditMessage={canSendChat ? editChatMessage : undefined} onRetractMessage={canSendChat ? retractChatMessage : undefined} canModerate={!!chatSharedId && workspace.snapshot?.role === "admin"}
               focusMessageId={focusMessage} onOpenTask={openTask} onOpenMessage={conversation.findMessage} onOpenReference={openChatReference}
-              onAddExpert={!chatSharedId || workspace.snapshot?.role === "admin" ? () => setContextOpen(true) : undefined}
+              onAddExpert={!chatSharedId || workspace.snapshot?.role === "admin" ? () => { setContextOpen(true); setExplicitContext(true); } : undefined}
               hasOlder={conversation.hasOlder} onLoadOlder={conversation.loadOlder} pendingReplies={conversation.pendingReplies}
               collaborationEnabled={!chatSharedId && conversation.experts.filter(expert => expert.mode !== "paused").length >= 2}
               collaborationFailures={conversation.replyFailures} onRetryCollaboration={retryChatReply}
@@ -760,13 +1053,6 @@ export function ProjectDetailView({
             </p>)}
 
           </> : <>
-          <div className="project-workspace-title"><p>{workspace.snapshot?.goal || live.description || "集中管理相关任务、背景资料与交付成果。"}</p><div><span>{sharedId ? <Users size={14} /> : <LockKeyhole size={14} />}{sharedId ? "共享项目" : "仅自己可见"}</span>{members && <span>{members.length} 位参与者</span>}<span><Check size={13} />{persistError ? "本机保存失败" : persisting ? "正在保存…" : "本机更改已保存"}</span></div></div>
-          <div className="pd-tabs-row">
-            <nav className="pd-tabs" aria-label="项目内容" role="tablist">
-              {([['overview','概览',LayoutDashboard],['task','任务',SquareCheck],['asset','资料与成果',FolderIcon],['activity','动态',Activity]] as const).map(([id,label,Icon]) => <button key={id} type="button" role="tab" id={`project-tab-${id}`} aria-label={label} aria-selected={tab === id} aria-controls="project-content-panel" className={`pd-tab-btn${tab === id ? " pd-tab-btn--on" : ""}`} onClick={() => { setTab(id); setSelectedTaskId(undefined); }}><Icon size={16} aria-hidden="true" />{label}{id === "task" && <span>{rows.length}</span>}{id === "asset" && <span>{visibleAssets.length + outputs.length}</span>}</button>)}
-            </nav>
-            {sharedId && <div className="project-sync-state"><span>{workspace.loading ? "同步中…" : workspace.error ? "共享暂不可用" : workspace.snapshot ? "已同步" : "待连接"}</span>{!workspace.error && <button className="pd-btn pd-btn--small" disabled={workspace.loading} onClick={() => void workspace.refresh()}>刷新</button>}</div>}
-          </div>
           {sharingDeleted && <ProjectConnectionNotice error={PROJECT_DELETED_MESSAGE} localRecord />}
           {sharedId && workspace.error && <ProjectConnectionNotice error={workspace.error} loading={workspace.loading} localRecord openingProject onRetry={() => void workspace.refresh()} onOpenOrganization={onOpenOrganization} />}
           {sharedId && capability?.supported === false && <p className="project-workspace-hint">
@@ -774,8 +1060,7 @@ export function ProjectDetailView({
           </p>}
           {workspace.snapshot?.syncWarning && <p className="project-inline-error" role="alert">{workspace.snapshot.syncWarning}</p>}
           {workspace.snapshot && !canEditTeamProject(workspace.snapshot.role) && workspace.snapshot.role !== "viewer" && <p className="project-inline-error" role="status">{projectRoleUnavailable}</p>}
-          {persistError && <p className="project-inline-error" role="alert">保存失败：{persistError}<button className="pd-btn" disabled={persisting} onClick={() => void useProjectsStore.getState().retryPersist().catch(() => {})}>重试保存</button></p>}
-          <div className="pd-tab-content" id="project-content-panel" role="tabpanel" aria-labelledby={`project-tab-${tab}`}>
+          <div className="pd-tab-content">
             {(tab === "overview" || tab === "task") && sessionStatusRequest?.loading && (
               <p className="project-workspace-hint" role="status">正在读取项目任务状态…</p>
             )}
@@ -784,21 +1069,14 @@ export function ProjectDetailView({
                 <button type="button" className="pd-btn" onClick={() => setSessionStatusAttempt(attempt => attempt + 1)}>重试读取状态</button>
               </p>
             )}
-            {tab === "overview" && <ProjectOverview project={live} rows={rows} outputs={outputs} onOpenTask={openTask} onOpenOutput={output => openResource({ output })} onTasks={() => setTab("task")} onFiles={() => showFiles("output")} onAddFiles={addFiles} />}
-            {tab === "activity" && <ProjectActivity key={scopeKey} draftScope={scopeKey} project={{ ...live, tasks: visibleTasks }} sharedId={sharedId} workspace={workspace} onOpenTask={openTask} />}
-            {tab === "task" && <ProjectTasks key={scopeKey} inlineDetails project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} models={models} defaultModelId={projectModelId} runDisabled={projectPermissionMode === undefined} selectedTaskId={selectedTaskId} onSelectedTaskChange={setSelectedTaskId} outputs={outputs} onPreviewOutput={output => openResource({ output })}
-              createFromMessage={taskSource} onCreateFromMessageHandled={() => setTaskSource(undefined)} onOpenSourceMessage={(id, shared) => openChatSource(id, shared)} onPublishOutput={publishConversationOutput} sharedConversationEnabled={!!capability?.supported}
-              executionCwd={taskCwd} onSelectExecutionWorkspace={async () => { const path = await filesystemPickDirectory(); if (path) selectWorkspace(path); }}
-              onRun={onStartConversation ? (message, modelId) => runProjectConversation(message, modelId, [], false) : undefined}
-              onStartTeamWork={onStartTeamWork ? (snapshot, task, modelId) => onStartTeamWork(snapshot, task, modelId, { localProjectId: live.id, options: { cwd: taskCwd ?? null, expectedPermissionMode: projectPermissionMode!, prepareAttachments: () => prepareProjectAttachments([]) } }) : undefined} onOpenTeamExecution={onOpenTeamExecution}
-              onOpenSession={onOpenProjectWorkItemSession || onOpenSession ? openProjectSession : undefined}
-              onRenameSession={onRenameSession && ((sessionId, title) => onRenameSession(sessionId, title, useSessionsStore.getState().independent.find(s => s.sessionId === sessionId)?.cwd ?? live.cwd))}
-              onArchiveSession={onArchiveSession && ((sessionId, archived) => onArchiveSession(sessionId, archived, useSessionsStore.getState().independent.find(s => s.sessionId === sessionId)?.cwd ?? live.cwd))} />}
-            {tab === "asset" && <><ProjectMaterials key={scopeKey} project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} selectedAssetIds={selectedAssetIds} onUseAsset={asset => { selectAsset(asset.id); setTab("overview"); setLocalFocus(n => n + 1); }} outputs={outputs} onPreview={openResource} onUseOutput={useOutput} initialFilter={assetFilter} addRequested={addFilesRequested} onAddHandled={() => setAddFilesRequested(false)} />{outputError && <p className="project-inline-error" role="alert">部分成果读取失败：{outputError}<button className="pd-btn" onClick={refreshOutputs}>重试读取成果</button></p>}</>}
+            {(tab === "overview" || tab === "task") && <ProjectTasks key={scopeKey} {...taskProps} mode="list"
+              createFromMessage={taskSource} onCreateFromMessageHandled={() => setTaskSource(undefined)}
+              createForMember={memberRequest} onCreateForMemberHandled={() => setMemberRequest(undefined)} />}
+            {tab === "asset" && <><ProjectMaterials key={scopeKey} onWorkspaceSettings={settingsDisabled ? undefined : openSettings} project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} selectedAssetIds={selectedAssetIds} onUseAsset={asset => { selectAsset(asset.id); startDraft(); }} outputs={outputs} onPreview={openResource} onUseOutput={useOutput} initialFilter={assetFilter} addRequested={addFilesRequested} onAddHandled={() => setAddFilesRequested(false)} />{outputError && <p className="project-inline-error" role="alert">部分成果读取失败：{outputError}<button className="pd-btn" onClick={refreshOutputs}>重试读取成果</button></p>}</>}
           </div>
 
-          {(tab === "overview" || tab === "task" && !selectedTaskId) && <div className="pd-composer-shell">
-            {sharedId && <p className="project-composer-visibility"><Users size={14} aria-hidden="true" />执行报告对项目成员可见</p>}
+          {((tab === "overview" || tab === "task") && !selectedTaskId) && <div className="pd-composer-shell">
+            {sharedId && <p className="project-composer-visibility"><Users size={14} aria-hidden="true" />执行报告对项目成员可见{selectedAssets.length > 0 && "，可能包含所选资料的内容"}</p>}
             <Composer
               draftKey={draftKey}
               draft={projectDraft}
@@ -887,24 +1165,56 @@ export function ProjectDetailView({
           </div>}
           </>}
         </div>
-            {contextOpen && useChatTab && <ProjectConversationDetails scope={chatScope} shared={!!chatSharedId} members={[...chatHumans, echoProjectMember]} experts={conversation.experts} choices={picker.options.experts.map(option => option.reference)}
-          canManage={conversationEnabled && (!chatSharedId || workspace.snapshot?.role === "admin")} modelName={chatSharedId ? projectConversationModelLabel(sharedConversationSettings?.scope === sharedChatScope ? sharedConversationSettings.value : undefined) : projectModelId ? findModelDisplayName(models, projectModelId) : "跟随应用默认"}
-          memories={chatDecisions.filter(decision => decision.status === "active").slice(0, 3)} documents={chatDocuments.slice(0, 3)}
-          onClose={toggleContext} onSettings={() => setSettingsOpen(true)} onSharedSettings={chatSharedId ? openSharedSettings : undefined} onMemory={id => openChatLibrary("memory", false, id)} onDocuments={() => openChatLibrary("documents")} onDocument={openChatDocument}
-          invite={<ProjectParticipantsButton key={deletedSharedId} project={live} sharedId={sharedId} onLinked={onTeamPublished} onOpenOrganization={onOpenOrganization} label={sharedId ? "邀请" : "共享项目"} />}
-          onSaveExpert={conversation.saveExpert} onRemoveExpert={conversation.removeExpert} onClearMemory={conversation.clearExpertMemory} />}
-        {contextOpen && !useChatTab && <ProjectContextSidebar project={live} workspace={workspace} onClose={toggleContext} onSettings={() => setSettingsOpen(true)} onFiles={() => showFiles("reference")} onAddFiles={addFiles} onDecisions={() => openChatLibrary("memory")} onAutomations={() => setAutomationsOpen(true)} automationCount={automation.automations.length} />}
+        {panel && <ProjectSidePanel key={`${scopeKey}:${panel.type}:${panels.length}`} title={resource ? "文件预览" : panelTitle}
+          drawer={narrow} autoFocus={!!top || explicitContext} onClose={closePanel}
+          onBack={top ? popPanel : undefined} backLabel={selectedTaskId && panels.length === 1 ? "返回任务列表" : undefined}>
+          {panel.type === "task" && (rowIndex.has(panel.id) ? <ProjectTasks key={panel.id} {...taskProps} mode="detail" /> : <p role="status">任务已移除或当前不可访问。</p>)}
+          {panel.type === "activity" && <ProjectActivity draftScope={draftScope} project={{ ...live, tasks: visibleTasks }} sharedId={sharedId} workspace={workspace} onOpenTask={openTask} />}
+          {(panel.type === "overview" || panel.type === "person") && <ProjectConversationDetails scope={chatScope} shared={!!chatSharedId} members={[...chatHumans, echoProjectMember]}
+            experts={conversation.experts} choices={picker.options.experts.map(option => option.reference)}
+            canManage={conversationEnabled && (!chatSharedId || workspace.snapshot?.role === "admin")}
+            modelName={chatSharedId ? projectConversationModelLabel(sharedConversationSettings?.scope === sharedChatScope ? sharedConversationSettings.value : undefined) : projectModelId ? findModelDisplayName(models, projectModelId) : "跟随应用默认"}
+            memories={chatDecisions.filter(decision => decision.status === "active").slice(0, 3)} documents={chatDocuments.slice(-3).reverse()}
+            personId={panel.type === "person" ? panel.id : undefined} onPerson={id => pushPanel({ type: "person", id })}
+            roles={Object.fromEntries(activeMembers.map(m => [m.userId, m.userId === workspace.snapshot?.ownerId ? "项目负责人" : ({ admin: "管理员", collaborator: "协作者", viewer: "仅查看" })[m.role]]))}
+            rows={tasksHere} status={status} onTask={openTask} onMention={canSendChat ? mentionMember : undefined}
+            onSchedule={() => schedule()} onActivity={activity} progress={progress} messages={chatMessages} onMessage={id => openChatSource(id)}
+            onPlan={canSendChat && chatMessages.length ? () => { changeView("conversation"); void planTasks(chatMessages.filter(m => m.author.kind !== "system" && !m.retracted).slice(-12)); } : undefined}
+            onAssign={canSendChat && chatSharedId ? id => { setMemberRequest({ id }); changeView("task"); } : undefined}
+            onAddFiles={() => openChatLibrary("documents", true)} onFiles={() => showFiles()} folder={live.cwd && displayPath(live.cwd)} instructions={live.instructions}
+            onSettings={openSettings} onSharedSettings={chatSharedId ? openSharedSettings : undefined} onMemory={id => openChatLibrary("memory", false, id)} onDocuments={() => openChatLibrary("documents")} onDocument={openChatDocument}
+            invite={invite("邀请同事")} onSaveExpert={conversation.saveExpert} onRemoveExpert={conversation.removeExpert} onClearMemory={conversation.clearExpertMemory} />}
+          {resource && <ProjectResourcePreview project={live} resource={resource.value} organization={resource.organization}
+            reviewActions={previewTask && <ProjectTasks {...taskProps} mode="review" selectedTaskId={previewTask.id}
+              reviewOutput={resource.value.output} reviewDocument={previewDocument} />}
+            onClose={popPanel} onUse={resource.localDiscussion && sharedId ? undefined : useResource} onOpenSession={openProjectSession}
+            onTask={previewTask ? () => { popPanel(); if (!panels.some(p => p.type === "task" && p.id === previewTask.id)) openTask(previewTask.id); } : undefined}
+            onDiscussion={previewSource ? () => openChatSource(previewSource.id, previewSource.shared) : undefined}
+            inputs={previewTask?.local?.executionInputs ?? previewTask?.local?.inputResources} onInput={id => openAsset(id, !!previewTask?.remote && !previewTask.local?.executionInputs?.find(input => input.id === id)?.localOnly)}
+            onQuote={canSendChat && (previewDoc || localReviewOutput) ? () => {
+              void quotePreview().then(() => changeView("conversation")).catch(error => onToast?.(friendlyError(error)));
+            } : undefined}
+            onReview={canSendChat && (previewDoc || localReviewOutput) && conversation.experts.some(e => e.mode !== "paused") ? () => requestInput({
+              title: "请专家评审", description: "文件和专家会加入讨论草稿，发送前可继续编辑。",
+              fields: [{ name: "expert", label: "项目专家", required: true, options: conversation.experts.filter(e => e.mode !== "paused").map(e => ({ value: e.id, label: e.name })) }],
+              action: async values => {
+                const member = chatMembers.find(m => m.kind === "expert" && m.id === values.expert);
+                if (!member) throw new Error("专家不可用");
+                await quotePreview();
+                mentionMember(member, "请评审所附资料，指出需要修改的地方。");
+              },
+            }) : undefined} />}
+        </ProjectSidePanel>}
       </div>
       {settingsOpen && createPortal(<ProjectSettingsDialog key={`${live.id}:${sharingAccount}`} project={live} sharedId={settingsProjectId} workspace={workspace} picker={picker} onClose={() => setSettingsOpen(false)} onOpenSharedConversationSettings={settingsProjectId ? openSharedSettings : undefined} />, document.body)}
       {sharedId && sharedSettingsEnabled && sharedSettingsOpen === sharedChatScope && createPortal(<ProjectConversationSettingsDialog key={sharedChatScope} scope={sharedChatScope} projectId={sharedId} onSettings={value => setSharedConversationSettings({ scope: sharedChatScope, value })} onClose={() => setSharedSettingsOpen(undefined)} />, document.body)}
-      {decisionsOpen && <ProjectDecisionsDialog key={`${chatScope}:${libraryTab}:${selectedDecision ?? ""}`} project={live} sharedId={librarySharedId} workspace={workspace} onClose={closeChatLibrary} sourceMessage={decisionSource} selectedDecision={selectedDecision} onOpenSource={id => openChatSource(id, Boolean(librarySharedId))} initialTab={libraryTab}
+      {decisionsOpen && <ProjectDecisionsDialog key={`${chatScope}:${libraryTab}:${selectedDecision ?? ""}`} project={live} sharedId={librarySharedId} workspace={workspace} onClose={closeChatLibrary} sourceTask={decisionTask} onOpenTask={openTask} sourceMessage={decisionSource} selectedDecision={selectedDecision} onOpenSource={id => openChatSource(id, Boolean(librarySharedId))} initialTab={libraryTab}
         documents={<ProjectMaterials project={live} account={sharingAccount} sharedId={librarySharedId} workspace={workspace} selectedAssetIds={selectedAssetIds}
-          onUseAsset={!librarySharedId && sharedId ? undefined : asset => { selectAsset(asset.id); closeChatLibrary(); setTab("overview"); setLocalFocus(n => n + 1); }}
-          onPreview={value => openResource(value, !librarySharedId)} onAttach={libraryAttach && canSendChat ? addChatAttachment : undefined}
+          onUseAsset={!librarySharedId && sharedId ? undefined : asset => { selectAsset(asset.id); closeChatLibrary(); startDraft(); }}
+          onPreview={value => { closeChatLibrary(); openResource(value, !librarySharedId); }} onAttach={libraryAttach && canSendChat ? addChatAttachment : undefined}
           searchContent={librarySharedId ? !!capability?.supported : true} localDocumentIds={!librarySharedId && !chatSharedId ? conversation.localDocumentIds : undefined} />} />}
-      {automationsOpen && <ProjectAutomationsDialog project={live} data={automation} models={models} defaultModelId={projectModelId} onClose={() => setAutomationsOpen(false)} onOpenSession={openProjectSession} />}
+      {automationsOpen && <ProjectAutomationsDialog project={live} seed={scheduleSeed} data={automation} models={models} defaultModelId={projectModelId} onClose={() => setAutomationsOpen(false)} onOpenSession={openProjectSession} />}
       {sharedId && <ProjectQuestionsDialog open={questionsOpen} projectId={sharedId} draftKey={`project-question:${sharingAccount}:${sharedId}`} workspace={workspace} onClose={() => setQuestionsOpen(false)} />}
-      {resource && <ProjectResourcePreview key={`${sharingAccount}:${resource.value.output?.id ?? resource.value.asset?.id}`} project={live} resource={resource.value} organization={resource.organization?.operation} onClose={() => setResource(undefined)} onUse={resource.localDiscussion && sharedId ? undefined : useResource} onOpenSession={openProjectSession} />}
       {dialog}
     </div>
   );

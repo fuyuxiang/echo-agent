@@ -316,7 +316,7 @@ fn fields(value: &Value, names: &[&str]) -> Value {
             .filter_map(|&name| {
                 let v = value.get(name)?;
                 let valid = match name {
-                    "sizeBytes" => v.is_u64(),
+                    "sizeBytes" | "version" => v.is_u64(),
                     "sessionArchived" => v.is_boolean(),
                     _ => v.is_string(),
                 };
@@ -324,6 +324,112 @@ fn fields(value: &Value, names: &[&str]) -> Value {
             })
             .collect(),
     )
+}
+
+// A full personal backup preserves data references, never access grants or remote request IDs.
+fn assignment_fields(row: &Value, item: &mut Value) {
+    for key in [
+        "assignmentId",
+        "assignmentItemId",
+        "dueAt",
+        "expectedOutputs",
+        "submittedAt",
+        "sourceAuthorId",
+        "sourceAuthorName",
+    ] {
+        if let Some(text) = row[key].as_str() {
+            item[key] = json!(text);
+        }
+    }
+    for key in ["creatorId", "assigneeId", "reviewerId"] {
+        if row[key] == "self" {
+            item[key] = json!("self");
+        }
+    }
+    if matches!(row["executor"].as_str(), Some("human" | "echo")) {
+        item["executor"] = row["executor"].clone();
+    }
+    for key in [
+        "sourceMessageIds",
+        "dependencyIds",
+        "expertIds",
+        "collaboratorIds",
+    ] {
+        if let Some(values) = row[key]
+            .as_array()
+            .filter(|v| v.iter().all(Value::is_string))
+        {
+            item[key] = json!(values);
+        }
+    }
+    let document = |v: &Value| fields(v, &["id", "title", "version"]);
+    if row["delivery"]["id"].is_string() && row["delivery"]["title"].is_string() {
+        item["delivery"] = document(&row["delivery"]);
+    }
+    if let Some(inputs) = row["inputResources"].as_array() {
+        item["inputResources"] = Value::Array(
+            inputs
+                .iter()
+                .filter(|v| v["id"].is_string() && v["title"].is_string())
+                .map(document)
+                .collect(),
+        );
+        if let Some(revisions) = row["inputRevisions"].as_object() {
+            item["inputRevisions"] = Value::Object(
+                revisions
+                    .iter()
+                    .filter(|(k, v)| v.is_string() && inputs.iter().any(|r| id(r) == k.as_str()))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            );
+        }
+    }
+    if let Some(inputs) = row["executionInputs"].as_array() {
+        item["executionInputs"] = Value::Array(
+            inputs
+                .iter()
+                .filter(|v| v["id"].is_string() && v["title"].is_string())
+                .map(|v| fields(v, &["id", "title", "version", "fileRevision"]))
+                .collect(),
+        );
+    }
+    if let Some(references) = row["sourceReferenceIds"].as_array() {
+        item["sourceReferenceIds"] = Value::Array(
+            references
+                .iter()
+                .filter(|v| {
+                    matches!(
+                        v["kind"].as_str(),
+                        Some("message" | "decision" | "task" | "document")
+                    ) && v["id"].is_string()
+                        && v["title"].is_string()
+                })
+                .map(|v| fields(v, &["kind", "id", "title"]))
+                .collect(),
+        );
+    }
+    if let Some(history) = row["reviewHistory"].as_array() {
+        item["reviewHistory"] = Value::Array(
+            history
+                .iter()
+                .filter_map(|v| {
+                    let ids = v["assetIds"].as_array()?;
+                    if !ids.iter().all(Value::is_string)
+                        || !v["at"].is_string()
+                        || !matches!(
+                            v["action"].as_str(),
+                            Some("submitted" | "accepted" | "returned")
+                        )
+                    {
+                        return None;
+                    }
+                    let mut review = fields(v, &["at", "action", "note"]);
+                    review["assetIds"] = json!(ids);
+                    Some(review)
+                })
+                .collect(),
+        );
+    }
 }
 
 /// Applying the same projection at both ends stops a crafted archive from
@@ -370,6 +476,9 @@ fn projection(p: &Value, selected: Option<&HashSet<&str>>, full: bool, discussio
                 if let (Some(obj), Value::Object(extra)) = (item.as_object_mut(), details) {
                     obj.extend(extra);
                 }
+                if full && key == "tasks" && row["originShared"].is_null() {
+                    assignment_fields(row, &mut item);
+                }
                 item["scope"] = json!("personal");
                 item["localTaskSource"] = json!(true);
             }
@@ -398,6 +507,7 @@ fn projection(p: &Value, selected: Option<&HashSet<&str>>, full: bool, discussio
                             "createdAt",
                             "updatedAt",
                             "sourceMessageId",
+                            "sourceTaskId",
                         ],
                     )
                 })
@@ -433,6 +543,7 @@ fn projection(p: &Value, selected: Option<&HashSet<&str>>, full: bool, discussio
                             "sizeLabel",
                             "purpose",
                             "sha256",
+                            "fileRevision",
                         ],
                     )
                 })
@@ -1096,7 +1207,11 @@ mod tests {
             "cwd":"D:/old-computer/private-folder","instructions":"whole project only",
             "sharedProjects":{"org-secret":"remote-id"},"automationIds":["schedule-id"],
             "tasks":[
-                {"id":"draft","title":"首页调整","sessionId":"s1","status":"pending"},
+                {"id":"draft","title":"首页调整","sessionId":"s1","status":"pending",
+                 "sourceMessageIds":["msg-1"],"dependencyIds":["waiting"],"assignmentId":"plan",
+                 "inputResources":[{"id":"one","title":"note.txt","path":"old-computer"}],
+                 "inputRevisions":{"one":"rev1"},"executor":"echo",
+                 "reviewHistory":[{"at":"2026-01-01T00:00:00Z","action":"returned","assetIds":["one"]}]},
                 {"id":"waiting","title":"unassigned","status":"pending"},
                 {"id":"remote","title":"secret-task","scope":"shared","sessionId":"s3"}
             ],
@@ -1223,6 +1338,13 @@ mod tests {
         assert_eq!(p["cwd"], json!(cwd));
         assert_eq!(p["needsWorkspaceLink"], true);
         assert_eq!(p["tasks"][0]["sessionId"], "new1");
+        let task = &p["tasks"][0];
+        assert_eq!(task["assignmentId"], "plan");
+        assert_eq!(task["dependencyIds"], json!(["waiting"]));
+        assert_eq!(task["sourceMessageIds"], json!(["msg-1"]));
+        assert_eq!(task["inputResources"][0]["id"], "one");
+        assert_eq!(task["inputRevisions"]["one"], "rev1");
+        assert_eq!(task["reviewHistory"][0]["action"], "returned");
         assert_eq!(p["conversations"][0]["archived"], true);
         assert_eq!(sessions(p), ["new1", "new2"]);
         assert_eq!(

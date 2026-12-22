@@ -135,7 +135,7 @@ it("discards a cancelled settings draft without changing the project",async()=>{
  expect(useProjectsStore.getState().projects[0].instructions).toBe("原指令");
 });
 it("reuses a saved draft task after reopening the project instead of publishing a duplicate",async()=>{
- const p={...project,tasks:[{id:"pending",title:"待恢复",description:"恢复同一草稿",source:"project-draft",scope:"personal" as const,status:"pending" as const,modelId:"m",sharedTasks:{account:{projectId:"shared",requestId:"00000000-0000-4000-8000-000000000003"}}}]};useProjectsStore.setState({projects:[p]});useSessionsStore.getState().setDraft("project:p","恢复同一草稿");
+ const p={...project,tasks:[{id:"pending",title:"待恢复",description:"恢复同一草稿",source:"project-draft",scope:"personal" as const,status:"pending" as const,modelId:"m",sharedTasks:{account:{projectId:"shared",requestId:"00000000-0000-4000-8000-000000000003"}}}]};useProjectsStore.setState({projects:[p]});useSessionsStore.getState().setDraft("project:p","私人草稿");useSessionsStore.getState().setDraft('project:p:team:["account","shared"]',"恢复同一草稿");
  let state=structuredClone(snapshot);api.request.mockImplementation(async(action:string,_id:string,body:any)=>{
   if(action==="createTask") {state.tasks=[{id:"remote",title:body.title,description:body.description,acceptance:"",status:"pending",revision:1,assigneeId:null,assigneeName:null,updatedAt:100}];return {id:"remote"};}return structuredClone(state);
  });

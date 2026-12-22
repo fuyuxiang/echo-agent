@@ -152,6 +152,21 @@ fn session_info_for(session_id: &acp::SessionId, cwd: &AbsPathBuf) -> SessionInf
         cwd: cwd.as_str().to_owned(),
     }
 }
+
+fn insert_resident_session_meta(handle: &crate::session::SessionHandle, meta: &mut acp::Meta) {
+    #[cfg(feature = "desktop")]
+    meta.insert(
+        "echo.agent/desktopResidentSessionId".into(),
+        serde_json::json!(handle.resident_session_id),
+    );
+    if let Some(prompt_id) = handle.current_prompt_id.lock().ok().and_then(|id| id.clone()) {
+        meta.insert(
+            "echo.agent/runningPromptId".into(),
+            serde_json::json!(prompt_id),
+        );
+    }
+}
+
 fn log_session_started(
     session_id: &acp::SessionId,
     kind: SessionStartKind,
@@ -703,7 +718,79 @@ impl MvpAgent {
         &self,
         arguments: acp::LoadSessionRequest,
     ) -> Result<acp::LoadSessionResponse, acp::Error> {
+        #[cfg(feature = "desktop")]
+        if let Some(response) = self.reuse_desktop_session(&arguments).await {
+            return Ok(response);
+        }
         self.attach_session(arguments, AttachOperation::Load).await
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn reuse_desktop_session(
+        &self,
+        request: &acp::LoadSessionRequest,
+    ) -> Option<acp::LoadSessionResponse> {
+        let meta = request.meta.as_ref()?;
+        if meta.get("desktopCatchup")?.as_bool() != Some(true) {
+            return None;
+        }
+        let resident_id = uuid::Uuid::parse_str(
+            meta.get("echo.agent/desktopResidentSessionId")?.as_str()?,
+        )
+        .ok()?;
+        let session_id = &request.session_id;
+        let ready_handle = || {
+            self.resident_handle(session_id).filter(|handle| {
+                handle.resident_session_id == resident_id
+                    && !handle.cmd_tx.is_closed()
+                    && handle.gateway_enabled.load(std::sync::atomic::Ordering::Relaxed)
+                    && request.cwd == std::path::Path::new(&handle.info.cwd)
+                    && !self.session_registry.is_attaching(session_id)
+                    && self.models_manager.available().contains_key(&handle.model_id)
+            })
+        };
+        ready_handle()?;
+        let workspace = self
+            .resolve_workspace(&request.cwd, request.meta.as_ref())
+            .ok()?;
+        let _mcp_lifecycle = self.mcp_session_lifecycle.read().await;
+        let (initial_client_mcp_servers, mcp_servers) = self
+            .resolve_mcp_servers(
+                request.mcp_servers.clone(),
+                workspace.cwd.as_path(),
+                request.meta.as_ref(),
+            )
+            .await;
+        let handle = ready_handle()?;
+        self.update_resident_mcp_servers(session_id, initial_client_mcp_servers, mcp_servers);
+        // The desktop has the projection for this actor and receives its live
+        // updates even when another task is focused. The caller still checks
+        // workspace access and synchronizes current permissions.
+        let mut meta = acp::Meta::new();
+        insert_resident_session_meta(&handle, &mut meta);
+        Some(
+            acp::LoadSessionResponse::new()
+                .models(Some(self.model_state(Some(session_id))))
+                .meta(Some(meta)),
+        )
+    }
+
+    fn update_resident_mcp_servers(
+        &self,
+        session_id: &acp::SessionId,
+        initial_client_mcp_servers: Vec<acp::McpServer>,
+        mcp_servers: Vec<acp::McpServer>,
+    ) {
+        self.with_resident_mut(session_id, |handle| {
+            handle.initial_client_mcp_servers = initial_client_mcp_servers;
+            let (tx, _rx) = tokio::sync::oneshot::channel();
+            let _ = handle
+                .cmd_tx
+                .send(crate::session::SessionCommand::UpdateMcpServers {
+                    mcp_servers,
+                    respond_to: tx,
+                });
+        });
     }
     async fn attach_session(
         &self,
@@ -975,24 +1062,16 @@ impl MvpAgent {
                 "load_session: reconnecting to existing session, updating MCP servers"
             );
             let attach_hints = explicit_startup_hints(request_meta.as_ref());
-            self.with_resident_mut(&session_id, |handle| {
-                handle.initial_client_mcp_servers = initial_client_mcp_servers;
-                if let Some(hints) = attach_hints {
-                    let _ =
-                        handle
-                            .cmd_tx
-                            .send(crate::session::SessionCommand::UpdateAttachPolicy {
-                                startup_hints: Box::new(hints),
-                            });
-                }
-                let (tx, _rx) = tokio::sync::oneshot::channel();
+            if let Some(hints) = attach_hints
+                && let Some(handle) = self.resident_handle(&session_id)
+            {
                 let _ = handle
                     .cmd_tx
-                    .send(crate::session::SessionCommand::UpdateMcpServers {
-                        mcp_servers,
-                        respond_to: tx,
+                    .send(crate::session::SessionCommand::UpdateAttachPolicy {
+                        startup_hints: Box::new(hints),
                     });
-            });
+            }
+            self.update_resident_mcp_servers(&session_id, initial_client_mcp_servers, mcp_servers);
             false
         };
         drop(mcp_lifecycle);
@@ -1043,11 +1122,10 @@ impl MvpAgent {
             Some(session_id.0.as_ref()),
             None,
         );
-        if let Some(running_prompt_id) = self
-            .resident_handle(&session_id)
-            .and_then(|handle| handle.current_prompt_id.lock().ok()?.clone())
+        if let Some(handle) = self.resident_handle(&session_id)
+            && let Some(meta) = response_meta.as_object_mut()
         {
-            response_meta["echo.agent/runningPromptId"] = serde_json::json!(running_prompt_id);
+            insert_resident_session_meta(&handle, meta);
         }
         if desktop_cursor_rejected {
             response_meta["echo.agent/desktopCursorRejected"] = serde_json::json!(true);

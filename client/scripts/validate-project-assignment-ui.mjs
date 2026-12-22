@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createUiReviewServer, reviewChromium } from './ui-review-runtime.mjs';
+
+const output = mkdtempSync(join(tmpdir(), 'echo-project-assignment-ui-'));
+console.log('Screenshots:', output);
+const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/expert-project-review.tsx' });
+let browser;
+try {
+  const chromium = await reviewChromium();
+  const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const executablePath = process.env.CHROME_BIN || (!existsSync(chromium.executablePath()) && existsSync(macChrome) ? macChrome : undefined);
+  browser = await chromium.launch({ headless: true, executablePath });
+  for (const [width, height, theme] of [[1440, 900, 'light'], [1280, 720, 'dark'], [420, 830, 'light']]) {
+    const page = await browser.newPage({ viewport: { width, height } });
+    const errors = [];
+    page.setDefaultTimeout(12000);
+    page.on('pageerror', error => errors.push(error.message));
+    const shot = async label => {
+      await page.screenshot({ path: join(output, width + '-' + theme + '-' + label + '.png') });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, label + ' viewport overflow');
+    };
+    try {
+      const loseReceipt = theme === 'dark';
+      await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/__ui-review?surface=assignment&linked=1&theme=' + theme + (loseReceipt ? '&loseReceipt' : ''), { timeout: 30000 });
+      await page.evaluate(async () => {
+        const { useProjectsStore } = await import('/src/stores/projects-store.ts');
+        useProjectsStore.getState().setActiveProjectId('review-local-project', false, 'conversation');
+      });
+      const chat = page.getByRole('region', { name: '项目对话', exact: true });
+      await chat.getByText(/周五评审项目协作方案/).waitFor({ timeout: 15000 });
+      await page.evaluate(() => document.fonts.ready);
+      assert.equal(await page.getByRole('tab').count(), 3);
+      const panel = page.getByRole('complementary', { name: '项目详情' });
+      if (width === 1440) {
+        if (!(await panel.isVisible())) await page.getByRole('button', { name: '项目详情', exact: true }).click();
+        await panel.getByRole('button', { name: /林夏/ }).waitFor();
+        await shot('team-discussion');
+        await page.locator('header .project-participants-trigger').first().click();
+        const invite = page.getByRole('dialog', { name: '项目参与者' });
+        await invite.getByRole('searchbox').fill('李明');
+        await invite.getByRole('button', { name: /李明/ }).waitFor();
+        await shot('invite');
+        await invite.getByRole('button', { name: '关闭参与者' }).click();
+        await panel.getByRole('button', { name: '添加专家' }).click();
+        const add = page.getByRole('dialog', { name: '添加项目专家' });
+        await add.getByRole('combobox').first().selectOption({ label: '业务分析师' });
+        await add.getByRole('textbox', { name: '项目职责' }).fill('核对需求与验收依据');
+        await shot('expert-add');
+        await add.getByRole('button', { name: '预览共享内容' }).click();
+        const publish = page.getByRole('dialog', { name: '发布项目专家' });
+        await publish.getByRole('button', { name: '发布到本项目' }).click();
+        await panel.getByRole('button', { name: /业务分析师/ }).waitFor();
+      }
+      const composer = chat.getByRole('textbox', { name: '项目消息', exact: true });
+      await composer.fill('@');
+      await chat.getByRole('option', { name: /产品专家/ }).waitFor();
+      await chat.getByRole('option', { name: /林夏/ }).waitFor();
+      await shot('mentions');
+      await composer.press('Escape');
+      await composer.fill('@Echo 周五要进行产品评审。林夏负责竞品调研，陈昊负责技术方案。两份材料完成后，由 Echo 汇总评审简报，最后由我审核。请整理任务分工。');
+      await chat.getByRole('button', { name: '发送项目消息' }).click();
+      const proposal = chat.getByRole('region', { name: '任务分工建议' });
+      await proposal.getByText('汇总评审简报', { exact: true }).waitFor();
+      await proposal.scrollIntoViewIfNeeded();
+      assert.ok(await proposal.evaluate(e => e.clientWidth >= e.parentElement.clientWidth * .85 && e.scrollWidth <= e.clientWidth + 1), 'Assignment card must fit its message body');
+      await shot('proposal');
+      assert.equal(await page.evaluate(() => window.reviewCalls.filter(c => ['createAssignments','createTask'].includes(c.args.action)).length), 0);
+      await proposal.getByRole('button', { name: '调整分工' }).click();
+      const editor = page.getByRole('dialog', { name: '确认任务分工' });
+      await editor.getByLabel('任务 1 截止日期').fill('2027-01-06');
+      await editor.getByLabel('任务 2 截止日期').fill('2027-01-07');
+      await editor.getByLabel('任务 3 截止日期').fill('2027-01-08');
+      assert.equal(await editor.getByLabel('任务 1 负责人').inputValue(), 'lin');
+      assert.equal(await editor.getByLabel('任务 3 执行方式').inputValue(), 'echo');
+      assert.ok(await editor.evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+      await shot('assignment-editor');
+      await editor.getByRole('button', { name: '确认并分配' }).click();
+      if (loseReceipt) {
+        await editor.getByText(/未收到回执/).first().waitFor();
+        await shot('retry-batch');
+        await editor.getByRole('button', { name: '确认并分配' }).click();
+      }
+      await editor.waitFor({ state: 'hidden' });
+      const requests = await page.evaluate(() => window.reviewCalls.filter(c => c.args.action === 'createAssignments').map(c => c.args.body));
+      assert.equal(requests.length, loseReceipt ? 2 : 1);
+      if (loseReceipt) assert.deepEqual(requests[0], requests[1]);
+      assert.match(requests[0].clientRequestId, /^[a-f0-9-]{36}$/);
+      const creates = requests[0].tasks;
+      assert.equal(creates.length, 3);
+      assert.deepEqual(creates.map(t => t.assigneeId), ['lin', 'chen', 'a']);
+      assert.ok(creates.every(t => t.sourceMessageIds.length));
+      assert.equal(creates[2].dueAt, '2027-01-08');
+      assert.deepEqual(creates[2].dependencyIds, creates.slice(0, 2).map(t => t.id));
+      assert.equal(await page.evaluate(() => window.reviewCalls.filter(c => c.args.action === 'planAssignments').length), 1);
+      await chat.getByText('等待前置任务', { exact: true }).first().waitFor();
+      await shot('linked-cards');
+      if (width === 1440) {
+        await panel.getByRole('button', { name: /林夏/ }).click();
+        const member = page.getByRole('complementary', { name: '成员详情' });
+        await member.getByRole('button', { name: /补齐竞品调研/ }).waitFor();
+        await shot('member');
+        await member.getByRole('button', { name: '返回上一级' }).click();
+        await panel.getByRole('button', { name: /产品专家/ }).click();
+        const expert = page.getByRole('complementary', { name: '专家详情' });
+        await expert.getByRole('button', { name: /补齐竞品调研/ }).waitFor();
+        await shot('expert');
+        await expert.getByRole('button', { name: '返回上一级' }).click();
+      }
+      await page.getByRole('tab', { name: '任务', exact: true }).click();
+      const tasks = page.locator('.project-task-list .project-task-row');
+      assert.equal(await tasks.count(), 3);
+      await tasks.filter({ hasText: '汇总评审简报' }).click();
+      const detail = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '任务详情' });
+      await detail.getByRole('heading', { name: '前置任务' }).waitFor();
+      assert.equal(await detail.getByRole('button', { name: '开始执行', exact: true }).isEnabled({ timeout: 500 }).catch(() => false), false);
+      await shot('task-dependencies');
+      await detail.getByRole('button', { name: '查看来源讨论' }).click();
+      await page.waitForFunction(() => !!document.activeElement?.getAttribute('data-msg-id'));
+      await shot('source');
+      // Inject a test-only run receipt and archived artifact after checking
+      // that no assignment implicitly started execution.
+      assert.equal(await page.evaluate(() => window.reviewCalls.filter(c => c.command === 'review_start_project_task').length), 0);
+      const summary = await page.evaluate(() => window.reviewLoadSubmission());
+      await page.getByRole('tab', { name: '任务', exact: true }).click();
+      await page.getByRole('button', { name: '刷新', exact: true }).click();
+      const summaryTask = tasks.filter({ hasText: '汇总评审简报' });
+      await summaryTask.getByText('待验收', { exact: true }).waitFor();
+      await summaryTask.click();
+      await detail.getByRole('button', { name: /项目协作评审简报.md/ }).click();
+      const preview = page.getByRole('dialog', { name: '预览：项目协作评审简报.md' });
+      await preview.getByText(/汇总简报应能追溯两份来源材料/).first().waitFor();
+      const review = preview.getByRole('group', { name: '审核任务成果' });
+      await review.getByRole('button', { name: '退回修改' }).waitFor();
+      await shot('review');
+      await review.getByRole('button', { name: '确认验收' }).click();
+      await page.getByRole('dialog', { name: '确认验收任务？' }).getByRole('button', { name: '确认验收' }).click();
+      await review.getByRole('button', { name: '发布到项目讨论' }).waitFor();
+      const approved = await page.evaluate(() => window.reviewCalls.filter(c => c.args.action === 'updateTask').map(c => c.args));
+      assert.equal(approved.length, 1);
+      assert.equal(approved[0].resourceId, summary);
+      assert.equal(approved[0].body.status, 'accepted');
+      await shot('approved');
+      await review.getByRole('button', { name: '发布到项目讨论' }).click();
+      const publish = page.getByRole('dialog', { name: '将成果发布到项目讨论？' });
+      await publish.getByText(/所有项目成员/).waitFor();
+      await shot('publish');
+      const publications = () => page.evaluate(() => window.reviewCalls.filter(c => c.command === 'org_project_publish_discussion_output').map(c => c.args.request));
+      assert.deepEqual(await publications(), []);
+      await publish.getByRole('button', { name: '发布成果' }).click();
+      const reply = chat.locator('article[data-author="system"]').filter({ hasText: '已发布任务成果' });
+      await reply.waitFor();
+      const posted = await publications();
+      assert.equal(posted.length, 1);
+      assert.equal(posted[0].sourceMessageId, creates[2].sourceMessageIds.at(-1));
+      assert.match(posted[0].clientRequestId, /^output:/);
+      await reply.scrollIntoViewIfNeeded();
+      await shot('published');
+      await reply.locator('button.project-conversation__quoted').click();
+      await page.waitForFunction(id => document.activeElement?.dataset.msgId === id, creates[2].sourceMessageIds.at(-1));
+      await page.getByRole('tab', { name: '资料与成果' }).click();
+      await page.locator('.project-material-row').filter({ hasText: '已就绪' }).filter({ hasText: '项目协作评审简报.md' })
+        .getByRole('button', { name: '预览', exact: true }).click();
+      await preview.getByText(/汇总简报应能追溯两份来源材料/).first().waitFor();
+      await preview.getByText(/项目成员可见/).waitFor();
+      await shot('published-file');
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      console.error(errors, (await page.locator('body').innerText()).slice(-1800));
+      await shot('failure');
+      throw error;
+    } finally {
+      await page.close();
+    }
+  }
+  console.log('Project assignment UI passed with controlled IPC');
+} finally {
+  await browser?.close();
+  await server.close();
+}

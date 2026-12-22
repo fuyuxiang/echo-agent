@@ -2244,6 +2244,8 @@ pub(crate) async fn spawn_session_actor(
     Ok((
         SessionHandle {
             cmd_tx,
+            #[cfg(feature = "desktop")]
+            resident_session_id: uuid::Uuid::new_v4(),
             persistence_tx: persistence.tx.clone(),
             current_prompt_id,
             pending_interactions,

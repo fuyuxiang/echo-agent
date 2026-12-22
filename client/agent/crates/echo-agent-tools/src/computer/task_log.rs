@@ -4,6 +4,8 @@ use std::path::Path;
 
 use tokio::io::AsyncReadExt;
 
+use crate::computer::output_decode::decode_output_bytes;
+
 /// Far more than any tool shows the model, so this bounds memory only. The
 /// assertion pins the built-in budget; a runtime budget raised past this
 /// would see the prefix instead of the whole log.
@@ -45,7 +47,7 @@ fn decode(buf: &[u8]) -> (String, bool) {
             String::from_utf8_lossy(&buf[..error.valid_up_to()]).into_owned(),
             true,
         ),
-        Err(_) => (String::from_utf8_lossy(buf).into_owned(), false),
+        Err(_) => (decode_output_bytes(buf), false),
     }
 }
 

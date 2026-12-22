@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tauri::State;
 
 #[cfg(unix)]
@@ -62,6 +63,7 @@ pub struct ProjectAssetImport {
     pub kind: String,
     pub ext: Option<String>,
     pub size_bytes: u64,
+    pub file_revision: String,
     pub updated_at: String,
 }
 
@@ -265,7 +267,11 @@ fn available_destination(root: &Path, name: &str) -> PathBuf {
     ))
 }
 
-fn asset_from_path(path: &std::path::Path, kind: &str) -> Result<ProjectAssetImport, String> {
+fn asset_from_path(
+    path: &std::path::Path,
+    kind: &str,
+    file_revision: String,
+) -> Result<ProjectAssetImport, String> {
     let metadata =
         std::fs::symlink_metadata(path).map_err(|error| format!("读取资产元数据失败：{error}"))?;
     if metadata.file_type().is_symlink()
@@ -287,6 +293,7 @@ fn asset_from_path(path: &std::path::Path, kind: &str) -> Result<ProjectAssetImp
         name,
         path: path.to_string_lossy().to_string(),
         kind: kind.to_string(),
+        file_revision,
         size_bytes: if metadata.is_file() {
             metadata.len()
         } else {
@@ -430,10 +437,24 @@ fn import_one(
             }
         })
         .unwrap_or_else(|| Err("同名项目资产过多，请先整理文件".to_string()))?;
+    let mut digest = Sha256::new();
     let copy_result = (|| -> Result<(), String> {
         let mut limited = input.take(copy_limit.saturating_add(1));
-        let copied = std::io::copy(&mut limited, &mut output)
-            .map_err(|error| format!("导入 {} 失败：{error}", source.display()))?;
+        let mut copied = 0;
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let n = limited
+                .read(&mut buffer)
+                .map_err(|e| format!("读取项目资料失败：{e}"))?;
+            if n == 0 {
+                break;
+            }
+            copied += n as u64;
+            digest.update(&buffer[..n]);
+            output
+                .write_all(&buffer[..n])
+                .map_err(|e| format!("导入项目资料失败：{e}"))?;
+        }
         if copied > copy_limit {
             return Err(format!("文件在导入期间超过大小上限：{}", source.display()));
         }
@@ -451,7 +472,7 @@ fn import_one(
         let _ = std::fs::remove_file(&destination);
         return Err(error);
     }
-    match asset_from_path(&destination, "file") {
+    match asset_from_path(&destination, "file", format!("{:x}", digest.finalize())) {
         Ok(asset) => Ok((asset, destination)),
         Err(error) => {
             let _ = std::fs::remove_file(&destination);
@@ -1198,6 +1219,7 @@ pub fn project_assets_use(
     project_id: String,
     paths: Vec<String>,
     purpose: Option<String>,
+    expected_revisions: Option<HashMap<String, String>>,
 ) -> Result<Vec<String>, String> {
     if purpose.as_deref().is_some_and(|p| p != "share") {
         return Err("项目资料用途无效".into());
@@ -1227,6 +1249,14 @@ pub fn project_assets_use(
     } else {
         validate_selected_assets(&root, assets, &paths)?
     };
+    if let Some(revisions) = expected_revisions {
+        for (path, expected) in revisions {
+            if !paths.contains(&path) {
+                return Err("项目资料与版本不匹配，请重新选择".into());
+            }
+            check_file_revision(Path::new(&path), &expected)?;
+        }
+    }
     validated
         .into_iter()
         .map(|path| {
@@ -1235,6 +1265,26 @@ pub fn project_assets_use(
                 .map(|p| p.to_string_lossy().into_owned())
         })
         .collect()
+}
+
+// Called only for files already validated against the project's private catalogue.
+fn check_file_revision(path: &Path, expected: &str) -> Result<(), String> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    #[cfg(windows)]
+    options.custom_flags(0x0020_0000);
+    let file = options
+        .open(path)
+        .map_err(|e| format!("无法核对项目资料版本：{e}"))?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut file.take(MAX_ASSET_FILE_BYTES + 1), &mut digest)
+        .map_err(|e| format!("无法读取项目资料：{e}"))?;
+    if format!("{:x}", digest.finalize()) != expected {
+        return Err("项目资料内容已变化，请重新导入并确认本次使用的版本".into());
+    }
+    Ok(())
 }
 
 fn validate_selected_assets(
@@ -1297,6 +1347,26 @@ fn validate_selected_assets_with_limits(
 
 /// Copy files explicitly selected by the user into this project's private
 /// asset directory. Sources are never moved or modified.
+pub(crate) fn import_shared_input(
+    project_id: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<ProjectAssetImport, String> {
+    if name.is_empty()
+        || name.contains(['/', '\\', ':'])
+        || name == "."
+        || name == ".."
+        || name.chars().any(char::is_control)
+    {
+        return Err("团队资料名称无效".into());
+    }
+    let root = asset_root(project_id)?;
+    let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let source = temporary.path().join(name);
+    std::fs::write(&source, bytes).map_err(|e| e.to_string())?;
+    import_one(&root, &source, 64 * 1024 * 1024).map(|(asset, _)| asset)
+}
+
 #[tauri::command]
 pub fn project_assets_import(
     access: State<'_, crate::shell_fs::FilesystemAccess>,
@@ -1851,6 +1921,17 @@ mod tests {
         assert!(read_from(&dir.path().join("missing.json"))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn project_input_revision_detects_same_size_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("input.txt");
+        std::fs::write(&file, b"record A").unwrap();
+        let (asset, path) = super::import_one(root.path(), &file, 128).unwrap();
+        super::check_file_revision(&path, &asset.file_revision).unwrap();
+        std::fs::write(&path, b"record B").unwrap();
+        assert!(super::check_file_revision(&path, &asset.file_revision).is_err());
     }
 
     #[test]
