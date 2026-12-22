@@ -56,7 +56,7 @@ import { WindowSidebarNavigation } from "./WindowSidebarNavigation";
 import { SidebarCatalogList, useSidebarCatalog } from "./SidebarCatalog";
 import { Button, IconButton } from "./Button";
 import { SidebarAccount } from "./SidebarAccount";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenu, type ActionMenuHandle } from "./ActionMenu";
 
 const PROJECT_SCOPES = [
   { id: "all", label: "全部项目" },
@@ -881,6 +881,14 @@ export function Sidebar({
     event.preventDefault();
     if (trigger.getAttribute("aria-expanded") !== "true") trigger.click();
   };
+  const renderSharedProjectDeleteItem = (sharedProjectId: string, { close, triggerRef }: ActionMenuHandle) => (
+    <button type="button" role="menuitem" className="topbar-actions__item context-menu__item--danger" onClick={() => {
+      close(true);
+      onProjectAction?.({ kind: "delete-shared", sharedProjectId, boundary: sharedCatalog.boundary, returnFocus: triggerRef.current });
+    }}>
+      <DeleteIcon size="sm" />删除共享项目
+    </button>
+  );
   const openSessionMenu = useCallback((event: SessionMenuEvent, session: SessionSummary, projectId?: string) => {
     event.preventDefault();
     event.stopPropagation();
@@ -1530,7 +1538,7 @@ export function Sidebar({
                       trigger={<MoreDotsIcon size="sm" />}
                       triggerClassName="sidebar__node-action sidebar__node-action--more"
                     >
-                      {({ close }) => <>
+                      {({ close, triggerRef }) => <>
                         {onOpenProject && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onOpenProject(proj.id); }}>
                           <FolderOpen size={16} />打开项目
                         </button>}
@@ -1552,6 +1560,7 @@ export function Sidebar({
                           onClick={() => { close(true); onProjectAction({ kind: "remove", projectId: proj.id }); }}>
                           <DeleteIcon size="sm" />{isSharedRecord ? "移除本机记录" : "删除项目"}
                         </button>
+                        {sharedProject?.role === "admin" && renderSharedProjectDeleteItem(sharedProject.id, { close, triggerRef })}
                       </>}
                     </ActionMenu>}
                     <button
@@ -1603,7 +1612,9 @@ export function Sidebar({
               const open = !collapsedProjects[id];
               const ProjectIcon = open ? FolderOpen : FolderClosed;
               return <div key={id} className="sidebar__node-wrap" data-catalog-project={id} data-project-expanded={open || undefined}>
-                <div className="sidebar__node sidebar__node--project" data-catalog-project-heading title={project.name}>
+                <div className="sidebar__node sidebar__node--project" data-catalog-project-heading title={project.name}
+                  onContextMenu={openProjectMenu}
+                  onKeyDown={event => { if (isSessionMenuShortcut(event)) openProjectMenu(event); }}>
                   <button type="button" className="sidebar__node-open" aria-expanded={open}
                     aria-controls={open ? `sidebar-project-conversations-${id}` : undefined} onClick={() => toggleProject(id)}>
                     <ProjectIcon size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -1612,6 +1623,13 @@ export function Sidebar({
                   {!!project.unreadCount && <span className="project-unread-badge" aria-label={`${project.unreadCount} 条未读消息`}>
                     {project.unreadCount > 99 ? "99+" : project.unreadCount}
                   </span>}
+                  {onProjectAction && project.role === "admin" && <ActionMenu
+                    label={`${project.name} 项目操作`} menuLabel={`${project.name} 项目菜单`}
+                    trigger={<MoreDotsIcon size="sm" />}
+                    triggerClassName="sidebar__node-action sidebar__node-action--more"
+                  >
+                    {menu => renderSharedProjectDeleteItem(project.id, menu)}
+                  </ActionMenu>}
                 </div>
                 {open && <div id={`sidebar-project-conversations-${id}`} className="sidebar__children">
                   <button type="button" className="sidebar__project-discussion" onClick={() => onOpenProject?.(id)}>讨论会话</button>

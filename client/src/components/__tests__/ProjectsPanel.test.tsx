@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ProjectsPanel } from "../ProjectsPanel";
+import { Sidebar } from "../Sidebar";
 import { useProjectsStore, type ProjectMeta, type ProjectTab } from "@/stores/projects-store";
 import { filesystemPickDirectory, projectsPrepareWorkspace, projectsSave } from "@/lib/agent-client";
 import { useOrgSessionStore } from "@/stores/org-session-store";
@@ -454,6 +455,43 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(within(menu).queryByRole("menuitem", { name: "发起项目任务" })).not.toBeInTheDocument();
     expect(within(menu).queryByRole("menuitem", { name: "删除共享项目" })).not.toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "移除本机记录" })).toBeVisible();
+  });
+
+  it.each([
+    { source: "有本机记录", localProjects: [linked], sidebarName: linked.name },
+    { source: "仅组织端", localProjects: [], sidebarName: shared.name },
+  ])("管理员从侧栏删除共享项目（$source）时沿用确认流程", async ({ localProjects, sidebarName }) => {
+    vi.mocked(teamProjectRequest).mockImplementation(async action => action === "delete" ? { id: shared.id } : [shared]);
+    login();
+    useProjectsStore.setState({ projects: localProjects });
+    const noop = () => {};
+    render(<>
+      <Sidebar activeNav="项目" onNewSession={noop} onSelect={noop} onNavigate={noop}
+        onOpenSettings={noop} onOpenSearch={noop} onPlaceholder={noop}
+        onProjectAction={useProjectsStore.getState().setPanelRequest} />
+      <ProjectsPanel />
+    </>);
+    const sidebar = screen.getByRole("complementary");
+    const trigger = await within(sidebar).findByRole("button", { name: `${sidebarName} 项目操作` });
+    fireEvent.click(trigger);
+    const menu = screen.getByRole("menu", { name: `${sidebarName} 项目菜单` });
+    expect(within(menu).queryAllByRole("menuitem", { name: "移除本机记录" })).toHaveLength(localProjects.length);
+    fireEvent.click(await within(menu).findByRole("menuitem", { name: "删除共享项目" }));
+    const dialog = screen.getByRole("alertdialog", { name: "删除共享项目「共享交付」？" });
+    expect(dialog).toHaveTextContent("所有成员都会失去对此项目及其共享任务和资料的访问");
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(trigger).toHaveFocus();
+    expect(vi.mocked(teamProjectRequest).mock.calls.some(([action]) => action === "delete")).toBe(false);
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除共享项目" }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "删除共享项目" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(teamProjectRequest).toHaveBeenCalledWith("delete", shared.id, { expectedRevision: shared.revision }, undefined,
+      expect.objectContaining({ expectedGeneration: 1 }));
+    const remaining = useProjectsStore.getState().projects;
+    expect(remaining.map(project => project.id)).toEqual(localProjects.map(project => project.id));
+    expect(remaining.every(project => !sharedProjectId(project, "org"))).toBe(true);
   });
 
   it("只有组织服务确认后才移除共享项目，并忽略之前在途的列表响应", async () => {

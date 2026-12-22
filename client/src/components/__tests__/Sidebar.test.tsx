@@ -967,9 +967,10 @@ describe("Sidebar", () => {
     sharedCatalogReview.enabled = true;
     sharedCatalogReview.projects = [{ id: "remote-1", name: "组织协作项目", goal: "协作", scopeId: "scope", ownerId: "owner", revision: 1, updatedAt: 1, role: "viewer", unreadCount: 3 }];
     const onOpenProject = vi.fn();
-    render(<Sidebar {...base} onOpenProject={onOpenProject} />);
+    render(<Sidebar {...base} onOpenProject={onOpenProject} onProjectAction={vi.fn()} />);
     const sharedProject = screen.getByRole("button", { name: "组织协作项目" });
     expect(sharedProject).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("button", { name: "组织协作项目 项目操作" })).not.toBeInTheDocument();
     fireEvent.click(sharedProject);
     expect(screen.queryByRole("button", { name: "讨论会话" })).toBeNull();
     fireEvent.click(sharedProject);
@@ -986,6 +987,10 @@ describe("Sidebar", () => {
     expect(screen.getAllByRole("button", { name: "组织协作项目" })).toHaveLength(1);
     expect(within(heading).getByText("项目 (1)", { exact: true })).toBeVisible();
     expect(within(heading).getByText("3", { exact: true })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "组织协作项目 项目操作" }));
+    const menu = screen.getByRole("menu", { name: "组织协作项目 项目菜单" });
+    expect(within(menu).getByRole("menuitem", { name: "移除本机记录" })).toBeVisible();
+    expect(within(menu).queryByRole("menuitem", { name: "删除共享项目" })).not.toBeInTheDocument();
   });
 
   it("进入新项目讨论时自动展开对应项目，标记项目栏目和当前讨论", () => {

@@ -35,7 +35,9 @@ export interface ProjectConversation {
 }
 
 export type ProjectTab = "conversation" | "overview" | "activity" | "task" | "asset";
-export type ProjectPanelRequest = { kind: "create" } | { kind: "rename" | "remove"; projectId: string };
+export type ProjectPanelRequest = { kind: "create" }
+  | { kind: "rename" | "remove"; projectId: string }
+  | { kind: "delete-shared"; sharedProjectId: string; boundary: number; returnFocus: HTMLButtonElement | null };
 export const canonicalProjectTab = (tab?: ProjectTab): ProjectTab => tab ?? "overview";
 
 export interface LocalProjectDecision {

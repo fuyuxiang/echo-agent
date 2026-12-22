@@ -321,6 +321,14 @@ export function ProjectsPanel({
       setCreating(true);
       return;
     }
+    if (panelRequest.kind === "delete-shared") {
+      if (panelRequest.boundary !== sharedCatalog.boundary) return;
+      const shared = sharedById.get(panelRequest.sharedProjectId);
+      if (shared?.role !== "admin") return;
+      cancelSharedOpen();
+      confirmSharedDeletion(shared, panelRequest.returnFocus);
+      return;
+    }
     const project = projects.find(item => item.id === panelRequest.projectId);
     if (!project) return;
     const sharedId = sharedCatalog.enabled ? sharedProjectId(project, sharedCatalog.account) : undefined;
