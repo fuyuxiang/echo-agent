@@ -544,6 +544,13 @@ async fn resolve_permissions_with_provenance_inner(
         return None;
     }
 
+    // Desktop Full Access may waive user Ask rules, but a system or
+    // managed-settings Ask must remain a human decision across mode changes.
+    let managed_asks = all_rules
+        .iter()
+        .filter(|s| s.value.action == RuleAction::Ask && is_admin_source(&s.source))
+        .map(|s| s.value.clone())
+        .collect();
     let (rules, sources): (Vec<_>, Vec<_>) =
         all_rules.into_iter().map(|s| (s.value, s.source)).unzip();
 
@@ -551,6 +558,7 @@ async fn resolve_permissions_with_provenance_inner(
 
     Some(ResolvedPermissions {
         config: PermissionConfig {
+            managed_asks,
             rules,
             prompt_policy,
         },
@@ -701,6 +709,7 @@ fn resolve_claude_settings_inner(
 
     Some((
         PermissionConfig {
+            managed_asks: Vec::new(),
             rules: all_rules,
             prompt_policy,
         },

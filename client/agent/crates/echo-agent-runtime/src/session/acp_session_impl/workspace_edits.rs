@@ -102,11 +102,9 @@ impl SessionActor {
         if targets.is_empty() {
             return (None, None);
         }
-        let guard = if self.permissions.is_yolo_mode() {
-            None
-        } else {
-            self.guard_workspace_edit(cwd, &targets).await
-        };
+        // A queued Full Access write may be re-evaluated in Ask or Auto.
+        // Preserve the original snapshot, only entering it for WORKSPACE_EDIT.
+        let guard = self.guard_workspace_edit(cwd, &targets).await;
         let request = WorkspaceEditRequest {
             targets: targets.into_iter().map(|(path, _)| path).collect(),
             guarded: guard.is_some(),

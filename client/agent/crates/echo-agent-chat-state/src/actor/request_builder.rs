@@ -1,6 +1,8 @@
 //! ConversationRequest assembly — image compaction, pruning, repair, memory injection.
 
-use echo_agent_sampling_types::{ConversationItem, ConversationRequest, ToolSpec, TraceContext};
+use echo_agent_sampling_types::{
+    ConversationItem, ConversationRequest, ToolResultItem, ToolSpec, TraceContext,
+};
 
 use super::ChatStateActor;
 use crate::events::ChatStateEvent;
@@ -43,7 +45,9 @@ impl ChatStateActor {
         req_id: String,
     ) -> ConversationRequest {
         let needs_prune = should_prune(
-            self.state.total_tokens,
+            self.state
+                .total_tokens
+                .saturating_add(self.state.estimated_tokens_since_model),
             self.state.sampling_config.context_window,
         );
         let mut memory_reminder = memory_reminder;
@@ -144,38 +148,60 @@ pub(super) fn advances_tool_result_age(item: &ConversationItem) -> bool {
             || crate::compaction_utils::is_real_user_turn(item))
 }
 
+fn is_tool_round_boundary(item: &ConversationItem) -> bool {
+    matches!(item, ConversationItem::Assistant(assistant) if !assistant.tool_calls.is_empty())
+}
+
+/// Visit every tool result with its activity-round age.
+///
+/// A round is either a user-prompt boundary or an assistant tool-call batch.
+/// Parallel calls in one assistant item share a single round, and a tool-call
+/// batch following a user prompt counts that prompt only once. Reminders and
+/// interjections belong to their admitting turn and do not advance age.
+pub(super) fn visit_tool_results_with_age(
+    conversation: &mut [ConversationItem],
+    mut visit: impl FnMut(&mut ToolResultItem, usize),
+) {
+    let mut age = 0usize;
+    let mut saw_tool_round = false;
+
+    for item in conversation.iter_mut().rev() {
+        if is_tool_round_boundary(item) {
+            age += 1;
+            saw_tool_round = true;
+        } else if advances_tool_result_age(item) {
+            if !saw_tool_round {
+                age += 1;
+            }
+            saw_tool_round = false;
+        } else if let ConversationItem::ToolResult(tool_result) = item {
+            visit(tool_result, age);
+        }
+    }
+}
+
 /// Prune old, large tool results from the conversation in place.
 ///
-/// Only prompt boundaries age the preceding results. Reminders and
+/// Tool results are aged by activity rounds: user prompts without a tool-call
+/// batch and tool-call batches (one per assistant item). Reminders and
 /// interjections belong to their admitting turn.
 pub(crate) fn prune_conversation(conversation: &mut [ConversationItem], config: &PruningConfig) {
     if !config.enabled {
         return;
     }
 
-    let mut turn_from_end: usize = 0;
-
-    for i in (0..conversation.len()).rev() {
-        if advances_tool_result_age(&conversation[i]) {
-            turn_from_end += 1;
-            continue;
-        }
-
-        let ConversationItem::ToolResult(tool_result) = &mut conversation[i] else {
-            continue;
-        };
-
+    visit_tool_results_with_age(conversation, |tool_result, age| {
         // Never prune recent turns.
-        if turn_from_end < config.keep_last_n_turns {
-            continue;
+        if age < config.keep_last_n_turns {
+            return;
         }
 
         // Hard clear: very old tool results → replace entirely.
-        if turn_from_end >= config.hard_clear_age_turns {
+        if age >= config.hard_clear_age_turns {
             if tool_result.content.as_ref() != HARD_CLEAR_PLACEHOLDER {
                 tool_result.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
             }
-            continue;
+            return;
         }
 
         // Soft trim: large tool results → keep head + tail.
@@ -186,7 +212,7 @@ pub(crate) fn prune_conversation(conversation: &mut [ConversationItem], config: 
             tool_result.content =
                 std::sync::Arc::<str>::from(format!("{head}{SOFT_TRIM_SEPARATOR}{tail}"));
         }
-    }
+    });
 }
 
 // ============================================================================
@@ -316,6 +342,112 @@ mod tests {
         assert_eq!(old.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
         assert_eq!(current.content.as_ref(), recent);
     }
+    fn assistant_tool_round(ids: &[&str]) -> ConversationItem {
+        ConversationItem::assistant_tool_calls(
+            ids.iter()
+                .map(|id| echo_agent_sampling_types::ToolCall {
+                    id: (*id).into(),
+                    name: "read_file".into(),
+                    arguments: "{}".into(),
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn pruning_ages_multiple_tool_rounds_within_one_prompt() {
+        let mut conversation = vec![ConversationItem::user("one prompt")];
+        for i in 0..4 {
+            conversation.push(assistant_tool_round(&[&format!("call_{i}")]));
+            conversation.push(ConversationItem::tool_result(
+                format!("call_{i}"),
+                "x".repeat(10_000),
+            ));
+        }
+        prune_conversation(
+            &mut conversation,
+            &PruningConfig {
+                enabled: true,
+                keep_last_n_turns: 1,
+                hard_clear_age_turns: 2,
+                soft_trim_threshold: 4_000,
+                ..Default::default()
+            },
+        );
+        let contents: Vec<_> = conversation
+            .iter()
+            .filter_map(|item| match item {
+                ConversationItem::ToolResult(tr) => Some(tr.content.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(contents[0], HARD_CLEAR_PLACEHOLDER);
+        assert_eq!(contents[1], HARD_CLEAR_PLACEHOLDER);
+        assert!(contents[2].contains("[…trimmed…]"));
+        assert_eq!(contents[3].len(), 10_000);
+    }
+
+    #[test]
+    fn pruning_parallel_tool_results_share_one_age() {
+        let mut conversation = vec![
+            ConversationItem::user("prompt"),
+            assistant_tool_round(&["a", "b"]),
+            ConversationItem::tool_result("a", "x".repeat(6_000)),
+            ConversationItem::tool_result("b", "y".repeat(6_000)),
+            assistant_tool_round(&["next"]),
+            ConversationItem::tool_result("next", "z".repeat(6_000)),
+        ];
+        prune_conversation(
+            &mut conversation,
+            &PruningConfig {
+                enabled: true,
+                keep_last_n_turns: 1,
+                hard_clear_age_turns: 2,
+                soft_trim_threshold: 4_000,
+                ..Default::default()
+            },
+        );
+        let (a, b, next) = match conversation.as_slice() {
+            [_, _, ConversationItem::ToolResult(a), ConversationItem::ToolResult(b), _, ConversationItem::ToolResult(next)] => {
+                (&a.content, &b.content, &next.content)
+            }
+            other => panic!("unexpected conversation: {other:?}"),
+        };
+        assert!(a.contains("[…trimmed…]"));
+        assert!(b.contains("[…trimmed…]"));
+        assert_ne!(a.as_ref(), HARD_CLEAR_PLACEHOLDER);
+        assert_ne!(b.as_ref(), HARD_CLEAR_PLACEHOLDER);
+        assert_eq!(a.len(), b.len());
+        assert_eq!(next.len(), 6_000);
+    }
+
+    #[test]
+    fn pruning_does_not_double_count_user_and_tool_boundaries() {
+        let mut conversation = vec![
+            ConversationItem::user("q0"),
+            ConversationItem::assistant("a0"),
+            ConversationItem::tool_result("old", "x".repeat(6_000)),
+            ConversationItem::user("q1"),
+            assistant_tool_round(&["new"]),
+            ConversationItem::tool_result("new", "y".repeat(6_000)),
+        ];
+        prune_conversation(
+            &mut conversation,
+            &PruningConfig {
+                enabled: true,
+                keep_last_n_turns: 1,
+                hard_clear_age_turns: 2,
+                soft_trim_threshold: 4_000,
+                ..Default::default()
+            },
+        );
+        let ConversationItem::ToolResult(old) = &conversation[2] else {
+            panic!("expected old tool result");
+        };
+        assert!(old.content.contains("[…trimmed…]"));
+        assert_ne!(old.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
+    }
+
     #[test]
     fn inject_memory_into_existing_system() {
         let mut items = vec![

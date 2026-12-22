@@ -141,7 +141,9 @@ export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, re
       if (accepted && reference && currentThread.reference === reference) updateChatThread(parentId, threadId, { reference: undefined });
       return accepted;
     } catch (cause) {
-      setError(friendlyError(cause));
+      const message = friendlyError(cause);
+      if (message.startsWith("任务默认权限已变化")) void usePermissionModeStore.getState().refreshProjectPermission();
+      setError(message);
       return false;
     } finally {
       finish();

@@ -121,6 +121,9 @@ pub struct PermissionEvent {
 /// returned event — the manager already emitted the sole trace copy.
 #[derive(Debug, Clone)]
 pub struct PermissionResolution {
+    /// Manager-local version at the instant the decision was made. A pending
+    /// request can span several modes before its one final authorization.
+    pub mode_revision: u64,
     pub decision: Decision,
     pub event: Option<PermissionEvent>,
 }
@@ -418,6 +421,10 @@ fn access_kind_from_dynamic(value: &serde_json::Value) -> AccessKind {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct PermissionConfig {
+    /// Only the resolver can establish provenance. Never accept this field
+    /// from user/project configuration or infer it from a source path.
+    #[serde(skip)]
+    pub managed_asks: Vec<PermissionRule>,
     pub rules: Vec<PermissionRule>,
     /// What to do when no rule or pre-decision resolves a tool call.
     #[serde(default)]
@@ -426,6 +433,7 @@ pub struct PermissionConfig {
 impl PermissionConfig {
     pub fn new(rules: Vec<PermissionRule>) -> Self {
         Self {
+            managed_asks: Vec::new(),
             rules,
             prompt_policy: PromptPolicy::Ask,
         }

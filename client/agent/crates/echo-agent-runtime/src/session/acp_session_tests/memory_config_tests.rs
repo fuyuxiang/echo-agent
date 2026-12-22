@@ -748,3 +748,100 @@ async fn test_idle_flush_timeout_from_config() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[allow(clippy::field_reassign_with_default)]
+async fn idle_memory_flush_waits_for_pending_work() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _) = mpsc::unbounded_channel();
+            let (persistence_tx, _) = mpsc::unbounded_channel();
+            let mut config = crate::config::MemoryConfig::default();
+            config.enabled = true;
+            let actor = create_test_actor_with_memory(
+                50_000,
+                100_000,
+                85,
+                gateway_tx,
+                persistence_tx,
+                Some(config),
+            )
+            .await;
+
+            assert!(actor.is_idle_for_memory_flush().await);
+
+            actor.state.lock().await.running_task = Some(running_task_stub("busy"));
+            assert!(!actor.is_idle_for_memory_flush().await);
+            actor.state.lock().await.running_task = None;
+            assert!(actor.is_idle_for_memory_flush().await);
+
+            actor.pending_interjections.push(PendingInterjection {
+                scope: None,
+                text: "wait for me".to_string(),
+                attachments: vec![],
+            });
+            assert!(!actor.is_idle_for_memory_flush().await);
+            actor.pending_interjections.clear();
+            assert!(actor.is_idle_for_memory_flush().await);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[allow(clippy::field_reassign_with_default)]
+async fn pre_compaction_checkpoint_keeps_trigger_without_model_flush() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _) = mpsc::unbounded_channel();
+            let (persistence_tx, _) = mpsc::unbounded_channel();
+            let mut config = crate::config::MemoryConfig::default();
+            config.enabled = true;
+            let actor = create_test_actor_with_memory(
+                50_000,
+                100_000,
+                85,
+                gateway_tx,
+                persistence_tx,
+                Some(config),
+            )
+            .await;
+            let dir = tempfile::tempdir().unwrap();
+            let storage = crate::session::memory::MemoryStorage::with_paths(
+                dir.path().join("global"),
+                dir.path().join("workspace"),
+            );
+            *actor.memory.storage.borrow_mut() = Some(storage);
+
+            actor
+                .chat_state_handle
+                .push_user_message(ConversationItem::user("remember this preference"));
+            let _ = actor.chat_state_handle.get_conversation_len().await;
+            let snapshot = actor.snapshot_memory_flush_state().await;
+            assert!(
+                actor
+                    .checkpoint_memory_flush_snapshot(snapshot, "pre_compaction")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !actor
+                    .memory
+                    .is_flushing
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                "checkpointing must not acquire the flush lock or call the model"
+            );
+
+            let pending_dir = dir.path().join("workspace").join("pending");
+            let entries: Vec<_> = std::fs::read_dir(&pending_dir)
+                .unwrap()
+                .flatten()
+                .collect();
+            assert_eq!(entries.len(), 1);
+            let job: crate::session::memory::pending::PendingMemory =
+                serde_json::from_slice(&std::fs::read(entries[0].path()).unwrap()).unwrap();
+            assert_eq!(job.trigger.as_deref(), Some("pre_compaction"));
+        })
+        .await;
+}

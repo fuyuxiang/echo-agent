@@ -1438,6 +1438,8 @@ export type PermissionMode = "ask" | "auto" | "always-approve";
 export interface PermissionModeStatus {
   /** Present for an existing task; absent for the home/new-task capability read. */
   sessionId?: string;
+  /** Each task and the new-task default have separate revision histories. */
+  modeRevision?: number;
   /** Effective mode the Runtime can honor now. */
   permissionMode: PermissionMode;
   /** Configured or policy-selected mode before Auto is clamped to Ask. */
@@ -1454,6 +1456,7 @@ export interface PermissionModeStatus {
 }
 
 export interface PermissionModeSetResult extends PermissionModeStatus {
+  defaultStatus?: PermissionModeStatus;
   agentRunning: boolean;
   runtimeSynced: boolean;
   resolvedPending: number;
@@ -1469,16 +1472,23 @@ export async function permissionModeGet(sessionId?: string): Promise<PermissionM
 export function desktopPermissionModeSet(
   mode: PermissionMode,
   confirmedFullAccess = false,
+  expectedRevision?: number,
 ): Promise<PermissionModeStatus> {
-  return invoke("desktop_permission_mode_set", { mode, confirmedFullAccess });
+  return invoke("desktop_permission_mode_set", {
+    mode, confirmedFullAccess, ...(expectedRevision === undefined ? {} : { expectedRevision }),
+  });
 }
 
 /** Set one existing task's mode and live-notify only that Runtime session. */
 export async function permissionModeSet(
   sessionId: string,
   mode: PermissionMode,
+  confirmedFullAccess = false,
+  expectedRevision?: number,
 ): Promise<PermissionModeSetResult> {
-  return invoke<PermissionModeSetResult>("permission_mode_set", { sessionId, mode });
+  return invoke<PermissionModeSetResult>("permission_mode_set", {
+    sessionId, mode, confirmedFullAccess, ...(expectedRevision === undefined ? {} : { expectedRevision }),
+  });
 }
 
 // ---------- memory (资料库 — Runtime canonical storage) ----------

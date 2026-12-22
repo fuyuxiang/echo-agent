@@ -588,10 +588,19 @@ impl SessionActor {
             compaction_count,
         ) {
             let snapshot = self.snapshot_memory_flush_state().await;
-            if self.run_memory_flush(trigger, Some(snapshot)).await {
-                self.memory
-                    .last_flush_compaction
-                    .store(compaction_count, std::sync::atomic::Ordering::Relaxed);
+            match self
+                .checkpoint_memory_flush_snapshot(snapshot, trigger)
+                .await
+            {
+                Ok(true) => {
+                    self.memory
+                        .last_flush_compaction
+                        .store(compaction_count, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "could not checkpoint pre-compaction memory flush");
+                }
             }
         }
     }

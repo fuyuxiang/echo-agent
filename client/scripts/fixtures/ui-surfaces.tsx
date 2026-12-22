@@ -472,8 +472,20 @@ const openedWorkspacePaths: string[] = [];
 let trustResolved = false;
 let modelImportAttempts = 0;
 const workspacePermissionKey = "ui-review.workspace-desktop-permission";
-// The desktop runtime owns this setting across frontend reloads.
+// Keep the new-task preference and existing task snapshots separate on reload.
 let desktopPermissionMode = query.has("workspaceAudit") ? sessionStorage.getItem(workspacePermissionKey) ?? "ask" : "ask";
+const taskPermissionModes = new Map<string, string>();
+function reviewPermissionStatus(sessionId?: string) {
+  const permissionMode = sessionId ? taskPermissionModes.get(sessionId) ??
+    (query.has("workspaceAudit") && sessionStorage.getItem(`${workspacePermissionKey}.${sessionId}`) || "ask") : desktopPermissionMode;
+  return { sessionId, permissionMode, configuredPermissionMode: permissionMode, autoModeAvailable: true,
+    alwaysApproveAvailable: true, locked: false, runtimeSyncState: sessionId ? "synced" : "offline",
+    runtimeAppliedMode: sessionId ? permissionMode : undefined };
+}
+function saveReviewTaskMode(sessionId: string, mode: string) {
+  taskPermissionModes.set(sessionId, mode);
+  if (query.has("workspaceAudit")) sessionStorage.setItem(`${workspacePermissionKey}.${sessionId}`, mode);
+}
 Object.assign(window, {
   planReviewOutcomes,
   openedWorkspacePaths,
@@ -599,7 +611,10 @@ Object.assign(window, {
           }
           return (window as any).workspaceTerminal ?? null;
         }
-        case "agent_new_session": if (query.has("workspaceAudit")) return "review-workspace-side-chat"; return null;
+        case "agent_new_session":
+          if (!query.has("workspaceAudit")) return null;
+          saveReviewTaskMode("review-workspace-side-chat", desktopPermissionMode);
+          return "review-workspace-side-chat";
         case "agent_set_knowledge_sources": return {
           personalSelected: args.personal, organizationSelected: args.organization,
           personalAttached: args.personal, organizationAttached: args.organization,
@@ -792,15 +807,16 @@ Object.assign(window, {
         case "agent_resolve_question":
           if (query.get("questionFailure") === "1") throw new Error("连接暂不可用，请重试，已填写的回答仍会保留");
           return true;
-        case "permission_mode_set": return { sessionId: args.sessionId, permissionMode: args.mode, configuredPermissionMode: args.mode,
-          autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: "synced", runtimeAppliedMode: args.mode,
-          agentRunning: true, runtimeSynced: true, remainingPending: 1 };
+        case "permission_mode_set":
         case "desktop_permission_mode_set":
           if (args.mode === "always-approve" && !args.confirmedFullAccess) throw new Error("请确认开启完全访问权限");
           desktopPermissionMode = args.mode;
           if (query.has("workspaceAudit")) sessionStorage.setItem(workspacePermissionKey, desktopPermissionMode);
-          return { permissionMode: desktopPermissionMode, configuredPermissionMode: desktopPermissionMode, autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: "offline" };
-        case "permission_mode_get": return { sessionId: args.sessionId, permissionMode: desktopPermissionMode, configuredPermissionMode: desktopPermissionMode, autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: args.sessionId ? "synced" : "offline", runtimeAppliedMode: args.sessionId ? desktopPermissionMode : undefined };
+          if (!args.sessionId) return reviewPermissionStatus();
+          saveReviewTaskMode(args.sessionId, args.mode);
+          return { ...reviewPermissionStatus(args.sessionId), defaultStatus: reviewPermissionStatus(),
+            agentRunning: true, runtimeSynced: true, remainingPending: 1 };
+        case "permission_mode_get": return reviewPermissionStatus(args.sessionId);
         case "memory_config_save": memory = { ...memory, ...args.memory }; return memory;
         case "permission_list": return rules;
         case "permission_save": rules = args.rules; return;

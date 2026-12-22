@@ -629,9 +629,13 @@ impl SessionActor {
     /// `Send` permission actor). Heuristic runs only when the side-query
     /// errors or returns unparseable text.
     pub(crate) async fn wire_permission_auto_llm_classifier(self: &Arc<Self>) {
-        if !self.permissions.is_auto_mode() {
-            return;
+        if self.permissions.is_auto_mode() {
+            self.prepare_permission_auto_llm_classifier().await;
         }
+    }
+
+    /// Queue the live classifier before ApplyMode wakes an existing prompt.
+    pub(super) async fn prepare_permission_auto_llm_classifier(self: &Arc<Self>) {
         if self.permissions.has_llm_side_query() {
             return;
         }
@@ -667,7 +671,7 @@ impl SessionActor {
         // the session (and hence the manager itself) alive.
         let owner = Arc::downgrade(self);
         tokio::task::spawn_local(async move {
-            while let Some((messages, respond_to)) = rx.recv().await {
+            while let Some((messages, mut respond_to)) = rx.recv().await {
                 if respond_to.is_closed() {
                     continue;
                 }
@@ -676,7 +680,7 @@ impl SessionActor {
                     // unavailable-classifier path for any surviving caller.
                     break;
                 };
-                let result = async {
+                let classify = async {
                     let (sampling_client, model, context_window) = match &aux_classifier_sampler {
                         Some((client, model, context_window)) => {
                             (client.clone(), model.clone(), *context_window)
@@ -748,8 +752,12 @@ impl SessionActor {
                             e.to_string(),
                         ))?;
                     Ok(response.assistant_text())
-                }
-                    .await;
+                };
+                let result = tokio::select! {
+                    biased;
+                    _ = respond_to.closed() => continue,
+                    result = classify => result,
+                };
                 if let Err(error) = &result {
                     tracing::warn!(%error, "permission auto classifier side-query failed");
                 }

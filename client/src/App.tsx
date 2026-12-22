@@ -977,12 +977,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             const status = permissionModeStatusFromEvent(payload);
             if (status) {
               usePermissionModeStore.getState().setStatus(status);
-              if (status.sessionId) {
-                sessionsStore.getState().upsert({
-                  sessionId: status.sessionId,
-                  permissionMode: status.permissionMode,
-                });
-              }
               return;
             }
             // Unscoped legacy Runtime events must never overwrite a task mode.
@@ -1899,6 +1893,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (!modelId) return false;
     if (!ensureQuotaAllowsSend()) return false;
     const creation = captureTaskCreation();
+    // Pin the same preview the user saw before asynchronous workspace setup.
+    const expectedPermissionMode = usePermissionModeStore.getState().capabilityStatus?.permissionMode ?? "ask";
     pendingNewSessionSelectionRef.current = creation.selection;
     let cwd = newSessionTargetCwd;
     const pendingExpert = usePendingExpertStore.getState().expert;
@@ -1909,8 +1905,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     try {
       if (automaticWorkspace) cwd = await agentPrepareTaskWorkspace(taskWorkspaceRequestRef.current);
       const sessionId = pendingExpert?.definitionPath && pendingExpert.definitionRaw
-        ? await agentNewSession(cwd, modelId, undefined, undefined, { name: pendingExpert.name, path: pendingExpert.definitionPath, raw: pendingExpert.definitionRaw, ...(newSessionModelOverrideRef.current ? { modelOverride: newSessionModelOverrideRef.current } : {}) })
-        : await agentNewSession(cwd, modelId);
+        ? await agentNewSession(cwd, modelId, undefined, expectedPermissionMode, { name: pendingExpert.name, path: pendingExpert.definitionPath, raw: pendingExpert.definitionRaw, ...(newSessionModelOverrideRef.current ? { modelOverride: newSessionModelOverrideRef.current } : {}) })
+        : await agentNewSession(cwd, modelId, undefined, expectedPermissionMode);
       createdSessionId = sessionId;
       if (pendingExpert) modelId = (await agentSessionInfo(sessionId))?.model || modelId;
       taskWorkspaceRequestRef.current = crypto.randomUUID();
@@ -1934,7 +1930,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         cwd,
         status: "working",
         currentModelId: modelId,
-        permissionMode: usePermissionModeStore.getState().capabilityStatus?.permissionMode ?? "ask",
+        permissionMode: expectedPermissionMode,
       });
 
       // Check for pending expert — inject persona invisibly.
@@ -1975,6 +1971,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         }
       }
       const error = friendlyError(e);
+      if (error.startsWith("任务默认权限已变化")) void usePermissionModeStore.getState().refreshProjectPermission();
       setHomeSendError(error);
       showToast(`创建会话失败：${error}`, 6000);
       return false;

@@ -266,8 +266,8 @@ async fn desktop_ask_runs_normal_workspace_writes_and_prompts_for_exceptions() {
             };
             let prepared = prepare(&actor, edit).await.unwrap();
             assert!(prepared.workspace_edit.is_some());
-                let result = super::tool_dispatch::dispatch_tool(
-                &actor.workspace_ops, &prepared, actor.session_info.id.0.as_ref(),
+            let result = super::tool_dispatch::dispatch_tool(
+                &actor.workspace_ops, &prepared, actor.session_info.id.0.as_ref(), None, &Default::default(),
             ).await.unwrap();
             assert!(!result.output.is_error(), "file edit failed for {id}");
             assert_eq!(std::fs::read_to_string(&report).unwrap(), new);
@@ -584,4 +584,251 @@ async fn pre_tool_use_updated_input_reflected_in_permission_prompt() {
             );
         })
         .await;
+}
+
+/// Exercise a real desktop permission actor, ACP prompt and tool dispatch. No
+/// model, external service or changes to the user's workspace are required.
+#[tokio::test(flavor = "current_thread")]
+async fn desktop_permission_switch_rechecks_queued_write_before_dispatch() {
+    use crate::session::{
+        DesktopPermissionState, install_desktop_permission_preference,
+        notify_desktop_permission_settled,
+    };
+    use echo_agent_tools::implementations::opencode::write::WriteTool;
+
+    const OWNER: &str = "test-desktop-permission-switch-write";
+    static MODE: std::sync::Mutex<DesktopPermissionState> =
+        std::sync::Mutex::new(DesktopPermissionState {
+            yolo: false,
+            auto: false,
+            revision: 0,
+            pending: false,
+            unavailable: false,
+        });
+    install_desktop_permission_preference(|id| (id == OWNER).then(|| *MODE.lock().unwrap()));
+    let publish = |yolo, revision, pending| {
+        *MODE.lock().unwrap() = DesktopPermissionState {
+            yolo,
+            auto: false,
+            revision,
+            pending,
+            unavailable: false,
+        };
+        if !pending {
+            notify_desktop_permission_settled();
+        }
+    };
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(tokio::time::timeout(Duration::from_secs(10), async {
+            let dir = tempfile::tempdir().unwrap();
+            let cwd = dunce::canonicalize(dir.path()).unwrap();
+            let path = cwd.join("original.txt");
+            std::fs::write(&path, "unchanged").unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let gateway = AcpAgentGatewaySender::new(tx.clone());
+            let (persist, _messages) = tokio::sync::mpsc::unbounded_channel();
+            let mut actor = create_test_actor(0, 256_000, 85, tx, persist).await;
+            actor.session_info.id = acp::SessionId::new(OWNER);
+            actor.session_info.cwd = cwd.to_str().unwrap().into();
+            actor.client_identifier = Some("echo-agent-desktop".into());
+            *actor.agent.borrow_mut() =
+                test_agent_with_tools(vec![ToolConfig::for_tool::<WriteTool>()]).await;
+            actor
+                .workspace_ops
+                .bind_local_session(
+                    OWNER,
+                    cwd.clone(),
+                    actor.tool_context.hunk_tracker_handle.clone(),
+                    actor.tool_bridge_handle().toolset(),
+                    None,
+                )
+                .unwrap();
+            let (manager, _events) = spawn_permission_manager(
+                actor.session_info.id.clone(),
+                gateway,
+                AbsPathBuf::new(cwd).unwrap(),
+                ClientType::Desktop,
+                None,
+                vec![],
+                vec![],
+                false,
+                None,
+            );
+            actor.permissions = manager.clone();
+            let (prompts, mut replies) = tokio::sync::mpsc::unbounded_channel();
+            tokio::task::spawn_local(async move {
+                while let Some(message) = rx.recv().await {
+                    match message {
+                        echo_agent_acp::AcpClientMessage::RequestPermission(args) => {
+                            prompts.send(args).unwrap();
+                        }
+                        echo_agent_acp::AcpClientMessage::SessionNotification(args) => {
+                            let _ = args.response_tx.send(Ok(()));
+                        }
+                        _ => {}
+                    }
+                }
+            });
+
+            let write = ToolCallResponse {
+                id: "same-write".into(),
+                kind: "function".into(),
+                function: crate::sampling::types::ToolCallFunction::new(
+                    "write",
+                    serde_json::json!({"file_path": path, "content": "reviewed"}).to_string(),
+                ),
+            };
+            let (prepared, ()) = tokio::join!(prepare(&actor, write), async {
+                let mut prompt = replies.recv().await.unwrap();
+                publish(false, 0, true);
+                assert_eq!(
+                    manager.apply_mode(true, false, true).await,
+                    Some((true, false))
+                );
+                prompt.response_tx.closed().await;
+            });
+            let prepared = prepared.unwrap();
+            let batch = Default::default();
+            let mut modified = prepared.clone();
+            modified.parsed_args["content"] = serde_json::json!("not approved");
+            assert!(
+                dispatch_tool(&actor.workspace_ops, &modified, OWNER, None, &batch)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                dispatch_tool(&actor.workspace_ops, &prepared, "other", None, &batch)
+                    .await
+                    .is_err()
+            );
+            #[cfg(unix)]
+            {
+                let moved = path.with_extension("bak");
+                std::fs::rename(&path, &moved).unwrap();
+                std::os::unix::fs::symlink(&moved, &path).unwrap();
+                assert!(
+                    dispatch_tool(&actor.workspace_ops, &prepared, OWNER, None, &batch)
+                        .await
+                        .is_err()
+                );
+                std::fs::rename(&moved, &path).unwrap();
+            }
+
+            // The mode ACK alone must not release this tool before persistence.
+            let run = dispatch_tool(&actor.workspace_ops, &prepared, OWNER, Some(&path), &batch);
+            tokio::pin!(run);
+            assert!(futures::poll!(&mut run).is_pending());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "unchanged");
+            publish(true, 1, false);
+            // A second change overtakes the waiting tool before its next poll.
+            publish(true, 1, true);
+            assert_eq!(
+                manager.apply_mode(false, false, true).await,
+                Some((false, false))
+            );
+            publish(false, 2, false);
+            let (result, ()) = tokio::join!(&mut run, async {
+                let prompt = replies.recv().await.unwrap();
+                assert_eq!(
+                    prompt.request.tool_call.tool_call_id.0.as_ref(),
+                    "same-write"
+                );
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "unchanged");
+                // No workspace lease is held through the new human decision.
+                assert!(echo_agent_workspace::file_system::try_workspace_mutation(&path).is_ok());
+                prompt
+                    .response_tx
+                    .send(Ok(acp::RequestPermissionResponse::new(
+                        acp::RequestPermissionOutcome::Selected(
+                            acp::SelectedPermissionOutcome::new(acp::PermissionOptionId::new(
+                                "allow-once",
+                            )),
+                        ),
+                    )))
+                    .unwrap();
+            });
+            assert!(!result.unwrap().output.is_error());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "reviewed");
+            assert!(replies.try_recv().is_err());
+            // A refusal on another queued write must reach the turn as a
+            // permission decision rather than a retryable tool failure.
+            manager.apply_mode(true, false, true).await.unwrap();
+            publish(true, 3, false);
+            let denied = prepare(
+                &actor,
+                ToolCallResponse {
+                    id: "refused-write".into(),
+                    kind: "function".into(),
+                    function: crate::sampling::types::ToolCallFunction::new(
+                        "write",
+                        serde_json::json!({"file_path": path, "content": "declined"}).to_string(),
+                    ),
+                },
+            )
+            .await
+            .unwrap();
+            manager.apply_mode(false, false, true).await.unwrap();
+            publish(false, 4, false);
+            let (blocked, ()) = tokio::join!(
+                dispatch_tool(&actor.workspace_ops, &denied, OWNER, Some(&path), &batch),
+                async {
+                    let prompt = replies.recv().await.unwrap();
+                    prompt
+                        .response_tx
+                        .send(Ok(acp::RequestPermissionResponse::new(
+                            acp::RequestPermissionOutcome::Selected(
+                                acp::SelectedPermissionOutcome::new(acp::PermissionOptionId::new(
+                                    "reject-once",
+                                )),
+                            ),
+                        )))
+                        .unwrap();
+                }
+            );
+            let error = blocked.err().expect("the operation must not run");
+            use super::desktop_approval::{refusal, Refused};
+            assert!(matches!(refusal(&error), Some(Refused::Reviewed(r)) if matches!(r.decision, Decision::Reject(_))));
+            let skipped = dispatch_tool(&actor.workspace_ops, &prepared, OWNER, Some(&path), &batch)
+                .await.err().expect("overlapping queued write must not run");
+            assert!(matches!(refusal(&skipped), Some(Refused::Skipped)));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "reviewed");
+            // A fresh file in the same batch is independent of the refused
+            // overwrite. Downgrading Full to Ask restores its workspace guard.
+            let fresh = path.with_file_name("separate.txt");
+            manager.apply_mode(true, false, true).await.unwrap();
+            publish(true, 5, false);
+            let create = prepare(
+                &actor,
+                ToolCallResponse {
+                    id: "independent-write".into(),
+                    kind: "function".into(),
+                    function: crate::sampling::types::ToolCallFunction::new(
+                        "write",
+                        serde_json::json!({"file_path": fresh, "content": "separate"}).to_string(),
+                    ),
+                },
+            ).await.unwrap();
+            manager.apply_mode(false, false, true).await.unwrap();
+            publish(false, 6, false);
+            let result = dispatch_tool(&actor.workspace_ops, &create, OWNER, Some(&fresh), &batch).await.unwrap();
+            assert!(!result.output.is_error());
+            assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "separate");
+            let batch = Default::default();
+            MODE.lock().unwrap().unavailable = true;
+            assert!(!actor.refresh_desktop_permission(true).await);
+            assert!(
+                dispatch_tool(&actor.workspace_ops, &prepared, OWNER, None, &batch)
+                    .await
+                    .is_err()
+            );
+            assert!(replies.try_recv().is_err());
+            actor.client_identifier = None;
+            actor.session_info.id = acp::SessionId::new("child");
+            assert!(actor.is_desktop_permission_client());
+            assert_eq!(actor.desktop_permission_owner(), OWNER);
+            assert!(!actor.refresh_desktop_permission(false).await);
+        }))
+        .await
+        .expect("the permission switch should not wait for the old prompt");
 }

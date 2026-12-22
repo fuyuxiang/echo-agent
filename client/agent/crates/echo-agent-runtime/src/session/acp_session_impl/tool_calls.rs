@@ -666,7 +666,9 @@ impl SessionActor {
         deferred_followups: &mut Vec<ConversationItem>,
         final_result: &mut Option<ToolLoop>,
     ) -> Result<(), acp::Error> {
-        if self.permissions.is_auto_mode() {
+        // A desktop Ask prompt can switch to Auto while this batch is
+        // suspended. Snapshot its own transcript with the original request.
+        if self.permissions.is_auto_mode() || self.is_desktop_permission_client() {
             let conversation = self.chat_state_handle.get_conversation().await;
             super::refresh_classifier_transcript(&self.permissions, &conversation);
         }
@@ -770,15 +772,7 @@ impl SessionActor {
         {
             let mut permitted = Vec::new();
             for prepared in approved {
-                if prepared
-                    .desktop_action
-                    .as_ref()
-                    .is_some_and(|action| task.blocks(action))
-                    || prepared
-                        .office
-                        .as_ref()
-                        .is_some_and(|op| op.reads.iter().any(|p| task.blocks_read(p)))
-                {
+                if super::desktop_approval::overlaps_refusal(&task, &prepared) {
                     self.handle_tool_not_executed(
                         &prepared.call_id,
                         &prepared.tool_call_id,
@@ -804,11 +798,13 @@ impl SessionActor {
             .lock()
             .expect("current_prompt_id mutex poisoned")
             .clone();
+        let batch = Arc::new(tokio::sync::Mutex::new(super::desktop_approval::ReviewBatch::default()));
         let dispatch_futures: Vec<_> = approved
             .iter()
             .enumerate()
             .map(|(idx, prepared)| {
                 let prepared = Arc::new(prepared.clone());
+                let batch = Arc::clone(&batch);
                 let am = self.auth_manager.clone();
                 let shared_recovery = Arc::clone(&shared_recovery);
                 let workspace_ops = workspace_ops.clone();
@@ -837,22 +833,11 @@ impl SessionActor {
                         let workspace_ops = workspace_ops.clone();
                         let session_id = session_id.clone();
                         let mutation_path = mutation_path.clone();
+                        let batch = Arc::clone(&batch);
                         async move {
-                            let _lease = match mutation_path.as_deref() {
-                                Some(path) => Some(
-                                    echo_agent_workspace::file_system::acquire_workspace_mutation(
-                                        path,
-                                    )
-                                    .await
-                                    .map_err(|error| {
-                                        echo_agent_tool_runtime::ToolError::invalid_arguments(
-                                            format!("Cannot coordinate workspace write: {error}"),
-                                        )
-                                    })?,
-                                ),
-                                None => None,
-                            };
-                            dispatch_tool(&workspace_ops, &prepared, &session_id).await
+                            dispatch_tool(
+                                &workspace_ops, &prepared, &session_id, mutation_path.as_deref(), &batch,
+                            ).await
                         }
                     };
                     let result = if interruptible {
@@ -921,6 +906,38 @@ impl SessionActor {
             let prepared = approved_slots[idx]
                 .take()
                 .expect("dispatch index should match an approved slot exactly once");
+            if let Err(error) = &result
+                && let Some(refusal) = super::desktop_approval::refusal(error)
+            {
+                let super::desktop_approval::Refused::Reviewed(refusal) = refusal else {
+                    self.handle_tool_not_executed(
+                        &prepared.call_id,
+                        &prepared.tool_call_id,
+                        "Operation skipped after a batch refusal or cancellation.".into(),
+                    )
+                    .await?;
+                    self.events.tool_finished();
+                    continue;
+                };
+                let outcome = self
+                    .handle_permission_refusal(
+                        &refusal.decision,
+                        refusal.event.as_ref(),
+                        &prepared.call_id,
+                        &prepared.tool_call_id,
+                        &prepared.tool_name,
+                        prepared.hook_tool_name(),
+                        &prepared.parsed_args,
+                        prepared.office.as_ref(),
+                        prepared.desktop_action.as_ref(),
+                    )
+                    .await?;
+                self.events.tool_finished();
+                if !matches!(outcome, ToolLoop::Continue) && final_result.is_none() {
+                    *final_result = Some(outcome);
+                }
+                continue;
+            }
             self.signals_handle().record_tool_call(&prepared.tool_name);
             let tool_call_id = if prepared.call_id.is_empty() {
                 tracing::warn!(
@@ -1671,17 +1688,14 @@ impl SessionActor {
             return Ok(Err(ToolLoop::Continue));
         }
         let desktop_permission = delivery.desktop || self.is_desktop_permission_client();
-        let desktop_approval_mode = desktop_permission.then(|| (
-            self.desktop_permission_owner().to_owned(),
-            (self.permissions.is_yolo_mode(), self.permissions.is_auto_mode()),
-        ));
+        let mut desktop_approval = None;
+        let action =
+            desktop_permission.then(|| desktop_action(&tool_input, office.as_ref(), cwd, display));
         let tool_call_display = self
             .send_tool_call_start(&tool_call_id, &call.function.name, tool_input.clone())
             .await;
-        let mut workspace_edit = None;
+        let mut guards = super::desktop_approval::ExecutionGuards::default();
         let mut output_targets = Vec::new();
-        let mut desktop_terminal_root = None;
-        let mut desktop_read_root = None;
         let plan_file_auto_approve = if let AccessKind::Edit(ref path) = access_kind {
             self.plan_mode
                 .lock()
@@ -1690,6 +1704,19 @@ impl SessionActor {
             false
         };
         if plan_file_auto_approve {
+            if let Some(action) = &action {
+                let operation = super::desktop_approval::Operation::capture(
+                    self,
+                    &tool_call_id,
+                    action,
+                    &call.function.name,
+                    &raw_input,
+                    std::iter::empty(),
+                );
+                desktop_approval = Some(super::desktop_approval::DesktopAuthorization::Plan(
+                    Arc::new(operation),
+                ));
+            }
             tracing::info_span!(
                 "tool.decision",
                 tool_name = %call.function.name,
@@ -1787,14 +1814,24 @@ impl SessionActor {
             {
                 output_targets = targets.targets.clone();
             }
-            let path_context = Some(
-                echo_agent_workspace::permission::types::RequestPathContext {
-                    real_cwd,
-                    display_cwd,
-                    edit,
-                    office: office.clone(),
-                },
-            );
+            let path_context = echo_agent_workspace::permission::types::RequestPathContext {
+                real_cwd,
+                display_cwd,
+                edit,
+                office: office.clone(),
+            };
+            let approval = action.as_ref().map(|action| {
+                super::desktop_approval::DesktopApproval::capture(
+                    self,
+                    &access_kind,
+                    &tool_call_update,
+                    &path_context,
+                    action,
+                    &call.function.name,
+                    &raw_input,
+                    edit_guard.map(Arc::new),
+                )
+            });
             let resolution = {
                 let _pending_guard =
                     crate::session::pending_interaction::PendingInteractionGuard::new(
@@ -1808,33 +1845,21 @@ impl SessionActor {
                     .request_with_path_context_resolved(
                         access_kind.clone(),
                         tool_call_update,
-                        path_context,
+                        Some(path_context),
                         Some(self.session_info.id.0.to_string()),
                         None,
                         None,
                     )
                     .await
             };
+            if let Some(mut approval) = approval {
+                approval.record_decision(resolution.mode_revision);
+                guards = approval.guards(resolution.event.as_ref());
+                desktop_approval = Some(super::desktop_approval::DesktopAuthorization::Reviewed(
+                    Arc::new(approval),
+                ));
+            }
             let manager_event = resolution.event;
-            if desktop_permission
-                && !self.permissions.is_yolo_mode()
-                && manager_event.as_ref().is_none_or(|event| !event.user_prompted)
-            {
-                match &access_kind {
-                    AccessKind::Bash(_) => desktop_terminal_root = Some(cwd.to_path_buf()),
-                    AccessKind::Read(Some(_)) | AccessKind::Grep { .. } => {
-                        desktop_read_root = Some(cwd.to_path_buf());
-                    }
-                    _ => {}
-                }
-            }
-            if manager_event
-                .as_ref()
-                .and_then(|event| event.decision_reason.as_deref())
-                == Some(echo_agent_workspace::permission::reasons::WORKSPACE_EDIT)
-            {
-                workspace_edit = edit_guard.map(Arc::new);
-            }
             let decision = resolution.decision;
             self.events.permission_resolved(
                 &call.function.name,
@@ -1882,81 +1907,21 @@ impl SessionActor {
                     resolved,
                 ),
             );
-            match decision {
-                Decision::PolicyDeny(ref reason) | Decision::Reject(ref reason) => {
-                    let is_policy_deny = matches!(&decision, Decision::PolicyDeny(_));
-                    let message = if is_policy_deny {
-                        format!("Tool `{}` was not executed: {reason}", call.function.name)
-                    } else {
-                        format!("{reason} for tool `{}`", call.function.name)
-                    };
-                    self.handle_tool_not_executed(&call.id, &tool_call_id, message)
-                        .await?;
-                    let (tool_input_value, tool_input_truncated) =
-                        echo_agent_hooks::event::truncate_payload(raw_input.clone());
-                    self.dispatch_hook(
-                        echo_agent_hooks::event::HookEventName::PermissionDenied,
-                        echo_agent_hooks::event::HookPayload::PermissionDenied {
-                            tool_name: resolved_tool_name.clone(),
-                            tool_use_id: tool_call_id.to_string(),
-                            tool_input: tool_input_value,
-                            tool_input_truncated,
-                        },
-                        None,
-                        Some(&resolved_tool_name),
+            if !matches!(decision, Decision::Allow | Decision::Ask) {
+                let outcome = self
+                    .handle_permission_refusal(
+                        &decision,
+                        manager_event.as_ref(),
+                        &call.id,
+                        &tool_call_id,
+                        &call.function.name,
+                        &resolved_tool_name,
+                        &raw_input,
+                        office.as_ref(),
+                        action.as_ref(),
                     )
-                    .await;
-                    if !is_policy_deny
-                        && manager_event
-                            .as_ref()
-                            .and_then(|e| e.prompt_outcome.as_deref())
-                            == Some("reject_once")
-                        && let Some(mut task) = self
-                            .tool_bridge_handle()
-                            .read_resource::<super::desktop_delivery::DesktopDelivery>()
-                            .await
-                        && task.desktop
-                        && !self.startup_hints.is_subagent
-                    {
-                        if let Some(op) = &office {
-                            for source in &op.reads {
-                                task.refuse(Refusal::Read(source.clone()));
-                            }
-                        }
-                        task.refuse(desktop_action(&tool_input, office.as_ref(), cwd, display));
-                        self.save_delivery_progress(task).await;
-                        return Ok(Err(ToolLoop::Continue));
-                    }
-                    let loop_action = if is_policy_deny {
-                        ToolLoop::Continue
-                    } else {
-                        ToolLoop::PermissionReject {
-                            tool_name: call.function.name.clone(),
-                            reason: reason.clone(),
-                        }
-                    };
-                    return Ok(Err(loop_action));
-                }
-                Decision::Cancelled => {
-                    let message = format!(
-                        "User cancelled the execution for tool `{}`",
-                        call.function.name
-                    );
-                    self.handle_tool_not_executed(&call.id, &tool_call_id, message)
-                        .await?;
-                    return Ok(Err(ToolLoop::Cancelled));
-                }
-                Decision::FollowupMessage(followup_message) => {
-                    let message = format!(
-                        "The user elected to avoid running the {} tool. The tool was not executed. \
-                         Please refer to the user's message for next steps.",
-                        call.function.name
-                    );
-                    self.handle_tool_not_executed(&call.id, &tool_call_id, message)
-                        .await?;
-                    return Ok(Err(ToolLoop::FollowupMessage(followup_message)));
-                }
-                Decision::Allow | Decision::Ask => {}
+                    .await?;
+                return Ok(Err(outcome));
             }
         }
         let is_exit_plan_mode = matches!(&tool_input, ToolInput::ExitPlanMode(_));
@@ -2111,17 +2076,103 @@ impl SessionActor {
             concatenated_json_count,
             dispatch_target_name,
             is_read_only,
-            desktop_action: desktop_permission
-                .then(|| desktop_action(&tool_input, office.as_ref(), cwd, display)),
+            desktop_action: action,
             office,
-            workspace_edit,
+            workspace_edit: guards.edit,
             output_targets,
-            desktop_terminal_root,
-            desktop_approval_mode,
-            desktop_read_root,
+            desktop_terminal_root: guards.terminal_root,
+            desktop_approval,
+            desktop_read_root: guards.read_root,
         };
         Ok(Ok(prepared))
     }
+    /// Initial approval and execution-time review have identical rejection,
+    /// cancellation, hook and user-followup semantics.
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_permission_refusal(
+        &self,
+        decision: &Decision,
+        event: Option<&PermissionEvent>,
+        call_id: &str,
+        tool_call_id: &acp::ToolCallId,
+        tool_name: &str,
+        resolved_name: &str,
+        input: &serde_json::Value,
+        office: Option<&OfficeCall>,
+        action: Option<&Refusal>,
+    ) -> Result<ToolLoop, acp::Error> {
+        match decision {
+            Decision::PolicyDeny(reason) | Decision::Reject(reason) => {
+                let is_policy_deny = matches!(decision, Decision::PolicyDeny(_));
+                let message = if is_policy_deny {
+                    format!("Tool `{tool_name}` was not executed: {reason}")
+                } else {
+                    format!("{reason} for tool `{tool_name}`")
+                };
+                self.handle_tool_not_executed(call_id, tool_call_id, message)
+                    .await?;
+                let (tool_input, tool_input_truncated) =
+                    echo_agent_hooks::event::truncate_payload(input.clone());
+                self.dispatch_hook(
+                    echo_agent_hooks::event::HookEventName::PermissionDenied,
+                    echo_agent_hooks::event::HookPayload::PermissionDenied {
+                        tool_name: resolved_name.to_owned(),
+                        tool_use_id: tool_call_id.to_string(),
+                        tool_input,
+                        tool_input_truncated,
+                    },
+                    None,
+                    Some(resolved_name),
+                )
+                .await;
+                if is_policy_deny {
+                    return Ok(ToolLoop::Continue);
+                }
+                if event.and_then(|e| e.prompt_outcome.as_deref()) == Some("reject_once")
+                    && let Some(action) = action
+                    && let Some(mut task) = self
+                        .tool_bridge_handle()
+                        .read_resource::<super::desktop_delivery::DesktopDelivery>()
+                        .await
+                    && task.desktop
+                    && !self.startup_hints.is_subagent
+                {
+                    if let Some(op) = office {
+                        for source in &op.reads {
+                            task.refuse(Refusal::Read(source.clone()));
+                        }
+                    }
+                    task.refuse(action.clone());
+                    self.save_delivery_progress(task).await;
+                    return Ok(ToolLoop::Continue);
+                }
+                Ok(ToolLoop::PermissionReject {
+                    tool_name: tool_name.to_owned(),
+                    reason: reason.clone(),
+                })
+            }
+            Decision::Cancelled => {
+                let message = format!("User cancelled the execution for tool `{tool_name}`");
+                self.handle_tool_not_executed(call_id, tool_call_id, message)
+                    .await?;
+                Ok(ToolLoop::Cancelled)
+            }
+            Decision::FollowupMessage(followup) => {
+                let message = format!(
+                    "The user elected to avoid running the {tool_name} tool. The tool was not executed. \
+                     Please refer to the user's message for next steps."
+                );
+                self.handle_tool_not_executed(call_id, tool_call_id, message)
+                    .await?;
+                Ok(ToolLoop::FollowupMessage(followup.clone()))
+            }
+            Decision::Allow | Decision::Ask => {
+                Err(acp::Error::internal_error()
+                    .data("permission review returned no terminal refusal"))
+            }
+        }
+    }
+
     /// Issue the `echo.agent/exit_plan_mode` reverse-request and await the user's
     /// decision. Shared by the mid-turn intercept and the resume
     /// re-park. Marks `awaiting_plan_approval` while the request is

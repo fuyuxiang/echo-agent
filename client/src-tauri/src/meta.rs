@@ -30,6 +30,8 @@ const MAX_EXPERT_SOURCE_CHARS: usize = 64;
 const MAX_EXPERT_AVATAR_CHARS: usize = 4_096;
 const MAX_STATUS_TIMESTAMP_CHARS: usize = 128;
 const PERMISSION_MODES: [&str; 3] = ["ask", "auto", "always-approve"];
+// Revisions cross the IPC boundary as JavaScript numbers.
+const MAX_PERMISSION_REVISION: u64 = (1 << 53) - 1;
 const AGENT_MODES: [&str; 5] = ["default", "ask", "plan", "browser_use", "computer_use"];
 const SESSION_STATUSES: [&str; 12] = [
     "working",
@@ -119,6 +121,14 @@ pub struct EchoAgentState {
     /// to `ask`; there is intentionally no user-selectable global fallback.
     #[serde(default)]
     pub session_permission_modes: HashMap<String, String>,
+    /// Absent on upgrades until the old desktop preference is imported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) new_session_permission_mode: Option<String>,
+    #[serde(default)]
+    pub(crate) new_session_permission_revision: u64,
+    /// Initial task snapshots (including pre-upgrade tasks) have revision zero.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) session_permission_revisions: HashMap<String, u64>,
     /// Active product mode for each task. Kept outside Runtime history so
     /// Browser Use / Computer Use survives app and renderer upgrades.
     #[serde(default)]
@@ -152,6 +162,9 @@ impl Default for EchoAgentState {
             archived_sessions: Vec::new(),
             expert_sessions: HashMap::new(),
             session_permission_modes: HashMap::new(),
+            new_session_permission_mode: None,
+            new_session_permission_revision: 0,
+            session_permission_revisions: HashMap::new(),
             session_agent_modes: HashMap::new(),
             session_workspaces: HashMap::new(),
             session_projects: HashMap::new(),
@@ -184,6 +197,22 @@ impl EchoAgentState {
 
     pub fn permission_mode_map(&self) -> &HashMap<String, String> {
         &self.session_permission_modes
+    }
+
+    fn permission_snapshot(&self, session_id: Option<&str>) -> (Option<String>, u64) {
+        match session_id {
+            Some(id) => (
+                self.session_permission_modes.get(id).cloned(),
+                self.session_permission_revisions
+                    .get(id)
+                    .copied()
+                    .unwrap_or(0),
+            ),
+            None => (
+                self.new_session_permission_mode.clone(),
+                self.new_session_permission_revision,
+            ),
+        }
     }
 
     pub fn session_status_map(&self) -> &HashMap<String, SessionLifecycle> {
@@ -281,6 +310,21 @@ fn validate_state(state: &EchoAgentState) -> Result<(), String> {
         if !valid_session_id(session_id) || !PERMISSION_MODES.contains(&mode.as_str()) {
             return Err("会话权限模式包含无效数据".into());
         }
+    }
+    if state
+        .new_session_permission_mode
+        .as_deref()
+        .is_some_and(|mode| !PERMISSION_MODES.contains(&mode))
+        || state.new_session_permission_revision > MAX_PERMISSION_REVISION
+        || state
+            .session_permission_revisions
+            .iter()
+            .any(|(id, revision)| {
+                !state.session_permission_modes.contains_key(id)
+                    || *revision > MAX_PERMISSION_REVISION
+            })
+    {
+        return Err("任务权限默认值或版本无效".into());
     }
     for (session_id, mode) in &state.session_agent_modes {
         if !valid_session_id(session_id) || !AGENT_MODES.contains(&mode.as_str()) {
@@ -477,6 +521,18 @@ fn sanitize_state(mut state: EchoAgentState) -> EchoAgentState {
         for key in keys.into_iter().skip(MAX_SESSION_ENTRIES) {
             state.session_permission_modes.remove(&key);
         }
+    }
+    state.session_permission_revisions.retain(|id, revision| {
+        state.session_permission_modes.contains_key(id) && *revision <= MAX_PERMISSION_REVISION
+    });
+    if state
+        .new_session_permission_mode
+        .as_deref()
+        .is_some_and(|mode| !PERMISSION_MODES.contains(&mode))
+        || state.new_session_permission_revision > MAX_PERMISSION_REVISION
+    {
+        state.new_session_permission_mode = Some("ask".into());
+        state.new_session_permission_revision = 0;
     }
     state.session_agent_modes.retain(|session_id, mode| {
         valid_session_id(session_id) && AGENT_MODES.contains(&mode.as_str())
@@ -784,6 +840,76 @@ pub fn permission_mode(session_id: &str) -> String {
         .unwrap_or_else(|| "ask".into())
 }
 
+/// The sidecar is replaced atomically. Read one complete revision without
+/// waiting for a writer or taking the config lock from the Runtime thread.
+pub(crate) fn permission_snapshot(
+    session_id: Option<&str>,
+) -> Result<(Option<String>, u64), String> {
+    Ok(read_state_from(&state_path(), true)?.permission_snapshot(session_id))
+}
+
+fn migrate_permission_mode_at(path: &Path, mode: &str) -> Result<(), String> {
+    update_state_at(path, |state| {
+        if state.new_session_permission_mode.is_some() {
+            return Ok(((), false));
+        }
+        state.new_session_permission_mode = Some(mode.into());
+        Ok(((), true))
+    })
+}
+
+pub(crate) fn migrate_permission_mode(mode: &str) -> Result<(), String> {
+    migrate_permission_mode_at(&state_path(), mode)
+}
+
+/// Explicit picker selections alone change the new-task preference. Creating,
+/// recovering or forking a task must never write it. Compare the revision again
+/// inside the file transaction in case a different process changed the task.
+fn save_permission_choice_at(
+    path: &Path,
+    session_id: Option<&str>,
+    mode: &str,
+    expected_revision: u64,
+) -> Result<u64, String> {
+    if !PERMISSION_MODES.contains(&mode) || session_id.is_some_and(|id| !valid_session_id(id)) {
+        return Err("会话 ID 或权限模式无效".into());
+    }
+    update_state_at(path, |state| {
+        let (current, revision) = state.permission_snapshot(session_id);
+        if revision != expected_revision {
+            return Err("权限已变化，请重新确认".into());
+        }
+        let default_changed = state.new_session_permission_mode.as_deref() != Some(mode);
+        if default_changed {
+            state.new_session_permission_mode = Some(mode.into());
+            state.new_session_permission_revision += 1;
+        }
+        if let Some(id) = session_id {
+            // Missing legacy snapshots already mean Ask. Explicitly choosing
+            // Ask there does not invalidate a pending one-time approval.
+            if current.as_deref().unwrap_or("ask") != mode {
+                state
+                    .session_permission_modes
+                    .insert(id.into(), mode.into());
+                state
+                    .session_permission_revisions
+                    .insert(id.into(), revision + 1);
+                return Ok((revision + 1, true));
+            }
+            return Ok((revision, default_changed));
+        }
+        Ok((state.new_session_permission_revision, default_changed))
+    })
+}
+
+pub(crate) fn save_permission_choice(
+    session_id: Option<&str>,
+    mode: &str,
+    expected_revision: u64,
+) -> Result<u64, String> {
+    save_permission_choice_at(&state_path(), session_id, mode, expected_revision)
+}
+
 fn set_permission_mode_at(path: &Path, session_id: &str, mode: &str) -> Result<String, String> {
     if !valid_session_id(session_id) {
         return Err("会话 ID 无效或过长".into());
@@ -1052,6 +1178,7 @@ fn clear_permission_mode_at(path: &Path, session_id: &str) -> Result<bool, Strin
     }
     update_state_at(path, |state| {
         let removed = state.session_permission_modes.remove(session_id).is_some();
+        state.session_permission_revisions.remove(session_id);
         Ok((removed, removed))
     })
 }
@@ -1138,6 +1265,10 @@ fn clear_session_metadata_at(path: &Path, session_id: &str) -> Result<bool, Stri
         changed |= state.archived_sessions.len() != archived_len;
         changed |= state.expert_sessions.remove(session_id).is_some();
         changed |= state.session_permission_modes.remove(session_id).is_some();
+        changed |= state
+            .session_permission_revisions
+            .remove(session_id)
+            .is_some();
         changed |= state.session_agent_modes.remove(session_id).is_some();
         changed |= state.session_workspaces.remove(session_id).is_some();
         changed |= state.session_projects.remove(session_id).is_some();
@@ -1287,6 +1418,9 @@ mod tests {
             archived_sessions: vec!["a1".into(), "a2".into()],
             expert_sessions: HashMap::new(),
             session_permission_modes: HashMap::from([("s1".into(), "auto".into())]),
+            new_session_permission_mode: Some("always-approve".into()),
+            new_session_permission_revision: 2,
+            session_permission_revisions: HashMap::from([("s1".into(), 1)]),
             session_agent_modes: HashMap::from([("s1".into(), "browser_use".into())]),
             session_workspaces: HashMap::new(),
             session_projects: HashMap::new(),
@@ -1374,6 +1508,89 @@ mod tests {
                 .get("session-b")
                 .map(String::as_str),
             Some("always-approve")
+        );
+    }
+
+    #[test]
+    fn permission_migration_and_explicit_choices_keep_each_task_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"session_permission_modes":{"a":"ask","b":"ask"}}"#,
+        )
+        .unwrap();
+        migrate_permission_mode_at(&path, "always-approve").unwrap();
+        let read = || read_state_from(&path, true).unwrap();
+        assert_eq!(
+            read().permission_snapshot(None),
+            (Some("always-approve".into()), 0)
+        );
+        assert_eq!(read().permission_snapshot(Some("legacy")), (None, 0));
+        assert_eq!(
+            save_permission_choice_at(&path, Some("b"), "auto", 0).unwrap(),
+            1
+        );
+        // A restart after a failed legacy config cleanup must not import twice.
+        migrate_permission_mode_at(&path, "always-approve").unwrap();
+        let inherited = read().new_session_permission_mode.unwrap();
+        set_permission_mode_at(&path, "c", &inherited).unwrap();
+        let state = read();
+        assert_eq!(
+            state.permission_snapshot(Some("a")),
+            (Some("ask".into()), 0)
+        );
+        assert_eq!(
+            state.permission_snapshot(Some("b")),
+            (Some("auto".into()), 1)
+        );
+        assert_eq!(
+            state.permission_snapshot(Some("c")),
+            (Some("auto".into()), 0)
+        );
+        assert_eq!(state.permission_snapshot(None), (Some("auto".into()), 1));
+        // Explicitly picking the current mode updates only the default.
+        assert_eq!(
+            save_permission_choice_at(&path, Some("a"), "ask", 0).unwrap(),
+            0
+        );
+        assert_eq!(read().permission_snapshot(None), (Some("ask".into()), 2));
+        assert_eq!(
+            save_permission_choice_at(&path, None, "auto", 2).unwrap(),
+            3
+        );
+        clear_session_metadata_at(&path, "b").unwrap();
+        let state = read();
+        assert!(!state.session_permission_revisions.contains_key("b"));
+        assert_eq!(state.permission_snapshot(None), (Some("auto".into()), 3));
+        assert_eq!(state.session_permission_modes["a"], "ask");
+    }
+
+    #[test]
+    fn stale_or_failed_permission_save_never_updates_only_one_of_the_two_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        save_permission_choice_at(&path, Some("a"), "auto", 0).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(save_permission_choice_at(&path, Some("a"), "always-approve", 0).is_err());
+        assert!(save_permission_choice_at(&path, None, "always-approve", 0).is_err());
+        assert!(save_permission_choice_at(&path, Some("a"), "invalid", 1).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        update_state_at(&path, |state| {
+            state.new_session_permission_revision = MAX_PERMISSION_REVISION;
+            Ok(((), true))
+        })
+        .unwrap();
+        // Force serialization validation to fail after both values changed in memory.
+        assert!(save_permission_choice_at(&path, Some("a"), "always-approve", 1).is_err());
+        let state = read_state_from(&path, true).unwrap();
+        assert_eq!(
+            state.permission_snapshot(Some("a")),
+            (Some("auto".into()), 1)
+        );
+        assert_eq!(
+            state.permission_snapshot(None),
+            (Some("auto".into()), MAX_PERMISSION_REVISION)
         );
     }
 

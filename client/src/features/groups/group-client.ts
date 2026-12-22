@@ -16,7 +16,8 @@ export const groupList = () => invoke<Group[]>("group_list");
 export const groupSnapshot = (groupId: string) => invoke<Group>("group_snapshot", { groupId });
 export const groupOwner = (sessionId: string) => invoke<string | null>("group_owner", { sessionId });
 export const groupPermissionModeGet = (groupId: string) => invoke<PermissionModeStatus>("group_permission_mode_get", { groupId });
-export const groupPermissionModeSet = (groupId: string, mode: PermissionMode) => invoke<PermissionModeSetResult>("group_permission_mode_set", { groupId, mode });
+export const groupPermissionModeSet = (groupId: string, mode: PermissionMode, confirmedFullAccess = false) =>
+  invoke<PermissionModeSetResult>("group_permission_mode_set", { groupId, mode, confirmedFullAccess });
 export async function resolveGroupForSession(sessionId: string, groups: Group[]): Promise<string | null> {
   const owner = groups.find(group => group.members.some(member => member.sessionId === sessionId || member.discussionSessionId === sessionId)
     || group.works.some(work => work.sessionId === sessionId));

@@ -76,18 +76,17 @@ describe("PermissionInlineCard", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /^本任务免审批/ }));
   };
 
-  it("专家团授权明确作用于全部成员，确认后才切换并批准当前操作", async () => {
+  it("专家团授权明确作用于全部成员，确认后由 Runtime 复核", async () => {
     setPermissionMode.mockResolvedValueOnce({permissionMode:"always-approve",configuredPermissionMode:"always-approve",autoModeAvailable:true,alwaysApproveAvailable:true,locked:false,runtimeSyncState:"synced"});
     render(<PermissionInlineCard sessionId="session-1" groupScope />);
     openOptions();
     fireEvent.click(screen.getByRole("menuitem",{name:/^本专家团免审批/}));
     const confirm=screen.getByRole("alertdialog",{name:"确认本专家团免审批"});
     expect(confirm).toHaveTextContent("协调员与全部成员");
-    expect(confirm).toHaveTextContent("其他待审批请求仍需单独确认");
     expect(setPermissionMode).not.toHaveBeenCalled();
     fireEvent.click(within(confirm).getByRole("button",{name:"确认并允许"}));
-    await waitFor(()=>expect(resolvePermission).toHaveBeenCalledWith("permission-1",{optionId:"enable-always-approve",cancelled:false}));
-    expect(setPermissionMode).toHaveBeenCalledWith("session-1","always-approve");
+    await waitFor(()=>expect(setPermissionMode).toHaveBeenCalledWith("session-1","always-approve",true, undefined));
+    expect(resolvePermission).not.toHaveBeenCalled();
     expect(usePermissionModeStore.getState().capabilityStatus).toBeNull();
   });
 
@@ -198,7 +197,7 @@ describe("PermissionInlineCard", () => {
     await waitFor(() => expect(resolvePermission).toHaveBeenCalledWith("permission-1", { optionId: undefined, cancelled: true }));
   });
 
-  it("本任务免审批先明确确认，再同步模式并批准当前操作", async () => {
+  it("本任务免审批先明确确认，复核完成后关闭原卡片且不重复结算", async () => {
     render(<PermissionInlineCard sessionId="session-1" />);
     chooseTaskAlways();
     const dialog = screen.getByRole("alertdialog", { name: "确认本任务免审批" });
@@ -206,11 +205,12 @@ describe("PermissionInlineCard", () => {
     expect(within(dialog).getByRole("button", { name: "取消" })).toHaveFocus();
     expect(setPermissionMode).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "确认并允许" }));
-    await waitFor(() => expect(setPermissionMode).toHaveBeenCalledWith("session-1", "always-approve"));
-    await waitFor(() => expect(resolvePermission).toHaveBeenCalledWith("permission-1", { optionId: "enable-always-approve", cancelled: false }));
-    expect(setPermissionMode.mock.invocationCallOrder[0]).toBeLessThan(resolvePermission.mock.invocationCallOrder[0]);
+    await waitFor(() => expect(setPermissionMode).toHaveBeenCalledWith("session-1", "always-approve", true, undefined));
+    expect(resolvePermission).not.toHaveBeenCalled();
     expect(usePermissionModeStore.getState().statuses["session-1"]?.permissionMode).toBe("always-approve");
     expect(useSessionsStore.getState().independent[0].permissionMode).toBe("always-approve");
+    act(() => usePermissionStore.getState().close(request.requestId, request.sessionId));
+    act(() => usePermissionStore.getState().request(request));
     await waitFor(() => expect(screen.queryByRole("region", { name: "操作授权" })).toBeNull());
   });
 
@@ -250,13 +250,12 @@ describe("PermissionInlineCard", () => {
     expect(setPermissionMode).not.toHaveBeenCalled();
   });
 
-  it("提权已成功但当前批准失败时明确区分两种结果并保留请求", async () => {
-    resolvePermission.mockResolvedValue(false);
+  it("未收到结算事件时保留待审批请求，切换权限不替代强制确认", async () => {
     render(<PermissionInlineCard sessionId="session-1" />);
     chooseTaskAlways();
     fireEvent.click(screen.getByRole("button", { name: "确认并允许" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("已开启本任务免审批，但当前操作尚未批准");
-    expect(usePermissionModeStore.getState().statuses["session-1"].permissionMode).toBe("always-approve");
+    await waitFor(() => expect(usePermissionModeStore.getState().statuses["session-1"]?.permissionMode).toBe("always-approve"));
+    expect(resolvePermission).not.toHaveBeenCalled();
     expect(usePermissionStore.getState().queues["session-1"]).toHaveLength(1);
     expect(screen.getByRole("button", { name: "允许一次" })).toBeEnabled();
   });
@@ -306,5 +305,23 @@ describe("PermissionInlineCard", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("region", { name: "操作授权" })).toHaveAttribute("id", "permission-other");
     expect(usePermissionStore.getState().queues["session-2"]).toHaveLength(1);
+  });
+
+  it("复核期间旧请求的延迟关闭和人工回复不会清除同一操作的新审批", async () => {
+    let finish!: (accepted: boolean) => void;
+    resolvePermission.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    render(<PermissionInlineCard sessionId="session-1" />);
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
+    const replacement = { ...request, requestId: "review-2" };
+    act(() => {
+      const store = usePermissionStore.getState();
+      store.request(replacement);
+      store.close(request.requestId, request.sessionId);
+      store.request(request);
+    });
+    await act(async () => { finish(false); });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("region", { name: "操作授权" })).toHaveAttribute("id", "permission-review-2");
+    expect(usePermissionStore.getState().queues["session-1"]).toEqual([replacement]);
   });
 });

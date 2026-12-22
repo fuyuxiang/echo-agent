@@ -389,10 +389,18 @@ impl Permissions {
         outcome: PermissionOutcome,
     ) -> Option<PermissionClosedFrontend> {
         let mut pending = self.inner.lock().await;
-        if let Some(index) = pending
-            .iter()
-            .position(|entry| entry.request.request_id == id)
-        {
+        if let Some(index) = pending.iter().position(|entry| {
+            entry.request.request_id == id
+                && (entry.live)()
+                && match &outcome {
+                    PermissionOutcome::Cancelled => true,
+                    PermissionOutcome::Selected(option) => entry
+                        .request
+                        .options
+                        .iter()
+                        .any(|offered| &offered.option_id == option),
+                }
+        }) {
             let entry = pending.remove(index);
             let notice = PermissionClosedFrontend {
                 request_id: entry.request.request_id.clone(),
@@ -405,6 +413,26 @@ impl Permissions {
         } else {
             None
         }
+    }
+
+    /// A recheck keeps the tool call id but uses a fresh reply channel. Retire
+    /// the old card before publishing its replacement, even when its watcher
+    /// has not yet been scheduled. Never consume a still-live interaction.
+    async fn discard_replaced(
+        &self,
+        next: &PermissionFrontend,
+    ) -> Option<PermissionClosedFrontend> {
+        let mut pending = self.inner.lock().await;
+        let index = pending.iter().position(|entry| {
+            entry.request.session_id == next.session_id
+                && entry.request.tool_call_id == next.tool_call_id
+                && !(entry.live)()
+        })?;
+        let previous = pending.remove(index).request;
+        Some(PermissionClosedFrontend {
+            request_id: previous.request_id,
+            session_id: previous.session_id,
+        })
     }
 
     pub async fn discard(&self, id: &str) -> Option<PermissionClosedFrontend> {
@@ -1541,6 +1569,9 @@ async fn handle_client_message(
             };
             let request_id = frontend.request_id.clone();
             let response_tx = RuntimeReply::new(b.response_tx);
+            if let Some(notice) = perms.discard_replaced(&frontend).await {
+                emit_permission_closed(app, notice);
+            }
             let rx = match perms
                 .register_live(frontend.clone(), response_tx.live(dispatch.retired.clone()))
                 .await
@@ -3146,6 +3177,50 @@ mod tests {
         let (allow, answer) = oneshot::channel();
         allow.send(true).unwrap();
         assert!(!interaction_outcome(&retired, answer, false, async {}).await);
+    }
+
+    #[tokio::test]
+    async fn permission_recheck_retires_only_the_old_reply_channel_once() {
+        let registry = Permissions::new();
+        let (tx, caller) = oneshot::channel::<()>();
+        let response = RuntimeReply::new(tx);
+        let first = permission_request("first", vec![permission_option("once", "allow")]);
+        let mut next = first.clone();
+        next.request_id = "next".into();
+        let old = registry
+            .register_live(
+                first,
+                response.live(tokio_util::sync::CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        assert!(registry.discard_replaced(&next).await.is_none());
+        drop(caller);
+        response.closed().await;
+        let allow = || PermissionOutcome::Selected("once".into());
+        assert!(registry.resolve("first", allow()).await.is_none());
+        let mut other = next.clone();
+        other.session_id = "other-task".into();
+        assert!(registry.discard_replaced(&other).await.is_none());
+        assert_eq!(
+            registry.discard_replaced(&next).await.unwrap().request_id,
+            "first"
+        );
+        assert!(old.await.is_err());
+        assert!(registry.discard("first").await.is_none());
+        let current = registry.register(next).await.unwrap();
+        assert!(registry.resolve("first", allow()).await.is_none());
+        assert!(registry
+            .resolve("next", PermissionOutcome::Selected("not-offered".into()))
+            .await
+            .is_none());
+        let (one, two) = tokio::join!(
+            registry.resolve("next", allow()),
+            registry.resolve("next", allow())
+        );
+        assert_ne!(one.is_some(), two.is_some());
+        assert!(matches!(current.await, Ok(PermissionOutcome::Selected(id)) if id == "once"));
+        assert!(registry.list(None).await.is_empty());
     }
 
     #[tokio::test]

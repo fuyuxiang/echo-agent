@@ -131,7 +131,7 @@ describe("agent interaction command contracts", () => {
       ],
     });
 
-    await expect(permissionModeSet("session-1", "always-approve")).resolves.toEqual({
+    await expect(permissionModeSet("session-1", "always-approve", true, 7)).resolves.toEqual({
       sessionId: "session-1",
       permissionMode: "always-approve",
       agentRunning: true,
@@ -146,6 +146,8 @@ describe("agent interaction command contracts", () => {
     expect(invokeMock).toHaveBeenCalledWith("permission_mode_set", {
       sessionId: "session-1",
       mode: "always-approve",
+      confirmedFullAccess: true,
+      expectedRevision: 7,
     });
   });
 

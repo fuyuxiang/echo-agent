@@ -8,6 +8,9 @@ pub struct PendingMemory {
     pub conversation_len: usize,
     #[serde(default)]
     pub queued_at: i64,
+    /// Original flush trigger (`task_completed` when absent in older checkpoints).
+    #[serde(default)]
+    pub trigger: Option<String>,
 }
 
 impl PendingMemory {
@@ -191,6 +194,25 @@ pub async fn recover_pending_jobs<F, Fut>(
 #[cfg(test)]
 mod pending_recovery_tests {
     use super::*;
+
+    #[test]
+    fn pending_memory_trigger_is_backward_compatible() {
+        let old: PendingMemory =
+            serde_json::from_str(r#"{"source_id":"s","history":[]}"#).unwrap();
+        assert!(old.trigger.is_none());
+
+        let job = PendingMemory {
+            source_id: "s".into(),
+            history: vec![],
+            conversation_len: 0,
+            queued_at: 1,
+            trigger: Some("pre_compaction".into()),
+        };
+        let round_trip: PendingMemory =
+            serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
+        assert_eq!(round_trip.trigger.as_deref(), Some("pre_compaction"));
+    }
+
     #[tokio::test]
     async fn corrupt_and_failed_jobs_do_not_starve_valid_or_newer_checkpoints() {
         let dir = tempfile::tempdir().unwrap();
@@ -208,6 +230,7 @@ mod pending_recovery_tests {
                     history: vec![],
                     conversation_len: 0,
                     queued_at: 1,
+                    trigger: None,
                 })
                 .unwrap(),
             )

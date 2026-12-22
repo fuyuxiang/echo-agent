@@ -30,6 +30,10 @@ try {
     await page.getByText(text, { exact: true }).waitFor();
     await page.evaluate(() => window.groupReview.permission());
     const approve = page.getByRole("button", { name: "允许一次", exact: true });
+    await approve.waitFor();
+    await page.getByRole("button", { name: /^专家团权限：/ }).click();
+    assert(await page.getByRole("menuitemradio", { name: /^帮我批准/ }).isEnabled());
+    await page.keyboard.press("Escape");
     await approve.click();
     await approve.waitFor({ state: "hidden" });
     await page.evaluate(() => window.groupReview.complete());

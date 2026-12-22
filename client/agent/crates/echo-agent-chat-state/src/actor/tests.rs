@@ -4052,8 +4052,8 @@ async fn prune_retained_synthetic_user_does_not_advance_age() {
 
     // Two synthetic User items injected mid-turn (e.g. doom-loop warnings).
     // These do NOT call increment_prompt_index — prompt_index stays at 3.
-    handle.push_user_message(ConversationItem::user("⚠️ doom-loop warning 1"));
-    handle.push_user_message(ConversationItem::user("⚠️ doom-loop warning 2"));
+    handle.push_user_message(ConversationItem::system_reminder("⚠️ doom-loop warning 1"));
+    handle.push_user_message(ConversationItem::system_reminder("⚠️ doom-loop warning 2"));
 
     // Fourth real turn starts: prompt_index → 4, pruning fires inside push_user_message.
     handle.push_user_message(ConversationItem::user("real q3"));
@@ -4076,6 +4076,137 @@ async fn prune_retained_synthetic_user_does_not_advance_age() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn prune_retained_clears_old_tool_rounds_within_single_prompt() {
+    use crate::actor::ChatStateActor;
+    use crate::persistence::MockChatPersistence;
+    use crate::types::PruningConfig;
+    use echo_agent_sampling_types::ToolCall;
+
+    let (mock, _rx) = MockChatPersistence::new();
+    let (events, _events) = tokio::sync::mpsc::unbounded_channel();
+    let handle = ChatStateActor::spawn_with_pruning(
+        vec![],
+        test_config(),
+        PruningConfig {
+            enabled: true,
+            hard_clear_age_turns: 3,
+            keep_last_n_turns: 1,
+            ..Default::default()
+        },
+        Box::new(mock),
+        events,
+        tokio_util::sync::CancellationToken::new(),
+    );
+
+    handle.push_user_message(ConversationItem::user("one prompt"));
+    handle.increment_prompt_index();
+    for i in 0..5 {
+        handle.push_assistant_response(ConversationItem::assistant_tool_calls(vec![
+            ToolCall {
+                id: format!("call_{i}").into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+            },
+        ]));
+        handle.push_tool_result(ConversationItem::tool_result(
+            format!("call_{i}"),
+            "x".repeat(1_000),
+        ));
+    }
+    // A mid-turn reminder triggers retained pruning without advancing age.
+    handle.push_user_message(ConversationItem::system_reminder("sync"));
+
+    let conversation = handle.get_conversation().await;
+    let results: Vec<_> = conversation
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::ToolResult(tr) => Some(tr.content.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 5);
+    assert_eq!(results[0], "[Tool result omitted — too old]");
+    assert_eq!(results[1], "[Tool result omitted — too old]");
+    assert_eq!(results[2].len(), 1_000);
+    assert_eq!(results[4].len(), 1_000);
+}
+
+#[tokio::test]
+async fn pruning_trigger_includes_estimated_tokens_since_model() {
+    use echo_agent_sampling_types::{ApiBackend, SamplingConfig};
+
+    let config = SamplingConfig {
+        model_identity: None,
+        base_url: "https://api.example.com".to_string(),
+        model: "echo-agent-build".to_string(),
+        max_completion_tokens: None,
+        temperature: None,
+        top_p: None,
+        api_backend: ApiBackend::default(),
+        extra_headers: Default::default(),
+        query_params: Default::default(),
+        env_http_headers: Default::default(),
+        context_window: NonZeroU64::new(10_000).unwrap(),
+        reasoning_effort: None,
+        stream_tool_calls: None,
+        supports_tool_calls: None,
+    };
+    let mut conversation = Vec::new();
+    for i in 0..4 {
+        conversation.push(ConversationItem::user(format!("q{i}")));
+        conversation.push(ConversationItem::assistant(format!("a{i}")));
+        conversation.push(ConversationItem::tool_result(
+            format!("call_{i}"),
+            if i == 0 {
+                "x".repeat(8_000)
+            } else {
+                "small".to_string()
+            },
+        ));
+    }
+    let h = TestHarness::with_config(conversation, config);
+    h.handle.record_token_usage(4_000);
+
+    // Below half the window using only model-reported tokens: no pruning.
+    let before = h
+        .handle
+        .build_request(vec![], None, false, None, "conv".into(), "req".into())
+        .await
+        .unwrap();
+    let raw_before = before
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ConversationItem::ToolResult(tr) if tr.tool_call_id == "call_0" => {
+                Some(tr.content.as_ref())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(raw_before.len(), 8_000);
+
+    // Estimated delta pushes the total over 50% of the window.
+    h.handle
+        .push_tool_result(ConversationItem::tool_result("call_extra", "x".repeat(6_000)));
+    let after = h
+        .handle
+        .build_request(vec![], None, false, None, "conv".into(), "req".into())
+        .await
+        .unwrap();
+    let pruned = after
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ConversationItem::ToolResult(tr) if tr.tool_call_id == "call_0" => {
+                Some(tr.content.as_ref())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(pruned.contains("[…trimmed…]"));
 }
 
 #[tokio::test]

@@ -3182,6 +3182,33 @@ async fn managed_default_mode_dont_ask_outranks_user_accept_edits() {
 }
 
 #[tokio::test]
+async fn desktop_managed_asks_preserve_authority_across_the_config_merge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let managed = parse_managed_settings_json(
+        &serde_json::json!({"permissions":{"ask":["Bash(managed-ask-test)"]}}),
+        &tmp.path().join("managed-settings.json"),
+    );
+    let mut inputs = inputs_with_managed(None, &managed);
+    inputs.managed_config_rules.push(Sourced {
+        value: parse_permission_rule("Bash(default-ask-test)", RuleAction::Ask).unwrap(),
+        source: RequirementSource::ManagedConfig {
+            path: tmp.path().join("managed-settings.json"),
+        },
+    });
+    let resolved = resolve_permissions_with_provenance_inner(tmp.path(), inputs)
+        .await
+        .unwrap();
+    let asks = &resolved.config.managed_asks;
+    assert!(asks.iter().any(|rule| rule.pattern.as_deref() == Some("managed-ask-test")));
+    assert!(!asks.iter().any(|rule| rule.pattern.as_deref() == Some("default-ask-test")));
+    let supplied: PermissionConfig = serde_json::from_value(serde_json::json!({
+        "managed_asks": [{"tool":"bash","action":"ask"}]
+    }))
+    .unwrap();
+    assert!(supplied.managed_asks.is_empty());
+}
+
+#[tokio::test]
 async fn managed_default_mode_auto_sets_prompt_policy() {
     let tmp = tempfile::tempdir().unwrap();
     let managed = ManagedSettings {

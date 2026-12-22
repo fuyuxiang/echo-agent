@@ -64,12 +64,14 @@ import { useSessionsStore } from "@/stores/sessions-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
+import { usePermissionModeStore } from "@/stores/permission-mode-store";
 import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 
 
 import { usePendingExpertStore } from "@/stores/pending-expert-store";
 const auth = { ready:true,runtimeReady:true,synchronized:true,providers:["model-a"],runtimeModels:["model-a"],defaultModelId:"model-a" };
 beforeEach(() => {
+  usePermissionModeStore.setState(usePermissionModeStore.getInitialState());
   vi.clearAllMocks(); localStorage.clear();
   useSessionsStore.setState(useSessionsStore.getInitialState()); useSessionStore.setState(useSessionStore.getInitialState());
   useProjectsStore.setState({ ...useProjectsStore.getInitialState(), projects: [] }); usePendingExpertStore.getState().clear();
@@ -115,7 +117,7 @@ describe("expert task persistent binding admission", () => {
     expect(screen.getByTestId("new-task-model")).toHaveAttribute("data-ready", "true");
     fireEvent.click(send);
     await screen.findByText("已进入会话");
-    expect(client.agentNewSession).toHaveBeenCalledExactlyOnceWith(expect.any(String), "model-b");
+    expect(client.agentNewSession).toHaveBeenCalledExactlyOnceWith(expect.any(String), "model-b", undefined, "ask");
     expect(client.agentSend).toHaveBeenCalledTimes(1);
   });
 
@@ -176,6 +178,24 @@ describe("expert task persistent binding admission", () => {
     ));
     expect(client.internalReload).not.toHaveBeenCalled();
   });
+  it("创建任务时校验所示默认权限，迟到的默认值变动不覆盖已创建任务", async () => {
+    let complete!: (id: string) => void;
+    vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    await start();
+    const defaults = { autoModeAvailable: true, alwaysApproveAvailable: true, locked: false, runtimeSyncState: "offline" } as const;
+    act(() => usePermissionModeStore.getState().setStatus({
+      ...defaults, permissionMode: "auto", configuredPermissionMode: "auto", modeRevision: 1,
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "发送专家任务" }));
+    await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledWith(expect.any(String), "model-a", undefined, "auto"));
+    act(() => usePermissionModeStore.getState().setStatus({
+      ...defaults, permissionMode: "ask", configuredPermissionMode: "ask", modeRevision: 2,
+    }));
+    await act(async () => { complete("snapshot-task"); });
+    expect(useSessionsStore.getState().independent.find(task => task.sessionId === "snapshot-task")?.permissionMode).toBe("auto");
+    expect(usePermissionModeStore.getState().capabilityStatus?.permissionMode).toBe("ask");
+  });
+
   it("创建期间保留发送时的知识来源，后续首页选择不会被消费", async () => {
     let complete!: (id: string) => void;
     vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
@@ -247,7 +267,7 @@ describe("expert task persistent binding admission", () => {
     expect(usePendingExpertStore.getState().expert?.name).toBe("Review");
     await act(async()=>{resolve(true);});
     await waitFor(()=>expect(client.agentSend).toHaveBeenCalled());
-    expect(client.agentNewSession).toHaveBeenCalledWith(expect.any(String), "model-a", undefined, undefined, expect.objectContaining({ raw: "---\nname: Review\n---\nVerify the task", path: "/fixture/agents/review.md" }));
+    expect(client.agentNewSession).toHaveBeenCalledWith(expect.any(String), "model-a", undefined, "ask", expect.objectContaining({ raw: "---\nname: Review\n---\nVerify the task", path: "/fixture/agents/review.md" }));
     expect(vi.mocked(client.agentSend).mock.calls[0][1]).not.toContain("Verify the task");
     expect(usePendingExpertStore.getState().expert).toBeNull();
     expect(useSessionsStore.getState().independent.find(session=>session.sessionId==="new-session")?.expertName).toBe("Review");
@@ -319,7 +339,7 @@ it("历史 A 与下一任务 B/C 分离，最终新任务真正绑定 C", async 
   fireEvent.click(screen.getByRole("button", {name:"从任务新建"}));
   expect(await screen.findByTestId("new-task-cwd")).toHaveTextContent("/workspace/C");
   fireEvent.click(screen.getByRole("button", {name:"发送专家任务"}));
-  await waitFor(() => expect(client.agentNewSession).toHaveBeenLastCalledWith("/workspace/C", "model-a"));
+  await waitFor(() => expect(client.agentNewSession).toHaveBeenLastCalledWith("/workspace/C", "model-a", undefined, "ask"));
   expect(useSessionsStore.getState().independent.find(item => item.sessionId === "new-session")?.cwd).toBe("/workspace/C");
 });
 

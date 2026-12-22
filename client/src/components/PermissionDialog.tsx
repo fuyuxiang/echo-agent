@@ -3,8 +3,7 @@ import { createPortal } from "react-dom";
 import { ChevronDown, FileText, Globe, Terminal, Wrench } from "lucide-react";
 import { usePermissionStore, selectPermissionForSession } from "@/stores/permission-store";
 import { agentResolvePermission, permissionModeSet } from "@/lib/agent-client";
-import { permissionModeStatusFromEvent, usePermissionModeStore } from "@/stores/permission-mode-store";
-import { useSessionsStore } from "@/stores/sessions-store";
+import { applyTaskPermissionResult, usePermissionModeStore } from "@/stores/permission-mode-store";
 import { useAnchoredFloating } from "@/lib/use-anchored-floating";
 import type { PermissionOption } from "@/lib/types";
 import { permissionPresentation } from "@/lib/permission-presentation";
@@ -12,7 +11,7 @@ import { permissionPresentation } from "@/lib/permission-presentation";
 const ENABLE_ALWAYS_APPROVE_OPTION_ID = "enable-always-approve";
 
 function optionPresentation(option: PermissionOption, groupScope = false): { label: string; description?: string } {
-  if (option.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) return { label: groupScope ? "本专家团免审批" : "本任务免审批", description: groupScope ? "协调员与全部成员共用，需再次确认" : "仅限当前任务，需再次确认" };
+  if (option.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) return { label: groupScope ? "本专家团免审批" : "本任务免审批", description: groupScope ? "协调员与全部成员共用，需再次确认" : "当前任务和新任务，需再次确认" };
   if (option.kind === "allow") return { label: "允许一次" };
   if (option.kind === "deny") return { label: "拒绝本次" };
   const title = option.title.trim();
@@ -39,12 +38,13 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
   const scope = groupScope ? "本专家团" : "本任务";
   const head = usePermissionStore(selectPermissionForSession(sessionId));
   const count = usePermissionStore(s => sessionId ? s.queues[sessionId]?.length ?? 0 : 0);
-  const dismiss = usePermissionStore(s => s.dismiss);
+  const close = usePermissionStore(s => s.close);
   const priorityRequestId = usePermissionStore(s => sessionId ? s.priorityRequestBySession[sessionId] : undefined);
   const consumePriority = usePermissionStore(s => s.consumePriority);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirmingAlways, setConfirmingAlways] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ requestId: string; modeRevision?: number }>();
+  const confirmingAlways = !!confirmation && confirmation.requestId === head?.requestId;
   const [menuOpen, setMenuOpen] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [previewLong, setPreviewLong] = useState(false);
@@ -65,7 +65,7 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
   useEffect(() => {
     setResolvingId(null);
     setError(null);
-    setConfirmingAlways(false);
+    setConfirmation(undefined);
     setMenuOpen(false);
     setPreviewExpanded(false);
   }, [head?.requestId]);
@@ -129,23 +129,23 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
     const isCurrent = () => activeRequestRef.current === request.requestId;
     setResolvingId(option?.optionId ?? "deny");
     setMenuOpen(false);
-    setConfirmingAlways(false);
+    setConfirmation(undefined);
     setError(null);
-    let modeChanged = false;
     try {
       if (option?.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) {
-        const result = await permissionModeSet(request.sessionId, "always-approve");
-        modeChanged = true;
-        const status = permissionModeStatusFromEvent(result);
-        if (status?.sessionId) usePermissionModeStore.getState().setStatus(status);
-        useSessionsStore.getState().upsert({ sessionId: request.sessionId, permissionMode: result.permissionMode ?? "always-approve" });
+        if (!confirmingAlways) return;
+        const result = await permissionModeSet(request.sessionId, "always-approve", true, confirmation.modeRevision);
+        if (!groupScope) applyTaskPermissionResult(request.sessionId, result);
+        // Runtime rechecks the original operation. A second reply here could
+        // override a mandatory prompt or target a request already retired.
+        return;
       }
       const acknowledged = await agentResolvePermission(request.requestId, { optionId: option?.optionId, cancelled });
       if (!acknowledged) throw new Error("该请求已失效，请刷新任务后重试");
-      dismiss(request.requestId, request.sessionId);
+      close(request.requestId, request.sessionId);
     } catch (e) {
       const message = String(e).replace(/^Error:\s*/, "");
-      if (isCurrent()) setError(modeChanged ? `已开启${scope}免审批，但当前操作尚未批准：${message}` : message);
+      if (isCurrent()) setError(message);
     } finally {
       pendingRef.current.delete(request.requestId);
       if (isCurrent()) setResolvingId(null);
@@ -153,7 +153,7 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
   };
 
   const cancelConfirmation = () => {
-    setConfirmingAlways(false);
+    setConfirmation(undefined);
     requestAnimationFrame(() => menuTriggerRef.current?.focus());
   };
 
@@ -183,7 +183,7 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
       {confirmingAlways && enableAlways ? <div className="perm-inline__confirm" role="alertdialog" aria-label={`确认${scope}免审批`}
         onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelConfirmation(); } }}>
         <strong>允许{scope}后续免审批？</strong>
-        <span>{groupScope ? "将允许当前操作，并为协调员与全部成员开启免审批，设置会保留到你再次修改。只读讨论、组织策略及网页与电脑操作的授权限制仍生效。其他待审批请求仍需单独确认。" : "将允许当前操作，并自动批准本任务后续的命令和文件修改。网页与电脑操作仍遵守各自的授权规则。"}</span>
+        <span>{groupScope ? "将为协调员与全部成员开启免审批，设置会保留到你再次修改。只读讨论、组织策略及网页与电脑操作的授权限制仍生效。" : "本任务的待审批操作将重新检查，符合条件的操作会自动执行。新任务也将默认使用完全访问权限。网页与电脑操作仍遵守各自的授权规则。"}</span>
         <div className="perm-inline__confirm-actions">
           <button ref={confirmCancelRef} type="button" className="perm-inline__action" onClick={cancelConfirmation}>取消</button>
           <button type="button" className="perm-inline__action perm-inline__action--allow" onClick={() => void resolve(enableAlways)}>确认并允许</button>
@@ -226,7 +226,13 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
             <button key={option.optionId} type="button" role="menuitem"
               className={option.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID ? "permission-options__elevated" : undefined}
               onClick={() => {
-                if (option.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) { setMenuOpen(false); setConfirmingAlways(true); }
+                if (option.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) {
+                  setMenuOpen(false);
+                  setConfirmation({
+                    requestId: head.requestId,
+                    modeRevision: usePermissionModeStore.getState().statuses[head.sessionId]?.modeRevision,
+                  });
+                }
                 else void resolve(option);
               }}>
               <span>{copy.label}</span>

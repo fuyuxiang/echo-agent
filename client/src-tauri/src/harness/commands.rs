@@ -2076,6 +2076,7 @@ async fn agent_send_impl(
     if withdrawn() {
         return Ok(());
     }
+    super::permission_config::require_session_permission_available(&session_id)?;
     let _history_guard = crate::session_continuation::history_mutation_guard(&session_id)?;
     if mode
         .as_deref()
@@ -2480,6 +2481,7 @@ async fn agent_send_impl(
         let id = admitted_prompt_id.as_deref().ok_or("消息 ID 无效或过长")?;
         let response = state
             .with_current_runtime(&tx, || {
+                super::permission_config::require_session_permission_available(&session_id)?;
                 if weixin.is_some() && crate::assistant::has_live_prompt(&session_id) {
                     return Err("目标任务还有正在运行的回合，请等它结束后重试".into());
                 }

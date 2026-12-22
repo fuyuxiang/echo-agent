@@ -152,6 +152,8 @@ use session_mode::*;
 #[path = "acp_session_impl/sampler_turn.rs"]
 mod sampler_turn;
 use sampler_turn::*;
+#[path = "acp_session_impl/desktop_approval.rs"]
+mod desktop_approval;
 #[path = "acp_session_impl/tool_dispatch.rs"]
 mod tool_dispatch;
 use tool_dispatch::*;
@@ -666,7 +668,7 @@ pub(crate) struct PreparedToolCall {
     output_targets: Vec<std::path::PathBuf>,
     desktop_action: Option<desktop_delivery::Refusal>,
     desktop_terminal_root: Option<std::path::PathBuf>,
-    desktop_approval_mode: Option<(String, (bool, bool))>,
+    desktop_approval: Option<desktop_approval::DesktopAuthorization>,
     desktop_read_root: Option<std::path::PathBuf>,
 }
 impl PreparedToolCall {
@@ -1953,6 +1955,8 @@ mod tool_meta_stamp_tests {
                 let (perm_tx, mut perm_rx) = mpsc::unbounded_channel();
                 fixture.actor.permissions = PermissionHandle::Actor {
                     cmd_tx: perm_tx,
+                    mode_revision: Default::default(),
+                    desktop_owner: None,
                     classifier_turns: Default::default(),
                     decisions: Default::default(),
                     yolo_state: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1977,6 +1981,7 @@ mod tool_meta_stamp_tests {
                             *captured_in_task.lock().await = Some(tool_call_update);
                             let _ = respond_to.send(
                                 echo_agent_workspace::permission::PermissionResolution {
+                                    mode_revision: 0,
                                     decision: Decision::Allow,
                                     event: None,
                                 },

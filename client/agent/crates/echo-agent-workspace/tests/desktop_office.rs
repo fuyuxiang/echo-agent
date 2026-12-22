@@ -109,6 +109,7 @@ async fn desktop_office_permission_is_bound_and_honors_policy() {
                         Some(PermissionConfig {
                             rules,
                             prompt_policy: policy,
+                            ..Default::default()
                         }),
                         vec![],
                         vec![],

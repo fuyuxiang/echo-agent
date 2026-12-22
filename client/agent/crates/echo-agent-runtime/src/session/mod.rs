@@ -21,47 +21,112 @@ pub use self::persistence::{
 pub use self::result::{Empty, ExtMethodResult};
 pub use self::share::{ShareSessionRequest, ShareSessionResponse};
 
-type DesktopPermissionPreference = fn(&str) -> Option<(bool, bool)>;
+/// Effective, policy-clamped permission for a desktop task. While a change is
+/// being committed the old and proposed modes are both unavailable for dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopPermissionState {
+    pub yolo: bool,
+    pub auto: bool,
+    pub revision: u64,
+    pub pending: bool,
+    /// Both synchronization and rollback failed for this task.
+    pub unavailable: bool,
+}
+
+impl DesktopPermissionState {
+    fn flags(self) -> (bool, bool) {
+        (self.yolo, self.auto)
+    }
+}
+
+type DesktopPermissionPreference = fn(&str) -> Option<DesktopPermissionState>;
 static DESKTOP_PERMISSION_PREFERENCE: std::sync::OnceLock<DesktopPermissionPreference> =
     std::sync::OnceLock::new();
+static DESKTOP_PERMISSION_SETTLED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// The embedding host supplies its interactive preference and excludes scheduled runs.
 pub fn install_desktop_permission_preference(preference: DesktopPermissionPreference) {
     let _ = DESKTOP_PERMISSION_PREFERENCE.set(preference);
 }
 
-fn desktop_permission_preference(session_id: &str) -> Option<(bool, bool)> {
+pub fn notify_desktop_permission_settled() {
+    DESKTOP_PERMISSION_SETTLED.notify_waiters();
+}
+
+fn desktop_permission_preference(session_id: &str) -> Option<DesktopPermissionState> {
     (DESKTOP_PERMISSION_PREFERENCE.get()?)(session_id)
+}
+
+async fn settled_desktop_permission(
+    read: impl Fn() -> Option<DesktopPermissionState>,
+) -> Result<Option<DesktopPermissionState>, &'static str> {
+    // Subscribe before reading so a very fast commit cannot lose its wakeup.
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let settled = DESKTOP_PERMISSION_SETTLED.notified();
+            let state = read();
+            if !state.is_some_and(|mode| mode.pending) {
+                return state;
+            }
+            settled.await;
+        }
+    })
+    .await
+    .map_err(|_| "任务权限同步超时，操作未执行")
 }
 
 impl SessionActor {
     fn is_desktop_permission_client(&self) -> bool {
-        echo_agent_workspace::permission::ClientType::from_client_identifier(
-            self.client_identifier.as_deref(),
-        ) == echo_agent_workspace::permission::ClientType::Desktop
+        self.permissions.desktop_owner().is_some()
+            || echo_agent_workspace::permission::ClientType::from_client_identifier(
+                self.client_identifier.as_deref(),
+            ) == echo_agent_workspace::permission::ClientType::Desktop
     }
 
     fn desktop_permission_owner(&self) -> &str {
-        self.startup_hints.parent_session_id.as_deref()
+        self.permissions
+            .desktop_owner()
+            .or(self.startup_hints.parent_session_id.as_deref())
             .unwrap_or(self.session_info.id.0.as_ref())
     }
 
-    /// A turn boundary may raise access. The dispatch path can only tighten it.
+    /// Explicit changes arrive through SetPermissionMode, including mid-turn
+    /// elevations. A passive refresh must never re-grant a stale preference.
     async fn refresh_desktop_permission(&self, at_turn_boundary: bool) -> bool {
         if !self.is_desktop_permission_client()
             || (at_turn_boundary && self.startup_hints.is_subagent)
         {
             return true;
         }
-        let Some(desired) = desktop_permission_preference(self.desktop_permission_owner())
-        else {
+        let read = || desktop_permission_preference(self.desktop_permission_owner());
+        let state = if at_turn_boundary {
+            // Never wait in the session command loop for its own ApplyMode.
+            read().filter(|s| !s.pending)
+        } else {
+            let Ok(state) = settled_desktop_permission(read).await else {
+                return false;
+            };
+            state
+        };
+        let Some(state) = state else {
             return true;
         };
-        let current = (self.permissions.is_yolo_mode(), self.permissions.is_auto_mode());
+        if state.unavailable {
+            return false;
+        }
+        let desired = state.flags();
+        let current = (
+            self.permissions.is_yolo_mode(),
+            self.permissions.is_auto_mode(),
+        );
         if current == desired || !at_turn_boundary && desired > current {
             return true;
         }
-        let Some(actual) = self.permissions.apply_mode(desired.0, desired.1, true).await else {
+        let Some(actual) = self
+            .permissions
+            .apply_mode(desired.0, desired.1, true)
+            .await
+        else {
             return false;
         };
         if !actual.1 {

@@ -248,6 +248,8 @@ desktop_permission_mode = "ask"
     let captured = chunks.clone();
     let approvals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let recorded_approvals = approvals.clone();
+    let (defer, mut defer_next) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let (held, mut replies) = tokio::sync::mpsc::unbounded_channel();
     let dispatcher = tokio::spawn(async move {
         use echo_agent_acp::AcpClientMessage;
         while let Some(message) = rx.recv().await {
@@ -302,6 +304,14 @@ desktop_permission_mode = "ask"
                         Some("external__write_file"),
                         "Forbidden MCP calls must be rejected before approval"
                     );
+                    if defer_next.try_recv().is_ok() {
+                        assert_eq!(
+                            request["toolCall"]["rawInput"]["tool_name"],
+                            "echoagent__group_read_history"
+                        );
+                        held.send(args.response_tx).unwrap();
+                        continue;
+                    }
                     // Simulate the existing UI's explicit one-time approval for
                     // this local read; all unrelated native actions stay denied.
                     let outcome = if request
@@ -478,20 +488,31 @@ desktop_permission_mode = "ask"
             "Native read-only MCP probe {probe} failed ({}): {captured}; tool result: {last_tool_result:?}", completion.stop_reason
         );
     }
-    // Change the desktop preference while the actor stays resident. Ask and
+    // Change this group's permission while the actor stays resident. Ask and
     // Auto prompt for an ungranted MCP tool. Full Access skips the prompt for
     // an allowed tool and still enforces the read-only allowlist.
-    for (index, mode) in ["auto", "always-approve", "ask"].into_iter().enumerate() {
-        crate::providers::update_config_checked(|config| {
-            config["ui"]["desktop_permission_mode"] = toml::Value::String(mode.into());
-            Ok(())
-        })
+    let select_mode = async |mode: &str| {
+        let previous = db().unwrap().permission_mode(&gid).unwrap();
+        crate::harness::permission_config::mark_session_permission_mode_syncing(&sid, &previous);
+        super::permissions::transition(
+            db().unwrap(),
+            &gid,
+            Some(&tx),
+            std::slice::from_ref(&sid),
+            mode,
+            &previous,
+        )
+        .await
         .unwrap();
+        crate::harness::permission_config::mark_session_permission_mode_synced(&sid, mode);
         assert_eq!(
-            desktop_turn_permission_mode(&sid),
+            desktop_turn_permission_mode(&sid).map(|state| (state.yolo, state.auto)),
             Some((mode == "always-approve", mode == "auto")),
-            "mode {mode} must reach the desktop permission reader"
+            "group mode {mode} must stay independent of the desktop preference"
         );
+    };
+    for (index, mode) in ["auto", "always-approve", "ask"].into_iter().enumerate() {
+        select_mode(mode).await;
         let before = approvals.load(std::sync::atomic::Ordering::SeqCst);
         let prompt = format!("permission-mode-{index}");
         db().unwrap()
@@ -555,6 +576,53 @@ desktop_permission_mode = "ask"
             );
         }
     }
+    // Keep the actual ACP reply channel open. The same running turn must
+    // retire its old question and complete once without any manual reply.
+    let prompt_id = "permission-live-switch";
+    db().unwrap()
+        .update(&gid, |group| {
+            group
+                .works
+                .iter_mut()
+                .find(|item| item.id == work)
+                .unwrap()
+                .prompt_id = prompt_id.into();
+            Ok(())
+        })
+        .unwrap();
+    let output_start = chunks.lock().unwrap().len();
+    let before = approvals.load(std::sync::atomic::Ordering::SeqCst);
+    defer.send(()).unwrap();
+    let turn = crate::harness::agent_runtime::begin_group_prompt(
+        &tx,
+        crate::harness::agent_runtime::GroupPromptRequest {
+            session: &sid,
+            prompt_id,
+            text: "GROUP_MCP_ALLOWED_PROBE",
+            attachments: &[],
+        },
+    )
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let mut old_reply = replies.recv().await.unwrap();
+        assert!(!old_reply.is_closed());
+        select_mode("always-approve").await;
+        old_reply.closed().await;
+        assert_eq!(turn.complete().await.unwrap().prompt_id, prompt_id);
+    })
+    .await
+    .expect("the pending read must complete in the original turn after the switch");
+    assert_eq!(
+        approvals.load(std::sync::atomic::Ordering::SeqCst),
+        before + 1
+    );
+    assert_eq!(
+        chunks.lock().unwrap()[output_start..]
+            .matches("READ_ONLY_TOOL_PROBE_OK")
+            .count(),
+        1
+    );
+    select_mode("ask").await;
     db().unwrap()
         .update(&gid, |g| {
             g.finish_execution(&work, None, false);

@@ -36,7 +36,49 @@ impl SessionActor {
     }
 
     /// Local, durable work only. Shutdown can retry this without repeating hooks.
-    async fn checkpoint_memory_extraction(&self) -> Result<(), String> {
+    pub(super) async fn checkpoint_memory_extraction(&self) -> Result<(), String> {
+        let Some(storage) = self.memory_checkpoint_storage()? else {
+            return Ok(());
+        };
+        let snapshot = self.snapshot_memory_flush_state().await;
+        self.save_memory_checkpoint(&storage, snapshot, "task_completed")
+            .map(|_| ())
+    }
+
+    /// Durably retain a pre-compaction snapshot without calling the model.
+    ///
+    /// The job is extracted later by idle/startup recovery, preserving the
+    /// original trigger for telemetry.
+    pub(super) async fn checkpoint_memory_flush_snapshot(
+        &self,
+        snapshot: MemoryFlushSnapshot,
+        trigger: &'static str,
+    ) -> Result<bool, String> {
+        let Some(storage) = self.memory_checkpoint_storage()? else {
+            return Ok(false);
+        };
+        self.save_memory_checkpoint(&storage, snapshot, trigger)
+    }
+
+    /// True only when no turn, interaction, goal, workflow, or interjection is
+    /// still pending. A contended workflow lock is treated as busy.
+    pub(super) async fn is_idle_for_memory_flush(&self) -> bool {
+        if state_is_busy(&*self.state.lock().await)
+            || !self.pending_interactions.lock().unwrap().is_empty()
+            || self.goal_tracker.lock().status()
+                == Some(crate::session::goal_tracker::GoalStatus::Active)
+            || !self.pending_interjections.is_empty()
+        {
+            return false;
+        }
+        self.workflow_manager
+            .try_lock()
+            .map_or(false, |mut manager| !manager.has_live_runs())
+    }
+
+    fn memory_checkpoint_storage(
+        &self,
+    ) -> Result<Option<crate::session::memory::MemoryStorage>, String> {
         use echo_agent_memory::records;
         if self.startup_hints.is_subagent
             || !self.memory.setting("memory", None, "enabled", true)
@@ -44,24 +86,33 @@ impl SessionActor {
                 .memory
                 .setting("compaction", Some("memory_flush"), "enabled", true)
         {
-            return Ok(());
+            return Ok(None);
         }
         let Some(storage) = self.memory.storage() else {
-            return Ok(());
+            return Ok(None);
         };
         if storage.is_ephemeral()
             || records::source_blocked(&storage, &self.session_info.id.0)
                 .map_err(|e| format!("无法核对记忆来源：{e}"))?
         {
-            return Ok(());
+            return Ok(None);
         }
-        let snapshot = self.snapshot_memory_flush_state().await;
+        Ok(Some(storage))
+    }
+
+    fn save_memory_checkpoint(
+        &self,
+        storage: &crate::session::memory::MemoryStorage,
+        snapshot: MemoryFlushSnapshot,
+        trigger: &'static str,
+    ) -> Result<bool, String> {
+        use echo_agent_memory::records;
         if crate::session::helpers::session_compact::extract_real_user_queries(
             &snapshot.chat_history,
         )
         .is_empty()
         {
-            return Ok(());
+            return Ok(false);
         }
         let job = PendingMemory {
             queued_at: records::now(),
@@ -71,9 +122,10 @@ impl SessionActor {
                 snapshot.chat_history,
                 80,
             ),
+            trigger: Some(trigger.to_owned()),
         };
         if job.history.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         // History lengths shrink after compaction and can stay equal after an
         // edit/retry. Only exact completed content is safe to skip.
@@ -82,12 +134,12 @@ impl SessionActor {
             .jobs
             .completed(&job.identity().map_err(|e| e.to_string())?)
         {
-            return Ok(());
+            return Ok(true);
         }
-        crate::session::memory::pending::checkpoint(&storage, &job)
+        crate::session::memory::pending::checkpoint(storage, &job)
             .map_err(|e| format!("记忆待处理内容未能保存：{e}"))?;
-        records::defer_extraction(&storage);
-        Ok(())
+        records::defer_extraction(storage);
+        Ok(true)
     }
 
     pub(super) async fn recover_pending_memories(&self) {
@@ -132,9 +184,13 @@ impl SessionActor {
                         .filter(|i| matches!(i, ConversationItem::ToolResult(_)))
                         .count(),
                 };
+                let trigger = job
+                    .trigger
+                    .clone()
+                    .unwrap_or_else(|| "task_completed".to_string());
                 let completed = self
                     .run_memory_flush_for_source(
-                        "task_completed",
+                        &trigger,
                         Some(MemoryFlushSnapshot {
                             counts,
                             chat_history: job.history,

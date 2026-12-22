@@ -1,12 +1,14 @@
 import { create } from "zustand";
-import { permissionModeGet, type PermissionMode, type PermissionModeStatus } from "@/lib/agent-client";
+import { permissionModeGet, type PermissionMode, type PermissionModeSetResult, type PermissionModeStatus } from "@/lib/agent-client";
+import { usePermissionStore } from "./permission-store";
+import { useSessionsStore } from "./sessions-store";
 
 type ProjectPermissionRead = { phase: "loading" | "ready" } | { phase: "failed"; message: string };
 
 interface PermissionModeState {
   /** Runtime/capability state keyed by existing task session id. */
   statuses: Record<string, PermissionModeStatus>;
-  /** Organization/device capability envelope used by a new-task draft. */
+  /** The new-task default is never used as an existing task's fallback. */
   capabilityStatus: PermissionModeStatus | null;
   projectPermissionRead: ProjectPermissionRead | null;
   refreshProjectPermission: () => Promise<void>;
@@ -20,23 +22,31 @@ export const usePermissionModeStore = create<PermissionModeState>((set, get) => 
   projectPermissionRead: null,
   refreshProjectPermission: async () => {
     const reading: ProjectPermissionRead = { phase: "loading" };
-    const previous = get().capabilityStatus;
     set({ projectPermissionRead: reading });
     try {
       const result = permissionModeStatusFromEvent(await permissionModeGet());
       if (!result || result.sessionId) throw new Error("任务默认权限状态无效");
       if (get().projectPermissionRead !== reading) return;
-      const current = get().capabilityStatus;
-      // A policy update published during the read owns the latest preview.
-      set({ projectPermissionRead: { phase: "ready" }, capabilityStatus: current !== previous && current ? current : result });
+      get().setStatus(result);
+      if (get().projectPermissionRead === reading) set({ projectPermissionRead: { phase: "ready" } });
     } catch (error) {
       if (get().projectPermissionRead !== reading) return;
       set({ projectPermissionRead: { phase: "failed", message: String(error).replace(/^Error:\s*/, "") } });
     }
   },
-  setStatus: (status) => set((state) => status.sessionId
-    ? { statuses: { ...state.statuses, [status.sessionId]: status } }
-    : { capabilityStatus: status, projectPermissionRead: { phase: "ready" } }),
+  setStatus: (status) => {
+    const { sessionId, permissionMode } = status;
+    const previous = sessionId ? get().statuses[sessionId] : get().capabilityStatus;
+    if ((status.modeRevision ?? -1) < (previous?.modeRevision ?? -1)) return;
+    if (sessionId) {
+      const sessions = useSessionsStore.getState();
+      if (sessions.deletedSessionIds.includes(sessionId)) return;
+      set(state => ({ statuses: { ...state.statuses, [sessionId]: status } }));
+      if (previous?.permissionMode !== permissionMode) sessions.upsert({ sessionId, permissionMode });
+    } else {
+      set({ capabilityStatus: status, projectPermissionRead: { phase: "ready" } });
+    }
+  },
   clearSession: (sessionId) => set((state) => {
     if (!(sessionId in state.statuses)) return {};
     const statuses = { ...state.statuses };
@@ -44,6 +54,19 @@ export const usePermissionModeStore = create<PermissionModeState>((set, get) => 
     return { statuses };
   }),
 }));
+
+/** A task switch can race its own events and a later switch in another task. */
+export function applyTaskPermissionResult(sessionId: string, result: PermissionModeSetResult) {
+  const status = permissionModeStatusFromEvent(result);
+  if (status?.sessionId !== sessionId) throw new Error("任务权限状态无效");
+  const { setStatus } = usePermissionModeStore.getState();
+  setStatus(status);
+  const defaults = permissionModeStatusFromEvent(result.defaultStatus);
+  if (defaults && !defaults.sessionId) setStatus(defaults);
+  for (const closed of result.resolvedPermissions ?? []) {
+    if (closed.sessionId === sessionId) usePermissionStore.getState().close(closed.requestId, sessionId);
+  }
+}
 
 export function projectPermissionUnavailableReason(status: PermissionModeStatus): string | undefined {
   if (!status.locked || status.configuredPermissionMode === status.permissionMode) return undefined;
@@ -103,8 +126,12 @@ export function permissionModeStatusFromEvent(payload: unknown): PermissionModeS
     ? rawSessionId
     : undefined;
   if (rawSessionId != null && !sessionId) return null;
+  const modeRevision = value.modeRevision ?? value.mode_revision;
+  if (modeRevision != null && (typeof modeRevision !== "number" ||
+    !Number.isSafeInteger(modeRevision) || modeRevision < 0)) return null;
   return {
     sessionId,
+    modeRevision: modeRevision ?? undefined,
     permissionMode,
     configuredPermissionMode,
     autoModeAvailable: (value.autoModeAvailable ?? value.auto_mode_available) !== false,

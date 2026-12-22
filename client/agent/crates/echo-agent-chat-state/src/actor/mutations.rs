@@ -321,41 +321,21 @@ impl ChatStateActor {
         if !self.pruning_config.enabled {
             return 0;
         }
-        // Fast exit: not enough turns have elapsed for any hard-clear to apply.
-        if self.state.prompt_index < self.pruning_config.hard_clear_age_turns {
-            return 0;
-        }
 
         let effective_threshold = self.pruning_config.hard_clear_age_turns;
 
         let before_bytes = self.conversation_content_bytes();
         let (cleared, _) = self.rewrite_history(HistoryRewrite::RetainedPrune, |conversation| {
             let mut cleared = 0usize;
-            let mut turn_from_end: usize = 0;
-            let mut seen_first_user = false;
-
-            for i in (0..conversation.len()).rev() {
-                if super::request_builder::advances_tool_result_age(&conversation[i]) {
-                    if seen_first_user {
-                        turn_from_end += 1;
-                    }
-                    seen_first_user = true;
-                    continue;
+            super::request_builder::visit_tool_results_with_age(conversation, |tr, age| {
+                if age < effective_threshold {
+                    return;
                 }
-
-                let ConversationItem::ToolResult(tr) = &mut conversation[i] else {
-                    continue;
-                };
-
-                if turn_from_end < effective_threshold {
-                    continue;
-                }
-
                 if tr.content.as_ref() != HARD_CLEAR_PLACEHOLDER {
                     tr.content = std::sync::Arc::<str>::from(HARD_CLEAR_PLACEHOLDER);
                     cleared += 1;
                 }
-            }
+            });
             cleared
         });
 

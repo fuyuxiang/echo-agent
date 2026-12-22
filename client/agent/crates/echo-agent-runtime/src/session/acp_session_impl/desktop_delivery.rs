@@ -382,23 +382,28 @@ pub(super) enum Refusal {
     Unknown,
 }
 
+pub(super) fn resolved_target(p: &Path) -> Option<PathBuf> {
+    // A dangling symlink is not a missing leaf. Resolving it must fail,
+    // otherwise a later create could follow it to an unreviewed location.
+    let ancestor = p.ancestors().find(
+        |a| !matches!(a.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+    )?;
+    let canonical = dunce::canonicalize(ancestor).ok()?;
+    let rest = p.strip_prefix(ancestor).ok()?;
+    // Joining an empty suffix adds a trailing separator. On a regular file
+    // that makes metadata() fail, losing its device/inode identity.
+    if rest.as_os_str().is_empty() {
+        return Some(canonical);
+    }
+    rest.components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then(|| canonical.join(rest))
+}
+
 fn overlaps(a: &Path, b: &Path) -> bool {
     // Compare the normalized destination, including through symlinked parents
     // for files that have not been created yet. Unknown paths fail closed.
-    let normalize = |p: &Path| {
-        let ancestor = p.ancestors().find(|a| a.exists())?;
-        let canonical = dunce::canonicalize(ancestor).ok()?;
-        let rest = p.strip_prefix(ancestor).ok()?;
-        // Joining an empty suffix adds a trailing separator. On a regular file
-        // that makes metadata() fail, losing its device/inode identity.
-        if rest.as_os_str().is_empty() {
-            return Some(canonical);
-        }
-        rest.components()
-            .all(|c| matches!(c, Component::Normal(_)))
-            .then(|| canonical.join(rest))
-    };
-    let (Some(a), Some(b)) = (normalize(a), normalize(b)) else {
+    let (Some(a), Some(b)) = (resolved_target(a), resolved_target(b)) else {
         return true;
     };
     #[cfg(unix)]

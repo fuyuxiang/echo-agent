@@ -259,6 +259,22 @@ async function validateNewSideChat(browser) {
     await input.fill("正在生成时关闭");
     await input.press("Enter");
     await page.waitForFunction(() => Boolean(window.workspaceAuditReleaseSideTurn));
+    await page.evaluate(async () => {
+      const { usePermissionStore } = await import("/src/stores/permission-store.ts");
+      usePermissionStore.getState().request({
+        sessionId: "review-workspace-side-chat", requestId: "side-pending", toolCallId: "side-tool",
+        toolKind: "execute", title: "侧边任务授权", options: [{ kind: "allow", optionId: "allow-once", title: "允许一次" }],
+      });
+    });
+    await side.getByRole("button", { name: "允许一次", exact: true }).waitFor();
+    await side.locator(".permission-picker__trigger").click();
+    assert(await page.getByRole("menuitemradio", { name: /^帮我批准/ }).isEnabled());
+    await page.keyboard.press("Escape");
+    await page.evaluate(async () => {
+      const { usePermissionStore } = await import("/src/stores/permission-store.ts");
+      usePermissionStore.getState().close("side-pending", "review-workspace-side-chat");
+    });
+    await side.getByRole("button", { name: "允许一次", exact: true }).waitFor({ state: "hidden" });
     await workspace.getByRole("button", { name: /^关闭标签 (回应问候|侧边聊天)$/ }).click();
     await workspace.waitFor({ state: "hidden" });
     assert.equal(await page.getByRole("alertdialog").count(), 0);
@@ -477,7 +493,7 @@ try {
 
   // The two toolbars share controls; each reads and writes its own session.
   const permissionModeUpdates = () => page.evaluate(() => window.workbenchCalls
-    .filter(call => call.command === "desktop_permission_mode_set").map(call => call.args));
+    .filter(call => ["permission_mode_set", "desktop_permission_mode_set"].includes(call.command)).map(call => call.args));
   await sideInput.fill("");
   await side.getByRole("button", { name: "上下文用量暂不可用", exact: true }).click();
   await page.getByRole("dialog", { name: "上下文详情" }).getByText("发送首条消息后显示此会话的上下文用量。", { exact: true }).waitFor();
@@ -485,7 +501,7 @@ try {
   await side.getByRole("button", { name: "请求批准", exact: true }).click();
   await page.getByRole("menuitemradio", { name: /^帮我批准/ }).click();
   await side.getByRole("button", { name: "帮我批准", exact: true }).waitFor();
-  assert(await page.locator(".chatview__main").getByRole("button", { name: "帮我批准", exact: true }).isVisible());
+  assert(await page.locator(".chatview__main").getByRole("button", { name: "请求批准", exact: true }).isVisible());
   assert.deepEqual(await permissionModeUpdates(), [{ mode: "auto", confirmedFullAccess: false }]);
   await openSideChat();
   await side.getByRole("button", { name: "帮我批准", exact: true }).waitFor();
@@ -499,7 +515,7 @@ try {
       return original(command, args);
     };
   });
-  await sideInput.fill("检查全局权限设置");
+  await sideInput.fill("检查任务权限设置");
   await sideInput.press("Enter");
   await side.getByText("侧边聊天回复", { exact: true }).waitFor();
   assert(await page.evaluate(() => window.workbenchCalls.some(call => call.command === "agent_new_session"
@@ -513,8 +529,8 @@ try {
   assert.deepEqual(await permissionModeUpdates(), []);
   await confirmation.getByRole("button", { name: "开启完全访问", exact: true }).click();
   await side.getByRole("button", { name: "完全访问权限", exact: true }).waitFor();
-  assert.deepEqual(await permissionModeUpdates(), [{ mode: "always-approve", confirmedFullAccess: true }]);
-  assert(await page.locator(".chatview__main").getByRole("button", { name: "完全访问权限", exact: true }).isVisible());
+  assert.deepEqual(await permissionModeUpdates(), [{ sessionId: "review-workspace-side-chat", mode: "always-approve", confirmedFullAccess: true }]);
+  assert(await page.locator(".chatview__main").getByRole("button", { name: "请求批准", exact: true }).isVisible());
   await side.getByRole("button", { name: "上下文已使用 10%", exact: true }).waitFor();
   await sideInput.blur();
   await page.screenshot({ path: join(output, "independent-toolbar.png") });

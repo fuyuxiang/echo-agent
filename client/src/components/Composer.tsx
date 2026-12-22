@@ -577,7 +577,8 @@ export function Composer({
   // 仍显示 +N(新增 token),有占比信息时叠加(此处保守不取,避免与 pill 抢请求)。
   const cost = useMemo(() => estimateSendCost(text), [text]);
   const contextRefreshSignal = useMemo(() => ({ usageRefreshSignal, modelId, modelLoading }), [usageRefreshSignal, modelId, modelLoading]);
-  const boundaryRole: PermissionRole | null = usePermissionModeStore(state => state.capabilityStatus?.permissionMode ?? "ask");
+  const boundaryRole: PermissionRole | null = usePermissionModeStore(state =>
+    (commandSessionId ? state.statuses[commandSessionId] : state.capabilityStatus)?.permissionMode ?? "ask");
   // 输入历史(arrow-key recall,对齐 EchoAgent use-input-history):内存中按发送追加,
   // ↑/↓ 在输入框回溯。draftRef 暂存「回到输入框」时恢复的草稿。
   const histRef = useRef<InputHistory>(createInputHistory(50));

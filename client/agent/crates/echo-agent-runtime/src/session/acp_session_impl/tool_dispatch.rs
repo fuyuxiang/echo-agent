@@ -8,20 +8,42 @@ use super::*;
 const BASH_MODE_FINAL_OUTPUT_LINES: usize = 10;
 const BASH_MODE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
+pub(super) async fn acquire_mutation(
+    path: Option<&std::path::Path>,
+) -> Result<
+    Option<echo_agent_workspace::file_system::WorkspaceMutationLease>,
+    echo_agent_tool_runtime::ToolError,
+> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    echo_agent_workspace::file_system::acquire_workspace_mutation(path)
+        .await
+        .map(Some)
+        .map_err(|error| {
+            echo_agent_tool_runtime::ToolError::invalid_arguments(format!(
+                "Cannot coordinate workspace write: {error}"
+            ))
+        })
+}
+
 /// Dispatch once through the workspace toolset after admission and permission checks.
 pub(super) async fn dispatch_tool(
     workspace_ops: &echo_agent_workspace::WorkspaceOps,
     prepared: &PreparedToolCall,
     session_id: &str,
+    mutation_path: Option<&std::path::Path>,
+    batch: &tokio::sync::Mutex<super::desktop_approval::ReviewBatch>,
 ) -> Result<ToolRunResult, echo_agent_tool_runtime::ToolError> {
-    if let Some((owner, approved_mode)) = &prepared.desktop_approval_mode
-        && crate::session::desktop_permission_preference(owner)
-            .is_some_and(|current| current < *approved_mode)
-    {
-        return Err(echo_agent_tool_runtime::ToolError::invalid_arguments(
-            "桌面权限已收紧，请按当前权限重新发起该操作",
-        ));
-    }
+    let (rechecked, _lease) = match &prepared.desktop_approval {
+        Some(approval) => batch
+            .lock()
+            .await
+            .authorize(approval, prepared, session_id, mutation_path)
+            .await?,
+        None => (None, acquire_mutation(mutation_path).await?),
+    };
+    let prepared = rechecked.as_ref().unwrap_or(prepared);
     if let Some(root) = &prepared.desktop_read_root
         && let Some(super::desktop_delivery::Refusal::Read(path)) = &prepared.desktop_action
         && !matches!((root.canonicalize(), path.canonicalize()),

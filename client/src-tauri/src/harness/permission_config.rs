@@ -16,6 +16,7 @@
 //! The editor preserves the Runtime's active representation and original rules.
 //! Changes require an EchoAgent restart to take effect.
 
+use echo_agent_runtime::session::DesktopPermissionState;
 use echo_agent_workspace::permission::{
     rules::parse_permission_rule,
     types::{
@@ -456,6 +457,8 @@ const AUTO_MODE_UNAVAILABLE_REASON: &str = "自动模式已被本机配置、环
 const ALWAYS_APPROVE_UNAVAILABLE_REASON: &str = "始终允许已被本机要求或组织策略禁用";
 const DESKTOP_MODE_KEY: &str = "desktop_permission_mode";
 const ECHO_DESKTOP_MODE: &str = "auto";
+const TASK_PERMISSION_UNCONFIRMED: &str =
+    "权限切换和回滚均未获确认，当前任务已暂停。请重新选择权限或重新打开任务。";
 
 fn desktop_mode_from_config(config: &Value) -> &str {
     config
@@ -466,30 +469,92 @@ fn desktop_mode_from_config(config: &Value) -> &str {
         .unwrap_or("ask")
 }
 
-fn desktop_preference() -> String {
-    desktop_mode_from_config(&crate::providers::read_config()).into()
+/// Read a mode and its revision from the same published sidecar. Before the
+/// first Runtime starts the home screen may still see the old desktop key.
+/// It has no authority over an existing task, even on a pre-upgrade install.
+fn configured_permission_snapshot(session_id: Option<&str>) -> (String, u64) {
+    if let Some(id) = session_id {
+        if crate::assistant::is_current_conversation(id)
+            && crate::assistant::prompt_audience(id).is_none()
+        {
+            return (ECHO_DESKTOP_MODE.into(), 0);
+        }
+        if let Some(mode) = crate::groups::configured_permission_mode_for_session(id) {
+            return (mode, 0);
+        }
+    }
+    match crate::meta::permission_snapshot(session_id) {
+        Ok((Some(mode), revision)) => (mode, revision),
+        Ok((None, _)) if session_id.is_none() => (
+            crate::providers::read_config_snapshot()
+                .map(|config| desktop_mode_from_config(&config).to_string())
+                .unwrap_or_else(|_| "ask".into()),
+            0,
+        ),
+        _ => ("ask".into(), 0),
+    }
 }
 
-pub(crate) fn desktop_turn_permission_mode(session_id: &str) -> Option<(bool, bool)> {
+pub(crate) fn desktop_turn_permission_mode(session_id: &str) -> Option<DesktopPermissionState> {
     if crate::automations::has_active_run_for_session(session_id)
         || crate::automations::is_full_access_session(session_id)
     {
         return None;
     }
-    let configured = crate::harness::policy::locked_permission_mode().unwrap_or_else(|| {
-        if crate::assistant::is_current_conversation(session_id)
-            && crate::assistant::prompt_audience(session_id).is_none()
-        {
-            ECHO_DESKTOP_MODE.into()
-        } else {
-            desktop_preference()
+    // Do not wait for the transition lock here. The caller may be the very
+    // Runtime that must acknowledge the prepared mode for the lock holder.
+    let snapshot = || {
+        session_permission_sync()
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned()
+    };
+    loop {
+        let before = snapshot();
+        if let Some(sync) = before.as_ref().filter(|s| {
+            matches!(
+                s.state,
+                PermissionRuntimeSyncState::Syncing | PermissionRuntimeSyncState::Failed
+            )
+        }) {
+            return Some(DesktopPermissionState {
+                yolo: false,
+                auto: false,
+                revision: sync.revision,
+                pending: sync.state == PermissionRuntimeSyncState::Syncing,
+                unavailable: sync.state == PermissionRuntimeSyncState::Failed,
+            });
         }
-    });
-    Some(permission_mode_flags(&effective_permission_mode(
-        &configured,
-        auto_mode_available(),
-        always_approve_policy_block().is_none(),
-    )))
+        let (mode, revision) = match &before {
+            Some(sync)
+                if crate::assistant::is_current_conversation(session_id)
+                    && crate::assistant::prompt_audience(session_id).is_none() =>
+            {
+                (ECHO_DESKTOP_MODE.into(), sync.revision)
+            }
+            Some(sync) => (
+                sync.applied_mode.clone().unwrap_or_else(|| "ask".into()),
+                sync.revision,
+            ),
+            None => configured_permission_snapshot(Some(session_id)),
+        };
+        let configured = crate::harness::policy::locked_permission_mode().unwrap_or(mode);
+        let (yolo, auto) = permission_mode_flags(&configured);
+        let yolo = yolo && always_approve_policy_block().is_none();
+        let auto = auto && auto_mode_available();
+        // The revision and gate are published together. Retry if a transition
+        // completed while reading organization or device restrictions.
+        if before == snapshot() {
+            return Some(DesktopPermissionState {
+                yolo,
+                auto,
+                revision,
+                pending: false,
+                unavailable: false,
+            });
+        }
+    }
 }
 
 /// Runtime flags corresponding to the canonical desktop permission mode.
@@ -588,15 +653,28 @@ pub fn clear_global_permission_mode() -> Result<(), String> {
         .get("ui")
         .and_then(Value::as_table)
         .is_some_and(|ui| {
-            ui.contains_key("permission_mode")
+            ui.contains_key(DESKTOP_MODE_KEY)
+                || ui.contains_key("permission_mode")
                 || ui.contains_key("approval_mode")
                 || ui.contains_key("yolo")
         });
     if !has_legacy_mode {
         return Ok(());
     }
-    crate::providers::update_config(|config| {
+    // Copy first. If cleanup fails or we crash, a retry never replaces a
+    // selection already made in the new store. Legacy yolo keys are ignored.
+    if config
+        .get("ui")
+        .and_then(|ui| ui.get(DESKTOP_MODE_KEY))
+        .is_some()
+    {
+        crate::meta::migrate_permission_mode(desktop_mode_from_config(&config))?;
+    }
+    crate::providers::update_config_checked(|config| {
         remove_legacy_global_permission_mode(config)?;
+        if let Some(ui) = config.get_mut("ui").and_then(Value::as_table_mut) {
+            ui.remove(DESKTOP_MODE_KEY);
+        }
         Ok(())
     })
 }
@@ -616,7 +694,7 @@ pub(crate) fn resolve_new_session_permission_mode(
     }
     let Some(requested) = requested else {
         return Ok(effective_permission_mode(
-            &desktop_preference(),
+            &configured_permission_snapshot(None).0,
             auto_mode_available(),
             always_approve_policy_block().is_none(),
         ));
@@ -644,20 +722,9 @@ pub(crate) fn require_new_session_permission_preview(
     Ok(actual)
 }
 
-fn configured_session_permission_mode(session_id: Option<&str>) -> String {
-    match session_id {
-        Some(session_id) if crate::assistant::is_current_conversation(session_id) => {
-            ECHO_DESKTOP_MODE.into()
-        }
-        Some(session_id) => crate::groups::configured_permission_mode_for_session(session_id)
-            .unwrap_or_else(|| crate::meta::permission_mode(session_id)),
-        None => desktop_preference(),
-    }
-}
-
 pub(crate) fn effective_session_permission_mode(session_id: &str) -> String {
     let configured = crate::harness::policy::locked_permission_mode()
-        .unwrap_or_else(|| configured_session_permission_mode(Some(session_id)));
+        .unwrap_or_else(|| configured_permission_snapshot(Some(session_id)).0);
     effective_permission_mode(
         &configured,
         auto_mode_available(),
@@ -670,6 +737,7 @@ pub(crate) fn effective_session_permission_mode(session_id: &str) -> String {
 pub struct PermissionModeStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    pub mode_revision: u64,
     /// Effective mode the Runtime can honor now.
     pub permission_mode: String,
     /// Configured or policy-selected mode before the Auto capability clamp.
@@ -690,6 +758,28 @@ pub struct PermissionModeStatus {
     pub runtime_sync_error: Option<String>,
 }
 
+impl PermissionModeStatus {
+    /// The configured mode can become available again before the running
+    /// task has adopted it. A rollback must not grant that higher mode or
+    /// restore a previously confirmed mode that is now restricted.
+    fn rollback_mode(&self) -> &'static str {
+        match (
+            self.runtime_applied_mode.as_deref(),
+            self.permission_mode.as_str(),
+        ) {
+            (Some("always-approve"), "always-approve") if self.always_approve_available => {
+                "always-approve"
+            }
+            (Some("auto"), "auto" | "always-approve") | (Some("always-approve"), "auto")
+                if self.auto_mode_available =>
+            {
+                "auto"
+            }
+            _ => "ask",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionRuntimeSyncState {
@@ -700,9 +790,10 @@ pub enum PermissionRuntimeSyncState {
     Failed,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RuntimePermissionSync {
     state: PermissionRuntimeSyncState,
+    revision: u64,
     applied_mode: Option<String>,
     error: Option<String>,
 }
@@ -724,8 +815,10 @@ pub(crate) fn permission_transition_lock() -> &'static tokio::sync::Mutex<()> {
 
 pub(crate) fn mark_runtime_permission_mode_starting(mode: &str) {
     session_permission_sync().lock().unwrap().clear();
+    echo_agent_runtime::session::notify_desktop_permission_settled();
     *runtime_permission_sync().lock().unwrap() = RuntimePermissionSync {
         state: PermissionRuntimeSyncState::Syncing,
+        revision: 0,
         applied_mode: Some(mode.into()),
         error: None,
     };
@@ -734,6 +827,7 @@ pub(crate) fn mark_runtime_permission_mode_starting(mode: &str) {
 pub(crate) fn mark_runtime_permission_mode_synced(mode: &str) {
     *runtime_permission_sync().lock().unwrap() = RuntimePermissionSync {
         state: PermissionRuntimeSyncState::Synced,
+        revision: 0,
         applied_mode: Some(mode.into()),
         error: None,
     };
@@ -741,37 +835,78 @@ pub(crate) fn mark_runtime_permission_mode_synced(mode: &str) {
 
 pub(crate) fn mark_runtime_permission_mode_offline(error: Option<String>) {
     session_permission_sync().lock().unwrap().clear();
+    echo_agent_runtime::session::notify_desktop_permission_settled();
     *runtime_permission_sync().lock().unwrap() = RuntimePermissionSync {
         state: PermissionRuntimeSyncState::Offline,
+        revision: 0,
         applied_mode: None,
         error,
     };
 }
 
 pub(crate) fn mark_session_permission_mode_syncing(session_id: &str, applied_mode: &str) {
-    session_permission_sync().lock().unwrap().insert(
-        session_id.to_string(),
-        RuntimePermissionSync {
-            state: PermissionRuntimeSyncState::Syncing,
-            applied_mode: Some(applied_mode.into()),
-            error: None,
-        },
-    );
+    let mut sessions = session_permission_sync().lock().unwrap();
+    let sync = sessions.entry(session_id.to_string()).or_default();
+    sync.state = PermissionRuntimeSyncState::Syncing;
+    sync.applied_mode = Some(applied_mode.into());
+    sync.error = None;
 }
 
 pub(crate) fn mark_session_permission_mode_synced(session_id: &str, mode: &str) {
+    // A recovered scheduled run can carry a temporary grant. Never cache it
+    // as the interactive mode after automation cleanup.
+    let (stored, revision) = crate::meta::permission_snapshot(Some(session_id)).unwrap_or_default();
+    let mode = if crate::automations::is_full_access_session(session_id)
+        || crate::automations::has_active_run_for_session(session_id)
+    {
+        stored.as_deref().unwrap_or("ask")
+    } else {
+        mode
+    };
+    publish_session_permission_mode(session_id, mode, revision);
+}
+
+fn publish_session_permission_mode(session_id: &str, mode: &str, revision: u64) {
     session_permission_sync().lock().unwrap().insert(
         session_id.to_string(),
         RuntimePermissionSync {
             state: PermissionRuntimeSyncState::Synced,
+            revision,
             applied_mode: Some(mode.into()),
             error: None,
         },
     );
+    echo_agent_runtime::session::notify_desktop_permission_settled();
+}
+
+fn mark_session_permission_mode_failed(session_id: &str, revision: u64) {
+    session_permission_sync().lock().unwrap().insert(
+        session_id.to_string(),
+        RuntimePermissionSync {
+            state: PermissionRuntimeSyncState::Failed,
+            revision,
+            applied_mode: None,
+            error: Some(TASK_PERMISSION_UNCONFIRMED.into()),
+        },
+    );
+    echo_agent_runtime::session::notify_desktop_permission_settled();
+}
+
+pub(super) fn require_session_permission_available(session_id: &str) -> Result<(), String> {
+    if session_permission_sync()
+        .lock()
+        .unwrap()
+        .get(session_id)
+        .is_some_and(|sync| sync.state == PermissionRuntimeSyncState::Failed)
+    {
+        return Err(TASK_PERMISSION_UNCONFIRMED.into());
+    }
+    Ok(())
 }
 
 pub(crate) fn forget_session_permission_mode(session_id: &str) {
     session_permission_sync().lock().unwrap().remove(session_id);
+    echo_agent_runtime::session::notify_desktop_permission_settled();
 }
 
 pub(crate) fn runtime_permission_mode_is_current() -> bool {
@@ -786,9 +921,8 @@ pub(crate) fn permission_mode_status(
     session_id: Option<&str>,
 ) -> PermissionModeStatus {
     let policy_mode = crate::harness::policy::locked_permission_mode();
-    let configured_permission_mode = policy_mode
-        .clone()
-        .unwrap_or_else(|| configured_session_permission_mode(session_id));
+    let (configured, mode_revision) = configured_permission_snapshot(session_id);
+    let configured_permission_mode = policy_mode.clone().unwrap_or(configured);
     let auto_mode_available = auto_mode_available();
     let always_approve_unavailable_reason = always_approve_policy_block();
     let always_approve_available = always_approve_unavailable_reason.is_none();
@@ -807,15 +941,12 @@ pub(crate) fn permission_mode_status(
         None => runtime_permission_sync().lock().unwrap().clone(),
     };
     if session_id.is_none() {
-        // The preference is applied per interactive turn. The embedded
-        // Runtime's launch baseline also serves scheduled tasks.
+        // This is a new-task preview, independent of the Runtime baseline.
         runtime = RuntimePermissionSync::default();
     } else if agent_running
         && runtime.state == PermissionRuntimeSyncState::Synced
-        && runtime
-            .applied_mode
-            .as_deref()
-            .is_some_and(|applied| applied != permission_mode)
+        && (runtime.revision != mode_revision
+            || runtime.applied_mode.as_deref() != Some(permission_mode.as_str()))
     {
         runtime.state = PermissionRuntimeSyncState::Failed;
         runtime.error = Some(
@@ -824,6 +955,7 @@ pub(crate) fn permission_mode_status(
     }
     PermissionModeStatus {
         session_id: session_id.map(str::to_string),
+        mode_revision,
         permission_mode,
         configured_permission_mode,
         auto_mode_available,
@@ -864,46 +996,49 @@ pub fn permission_mode_get(
     Ok(permission_mode_status(agent_running, session_id.as_deref()))
 }
 
+pub(crate) fn require_permission_confirmation(
+    window: &str,
+    mode: &str,
+    confirmed_full_access: Option<bool>,
+) -> Result<(), String> {
+    if window != "main" {
+        return Err("请在主窗口调整权限模式".into());
+    }
+    if mode == "always-approve" && confirmed_full_access != Some(true) {
+        return Err("请确认开启完全访问权限".into());
+    }
+    Ok(())
+}
+
+fn validate_interactive_choice(mode: &str) -> Result<(), String> {
+    // A selection made while locked must not silently become the default
+    // after the organization removes the lock, even if the values match.
+    if let Some(locked) = crate::harness::policy::locked_permission_mode() {
+        return Err(format!("权限模式已被策略锁定为 {locked}"));
+    }
+    validate_permission_mode_selection(
+        mode,
+        auto_mode_available(),
+        always_approve_policy_block().is_none(),
+    )
+}
+
 #[tauri::command]
 pub async fn desktop_permission_mode_set(
     app: AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, HarnessState>,
     mode: String,
-    confirmed_full_access: bool,
+    confirmed_full_access: Option<bool>,
+    expected_revision: Option<u64>,
 ) -> Result<PermissionModeStatus, String> {
-    if window.label() != "main" {
-        return Err("请在主窗口调整全局权限模式".into());
-    }
+    require_permission_confirmation(window.label(), &mode, confirmed_full_access)?;
     let _transition = permission_transition_lock().lock().await;
-    validate_permission_mode_selection(
-        &mode,
-        auto_mode_available(),
-        always_approve_policy_block().is_none(),
-    )?;
-    if let Some(locked) =
-        crate::harness::policy::locked_permission_mode().filter(|locked| locked != &mode)
-    {
-        return Err(format!("权限模式已被策略锁定为 {locked}"));
-    }
-    crate::providers::update_config_checked(|config| {
-        if mode == "always-approve"
-            && desktop_mode_from_config(config) != mode
-            && !confirmed_full_access
-        {
-            return Err("请确认开启完全访问权限".into());
-        }
-        let ui = config
-            .as_table_mut()
-            .ok_or("权限配置格式无效")?
-            .entry("ui")
-            .or_insert_with(|| Value::Table(Default::default()))
-            .as_table_mut()
-            .ok_or("权限配置格式无效")?;
-        ui.insert(DESKTOP_MODE_KEY.into(), Value::String(mode.clone()));
-        Ok(())
-    })?;
-    let status = permission_mode_status(state.tx.lock().unwrap().is_some(), None);
+    validate_interactive_choice(&mode)?;
+    let revision = crate::meta::permission_snapshot(None)?.1;
+    crate::meta::save_permission_choice(None, &mode, expected_revision.unwrap_or(revision))?;
+    let agent_running = state.tx.lock().unwrap().is_some();
+    let status = permission_mode_status(agent_running, None);
     let _ = app.emit("agent://permission-mode", &status);
     Ok(status)
 }
@@ -913,6 +1048,8 @@ pub async fn desktop_permission_mode_set(
 pub struct PermissionModeSetResult {
     #[serde(flatten)]
     pub status: PermissionModeStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_status: Option<PermissionModeStatus>,
     pub agent_running: bool,
     pub runtime_synced: bool,
     pub resolved_pending: usize,
@@ -961,7 +1098,10 @@ pub(crate) async fn sync_runtime_session_permission_mode(
     session_id: &str,
     mode: &str,
 ) -> Result<(), String> {
-    notify_runtime_permission_mode(tx, mode, Some(&[session_id.to_string()]), None, false).await
+    let interactive = !crate::automations::has_active_run_for_session(session_id)
+        && !crate::automations::is_full_access_session(session_id);
+    notify_runtime_permission_mode(tx, mode, Some(&[session_id.to_string()]), None, interactive)
+        .await
 }
 
 pub(crate) async fn sync_group_session_permission_modes(
@@ -975,18 +1115,74 @@ pub(crate) async fn sync_group_session_permission_modes(
     notify_runtime_permission_mode(tx, mode, Some(session_ids), None, true).await
 }
 
-/// Change one task's permission mode. The Runtime update is explicitly scoped
-/// to `session_id`; other resident/background tasks and their pending requests
-/// are never touched. Already-visible requests remain manual decisions because
-/// they were created under the previous mode.
+enum TransitionFailure {
+    Restored(String),
+    Unconfirmed(String),
+}
+
+/// Stage the mode in this task's manager. The host callback stays pending
+/// across both the ACP acknowledgement and the durable write, including any
+/// rollback. Re-evaluation belongs to the original Runtime tool invocation.
+async fn transition_task_permission(
+    tx: &echo_agent_acp::AcpAgentTx,
+    session_id: &str,
+    previous: &PermissionModeStatus,
+    mode: &str,
+    commit: impl FnOnce() -> Result<u64, String>,
+) -> Result<(), TransitionFailure> {
+    let previous_mode = previous.rollback_mode();
+    mark_session_permission_mode_syncing(session_id, previous_mode);
+    let targets = [session_id.to_string()];
+    let prepared = notify_runtime_permission_mode(tx, mode, Some(&targets), None, true).await;
+    match prepared.and_then(|()| commit()) {
+        Ok(revision) => {
+            publish_session_permission_mode(session_id, mode, revision);
+            Ok(())
+        }
+        Err(error) => {
+            if notify_runtime_permission_mode(tx, previous_mode, Some(&targets), None, true)
+                .await
+                .is_err()
+            {
+                // Reject work in this task only until a new acknowledgement
+                // arrives. A failed stop cannot reopen this dispatch gate.
+                mark_session_permission_mode_failed(session_id, previous.mode_revision);
+                return Err(TransitionFailure::Unconfirmed(error));
+            }
+            publish_session_permission_mode(session_id, previous_mode, previous.mode_revision);
+            Err(TransitionFailure::Restored(error))
+        }
+    }
+}
+
+async fn cancel_unconfirmed_task(tx: &echo_agent_acp::AcpAgentTx, session_id: &str) {
+    echo_agent_runtime::session::helpers::host_prompt_admission::withdraw_session(session_id);
+    let stop = async {
+        tokio::join!(
+            super::agent_runtime::cancel(tx, session_id, "stop", None),
+            crate::automation::stop_existing_session(session_id),
+        )
+    };
+    if !matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), stop).await,
+        Ok((Ok(()), Ok(())))
+    ) {
+        tracing::warn!(%session_id, "task cancellation not confirmed, permission gate remains closed");
+    }
+}
+
 #[tauri::command]
 pub async fn permission_mode_set(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, HarnessState>,
     permissions: State<'_, Permissions>,
     session_id: String,
     mode: String,
+    confirmed_full_access: Option<bool>,
+    expected_revision: Option<u64>,
 ) -> Result<PermissionModeSetResult, String> {
+    require_permission_confirmation(window.label(), &mode, confirmed_full_access)?;
     if !valid_session_id(&session_id) {
         return Err("会话 ID 无效或过长".into());
     }
@@ -996,84 +1192,88 @@ pub async fn permission_mode_set(
     }
     let _transition_guard = permission_transition_lock().lock().await;
     // Only sessions admitted into this Runtime generation may be mutated.
-    // Revalidate after acquiring the transition lock: session load/create and
-    // policy changes use the same lock, so this cannot race a Runtime change.
-    // A renderer-provided id is not an authorization boundary by itself.
     state.session_workspace(&session_id)?;
-    let auto_available = auto_mode_available();
-    let always_available = always_approve_policy_block().is_none();
-    validate_permission_mode_selection(&mode, auto_available, always_available)?;
-    if let Some(locked) = crate::harness::policy::locked_permission_mode() {
-        if locked != mode {
-            return Err(format!("权限模式已被策略锁定为 {locked}"));
-        }
+    if crate::automations::has_active_run_for_session(&session_id)
+        || crate::automations::is_full_access_session(&session_id)
+        || crate::assistant::is_assistant_session(&session_id)
+        || crate::groups::is_member_session(&session_id)
+    {
+        return Err("当前会话使用独立权限设置".into());
     }
-
-    let tx = state.tx.lock().unwrap().clone();
-    let Some(tx) = tx.as_ref() else {
-        return Err("Agent 未运行，无法为当前任务切换权限".into());
+    validate_interactive_choice(&mode)?;
+    let tx = state
+        .tx
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("Agent 未运行，无法为当前任务切换权限")?;
+    let previous = permission_mode_status(true, Some(&session_id));
+    if expected_revision.is_some_and(|revision| revision != previous.mode_revision) {
+        return Err("任务权限已变化，请重新确认".into());
+    }
+    let commit = || {
+        state
+            .dispatch_if_current(&tx, || {
+                state.session_workspace(&session_id)?;
+                validate_interactive_choice(&mode)?;
+                crate::meta::save_permission_choice(
+                    Some(&session_id),
+                    &mode,
+                    previous.mode_revision,
+                )
+            })
+            .ok_or("Agent 已断开，未保存权限")?
     };
-    let agent_running = true;
-    let previous_mode = effective_session_permission_mode(&session_id);
-    mark_session_permission_mode_syncing(&session_id, &previous_mode);
-
-    let target_ids = [session_id.clone()];
-    let mut sync_error = None;
-    let mut runtime_synced = false;
-    for attempt in 1..=2 {
-        match notify_runtime_permission_mode(tx, &mode, Some(&target_ids), None, false).await {
-            Ok(()) => {
-                runtime_synced = true;
-                break;
+    if previous.permission_mode == mode
+        && previous.configured_permission_mode == mode
+        && previous.runtime_sync_state == PermissionRuntimeSyncState::Synced
+    {
+        // Re-selecting a task's current mode can change the new-task default.
+        // Do not disturb an in-flight approval when the task itself is unchanged.
+        let revision = commit()?;
+        publish_session_permission_mode(&session_id, &mode, revision);
+    } else if let Err(failure) =
+        transition_task_permission(&tx, &session_id, &previous, &mode, commit).await
+    {
+        match failure {
+            TransitionFailure::Restored(error) => {
+                let status =
+                    permission_mode_status(state.is_runtime_current(&tx), Some(&session_id));
+                let _ = app.emit("agent://permission-mode", &status);
+                let restored = match previous.rollback_mode() {
+                    "always-approve" => "完全访问",
+                    "auto" => "帮我批准",
+                    _ => "请求批准",
+                };
+                return Err(format!("{error}；当前任务已恢复为「{restored}」"));
             }
-            Err(error) => {
-                tracing::warn!(%error, attempt, %session_id, permission_mode = %mode, "task permission mode sync was not acknowledged");
-                sync_error = Some(error);
+            TransitionFailure::Unconfirmed(error) => {
+                tracing::warn!(%error, %session_id, "task permission change and rollback unconfirmed");
+                let running = state.is_runtime_current(&tx);
+                let _ = app.emit(
+                    "agent://permission-mode",
+                    permission_mode_status(running, Some(&session_id)),
+                );
+                if running {
+                    cancel_unconfirmed_task(&tx, &session_id).await;
+                }
+                return Err(TASK_PERMISSION_UNCONFIRMED.into());
             }
         }
     }
 
-    if !runtime_synced {
-        let error = sync_error.unwrap_or_else(|| "运行中的 Agent 未确认权限同步".into());
-        if notify_runtime_permission_mode(tx, &previous_mode, Some(&target_ids), None, false)
-            .await
-            .is_ok()
-        {
-            mark_session_permission_mode_synced(&session_id, &previous_mode);
-            return Err(format!("{error}；当前任务已恢复原权限"));
-        }
-        if state.quarantine_runtime_if_current(tx, &error) {
-            let _ = app.emit("agent://agent-died", serde_json::json!({ "reason": error }));
-        }
-        return Err("权限同步与回滚均未获确认，Agent 已安全停止".into());
-    }
-
-    if crate::harness::policy::locked_permission_mode().is_none() {
-        if let Err(error) = crate::meta::set_permission_mode(&session_id, &mode) {
-            if notify_runtime_permission_mode(tx, &previous_mode, Some(&target_ids), None, false)
-                .await
-                .is_ok()
-            {
-                mark_session_permission_mode_synced(&session_id, &previous_mode);
-                return Err(format!("权限模式无法保存：{error}；已恢复原权限"));
-            }
-            if state.quarantine_runtime_if_current(tx, &error) {
-                let _ = app.emit("agent://agent-died", serde_json::json!({ "reason": error }));
-            }
-            return Err("权限模式无法保存且回滚失败，Agent 已安全停止".into());
-        }
-    }
-    mark_session_permission_mode_synced(&session_id, &mode);
-
-    let closed = Vec::new();
-    let remaining_pending = permissions.list(Some(&session_id)).await.len();
+    let default_status = permission_mode_status(true, None);
+    let _ = app.emit("agent://permission-mode", &default_status);
     let result = PermissionModeSetResult {
-        status: permission_mode_status(agent_running, Some(&session_id)),
-        agent_running,
-        runtime_synced,
-        resolved_pending: closed.len(),
-        remaining_pending,
-        resolved_permissions: closed,
+        status: permission_mode_status(true, Some(&session_id)),
+        default_status: Some(default_status),
+        agent_running: true,
+        runtime_synced: true,
+        // These are synchronous settlements only. The bridge emits the real
+        // terminal events as outstanding reviews finish asynchronously.
+        resolved_pending: 0,
+        remaining_pending: permissions.list(Some(&session_id)).await.len(),
+        resolved_permissions: Vec::new(),
     };
     let _ = app.emit("agent://permission-mode", &result);
     Ok(result)
@@ -1098,6 +1298,198 @@ mod tests {
         assert_eq!(desktop_mode_from_config(&config), "auto");
         config["ui"][DESKTOP_MODE_KEY] = Value::String("invalid".into());
         assert_eq!(desktop_mode_from_config(&config), "ask");
+    }
+
+    #[test]
+    fn only_the_main_window_can_confirm_full_access() {
+        assert!(require_permission_confirmation("main", "ask", None).is_ok());
+        assert!(require_permission_confirmation("main", "always-approve", None).is_err());
+        assert!(require_permission_confirmation("main", "always-approve", Some(false)).is_err());
+        assert!(require_permission_confirmation("main", "always-approve", Some(true)).is_ok());
+        assert!(require_permission_confirmation("other", "always-approve", Some(true)).is_err());
+    }
+
+    #[tokio::test]
+    async fn task_permission_transition_requires_ack_and_durable_commit() {
+        const ISOLATED: &str = "ECHO_TEST_TASK_PERMISSIONS";
+        const PREFIX: &str = "echo-task-permissions-";
+        let Some(home) = std::env::var_os(ISOLATED).map(std::path::PathBuf::from) else {
+            let home = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "harness::permission_config::tests::task_permission_transition_requires_ack_and_durable_commit",
+                ])
+                .env(ISOLATED, home.path())
+                .env("ECHO_AGENT_HOME", home.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        assert!(home
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(PREFIX));
+        assert_eq!(crate::paths::echo_agent_home_dir(), home);
+        std::fs::write(
+            home.join("config.toml"),
+            "[ui]\ndesktop_permission_mode = 'auto'\n",
+        )
+        .unwrap();
+        clear_global_permission_mode().unwrap();
+        assert_eq!(configured_permission_snapshot(None), ("auto".into(), 0));
+        assert_eq!(
+            configured_permission_snapshot(Some("legacy")),
+            ("ask".into(), 0)
+        );
+        crate::meta::set_permission_mode("other", "ask").unwrap();
+        mark_session_permission_mode_synced("other", "ask");
+        crate::meta::set_permission_mode("task", "ask").unwrap();
+        mark_session_permission_mode_synced("task", "ask");
+        let mut previous = "ask";
+        let mut revision = 0;
+        for mode in [
+            "auto",
+            "always-approve",
+            "auto",
+            "ask",
+            "always-approve",
+            "ask",
+        ] {
+            let (client, mut agent) = echo_agent_acp::acp_channels();
+            let before = permission_mode_status(true, Some("task"));
+            let change = transition_task_permission(&client.tx, "task", &before, mode, || {
+                assert!(desktop_turn_permission_mode("task").unwrap().pending);
+                crate::meta::save_permission_choice(Some("task"), mode, revision)
+            });
+            let ack = async {
+                let Some(echo_agent_acp::AcpAgentMessage::ExtNotification(args)) =
+                    agent.rx.recv().await
+                else {
+                    panic!("expected a scoped mode notification")
+                };
+                let params: serde_json::Value =
+                    serde_json::from_str(args.request.params.get()).unwrap();
+                assert_eq!(params["sessionIds"], serde_json::json!(["task"]));
+                assert_eq!(params["permission_mode"], mode);
+                assert_eq!(params["promptOnAutoDeny"], true);
+                assert!(desktop_turn_permission_mode("task").unwrap().pending);
+                assert!(!desktop_turn_permission_mode("other").unwrap().pending);
+                assert_eq!(
+                    configured_permission_snapshot(Some("task")),
+                    (previous.into(), revision)
+                );
+                args.response_tx.send(Ok(())).unwrap();
+            };
+            let (result, _) = tokio::join!(change, ack);
+            assert!(result.is_ok());
+            revision += 1;
+            previous = mode;
+            let applied = desktop_turn_permission_mode("task").unwrap();
+            assert!(!applied.pending);
+            assert_eq!(applied.revision, revision);
+            assert_eq!(
+                configured_permission_snapshot(Some("task")),
+                (mode.into(), revision)
+            );
+            assert_eq!(configured_permission_snapshot(None).0, mode);
+            assert_eq!(
+                configured_permission_snapshot(Some("other")),
+                ("ask".into(), 0)
+            );
+        }
+        for (prepare_ok, rollback_ok) in [(false, true), (true, true), (true, false)] {
+            let (client, mut agent) = echo_agent_acp::acp_channels();
+            let mut before = permission_mode_status(true, Some("task"));
+            // Auto became available again after recovery in Ask. A failed
+            // save must still restore the actual Ask mode over ACP.
+            if prepare_ok && rollback_ok {
+                before.permission_mode = "auto".into();
+                before.configured_permission_mode = "auto".into();
+                before.auto_mode_available = true;
+                before.runtime_sync_state = PermissionRuntimeSyncState::Failed;
+                assert_eq!(before.runtime_applied_mode.as_deref(), Some("ask"));
+            }
+            let change =
+                transition_task_permission(&client.tx, "task", &before, "always-approve", || {
+                    assert!(prepare_ok, "never commit an unacknowledged mode");
+                    Err("disk unavailable".into())
+                });
+            let peer = async {
+                for (mode, ok) in [("always-approve", prepare_ok), ("ask", rollback_ok)] {
+                    let Some(echo_agent_acp::AcpAgentMessage::ExtNotification(args)) =
+                        agent.rx.recv().await
+                    else {
+                        panic!("expected a mode notification")
+                    };
+                    let params: serde_json::Value =
+                        serde_json::from_str(args.request.params.get()).unwrap();
+                    assert_eq!(params["permission_mode"], mode);
+                    assert!(desktop_turn_permission_mode("task").unwrap().pending);
+                    args.response_tx
+                        .send(if ok {
+                            Ok(())
+                        } else {
+                            Err(agent_client_protocol::Error::internal_error())
+                        })
+                        .unwrap();
+                }
+            };
+            let (result, _) = tokio::join!(change, peer);
+            assert!(result.is_err());
+            let blocked = desktop_turn_permission_mode("task").unwrap();
+            assert!(!blocked.pending);
+            assert_eq!(blocked.unavailable, !rollback_ok);
+            assert_eq!(
+                require_session_permission_available("task").is_ok(),
+                rollback_ok
+            );
+            assert!(require_session_permission_available("other").is_ok());
+            assert_eq!(
+                configured_permission_snapshot(Some("task")),
+                ("ask".into(), revision)
+            );
+            assert_eq!(configured_permission_snapshot(None).0, "ask");
+        }
+        let mut failed = permission_mode_status(true, Some("task"));
+        assert_eq!(
+            failed.runtime_sync_state,
+            PermissionRuntimeSyncState::Failed
+        );
+        assert!(failed.runtime_applied_mode.is_none());
+        failed.permission_mode = "always-approve".into();
+        failed.always_approve_available = true;
+        assert_eq!(failed.rollback_mode(), "ask");
+        failed.runtime_applied_mode = Some("auto".into());
+        failed.auto_mode_available = true;
+        assert_eq!(failed.rollback_mode(), "auto");
+        failed.auto_mode_available = false;
+        assert_eq!(failed.rollback_mode(), "ask");
+        failed.runtime_applied_mode = Some("always-approve".into());
+        failed.permission_mode = "ask".into();
+        assert_eq!(failed.rollback_mode(), "ask");
+        let (client, mut agent) = echo_agent_acp::acp_channels();
+        let stop = cancel_unconfirmed_task(&client.tx, "task");
+        let responder = async {
+            let Some(echo_agent_acp::AcpAgentMessage::Cancel(args)) = agent.rx.recv().await else {
+                panic!("expected cancellation for the affected task only")
+            };
+            assert_eq!(args.request.session_id.0.as_ref(), "task");
+            args.response_tx.send(Ok(())).unwrap();
+        };
+        tokio::join!(stop, responder);
+        assert!(require_session_permission_available("task").is_err());
+        assert!(require_session_permission_available("other").is_ok());
+        mark_session_permission_mode_synced("task", "ask");
+        assert!(require_session_permission_available("task").is_ok());
+        assert!(!desktop_turn_permission_mode("task").unwrap().unavailable);
     }
 
     fn rules_from(config: &Value) -> Vec<PermissionRule> {

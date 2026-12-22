@@ -22,6 +22,8 @@ pub(super) fn effective_mode(group: &Group) -> String {
 fn status(state: &HarnessState, group: &Group) -> PermissionModeStatus {
     let running = state.tx.lock().unwrap().is_some();
     let mut status = config::permission_mode_status(running, None);
+    // A group does not share the new-task preference's revision.
+    status.mode_revision = 0;
     if !status.locked {
         status.configured_permission_mode = group.permission_mode.clone();
         status.permission_mode = config::effective_permission_mode(
@@ -156,11 +158,14 @@ pub(super) async fn transition(
 #[tauri::command]
 pub async fn group_permission_mode_set(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, HarnessState>,
     permissions: State<'_, Permissions>,
     group_id: String,
     mode: String,
+    confirmed_full_access: Option<bool>,
 ) -> Result<PermissionModeSetResult, String> {
+    config::require_permission_confirmation(window.label(), &mode, confirmed_full_access)?;
     set_permission_mode(&app, &state, &permissions, &group_id, &mode).await
 }
 
@@ -235,6 +240,7 @@ pub(crate) async fn set_permission_mode(
         .count();
     Ok(PermissionModeSetResult {
         status: status(state, &db()?.header(group_id)?),
+        default_status: None,
         agent_running: tx.is_some(),
         runtime_synced: tx.is_some(),
         resolved_pending: 0,
