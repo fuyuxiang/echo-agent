@@ -484,8 +484,7 @@ body.vscode-dark #sidebar-task-filter-menu {
 }
 
 @media (hover: hover) {
-  .sidebar__list-section--tasks
-    .sidebar__conv:not(:hover, :focus-within:where(:root:not([data-input-modality="pointer"]) *))
+  .sidebar__conv:not(:hover, :focus-within:where(:root:not([data-input-modality="pointer"]) *))
     > .sidebar__conv-action[aria-expanded="false"] {
     opacity: 0;
     pointer-events: none;

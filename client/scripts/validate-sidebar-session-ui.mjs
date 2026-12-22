@@ -44,9 +44,15 @@ async function verifySessionMenuFocus() {
           ? ["移入项目…", "打开工作文件夹", "备份此对话…", "批量操作"]
           : ["移出项目", "打开工作文件夹", "备份此对话…"];
 
+        const actionOpacity = () => opener.evaluate(button => getComputedStyle(button).opacity);
+        await page.mouse.move(0, 0);
+        assert.equal(await actionOpacity(), "0", `${sessionId}: the action must be hidden at rest`);
         await row.hover();
+        assert.equal(await actionOpacity(), "1", `${sessionId}: hovering the row must reveal its action`);
         await opener.click();
         await menu.waitFor();
+        await page.mouse.move(0, 0);
+        assert.equal(await actionOpacity(), "1", `${sessionId}: the action must stay visible while the menu is open`);
         assert.deepEqual(await menu.locator(":scope > [role]").evaluateAll(items => items.map(item =>
           item.getAttribute("role") === "separator" ? "分隔线" : item.textContent.trim())),
         ["重命名", "置顶", "在微信继续", "分隔线", ...organize, "分隔线", "归档", "永久删除"]);
@@ -56,6 +62,7 @@ async function verifySessionMenuFocus() {
         assert.equal(await hasFocusOutline(rename), false);
         await composer.click();
         await menu.waitFor({ state: "hidden" });
+        assert.equal(await actionOpacity(), "0", `${sessionId}: closing the menu outside the row must hide its action`);
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         assert.ok(await hasFocus(composer), `${sessionId}: an outside click keeps focus in the composer`);
         await page.keyboard.type("focus check");
@@ -73,8 +80,11 @@ async function verifySessionMenuFocus() {
         assert.ok(await hasFocus(menu.getByRole("menuitem", { name: organize[0], exact: true })));
         await menu.getByRole("menuitem", { name: organize.at(-1), exact: true }).press("ArrowDown");
         assert.ok(await hasFocus(menu.getByRole("menuitem", { name: "归档", exact: true })));
+        await page.mouse.move(0, 0);
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "hidden" });
+        await openSession.and(page.locator(":focus")).waitFor();
+        assert.equal(await actionOpacity(), "1", `${sessionId}: keyboard focus on the title must reveal its action`);
 
         await opener.focus();
         await page.keyboard.press("Tab");
@@ -327,6 +337,8 @@ async function verifyRowHitTargets() {
     assert.equal(await project.getAttribute("aria-expanded"), "false");
     await project.tap();
     const row = touch.locator('[data-session-id="sidebar-project-session"]');
+    assert.equal(await row.locator(".sidebar__conv-action").evaluate(button => getComputedStyle(button).opacity), "1",
+      "touch users must see the project session action without hovering");
     await row.getByRole("img", { name: "等待回答" }).tap();
     const active = row.locator('.sidebar__conv-select[aria-current="page"]');
     await active.waitFor();
