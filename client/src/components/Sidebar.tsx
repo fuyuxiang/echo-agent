@@ -16,6 +16,7 @@ import { shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
 import { useModalPresence } from "@/lib/use-modal-focus";
 import { useAnchoredFloating } from "@/lib/use-anchored-floating";
 import { openLocalPath } from "@/lib/markdown-host";
+import { openSessionWorkspaceFolder } from "@/lib/use-session-workspace";
 import {
   SIDEBAR_MENU_ITEMS, loadSidebarMenuLayout, saveSidebarMenuLayout,
   isSidebarMenuItemActive, type SidebarMenuId,
@@ -1754,7 +1755,7 @@ export function Sidebar({
             ? (sessionId) => detachFromProject(contextMenu.projectId!, sessionId)
             : undefined}
           onMoveToProject={!contextMenu.projectId ? openMoveDialog : undefined}
-          onOpenWorkspace={menuWorkspace ? () => { void openLocalPath(menuWorkspace, { type: "directory", onToast }); } : undefined}
+          onOpenWorkspace={menuWorkspace ? () => { void openSessionWorkspaceFolder(menuWorkspace, { onToast }); } : undefined}
           onWeixin={async (sessionId) => {
             try { onToast?.(await weixinHandoff(sessionId)); }
             catch (error) { onToast?.(`微信交接失败：${String(error).replace(/^Error:\s*/, "")}`); }

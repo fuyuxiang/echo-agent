@@ -2,6 +2,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { agentSessionWorkspaceStatus, filesystemPickDirectory, type SessionWorkspaceStatus } from "./agent-client";
 import { isTauriAvailable } from "./tauri-kb-reader";
 import { friendlyError } from "./error-format";
+import { openLocalPath } from "./markdown-host";
+
+const MISSING_WORKSPACE_NOTICE = "该对话的工作目录可能已被重命名或删除";
+
+export function openSessionWorkspaceFolder(path: string, { cwd, onToast }: {
+  cwd?: string;
+  onToast?: (message: string) => void;
+}) {
+  return openLocalPath(path, {
+    cwd,
+    type: "directory",
+    onToast: message => onToast?.(message.startsWith("路径不存在：") ? MISSING_WORKSPACE_NOTICE : message),
+  });
+}
 
 /** Checks metadata and access only; never enumerates the task's files. */
 export function useSessionWorkspace(sessionId: string | null, cwd: string | undefined, {
@@ -83,7 +97,7 @@ export function useSessionWorkspace(sessionId: string | null, cwd: string | unde
   const needsModelSetup = unbound && sessionNeedsModelSetup === true;
   const busy = recovering.has(key);
   const notice = !value || busy || value.recoverable || needsModelSetup ? undefined
-    : value.status === "missing" ? "此对话的工作目录可能已被重命名或删除"
+    : value.status === "missing" ? MISSING_WORKSPACE_NOTICE
     : unbound ? "此对话尚未连接，请重新连接工作目录"
     : value.status === "unavailable" ? "此对话的工作目录暂时无法访问" : undefined;
   useEffect(() => {

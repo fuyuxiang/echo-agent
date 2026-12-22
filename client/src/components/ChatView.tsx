@@ -1,6 +1,6 @@
 import type { AssistantChatUpdate, AssistantLegacyMessage } from "@/lib/assistant-client";
 import { documentEditFromPrompt, documentEditPrompt, documentSession, type DocumentEditContext } from "@/lib/document-workspace";
-import { useSessionWorkspace } from "@/lib/use-session-workspace";
+import { openSessionWorkspaceFolder, useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
 import { SessionWorkspaceDirectory } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
@@ -15,7 +15,7 @@ import { getOpenSideChatThread, useSessionsStore } from "@/stores/sessions-store
 import { useContinuationStore } from "@/stores/continuation-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { restoreKnowledgeTraces } from "@/lib/knowledge-traces-client";
-import { createMarkdownHostConfig, openLocalPath } from "@/lib/markdown-host";
+import { createMarkdownHostConfig } from "@/lib/markdown-host";
 import { rewindExecute, rewindPoints, rewindUndoPreview, sessionContinue, type ContinuationRequest } from "@/lib/agent-client";
 import { continuationTargets, inheritedMessageIds, continuationAnchor, latestContinuationTarget } from "@/lib/session-continuation";
 import { ConversationOrigin, ContinuationLinks } from "./ConversationContinuation";
@@ -285,7 +285,7 @@ export function ChatView({
   const managedTaskWorkspace = isManagedTaskWorkspace(workspace.cwd, defaultWorkspaceCwd);
   const openWorkspaceDirectory = () => {
     if (workspace.cwd && workspace.available && !workspace.busy) {
-      void openLocalPath(workspace.cwd, { cwd: workspace.cwd, type: "directory", onToast });
+      void openSessionWorkspaceFolder(workspace.cwd, { cwd: workspace.cwd, onToast });
     }
   };
   const hasVisiblePlan = Boolean(plan && (plan.entries.length > 0 || planRevisionDirty) || planApproval?.sessionId === sessionId && planApproval);

@@ -40,12 +40,12 @@ try {
     await page.getByRole("button", {name:"关闭面板",exact:true}).click();
 
     await page.goto(`${base}?surface=workbench&workspace=missing&theme=${theme}`);
-    const warning = page.locator(".toast").filter({ hasText: "此对话的工作目录可能已被重命名或删除" });
+    const warning = page.locator(".toast").filter({ hasText: "该对话的工作目录可能已被重命名或删除" });
     await warning.waitFor();
     await warning.hover();
     if (width < 900) await page.getByRole("button", {name:"收起侧边栏",exact:true}).click();
     await warning.hover();
-    assert.equal(await warning.locator(".toast__message").textContent(), "此对话的工作目录可能已被重命名或删除");
+    assert.equal(await warning.locator(".toast__message").textContent(), "该对话的工作目录可能已被重命名或删除");
     assert.equal(await warning.locator("details,.toast__actions").count(), 0, "Missing directory feedback must stay one sentence");
     assert.equal(await page.locator(".session-workspace-warning").count(), 0, "The large inline warning must be removed");
     const toastBounds = await warning.boundingBox();

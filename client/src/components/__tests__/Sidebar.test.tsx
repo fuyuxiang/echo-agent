@@ -116,6 +116,25 @@ describe("Sidebar", () => {
     expect(screen.getByText("第一件任务")).toBeInTheDocument();
   });
 
+  it("打开已缺失的任务文件夹时只提示目录可能已被重命名或删除", async () => {
+    const cwd = "/Users/review/Documents/EchoAgent/Tasks/82d0b7e8-a58c-4ec7-aa4a-ffe8f29d5b86";
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: async (command: string, args: { path?: string }) => {
+        if (command === "open_path" && args.path === cwd) throw `路径不存在：${cwd}`;
+      },
+    });
+    const onToast = vi.fn();
+    useSessionsStore.getState().setIndependent([{ sessionId: "old-task", title: "旧任务", cwd }]);
+    try {
+      render(<Sidebar {...base} onToast={onToast} />);
+      fireEvent.click(screen.getByRole("button", { name: "旧任务的会话操作" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "打开工作文件夹" }));
+      await waitFor(() => expect(onToast).toHaveBeenCalledExactlyOnceWith("该对话的工作目录可能已被重命名或删除"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   function enterBatchFromTask(title: string) {
     fireEvent.click(screen.getByRole("button", { name: `${title}的会话操作` }));
     fireEvent.click(within(screen.getByRole("menu", { name: `${title} 会话操作` }))
