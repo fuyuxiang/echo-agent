@@ -1775,27 +1775,32 @@ describe("自动化会话模型同步", () => {
 
   it("目录缺失时显示持久历史，发送失败保留草稿，重试在同一会话发送一次", async () => {
     chatViewHarness.actual = actualChatView;
+    const actual = await vi.importActual<typeof client>("@/lib/agent-client");
+    vi.mocked(client.agentRecoverSession).mockImplementation(actual.agentRecoverSession);
     const id = "other";
     const cwd = "/workspace/Tasks/01900000-0000-7000-8000-000000000000";
     vi.mocked(sessionCatalog).mockResolvedValue([{ sessionId: id, cwd, title: "旧任务", currentModelId: "model-a" }]);
     let loaded = false;
+    let attempts = 0;
     let finishRecovery!: () => void;
-    vi.mocked(invoke).mockImplementation(async command => {
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
       if (command === "agent_session_workspace_status") {
         return loaded ? { cwd, status: "ready", loaded } : { cwd, status: "missing", loaded, recoverable: true };
       }
-      return null;
-    });
-    vi.mocked(client.agentRecoverSession)
-      .mockImplementationOnce(async () => {
+      if (command === "agent_recover_session") {
+        if ((args as { forSend?: boolean }).forSend) {
+          if (++attempts === 1) throw new Error("目录暂时不可写");
+          return new Promise(resolve => {
+            finishRecovery = () => { loaded = true; resolve({ modelId: "model-a" }); };
+          });
+        }
         handlers.onUpdate?.({ __sessionId: id, sessionUpdate: "user_message_chunk",
           content: { type: "text", text: "磁盘上的旧消息" }, _meta: { promptId: "old", isReplay: true } });
         return { modelId: "model-a", historyOnly: true };
-      })
-      .mockRejectedValueOnce(new Error("目录暂时不可写"))
-      .mockImplementationOnce(() => new Promise(resolve => {
-        finishRecovery = () => { loaded = true; resolve({ modelId: "model-a" }); };
-      }));
+      }
+      if (command === "knowledge_traces_load" && !loaded) throw new Error("当前会话尚未建立可信工作区绑定");
+      return null;
+    });
 
     await start();
     vi.stubGlobal("__TAURI_INTERNALS__", { metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } } });
@@ -1806,6 +1811,8 @@ describe("自动化会话模型同步", () => {
     const send = screen.getByRole("button", { name: "发送" });
     fireEvent.change(input, { target: { value: "继续原任务" } });
     await waitFor(() => expect(send).toBeEnabled());
+    expect(invoke).not.toHaveBeenCalledWith("knowledge_traces_load", expect.anything());
+    expect(screen.queryByText(/历史知识来源|工作目录可能已被重命名或删除/)).toBeNull();
     fireEvent.click(send);
     expect(await screen.findByText(/目录暂时不可写/)).toBeVisible();
     expect(input).toHaveValue("继续原任务");
@@ -1818,6 +1825,7 @@ describe("自动化会话模型同步", () => {
     expect(client.agentRecoverSession).toHaveBeenLastCalledWith(id, cwd, true);
     await act(async () => finishRecovery());
     await waitFor(() => expect(client.agentSend).toHaveBeenCalledExactlyOnceWith(id, "继续原任务", [], "继续原任务", expect.any(String)));
+    expect(invoke).toHaveBeenCalledWith("knowledge_traces_load", { sessionId: id, cursor: null });
     expect(client.agentNewSession).not.toHaveBeenCalled();
   });
 
@@ -1924,6 +1932,10 @@ describe("自动化会话模型同步", () => {
       fireEvent.click(screen.getByRole("button", { name: "搜索任务" }));
       const search = await screen.findByRole("dialog", { name: "搜索会话" });
       fireEvent.click(within(search).getByRole("button", { name: /旧任务/ }));
+      // The search dialog stays open until replay succeeds. Dismiss it to
+      // edit the draft while the native replay is still pending.
+      expect(within(search).getByText("正在打开…")).toBeVisible();
+      fireEvent.click(within(search).getByRole("button", { name: "关闭" }));
     }
 
     const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
@@ -1955,7 +1967,11 @@ describe("自动化会话模型同步", () => {
     expect(invoke).toHaveBeenCalledWith("knowledge_traces_load", { sessionId: id, cursor: null });
     if (scheduled) {
       await act(async () => rejectTraces(new Error("引用磁盘读取失败")));
-      expect(screen.getByText(/引用磁盘读取失败/)).toBeVisible();
+      const notice = screen.getByText("历史知识来源加载失败，不影响继续对话");
+      expect(notice.closest(".toast")).toHaveAttribute("role", "status");
+      expect(screen.queryByText(/引用磁盘读取失败/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "重试恢复知识来源" })).toBeNull();
+      expect(useKnowledgeStore.getState().traceLoadErrors[id]).toBeUndefined();
     }
     await waitFor(() => expect(send).toBeEnabled());
     expect(invoke).toHaveBeenCalledWith("agent_session_workspace_status", { sessionId: id, cwd: "/workspace" });

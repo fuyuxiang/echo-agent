@@ -84,6 +84,65 @@ it("使用当前投影复用驻留会话，引擎切换后重新恢复", async (
   ]);
 });
 
+it("只读回放清除旧提示并跳过知识来源，发送恢复工作目录后才加载", async () => {
+  const id = "history-only-traces";
+  const cwd = "/workspace/Tasks/task";
+  const trace = { selectedSources: ["personal"] };
+  useKnowledgeStore.getState().setTraceLoadError(id, "上次读取失败");
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "agent_recover_session") {
+      return { ...attachment("model-a"), historyOnly: !(args as { forSend?: boolean }).forSend };
+    }
+    if (command === "knowledge_traces_load") return { traces: { original: trace }, nextCursor: null };
+    return null;
+  });
+
+  await agentRecoverSession(id, cwd);
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("agent_recover_session", { sessionId: id, cwd });
+  expect(useKnowledgeStore.getState().traceLoadErrors[id]).toBeUndefined();
+
+  await agentRecoverSession(id, cwd, true);
+  expect(invoke).toHaveBeenCalledWith("knowledge_traces_load", { sessionId: id, cursor: null });
+  await vi.waitFor(() => expect(useKnowledgeStore.getState().turnTraces[id]).toEqual({ original: trace }));
+});
+
+it.each(["成功", "失败"])("切换为只读回放后忽略上一次知识来源请求迟到的%s结果", async outcome => {
+  const id = `late-trace-${outcome}`;
+  let finishTraces!: (page: unknown) => void;
+  let rejectTraces!: (error: Error) => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finishTraces = resolve;
+    rejectTraces = reject;
+  })).mockResolvedValueOnce({ ...attachment("model-a"), historyOnly: true });
+  const pending = restoreKnowledgeTraces(id);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("knowledge_traces_load", { sessionId: id, cursor: null }));
+  await agentRecoverSession(id, "/workspace");
+  if (outcome === "成功") finishTraces({ traces: { stale: { selectedSources: ["personal"] } }, nextCursor: null });
+  else rejectTraces(new Error("当前会话尚未建立可信工作区绑定"));
+  await pending;
+  expect(useKnowledgeStore.getState().turnTraces[id]).toBeUndefined();
+  expect(useKnowledgeStore.getState().traceLoadErrors[id]).toBeUndefined();
+});
+
+it("后台知识来源加载失败后，重开会话自动重读且不再提示旧错误", async () => {
+  const id = "retry-background-traces";
+  const trace = { selectedSources: ["organization"] };
+  let finish!: () => void;
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(attachment("model-a"))
+    .mockRejectedValueOnce(new Error("读取失败"))
+    .mockResolvedValueOnce(attachment("model-a"))
+    .mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ traces: { original: trace }, nextCursor: null });
+    }));
+  await agentRecoverSession(id, "/workspace");
+  await vi.waitFor(() => expect(useKnowledgeStore.getState().traceLoadErrors[id]).toBeTruthy());
+  await agentRecoverSession(id, "/workspace");
+  expect(useKnowledgeStore.getState().traceLoadErrors[id]).toBeUndefined();
+  finish();
+  await vi.waitFor(() => expect(useKnowledgeStore.getState().turnTraces[id]).toEqual({ original: trace }));
+});
+
 it("发送在只读历史加载结束后共用一次原会话恢复", async () => {
   const id = "missing-workspace";
   const cwd = "/workspace/Tasks/task";

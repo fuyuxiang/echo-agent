@@ -278,7 +278,10 @@ function attachSession(sessionId: string, cwd: string, forSend = false, reuseRes
     sessionLoads.delete(sessionId);
     // Citations have their own request ownership. A later open must read the
     // current model from the runtime even while those citations are loading.
-    if (attached) void restoreKnowledgeTraces(sessionId);
+    // A history-only replay has no live workspace binding. The next full
+    // attachment (including recovery on send) will load the citations.
+    if (attached?.historyOnly) invalidateKnowledgeTraceLoad(sessionId);
+    else if (attached) void restoreKnowledgeTraces(sessionId);
     const id = attached?.cursorRejected ? undefined : attached?.residentSessionId;
     useSessionStore.getState().finishHistoryReplay(sessionId, Boolean(attached), id ? { id, generation } : undefined);
   });

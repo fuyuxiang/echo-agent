@@ -14,7 +14,6 @@ import { canContinueInterruptedTurn, getExecutionNotice } from "@/lib/execution-
 import { getOpenSideChatThread, useSessionsStore } from "@/stores/sessions-store";
 import { useContinuationStore } from "@/stores/continuation-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
-import { restoreKnowledgeTraces } from "@/lib/knowledge-traces-client";
 import { createMarkdownHostConfig } from "@/lib/markdown-host";
 import { rewindExecute, rewindPoints, rewindUndoPreview, sessionContinue, type ContinuationRequest } from "@/lib/agent-client";
 import { continuationTargets, inheritedMessageIds, continuationAnchor, latestContinuationTarget } from "@/lib/session-continuation";
@@ -292,6 +291,13 @@ export function ChatView({
   const goal = useSessionStore(s => sessionId ? s.transcripts[sessionId]?.goal : undefined);
   const currentStageTitle = useSessionStore(s => sessionId ? s.transcripts[sessionId]?.executionStageTitle : undefined);
   const traceLoadError = useKnowledgeStore(state => sessionId ? state.traceLoadErrors[sessionId] : undefined);
+  useEffect(() => {
+    if (!sessionId || sessionRestoring || !traceLoadError || !onToast) return;
+    const knowledge = useKnowledgeStore.getState();
+    if (useSessionStore.getState().sessionId !== sessionId || knowledge.traceLoadErrors[sessionId] !== traceLoadError) return;
+    knowledge.setTraceLoadError(sessionId);
+    onToast(traceLoadError);
+  }, [sessionId, sessionRestoring, traceLoadError, onToast]);
   const agentMode = useSessionStore((s) => s.agentMode);
   const control = useSessionStore((s) => s.control);
   const awaitingQuestion = Boolean(useQuestionStore(selectQuestionForSession(sessionId)));
@@ -1611,10 +1617,6 @@ export function ChatView({
             {onRewound && <button type="button" disabled={retryBlocked} onClick={() => { void refreshContinuationSource(); }}>刷新原对话</button>}
             <button type="button" onClick={() => { if (sessionId) continuationOperations.current.delete(sessionId); refreshContinuation(value => value + 1); }}>关闭</button>
           </>}
-        </div>}
-        {traceLoadError && <div className="chatview__error-banner" role="alert">
-          <span>{traceLoadError}</span>
-          <button type="button" disabled={draftOnly} onClick={() => { if (sessionId) void restoreKnowledgeTraces(sessionId); }}>重试恢复知识来源</button>
         </div>}
         {sessionRestoreError && sessionRestoreError !== workspace.value?.message && <div className="chatview__error-banner" role="alert">
           <span className="chatview__error-text">{formatAgentError(sessionRestoreError) ?? sessionRestoreError}</span>

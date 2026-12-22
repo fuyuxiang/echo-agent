@@ -32,13 +32,14 @@ export function restoreKnowledgeTraces(sessionId: string): Promise<void> {
   const isCurrent = () => traceLoads.get(sessionId) === request;
   const request: Promise<void> = Promise.resolve()
     .then(() => hydrateKnowledgeTraces(sessionId, isCurrent))
-    .then(() => {
-      if (isCurrent()) useKnowledgeStore.getState().setTraceLoadError(sessionId);
-    }, error => {
-      if (isCurrent()) useKnowledgeStore.getState().setTraceLoadError(sessionId, `历史知识来源恢复失败：${String(error).replace(/^Error:\s*/, "")}。对话仍可继续，原记录已保留。`);
+    .catch(() => {
+      if (isCurrent()) useKnowledgeStore.getState().setTraceLoadError(sessionId, "历史知识来源加载失败，不影响继续对话");
     })
     .finally(() => { if (isCurrent()) traceLoads.delete(sessionId); });
   traceLoads.set(sessionId, request);
+  // A previous background failure does not describe this new attempt.
+  const knowledge = useKnowledgeStore.getState();
+  if (knowledge.traceLoadErrors[sessionId]) knowledge.setTraceLoadError(sessionId);
   return request;
 }
 
