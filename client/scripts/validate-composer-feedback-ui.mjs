@@ -56,13 +56,13 @@ try {
         const centered = await page.evaluate(() => {
           const rect = selector => { const r=document.querySelector(selector).getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom}; };
           // Collapsing the sidebar reserves a separate window-controls row.
-          return {main:rect(".home"),group:rect(".home__inner"),card:rect(".echo-composer"),header:rect(".home__header")};
+          return {main:rect(".home"),group:rect(".home__inner"),card:rect(".echo-composer"),header:rect(".home__header"),workspace:rect(".echo-composer__workspace-header")};
         });
         const context = JSON.stringify({width,height,font,theme,collapsed,...centered});
         assert(Math.abs(centered.group.x + centered.group.width/2 - centered.main.x - centered.main.width/2) < 2, `Home entry is not horizontally centered: ${context}`);
         assert(Math.abs(centered.group.y + centered.group.height/2 - centered.main.y - centered.main.height/2) < 2, `Home entry is not vertically centered: ${context}`);
         assert(centered.card.width <= 880.5, "Home card is too wide on large windows");
-        assert(centered.card.y - centered.header.bottom >= 23.5, "Home title and composer lack breathing room");
+        assert(centered.workspace.y - centered.header.bottom >= 23.5, "Home title and composer lack breathing room");
         centeredEvidence.push({width,height,font,theme,collapsed,...centered});
         if (!collapsed && ((font===13 && theme==="light") || (width===1440 && font===18 && theme==="dark"))) {
           await input.evaluate(element => element.blur());

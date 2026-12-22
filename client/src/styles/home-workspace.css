@@ -108,9 +108,21 @@
 .home__pending-row .waiting-indicator { align-self: center; margin-block-start: 0; }
 
 .echo-composer-wrap--home {
+  position: relative;
   padding: 0;
   border-radius: var(--echo-radius-dialog);
   background: transparent;
+}
+
+.echo-composer__workspace-header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin-inline: 12px;
+  margin-block-end: -8px;
+  padding: 4px 4px 12px;
+  border-radius: var(--echo-radius-card) var(--echo-radius-card) 0 0;
+  background: var(--echo-surface-conversation);
 }
 
 .echo-composer {

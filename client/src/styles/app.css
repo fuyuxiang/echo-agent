@@ -6891,7 +6891,7 @@ button.diff__path {
   color: var(--echo-color-text-brand-default);
   flex-shrink: 0;
 }
-/* Optional folder binding stays a plain footer control with a separate, named clear action. */
+/* Optional folder binding uses a separate, named clear action. */
 .workspace-picker { align-items: center; flex-wrap: wrap; min-width: 0; max-width: 180px; border-radius: 8px; }
 .workspace-picker__trigger { min-width: 0; max-width: 100%; gap: 6px; }
 .workspace-picker__trigger > svg { flex: none; }

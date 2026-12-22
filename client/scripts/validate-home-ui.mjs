@@ -8,6 +8,7 @@ const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-home-review-")));
 const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
 const initialHint = "描述你的任务，/ 查找命令，@ 引用文件";
+const workspaceLabel = "选择工作区";
 const evidence = [];
 
 async function verifyHomeMentions(page, input, width, theme) {
@@ -134,7 +135,7 @@ try {
     await input.waitFor();
     await page.waitForFunction(() => document.activeElement?.matches(".echo-composer__input"),
       null, { timeout: 5000 });
-    assert.ok(await page.getByRole("button", { name: /^自动工作区/ }).isVisible());
+    assert.ok(await page.getByRole("button", { name: workspaceLabel, exact: true }).isVisible());
     assert.equal(await page.getByRole("button", { name: "取消选择工作目录", exact: true }).count(), 0);
     const applyFont = () => page.evaluate(font => {
       document.documentElement.style.fontSize = `${16 * font / 13}px`;
@@ -146,6 +147,8 @@ try {
       const geometry = await page.evaluate(() => {
         const title = document.querySelector(".home__title");
         const composer = document.querySelector(".home .echo-composer");
+        const workspaceHeader = document.querySelector(".echo-composer__workspace-header");
+        const workspace = document.querySelector(".workspace-picker__trigger");
         const home = document.querySelector(".home");
         const rect = element => {
           const { x, y, width, height, bottom, right } = element.getBoundingClientRect();
@@ -153,6 +156,7 @@ try {
         };
         return {
           title: rect(title), composer: rect(composer), home: rect(home),
+          workspace: rect(workspace), workspaceHeader: rect(workspaceHeader),
           titleAlign: getComputedStyle(title).textAlign,
           titleFamily: getComputedStyle(title).fontFamily,
           inputAlign: getComputedStyle(composer.querySelector("textarea")).textAlign,
@@ -172,8 +176,10 @@ try {
         `${width}/${theme}/${state}: title and composer must share a center line`);
       assert.ok(geometry.title.y >= geometry.home.y - 1, `${state}: title must remain reachable`);
       assert.ok(geometry.composer.x >= geometry.home.x && geometry.composer.right <= geometry.home.right + 1);
-      const gap = geometry.composer.y - geometry.title.bottom;
+      const gap = geometry.workspaceHeader.y - geometry.title.bottom;
       assert.ok(gap >= 20 && gap <= 40, `${state}: unexpected title spacing ${gap}`);
+      assert.ok(geometry.workspace.bottom <= geometry.composer.y, `${state}: workspace must sit above the composer`);
+      assert.ok(await page.locator(".echo-composer__footer").getByRole("button", { name: /^请求批准/ }).isVisible());
       await page.screenshot({ path: join(output, `home-${width}-${theme}-${font}-${state}.png`) });
       evidence.push({ width, height, theme, font, state, geometry });
     };
@@ -320,7 +326,7 @@ try {
       await page.getByRole("button", { name: "打开模型设置", exact: true }).waitFor();
       assert.equal(await page.locator(".echo-composer__input").isVisible(), false);
       assert.equal(await page.locator(".model-selector__trigger").count(), 0);
-      assert.ok(await page.getByRole("button", { name: /^自动工作区/ }).isDisabled());
+      assert.ok(await page.getByRole("button", { name: workspaceLabel, exact: true }).isDisabled());
       assert.ok(await page.getByRole("button", { name: "请求批准", exact: true }).isDisabled());
       await inspect("no-model");
 

@@ -1392,6 +1392,7 @@ export function Composer({
   const [caretAfterSkill, setCaretAfterSkill] = useState(false);
   const [mentionInputFocused, setMentionInputFocused] = useState(false);
   const composerRef = useRef<HTMLElement>(null);
+  const composerWrapRef = useRef<HTMLDivElement>(null);
   const mentionCwd = catalogCwd;
   const mentionsEnabled = mentionInputFocused && !draftOnly && canEditDraft && !awaitingQuestion && !disabled && !expandedDraft;
   const mentionCandidates = useWorkspaceMentions(mentionCwd, mentionsEnabled && filePaths === undefined && Boolean(atTokenAtCursor(text, cursorPos)));
@@ -1590,14 +1591,49 @@ export function Composer({
     : controlCommand ? `${controlCommand === "pause" ? "暂停" : "停止"}当前执行`
     : streaming ? "加入队列，当前任务完成后发送（Enter）"
     : sending ? "正在发送" : "发送消息";
+  const workspacePicker = showMeta && !permissionInline && !assistantChat && onSelectWorkspace && (
+    <WorkspacePicker
+      cwd={cwd}
+      onSelectWorkspace={selectWorkspace}
+      automaticWorkspace={automaticWorkspace}
+      defaultWorkspaceCwd={defaultWorkspaceCwd}
+      projectDefault={projectWorkspaceDefault}
+      selectionKey={draftKey}
+      workspaceErrorId={workspaceError ? workspaceErrorId : undefined}
+      disabled={composerUnavailable || disabled || sending}
+      onBusyChange={busy => { workspacePickingRef.current = busy; setWorkspacePicking(busy); }}
+      emptyLabel={homeLayout ? "选择工作区" : undefined}
+    />
+  );
+  const workspaceInHeader = homeLayout && Boolean(workspacePicker);
+  const workspaceNotice = workspaceError && (
+    <p id={workspaceErrorId} role="alert" className="echo-composer-meta__workspace-error">{workspaceError}</p>
+  );
+  const slashCommands = slashCommandsEnabled && apiReady && !streaming && workspaceStatus !== "checking" && (
+    <SlashCommands
+      ref={slashCommandsRef}
+      text={text}
+      cursor={slashCursor}
+      sessionId={commandSessionId}
+      workspaceUnavailable={workspaceUnavailable}
+      cwd={cwd}
+      refreshKey={commandRefreshKey}
+      onPick={handleSlashPick}
+    />
+  );
 
   return (
     <div
+      ref={composerWrapRef}
       className={
         "echo-composer-wrap" + (homeLayout ? " echo-composer-wrap--home" : "")
       }
     >
       {Object.keys(storageErrors).length > 0 && <div role="alert" className="composer-storage-error">本机保存失败，当前输入仍保留在窗口中。请先复制内容或到「设置 → 数据管理 → 完整数据备份与恢复」导出备份，再重试保存。{Object.values(storageErrors)[0]}</div>}
+      {workspaceInHeader && <div className="echo-composer__workspace-header">
+        {workspacePicker}
+        {workspaceNotice}
+      </div>}
       <section
         ref={composerRef}
         className={composerCls}
@@ -1795,23 +1831,11 @@ export function Composer({
             event.stopPropagation();
             setExpandedDraft({ scope: draftKey === undefined ? undefined : String(draftKey), selection: inputSelection() });
           }}>展开编辑</button>}
-        {/* Slash-command autocomplete */}
-        {slashCommandsEnabled && apiReady && !streaming && workspaceStatus !== "checking" && (
-          <SlashCommands
-            ref={slashCommandsRef}
-            text={text}
-            cursor={slashCursor}
-            sessionId={commandSessionId}
-            workspaceUnavailable={workspaceUnavailable}
-            cwd={cwd}
-            refreshKey={commandRefreshKey}
-            onPick={handleSlashPick}
-          />
-        )}
+        {!workspaceInHeader && slashCommands}
         {mentionsEnabled && <AtMentionMenu
           key={JSON.stringify([draftKey, mentionCwd])}
           ref={atMenuRef}
-          anchorRef={composerRef}
+          anchorRef={workspaceInHeader ? composerWrapRef : composerRef}
           text={text}
           cursor={cursorPos}
           filePaths={filePaths ?? mentionCandidates.filePaths}
@@ -1865,23 +1889,11 @@ export function Composer({
             {leadingTools}
             {showMeta && !permissionInline && (
               <div className="echo-composer-meta" role="group" aria-label="任务执行设置">
-                {onSelectWorkspace && (
-                  <WorkspacePicker
-                    cwd={cwd}
-                    onSelectWorkspace={selectWorkspace}
-                    automaticWorkspace={automaticWorkspace}
-                    defaultWorkspaceCwd={defaultWorkspaceCwd}
-                    projectDefault={projectWorkspaceDefault}
-                    selectionKey={draftKey}
-                    workspaceErrorId={workspaceError ? workspaceErrorId : undefined}
-                    disabled={composerUnavailable || disabled || sending}
-                    onBusyChange={busy => { workspacePickingRef.current = busy; setWorkspacePicking(busy); }}
-                  />
-                )}
+                {!workspaceInHeader && workspacePicker}
                 <PermissionPicker onToast={onToast} sessionId={commandSessionId}
                   deferred={workspaceUnavailable}
                   disabled={draftOnly || composerUnavailable || permissionDisabled} />
-                {workspaceError && <p id={workspaceErrorId} role="alert" className="echo-composer-meta__workspace-error">{workspaceError}</p>}
+                {!workspaceInHeader && workspaceNotice}
               </div>
             )}
             {permissionInline && (permissionControl ?? <PermissionPicker onToast={onToast} sessionId={commandSessionId} deferred={workspaceUnavailable} />)}
@@ -1958,6 +1970,7 @@ export function Composer({
           </div>
         </div>
       </section>
+      {workspaceInHeader && slashCommands}
       {workspaceDialog}
       {installSkillOpen && createPortal(
         <Suspense fallback={null}>

@@ -135,7 +135,7 @@ try {
     const chosenPath = "/review/" + "用于检查长文件夹名称的交付资料".repeat(3);
     await page.goto(`${base}?surface=home&automaticWorkspace=1&pickedFolder=${encodeURIComponent(chosenPath)}&theme=${theme}`);
     if (width < 900) await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
-    const picker = page.getByRole("button", { name: "自动工作区：点击为本次任务选择固定目录", exact: true });
+    const picker = page.getByRole("button", { name: "选择工作区", exact: true });
     const draft = page.getByRole("textbox", { name: "输入问题或任务", exact: true });
     await draft.fill("保留目录选择前的任务草稿");
     assert.equal(await picker.getAttribute("data-tip"), "每个任务自动分配独立文件夹；点击为本次任务选择固定目录");
@@ -170,8 +170,12 @@ try {
     await page.waitForFunction(() => window.workspacePickerCalls.length === 3);
     assert.equal(await page.evaluate(() => window.workspacePickerCalls[2].suggestedPath), chosenPath);
     assert.equal(await draft.inputValue(), "保留目录选择前的任务草稿");
+    await draft.fill("/");
+    await page.locator(".slash-commands").waitFor();
+    await chosen.click({ trial: true });
     // Only relative references require confirmation, including clearing a binding.
     await draft.fill("请检查 @src/index.ts");
+    await page.getByTestId("at-menu").waitFor();
     await clear.click();
     const confirmation = page.getByRole("dialog", { name: "更改草稿的工作目录？", exact: true });
     await confirmation.waitFor();
@@ -183,10 +187,9 @@ try {
     assert.equal(await draft.inputValue(), "请检查 @src/index.ts");
   }
   await page.goto(`${base}?surface=home&automaticWorkspace=1&state=loading`);
-  assert.ok(await page.getByRole("button", {name:"自动工作区：点击为本次任务选择固定目录",exact:true}).isDisabled());
+  assert.ok(await page.getByRole("button", { name: "选择工作区", exact: true }).isDisabled());
 
-  // With a wide sidebar and large text, selecting an expert must leave the
-  // folder and permission controls in their original footer positions.
+  // An expert badge must not shift the folder or permission control within its row.
   const tight = await browser.newPage({ viewport: { width: 1024, height: 680 } });
   await tight.addInitScript(() => {
     Object.defineProperty(navigator, "userAgent", { value: `${navigator.userAgent} Macintosh` });
@@ -200,14 +203,17 @@ try {
   await tight.evaluate(() => { document.documentElement.style.fontSize = `${(16 * 18) / 13}px`; });
   await tight.locator(".workspace-picker__trigger").click();
   await tight.waitForFunction(path => document.querySelector(".workspace-picker__trigger")?.getAttribute("data-tip") === `${path}（点击更换）`, tightPath);
-  const footerLayout = () => tight.evaluate(() => {
-    const footer = document.querySelector(".echo-composer__footer").getBoundingClientRect();
-    return [".workspace-picker__trigger", ".permission-picker__trigger"].map(selector => {
+  const controlsLayout = () => tight.evaluate(() => {
+    return [
+      [".workspace-picker__trigger", ".echo-composer__workspace-header"],
+      [".permission-picker__trigger", ".echo-composer__footer"],
+    ].map(([selector, rowSelector]) => {
       const rect = document.querySelector(selector).getBoundingClientRect();
-      return [rect.left - footer.left, rect.top - footer.top];
+      const row = document.querySelector(rowSelector).getBoundingClientRect();
+      return [rect.left - row.left, rect.top - row.top];
     });
   });
-  const footerBeforeExpert = await footerLayout();
+  const controlsBeforeExpert = await controlsLayout();
   await tight.evaluate(async () => {
     const { usePendingExpertStore } = await import("/src/stores/pending-expert-store.ts");
     usePendingExpertStore.getState().set({
@@ -221,7 +227,7 @@ try {
   const removeExpert = tight.locator(".echo-composer__expert-badge__remove");
   await removeExpert.waitFor();
   assert.equal(await removeExpert.count(), 1);
-  assert.deepEqual(await footerLayout(), footerBeforeExpert);
+  assert.deepEqual(await controlsLayout(), controlsBeforeExpert);
   const tightLayout = await tight.evaluate(() => {
     const box = selector => document.querySelector(selector).getBoundingClientRect();
     const trigger = box(".workspace-picker__trigger");

@@ -9,7 +9,7 @@ import { friendlyError } from "@/lib/error-format";
  * their fixed directory; this control never navigates through session history. */
 export function WorkspacePicker({
   cwd, onSelectWorkspace, disabled = false, automaticWorkspace = false,
-  defaultWorkspaceCwd, projectDefault, workspaceErrorId, onBusyChange, selectionKey,
+  defaultWorkspaceCwd, projectDefault, workspaceErrorId, onBusyChange, selectionKey, emptyLabel,
 }: {
   cwd?: string;
   onSelectWorkspace: (cwd: string, trigger?: HTMLButtonElement | null) => void;
@@ -19,6 +19,7 @@ export function WorkspacePicker({
   projectDefault?: { cwd?: string };
   workspaceErrorId?: string;
   onBusyChange?: (busy: boolean) => void;
+  emptyLabel?: string;
   /** Invalidate native results when navigation reuses the same control. */
   selectionKey?: string | number;
 }) {
@@ -39,6 +40,7 @@ export function WorkspacePicker({
     return () => { mounted.current = false; };
   }, []);
   const directory = automaticWorkspace ? undefined : cwd || projectDefault?.cwd;
+  const unselectedLabel = emptyLabel ?? (automaticWorkspace ? "自动工作区" : "工作目录");
   const selected = Boolean(directory);
   const canClear = selected && (projectDefault ? directory !== projectDefault.cwd : Boolean(defaultWorkspaceCwd));
   const error = pickError?.scope === scope ? pickError.message : undefined;
@@ -79,7 +81,7 @@ export function WorkspacePicker({
       disabled={disabled || picking} aria-busy={picking}
       aria-label={directory
         ? `工作目录：${displayPath(directory)}。点击更换`
-        : automaticWorkspace ? "自动工作区：点击为本次任务选择固定目录" : "工作目录"}
+        : emptyLabel ?? (automaticWorkspace ? "自动工作区：点击为本次任务选择固定目录" : "工作目录")}
       aria-describedby={[workspaceErrorId, error ? errorId : undefined].filter(Boolean).join(" ") || undefined}
       aria-invalid={Boolean(workspaceErrorId || error) || undefined}
       data-tip={directory
@@ -90,8 +92,7 @@ export function WorkspacePicker({
       <Folder size={14} strokeWidth={1.75} aria-hidden="true" />
       <span className="workspace-picker__label">{picking
         ? "正在选择…"
-        : directory ? attachmentBasename(displayPath(directory))
-          : automaticWorkspace ? "自动工作区" : "工作目录"}</span>
+        : directory ? attachmentBasename(displayPath(directory)) : unselectedLabel}</span>
     </button>
     {canClear && <button type="button" className="workspace-picker__clear" disabled={disabled || picking}
       aria-label={projectDefault ? "使用项目工作目录" : "取消选择工作目录"}
