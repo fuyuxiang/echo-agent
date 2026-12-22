@@ -54,8 +54,11 @@ try {
       await page.keyboard.press("Tab");
       assert.equal(await pickDirectory.evaluate(button => button === document.activeElement), true);
       await page.keyboard.press("Enter");
-      await directory.getByText("/review/workspace", { exact: true }).waitFor();
       await directory.getByText("workspace", { exact: true }).waitFor();
+      assert.equal(await directory.getByText("/review/workspace", { exact: true }).count(), 0);
+      const clearDirectory = directory.getByRole("button", { name: "清除选择", exact: true });
+      assert.equal(await directory.getByRole("button").count(), 1);
+      assert.equal(await clearDirectory.evaluate(button => button === document.activeElement), true);
       await projectName.fill("产品整理");
       await instructions.fill("保留项目约定");
       assert.equal(await create.isEnabled(), true);
@@ -63,8 +66,8 @@ try {
       assert(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height);
       assert.equal(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
       await page.screenshot({ path: join(output, `${width}-${theme}-project-directory.png`) });
-      await directory.getByRole("button", { name: "恢复自动创建" }).click();
-      await directory.getByText("自动创建项目目录", { exact: true }).waitFor();
+      await clearDirectory.click();
+      await directory.getByText("留空时自动创建项目目录", { exact: true }).waitFor();
       assert.equal(await pickDirectory.evaluate(button => button === document.activeElement), true);
       const addConnector = dialog.getByRole("button", { name: "添加连接器", exact: true });
       await addConnector.click();

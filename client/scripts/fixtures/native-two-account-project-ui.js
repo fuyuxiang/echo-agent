@@ -193,7 +193,8 @@ window.__echoTwoAccountProjectUi = async scope => {
       const form = await wait(() => dialog('新建项目'), 'Native create project dialog');
       await write('project-workspace-picker-ready.json', { nonce: scope.nonce, cwd: scope.cwd });
       await click(() => form, '选择本机文件夹');
-      await wait(() => text(form.querySelector('.create-project-directory__summary small')) === scope.cwd,
+      const folderName = scope.cwd.split(/[\\/]/).filter(Boolean).at(-1);
+      await wait(() => text(form.querySelector('.create-project-directory__name')) === folderName,
         'Project folder selected in the native picker', 90_000);
       await checkpoint('owner-native-workspace', { workspace: scope.cwd, viaNativePicker: true });
       set(form.querySelector('#create-project-name'), state.projectName);

@@ -5769,20 +5769,33 @@ button.diff__path {
 .create-project-dialog .create-colleague-label { color: var(--echo-text-strong); font-weight: 600; }
 .create-project-dialog .create-colleague-textarea { font-family: inherit; line-height: 1.55; }
 .create-project-directory {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
   gap: var(--echo-spacing-3);
-  padding: var(--echo-spacing-3);
+  padding: var(--echo-spacing-5) var(--echo-spacing-4);
   border: 1px solid var(--echo-border-default);
   border-radius: var(--echo-radius-control);
   font-size: var(--echo-ui-text-size);
 }
-.create-project-directory__summary { display: flex; flex: 1 1 12rem; min-width: 0; align-items: center; gap: var(--echo-spacing-3); font-weight: 500; }
+.create-project-directory--selected { justify-items: stretch; padding-block: var(--echo-spacing-3); }
+.create-project-directory__summary { display: flex; align-items: center; gap: var(--echo-spacing-3); }
 .create-project-directory__summary > svg { flex: none; color: var(--echo-text-medium); }
-.create-project-directory__summary > div { min-width: 0; overflow-wrap: anywhere; }
-.create-project-directory__summary small { display: block; color: var(--echo-text-medium); font-size: var(--echo-caption-size); font-weight: 400; }
-.create-project-directory__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--echo-spacing-2); margin-left: auto; }
+.create-project-directory__status { min-width: 0; }
+.create-project-directory__status small { color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
+.create-project-directory__name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.create-project-directory__clear { display: grid; place-items: center; flex: none; margin-inline-start: auto; }
+.create-project-directory__pick.pd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--echo-spacing-2);
+  border-color: transparent;
+  border-radius: var(--echo-radius-full);
+  background: var(--echo-bg-hover);
+  color: var(--echo-text-strong);
+}
+.create-project-directory__pick.pd-btn:enabled:hover { background: var(--echo-bg-active); }
 .create-project-capabilities { display: grid; gap: var(--echo-spacing-2); }
 /* 配置行 + chip + picker */
 .proj-config-row { border: 1px solid var(--echo-border-default, #ececec); border-radius: 10px; padding: 6px 12px; }

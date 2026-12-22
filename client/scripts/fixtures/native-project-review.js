@@ -228,7 +228,8 @@ window.__echoNativeProjectReview = async scope => {
       await stage('native-folder-selection', async () => {
         await call('write_text_file', { path: 'project-workspace-picker-ready.json', workspaceRoot: scope.cwd, content: JSON.stringify({ nonce: scope.nonce, cwd: scope.cwd }) });
         await click(() => d, '选择本机文件夹');
-        await wait(() => d.querySelector('.create-project-directory__summary small')?.textContent === scope.cwd, 'Native project folder selected');
+        const folderName = scope.cwd.split(/[\\/]/).filter(Boolean).at(-1);
+        await wait(() => d.querySelector('.create-project-directory__name')?.textContent === folderName, 'Native project folder selected');
         return { cwd: scope.cwd, via: 'production native folder picker' };
       });
       await accountCheck();

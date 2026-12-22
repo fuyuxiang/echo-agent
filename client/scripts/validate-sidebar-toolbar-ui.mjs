@@ -227,7 +227,7 @@ try {
       await row.getByRole("button", { name: "已重命名的项目", exact: true }).waitFor();
       await create.click();
       const creation = projects.getByRole("dialog", { name: "新建项目", exact: true });
-      await creation.getByText("自动创建项目目录", { exact: true }).waitFor();
+      await creation.getByText("留空时自动创建项目目录", { exact: true }).waitFor();
       await creation.getByRole("textbox", { name: "项目名称" }).fill("独立目录验收项目");
       await creation.getByRole("button", { name: "创建项目", exact: true }).click();
       await creation.waitFor({ state: "hidden" });

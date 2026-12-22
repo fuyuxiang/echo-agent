@@ -6,6 +6,7 @@ import { ManagementToolbar } from "./PageToolbar";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -13,7 +14,7 @@ import { MoreDotsIcon } from "@/foundation/components/Icon/icons";
 import { ActionMenu } from "./ActionMenu";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta, type ProjectTab, type RefItem } from "@/stores/projects-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { FolderOpen, X } from "lucide-react";
+import { FolderOpen, FolderPlus, X } from "lucide-react";
 import {
   ConfigRow,
   RefPickerDialog,
@@ -464,6 +465,7 @@ function CreateProjectDialog({
   const [saving, setSaving] = useState(false);
   const [pickingDirectory, setPickingDirectory] = useState(false);
   const directoryButton = useRef<HTMLButtonElement>(null);
+  const restoreDirectoryFocus = useRef(false);
   const projectId = useRef<string>();
   const pendingProject = useRef<string>();
   const [instructions, setInstructions] = useState("");
@@ -473,8 +475,7 @@ function CreateProjectDialog({
   const [pickerFor, setPickerFor] = useState<null | "connectors" | "experts" | "skills">(null);
   const picker = useProjectPickerOptions(directory);
   const busy = saving || pickingDirectory;
-  const visibleDirectory = directory ? displayPath(directory) : "";
-  const directoryName = basenameOf(visibleDirectory.replace(/[\\/]+$/, "")) || visibleDirectory;
+  const directoryName = directory ? basenameOf(displayPath(directory).replace(/[\\/]+$/, "")) || "根目录" : "";
   const { requestClose, closeDialog } = useUnsavedClose({
     dirty: Boolean(name || directory || instructions || connectors.length || experts.length || skills.length),
     busy,
@@ -483,16 +484,23 @@ function CreateProjectDialog({
   const cancel = requestClose;
   const dialogRef = useModalFocus<HTMLFormElement>(true, cancel);
 
+  useLayoutEffect(() => {
+    if (busy || !restoreDirectoryFocus.current) return;
+    restoreDirectoryFocus.current = false;
+    directoryButton.current?.focus();
+  }, [busy, directory]);
+
   const chooseDirectory = async () => {
     if (busy) return;
     setPickingDirectory(true);
     setError("");
     try {
-      const selected = await filesystemPickDirectory(directory ?? pickerStartDirectory);
+      const selected = await filesystemPickDirectory(pickerStartDirectory);
       if (selected) setDirectory(selected);
     } catch (error) {
       setError(`选择文件夹失败：${String(error).replace(/^Error:\s*/, "")}`);
     } finally {
+      restoreDirectoryFocus.current = true;
       setPickingDirectory(false);
     }
   };
@@ -556,24 +564,31 @@ function CreateProjectDialog({
           </div>
           <div className="create-colleague-field">
             <span id="create-project-directory-label" className="create-colleague-label">工作目录 <span className="proj-config-row__opt">（可选）</span></span>
-            <div className="create-project-directory" role="group" aria-labelledby="create-project-directory-label">
-              <div className="create-project-directory__summary" aria-live="polite">
-                <FolderOpen size={18} aria-hidden="true" />
-                <div>
-                  <span>{directory ? directoryName : "自动创建项目目录"}</span>
-                  {directory && visibleDirectory !== directoryName && <small title={visibleDirectory}>{visibleDirectory}</small>}
+            <div className={`create-project-directory${directory ? " create-project-directory--selected" : ""}`} role="group" aria-labelledby="create-project-directory-label">
+              <div className="create-project-directory__summary">
+                {directory && <FolderOpen size={17} aria-hidden="true" />}
+                <div className="create-project-directory__status" aria-live="polite">
+                  {directory ? <span className="create-project-directory__name" title={directoryName}>{directoryName}</span>
+                    : <small>留空时自动创建项目目录</small>}
                 </div>
+                {directory && <button
+                  ref={directoryButton}
+                  type="button"
+                  className="pd-btn pd-btn--ghost pd-btn--icon create-project-directory__clear"
+                  aria-label="清除选择"
+                  title="清除选择"
+                  disabled={busy}
+                  onClick={() => {
+                    restoreDirectoryFocus.current = true;
+                    setDirectory(undefined);
+                    setError("");
+                  }}
+                ><X size={16} aria-hidden="true" /></button>}
               </div>
-              <div className="create-project-directory__actions">
-                <button ref={directoryButton} type="button" className="pd-btn" disabled={busy} onClick={() => void chooseDirectory()}>
-                  {directory ? "更换文件夹" : "选择本机文件夹"}
-                </button>
-                {directory && <button type="button" className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => {
-                  directoryButton.current?.focus();
-                  setDirectory(undefined);
-                  setError("");
-                }}>恢复自动创建</button>}
-              </div>
+              {!directory && <button ref={directoryButton} type="button" className="pd-btn create-project-directory__pick" disabled={busy} onClick={() => void chooseDirectory()}>
+                <FolderPlus size={16} aria-hidden="true" />
+                选择本机文件夹
+              </button>}
             </div>
           </div>
           <div className="create-colleague-field">
