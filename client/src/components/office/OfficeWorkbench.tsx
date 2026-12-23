@@ -120,7 +120,15 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     if (!node || !shell) return;
     const measure = () => {
       const rect = node.getBoundingClientRect();
-      setDimensions({ width: node.clientWidth, height: node.clientHeight, outerWidth: rect.width || node.offsetWidth, outerHeight: rect.height || node.offsetHeight, shell: shell.clientWidth });
+      const outerWidth = rect.width || node.offsetWidth;
+      const outerHeight = rect.height || node.offsetHeight;
+      // clientWidth/clientHeight round fractional layout sizes to integers, so
+      // an auto-fit page sized from them can overflow the real content box by a
+      // subpixel and toggle scrollbars every frame. Derive the content box from
+      // the border box minus the scrollbar/gutter instead.
+      const gutterX = Math.max(0, Math.round(outerWidth - node.clientWidth));
+      const gutterY = Math.max(0, Math.round(outerHeight - node.clientHeight));
+      setDimensions({ width: outerWidth - gutterX, height: outerHeight - gutterY, outerWidth, outerHeight, shell: shell.clientWidth });
     };
     measure(); const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure); observer?.observe(node); observer?.observe(shell);
     return () => observer?.disconnect();

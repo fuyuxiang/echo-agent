@@ -127,6 +127,24 @@ describe('document workbench ownership and controls', () => {
     await screen.findByText('Slide');
     expect(slides.container.querySelector('.office-workbench__viewport')).not.toHaveClass('office-workbench__viewport--stable-gutter');
   });
+  it('sizes auto-fit pages from the fractional content box instead of rounded client dimensions', async () => {
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 418.667, height: 573, top: 0, left: 0, right: 418.667, bottom: 573, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      mocks.load.mockResolvedValueOnce(documentModel(['Slide']));
+      const view = render(<OfficeWorkbench filename="deck.pptx" content="bytes" />);
+      const article = await screen.findByRole('article');
+      // 418.667px outer width leaves 370.667px after padding; whole-device-pixel fit uses 370px.
+      expect(Number(article.dataset.width)).toBe(370);
+      const stage = view.container.querySelector<HTMLElement>('.office-workbench__stage')!;
+      expect(parseFloat(stage.style.width)).toBeCloseTo(418.667, 3);
+      expect(Number(article.dataset.width) + 48).toBeLessThanOrEqual(parseFloat(stage.style.width));
+      expect(view.container.querySelector('.office-workbench__viewport')).not.toHaveClass('office-workbench__viewport--stable-gutter');
+    } finally {
+      rect.mockRestore();
+    }
+  });
   it('supports page navigation, search, zoom and leaving fullscreen when hidden', async () => {
     mocks.load.mockResolvedValue(documentModel());
     const props = { filename: 'deck.pptx', content: 'bytes' };
