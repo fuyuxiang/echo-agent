@@ -130,9 +130,9 @@ jobs:
           pip install -e ".[all,dev]" pip-audit
 
       - name: Audit all installed Python dependencies
-        # The project itself is an unpublished editable checkout; skip only that
-        # local entry while auditing every installed direct/transitive dependency.
-        run: pip-audit --skip-editable
+        # The script reports the unfixed Pillow advisory as a warning only
+        # while the Runtime and bundled skills have no ImageMath references.
+        run: python ../scripts/audit_python.py
 
       - name: Audit vendored Python components
         # Audit upstream FastEmbed itself without resolving its old Pillow cap.

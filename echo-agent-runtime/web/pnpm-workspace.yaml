@@ -13,7 +13,7 @@
 allowBuilds:
   esbuild: true
 
-# Security floors for build-time transitive dependencies. Keep them here so
+# Security floors for transitive dependencies. Keep them here so
 # pnpm 10 and 11 enforce the same constraints when refreshing the lockfile.
 overrides:
   browserslist: ^4.28.7
@@ -21,4 +21,6 @@ overrides:
   nanoid@^3: ^3.3.18
   semver@^6: ^6.3.2
   source-map-js: ^1.2.2
+  "jsdom@^25>parse5": ^8.1.1
   "jsdom@^25>ws": ^8.23.1
+  "recharts@^3>es-toolkit": ^1.53.1
