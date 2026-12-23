@@ -81,6 +81,30 @@ describe('document workbench ownership and controls', () => {
       else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
     }
   });
+  it('re-fits the page when the device pixel ratio changes between displays', async () => {
+    let ratio = 1, resolutionChange: (() => void) | undefined;
+    const originalRatio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+      addEventListener: (_type: string, callback: () => void) => { resolutionChange = callback; },
+      removeEventListener: vi.fn(),
+    }) as unknown as MediaQueryList);
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => ratio });
+    try {
+      const model = { ...documentModel(['PDF page']), kind: 'pdf' as const, pages: [{ label: '第 1 页', text: 'PDF page', width: 595, height: 842 }] };
+      mocks.load.mockResolvedValue(model);
+      render(<OfficeWorkbench filename="report.pdf" content="bytes" />);
+      const article = await screen.findByRole('article');
+      expect(article.dataset.width).toBe('595');
+      ratio = 1.25;
+      act(() => resolutionChange?.());
+      expect(Number(article.dataset.width) * 1.25).toBeCloseTo(Math.floor(595 * 1.25), 8);
+      expect(article.dataset.height).toBe('841.6');
+    } finally {
+      media.mockRestore();
+      if (originalRatio) Object.defineProperty(window, 'devicePixelRatio', originalRatio);
+      else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
+    }
+  });
   it('supports page navigation, search, zoom and leaving fullscreen when hidden', async () => {
     mocks.load.mockResolvedValue(documentModel());
     const props = { filename: 'deck.pptx', content: 'bytes' };

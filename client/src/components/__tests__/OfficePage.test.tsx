@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { OfficePreview } from "@/lib/office-preview";
 import OfficePage from "../office/OfficePage";
@@ -57,4 +57,28 @@ it("paints a smaller PDF canvas after the previous zoom returned a rendering err
   expect(renderPdf.mock.calls[1]?.[2]).toBe(476);
   await waitFor(() => expect(view.container.querySelector(".office-page")).toHaveAttribute("data-page-rendered", "true"));
   expect(view.queryByRole("alert")).toBeNull();
+});
+
+it("repaints a PDF at the new pixel ratio when display scaling changes without a width change", async () => {
+  let ratio = 1, resolutionChange: (() => void) | undefined;
+  const originalRatio = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+  const media = vi.spyOn(window, "matchMedia").mockImplementation(() => ({
+    addEventListener: (_type: string, callback: () => void) => { resolutionChange = callback; },
+    removeEventListener: vi.fn(),
+  }) as unknown as MediaQueryList);
+  Object.defineProperty(window, "devicePixelRatio", { configurable: true, get: () => ratio });
+  try {
+    const renderPdf = vi.fn(async (_index: number, _canvas: HTMLCanvasElement, _width: number) => undefined);
+    render(<OfficePage model={pdfWithRenderer(renderPdf)} index={0} width={595} />);
+    await waitFor(() => expect(renderPdf).toHaveBeenCalledTimes(1));
+    expect(renderPdf.mock.calls[0]?.[2]).toBe(595);
+    ratio = 2;
+    act(() => resolutionChange?.());
+    await waitFor(() => expect(renderPdf).toHaveBeenCalledTimes(2));
+    expect(renderPdf.mock.calls[1]?.[2]).toBe(1190);
+  } finally {
+    media.mockRestore();
+    if (originalRatio) Object.defineProperty(window, "devicePixelRatio", originalRatio);
+    else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
+  }
 });

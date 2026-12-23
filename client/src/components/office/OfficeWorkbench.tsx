@@ -5,6 +5,7 @@ import { copyShareText } from '@/lib/share';
 import { officeKind, OFFICE_LABELS, searchExcerpt } from '@/lib/office-preview';
 import type { OfficePreview } from '@/lib/office-preview';
 import { loadOfficePreview } from '@/lib/office-preview-loaders';
+import { useDevicePixelRatio } from '@/lib/use-device-pixel-ratio';
 import { useModalFocus } from '@/lib/use-modal-focus';
 import type { FilePreviewCopyHandler } from '../FilePreview';
 import { FilePreviewMenu, type FilePreviewAction } from '../FilePreviewMenu';
@@ -151,7 +152,7 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   const fit = kind === 'sheet' ? sheetFit : metadata ? Math.min(1, Math.max(0.1, (dimensions.width - 48) / metadata.width), kind === 'pptx' ? Math.max(0.1, (dimensions.height - 48) / metadata.height) : 10) : 1;
   // Auto-fit pages land on whole device pixels. Fractional widths make the
   // compositor resample the scaled iframe/SVG/canvas layer on every paint.
-  const devicePixelRatio = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  const devicePixelRatio = useDevicePixelRatio();
   const fittedZoom = manualZoom === null && kind !== 'sheet' && metadata
     ? Math.max(1, Math.floor(fit * metadata.width * devicePixelRatio)) / (metadata.width * devicePixelRatio)
     : fit;

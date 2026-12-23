@@ -1,13 +1,16 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { OfficePreview, PageVisual } from '@/lib/office-preview';
+import { useDevicePixelRatio } from '@/lib/use-device-pixel-ratio';
 
 export default function OfficePage({ model, index, width, height, thumbnail = false, onEscape, onSelectionText }: {
   model: OfficePreview; index: number; width: number; height?: number; thumbnail?: boolean; onEscape?: () => void; onSelectionText?: (text: string) => void;
 }) {
+  const devicePixelRatio = useDevicePixelRatio();
   const pdfWidth = model.kind === 'pdf' ? width : undefined;
+  const pdfScale = model.kind === 'pdf' ? Math.min(2, devicePixelRatio) : undefined;
   // Paint belongs to this request even when navigating back to the same page
   // or zoom after an intervening canvas render.
-  const request = useMemo(() => ({ model, index, pdfWidth }), [model, index, pdfWidth]);
+  const request = useMemo(() => ({ model, index, pdfWidth, pdfScale }), [model, index, pdfWidth, pdfScale]);
   const [state, setState] = useState<{ request: typeof request; visual?: PageVisual; source?: string; error?: string } | null>(null);
   const [painted, setPainted] = useState<typeof request | null>(null);
   const ready = painted === request;
@@ -19,15 +22,15 @@ export default function OfficePage({ model, index, width, height, thumbnail = fa
     return () => { owner.current = null; };
   }, [request]);
   useEffect(() => {
-    const { model, index, pdfWidth } = request;
+    const { model, index, pdfWidth, pdfScale } = request;
     const controller = new AbortController(); let url: string | undefined;
     const current = () => !controller.signal.aborted && owner.current === request;
     void model.pageVisual(index).then(async visual => {
       if (!current()) return;
       if (visual.svg) url = URL.createObjectURL(new Blob([visual.svg], { type: 'image/svg+xml' }));
       setState({ request, visual, source: url });
-      if (pdfWidth !== undefined && model.renderPdf && canvas.current) {
-        await model.renderPdf(index, canvas.current, pdfWidth * Math.min(2, window.devicePixelRatio || 1), controller.signal);
+      if (pdfWidth !== undefined && pdfScale !== undefined && model.renderPdf && canvas.current) {
+        await model.renderPdf(index, canvas.current, pdfWidth * pdfScale, controller.signal);
         if (current()) setPainted(request);
       }
     }).catch(error => { if (current()) setState({ request, error: String(error).replace(/^Error:\s*/, '') }); });
