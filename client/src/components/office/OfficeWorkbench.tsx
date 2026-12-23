@@ -150,8 +150,10 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   const sheetFit = sheetWidth > 0 && dimensions.width > 48
     ? Math.max(0.75, Math.min(1, (dimensions.width - 14) / sheetWidth)) : 1;
   const fit = kind === 'sheet' ? sheetFit : metadata ? Math.min(1, Math.max(0.1, (dimensions.width - 48) / metadata.width), kind === 'pptx' ? Math.max(0.1, (dimensions.height - 48) / metadata.height) : 10) : 1;
-  // Auto-fit pages land on whole device pixels. Fractional widths make the
-  // compositor resample the scaled iframe/SVG/canvas layer on every paint.
+  // Auto-fit widths land on whole device pixels; non-PDF heights keep the page
+  // aspect ratio (PDF aligns its height with the canvas backing store below).
+  // Fractional widths make the compositor resample the scaled iframe/SVG/canvas
+  // layer on every paint.
   const devicePixelRatio = useDevicePixelRatio();
   const fittedZoom = manualZoom === null && kind !== 'sheet' && metadata
     ? Math.max(1, Math.floor(fit * metadata.width * devicePixelRatio)) / (metadata.width * devicePixelRatio)
