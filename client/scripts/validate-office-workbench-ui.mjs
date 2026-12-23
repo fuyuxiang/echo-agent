@@ -70,6 +70,9 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor({timeout:60000});
   console.log('PPT loaded',await page.locator('.office-workbench__page-count').innerText());
+  const slideFit = await page.locator('.office-workbench__viewport').evaluate(viewport => ({ gutter: getComputedStyle(viewport).scrollbarGutter, width: viewport.clientWidth, pageWidth: viewport.querySelector('.office-page').getBoundingClientRect().width }));
+  assert.notEqual(slideFit.gutter,'stable','fit-to-window slides must not reserve the paged scrollbar gutter');
+  assert(Math.abs(slideFit.pageWidth - (slideFit.width - 48)) < 1,'fit-to-window slides must use the full viewport width');
   await page.screenshot({path:join(output,'pptx-light.png')});
   await page.getByRole('button',{name:'下一页',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-index="1"][data-page-rendered=true]').waitFor();
   await page.getByRole('button',{name:'搜索文档',exact:true}).click();await page.getByRole('textbox',{name:'搜索文档内容'}).fill('春');await page.locator('.office-search-result').first().waitFor();assert(await page.locator('.office-search-result').count()>0);

@@ -20,6 +20,8 @@ beforeAll(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn(); HTMLElement.prototype.scrollTo = vi.fn();
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 900 });
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 });
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 900 });
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 600 });
 });
 beforeEach(() => mocks.load.mockReset());
 
@@ -104,6 +106,26 @@ describe('document workbench ownership and controls', () => {
       if (originalRatio) Object.defineProperty(window, 'devicePixelRatio', originalRatio);
       else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
     }
+  });
+  it('reserves a stable scrollbar gutter only when auto-fit would overflow vertically', async () => {
+    mocks.load.mockResolvedValueOnce({ ...documentModel(['Tall PDF']), kind: 'pdf' as const, pages: [{ label: '第 1 页', text: 'Tall PDF', width: 595, height: 842 }] });
+    const tall = render(<OfficeWorkbench filename="tall.pdf" content="bytes" />);
+    await screen.findByText('Tall PDF');
+    expect(tall.container.querySelector('.office-workbench__viewport')).toHaveClass('office-workbench__viewport--stable-gutter');
+    fireEvent.change(screen.getByRole('slider', { name: '文档缩放' }), { target: { value: '80' } });
+    expect(tall.container.querySelector('.office-workbench__viewport')).not.toHaveClass('office-workbench__viewport--stable-gutter');
+    tall.unmount();
+
+    mocks.load.mockResolvedValueOnce({ ...documentModel(['Short PDF']), kind: 'pdf' as const, pages: [{ label: '第 1 页', text: 'Short PDF', width: 595, height: 400 }] });
+    const short = render(<OfficeWorkbench filename="short.pdf" content="bytes" />);
+    await screen.findByText('Short PDF');
+    expect(short.container.querySelector('.office-workbench__viewport')).not.toHaveClass('office-workbench__viewport--stable-gutter');
+    short.unmount();
+
+    mocks.load.mockResolvedValueOnce(documentModel(['Slide']));
+    const slides = render(<OfficeWorkbench filename="deck.pptx" content="bytes" />);
+    await screen.findByText('Slide');
+    expect(slides.container.querySelector('.office-workbench__viewport')).not.toHaveClass('office-workbench__viewport--stable-gutter');
   });
   it('supports page navigation, search, zoom and leaving fullscreen when hidden', async () => {
     mocks.load.mockResolvedValue(documentModel());
