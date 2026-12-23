@@ -160,8 +160,8 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   let pageWidth = metadata ? metadata.width * zoom : 0;
   let pageHeight = metadata ? metadata.height * zoom : 0;
   if (kind === 'pdf' && manualZoom === null && metadata) {
-    // Match the canvas backing store (rounded up at the rendered scale) so the
-    // canvas maps 1:1 to device pixels instead of being resampled by object-fit.
+    // Match the capped canvas backing store so the canvas maps 1:1 to CSS
+    // pixels at the render scale instead of being resampled by object-fit.
     const scale = Math.min(2, devicePixelRatio);
     pageHeight = Math.ceil(pageWidth * scale * (metadata.height / metadata.width)) / scale;
   }

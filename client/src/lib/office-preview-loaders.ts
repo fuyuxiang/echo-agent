@@ -144,8 +144,9 @@ async function loadPdf(bytes: Uint8Array, signal: AbortSignal): Promise<OfficePr
       const rawScale = width / base.width;
       const view = page.getViewport({ scale: Math.min(3, Math.max(0.1, rawScale)) });
       if (view.width > 16384 || view.height > 16384 || view.width * view.height > 16 * 1024 * 1024) throw new Error('页面尺寸过大，请缩小后预览或用系统应用打开');
-      // Derive the backing store from the requested pixel width so float noise
-      // in `scale * viewport` cannot add an extra pixel and force resampling.
+      // Derive the backing store from the requested pixel width so auto-fit
+      // widths that land on whole pixels stay exact instead of gaining a
+      // rounding pixel from `scale * viewport` float noise.
       const pixelWidth = rawScale >= 0.1 && rawScale <= 3 ? width : view.width;
       canvas.width = Math.max(1, Math.ceil(pixelWidth)); canvas.height = Math.max(1, Math.ceil(pixelWidth * (base.height / base.width)));
       const context = canvas.getContext('2d');
