@@ -143,12 +143,14 @@ async function loadPdf(bytes: Uint8Array, signal: AbortSignal): Promise<OfficePr
       const base = page.getViewport({ scale: 1 });
       const rawScale = width / base.width;
       const view = page.getViewport({ scale: Math.min(3, Math.max(0.1, rawScale)) });
-      if (view.width > 16384 || view.height > 16384 || view.width * view.height > 16 * 1024 * 1024) throw new Error('页面尺寸过大，请缩小后预览或用系统应用打开');
       // Derive the backing store from the requested pixel width so auto-fit
       // widths that land on whole pixels stay exact instead of gaining a
       // rounding pixel from `scale * viewport` float noise.
       const pixelWidth = rawScale >= 0.1 && rawScale <= 3 ? width : view.width;
-      canvas.width = Math.max(1, Math.ceil(pixelWidth)); canvas.height = Math.max(1, Math.ceil(pixelWidth * (base.height / base.width)));
+      const canvasWidth = Math.max(1, Math.ceil(pixelWidth));
+      const canvasHeight = Math.max(1, Math.ceil(pixelWidth * (base.height / base.width)));
+      if (canvasWidth > 16384 || canvasHeight > 16384 || canvasWidth * canvasHeight > 16 * 1024 * 1024) throw new Error('页面尺寸过大，请缩小后预览或用系统应用打开');
+      canvas.width = canvasWidth; canvas.height = canvasHeight;
       const context = canvas.getContext('2d');
       if (!context) throw new Error('无法创建 PDF 画布');
       const rendering = page.render({ canvas, canvasContext: context, viewport: view });
