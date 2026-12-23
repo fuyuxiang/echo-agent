@@ -1606,8 +1606,28 @@ impl BashTool {
         }
     }
 
+    // The SDK lists tools before registration. Share the shell-specific part with
+    // both registered templates without assuming parameter names or sibling tools.
+    const SHELL_DESCRIPTION: &'static str = r#"Run a command in ${%- if is_windows and has_unix_utilities %} Git Bash${%- elif shell_name == "powershell" %} Windows PowerShell 5.1${%- elif shell_name == "pwsh" %} PowerShell 7+ (pwsh)${%- else %} ${{ shell_name }}${%- endif %} and return its output.
+${%- if is_windows and not has_unix_utilities %}
+  - Do not use Bash heredoc syntax such as `<<EOF` or `<<'PY'`. Unix utilities such as `grep`, `head`, `tail`, `sed`, `awk`, and `find` may be unavailable or behave differently.
+${%- if shell_name == "cmd.exe" %}
+  - Use `&&` to run the next command on success or `&` to run it unconditionally. A semicolon does not separate commands in cmd.exe.
+${%- elif shell_uses_semicolon %}
+  - Windows PowerShell 5.1 does not support `&&`. Use `;` for unconditional sequencing or check `$?` before continuing. Use a PowerShell here-string for multiline text.
+${%- else %}
+  - Use `&&` to run the next command on success. Use a PowerShell here-string for multiline text.
+${%- endif %}
+${%- if tools.by_kind.write %}
+  - To create scripts or files, prefer `${{ tools.by_kind.write }}`.
+${%- elif tools.by_kind.edit %}
+  - For file edits, prefer `${{ tools.by_kind.edit }}`.
+${%- endif %}
+  - For inline scripting, use a single-line invocation such as `python -c "..."` if Python is installed.
+${%- endif %}"#;
+
     fn default_description_template_enabled() -> &'static str {
-        r#"Run a ${%- if is_windows %} shell command${%- else %} bash command${%- endif %} and return its output.
+        const USAGE: &str = r#"
 
 Usage notes:
   - You can specify an optional ${{ params.execute.timeout }} in milliseconds (up to ${{ max_timeout_ms | default(300000) }}ms).${%- if auto_background_on_timeout %} Foreground commands still running after the foreground wait budget (default ${{ auto_bg_wait_ms | default(15000) }}ms; override per call with ${{ params.execute.block_until_ms }}, or 0 to background immediately) are automatically moved to the background instead of killed. The returned task includes its task id, partial output, and log file path.${%- else %} If not specified, foreground commands will timeout after ${{ default_timeout_ms | default(120000) }}ms.${%- endif %} Background tasks are not bounded by the default: with ${{ params.execute.timeout }} omitted or 0 they run until they exit or are killed; a positive ${{ params.execute.timeout }} still applies.
@@ -1616,28 +1636,22 @@ ${%- if auto_background_on_timeout %}
   - Do not poll or sleep-wait for a backgrounded command. Continue other work${%- if system_reminders_enabled %}; you are notified when it completes${%- elif tools.by_kind.background_task_action %}; use ${{ tools.by_kind.background_task_action }} when you need the final output${%- endif %}. The command keeps running and writing to its log file.${%- endif %}
   - Timeout enforcement: when the timeout fires, the wrapper${%- if is_windows %} terminates the child's Job Object, killing every descendant process immediately (no graceful-termination grace period).${%- else %} kills the child process group (SIGTERM, escalated to SIGKILL after a ~1s grace period). Descendants that did not detach via `setsid` / `nohup` will also be killed.${%- endif %} `${{ params.execute.timeout }}: 0` in `${%- if params is defined and params.execute is defined and params.execute.is_background %}${{ params.execute.is_background }}${%- else %}background${%- endif %}: true` mode disables the wrapper timeout entirely${%- if tools.by_kind.kill_task_action %}; the child's lifetime is owned by the model via ${{ tools.by_kind.kill_task_action }}${%- endif %}.
   - If the output exceeds {max_output_bytes} characters, the middle is truncated (you keep the beginning and end) and the result includes the path to a log file with the full output, which you can read or search.
-  - You can use the ${{ params.execute.is_background }} parameter to run the command in the background (e.g., dev servers, long builds): it returns a task id immediately and keeps running in the background.${%- if system_reminders_enabled %} You are notified on completion, so do not poll or sleep-wait for it.${%- elif tools.by_kind.background_task_action %} Check on it later with the ${{ tools.by_kind.background_task_action }} tool.${%- endif %}${%- if has_unix_utilities %} You do not need to use '&' at the end of the command when using this parameter.${%- endif %}
-${%- if shell_uses_semicolon %}
-  - '&&' is not supported in this shell; chain sequential commands with ';'.
-${%- endif %}
-${%- if not has_unix_utilities %}
-  - The Unix utilities `grep`, `head`, `tail`, `sed`, `awk`, and `find` are NOT available in this shell. Use the dedicated tools instead.
-${%- endif %}"#
+  - You can use the ${{ params.execute.is_background }} parameter to run the command in the background (e.g., dev servers, long builds): it returns a task id immediately and keeps running in the background.${%- if system_reminders_enabled %} You are notified on completion, so do not poll or sleep-wait for it.${%- elif tools.by_kind.background_task_action %} Check on it later with the ${{ tools.by_kind.background_task_action }} tool.${%- endif %}${%- if has_unix_utilities %} You do not need to use '&' at the end of the command when using this parameter.${%- endif %}"#;
+        static TEMPLATE: LazyLock<String> =
+            LazyLock::new(|| [BashTool::SHELL_DESCRIPTION, USAGE].concat());
+        &TEMPLATE
     }
 
     fn default_description_template_disabled() -> &'static str {
-        r#"Run a ${%- if is_windows %} shell command${%- else %} bash command${%- endif %} and return its output.
+        const USAGE: &str = r#"
 
 Usage notes:
   - You can specify an optional ${{ params.execute.timeout }} in milliseconds (up to ${{ max_timeout_ms | default(300000) }}ms). If not specified, commands will timeout after ${{ default_timeout_ms | default(120000) }}ms.
   - Timeout enforcement: when the timeout fires, the wrapper${%- if is_windows %} terminates the child's Job Object, killing every descendant process immediately (no graceful-termination grace period).${%- else %} kills the child process group (SIGTERM, escalated to SIGKILL after a ~1s grace period).${%- endif %}
-  - If the output exceeds {max_output_bytes} characters, output will be truncated before being returned to you.
-${%- if shell_uses_semicolon %}
-  - '&&' is not supported in this shell; chain sequential commands with ';'.
-${%- endif %}
-${%- if not has_unix_utilities %}
-  - The Unix utilities `grep`, `head`, `tail`, `sed`, `awk`, and `find` are NOT available in this shell. Use the dedicated tools instead.
-${%- endif %}"#
+  - If the output exceeds {max_output_bytes} characters, output will be truncated before being returned to you."#;
+        static TEMPLATE: LazyLock<String> =
+            LazyLock::new(|| [BashTool::SHELL_DESCRIPTION, USAGE].concat());
+        &TEMPLATE
     }
 
     fn background_operator_validation_message(
@@ -1707,6 +1721,13 @@ impl crate::types::tool_metadata::ToolMetadata for BashTool {
 
     fn description_template(&self) -> &str {
         Self::default_description_template_enabled()
+    }
+
+    fn sanitized_description_template(&self) -> String {
+        // Stripping template markers would concatenate mutually exclusive branches.
+        TemplateRenderer::new(Default::default(), Default::default())
+            .render(Self::SHELL_DESCRIPTION)
+            .unwrap_or_else(|_| "Run a shell command and return its output.".to_owned())
     }
 
     fn emitted_notifications(&self) -> &'static [&'static str] {
@@ -3784,12 +3805,18 @@ mod tests {
 
     #[tokio::test]
     async fn cmd_prefix_prepended() {
-        // We can test this via the static helper
+        let expected = match echo_agent_config::shell::ampersand_semantics() {
+            AmpersandSemantics::WindowsPowerShell => "echo first ; echo second",
+            _ => "echo first && echo second",
+        };
         assert_eq!(
-            BashTool::get_prefixed_command(&Some("source ~/.bashrc".to_string()), "ls"),
-            "source ~/.bashrc && ls"
+            BashTool::get_prefixed_command(&Some("echo first".to_owned()), "echo second"),
+            expected
         );
-        assert_eq!(BashTool::get_prefixed_command(&None, "ls"), "ls");
+        assert_eq!(
+            BashTool::get_prefixed_command(&None, "echo second"),
+            "echo second"
+        );
     }
 
     #[tokio::test]
@@ -5585,31 +5612,20 @@ mod tests {
         }
     }
 
-    // ─── Description template shell-awareness tests ───
-    //
-    // Exercises the `${%- if has_unix_utilities %}` branch — fix for
-    // `'grep' is not recognized` on PowerShell / cmd.exe. We can't
-    // toggle the host shell from a unit test, so we render the template
-    // directly with `render_with_extra` and a forced flag value.
-
     mod description_shell_branches {
         use super::*;
+        use crate::implementations::echo_agent_build_concise::BashConciseTool;
+        use echo_agent_tool_runtime::{ListToolsContext, Tool};
 
-        /// Renderer with every dedicated-tool kind so the inner
-        /// `${%- if tools.by_kind.* %}` branches all expand.
-        fn full_renderer() -> TemplateRenderer {
+        fn renderer(file_tools: &[(ToolKind, &str)]) -> TemplateRenderer {
+            let mut tools = HashMap::from([(ToolKind::Execute, "run_terminal_cmd".to_owned())]);
+            tools.extend(
+                file_tools
+                    .iter()
+                    .map(|(kind, name)| (*kind, name.to_string())),
+            );
             TemplateRenderer::new(
-                HashMap::from([
-                    (ToolKind::List, "list_dir".to_string()),
-                    (ToolKind::Search, "grep".to_string()),
-                    (ToolKind::Read, "read_file".to_string()),
-                    (ToolKind::Edit, "search_replace".to_string()),
-                    (ToolKind::Write, "write".to_string()),
-                    (
-                        ToolKind::BackgroundTaskAction,
-                        "get_task_output".to_string(),
-                    ),
-                ]),
+                tools,
                 HashMap::from([(
                     ToolKind::Execute,
                     HashMap::from([
@@ -5621,22 +5637,23 @@ mod tests {
             )
         }
 
-        /// Coupled convenience: a PowerShell host lacks the utilities AND reports
-        /// Windows; Unix is the inverse. Use [`render_flags`] to decouple the two
-        /// axes (e.g. the Windows + Git Bash quadrant, where both are true).
-        fn render(template: &str, has_unix_utilities: bool) -> String {
-            render_flags(template, !has_unix_utilities, has_unix_utilities)
-        }
-
-        fn render_flags(template: &str, is_windows: bool, has_unix_utilities: bool) -> String {
-            let renderer = full_renderer();
+        // Render each shell on every host without changing the process-wide detector.
+        fn render(
+            renderer: &TemplateRenderer,
+            shell_name: &str,
+            windows: bool,
+            background: bool,
+        ) -> String {
             let extras = serde_json::json!({
                 "auto_background_on_timeout": true,
-                "is_windows": is_windows,
-                "shell_uses_semicolon": !has_unix_utilities,
-                "has_unix_utilities": has_unix_utilities,
+                "is_windows": windows,
+                "shell_name": shell_name,
+                "shell_uses_semicolon": shell_name == "powershell",
+                "has_unix_utilities": !windows || shell_name == "bash",
             });
-            renderer.render_with_extra(template, &extras).unwrap()
+            renderer
+                .render_with_extra(BashTool::default_description_template(background), &extras)
+                .unwrap()
         }
 
         #[test]
@@ -5654,15 +5671,7 @@ mod tests {
                     ]),
                 )]),
             );
-            let extras = serde_json::json!({
-                "auto_background_on_timeout": true,
-                "is_windows": false,
-                "shell_uses_semicolon": false,
-                "has_unix_utilities": true,
-            });
-            let out = renderer
-                .render_with_extra(BashTool::default_description_template_enabled(), &extras)
-                .unwrap();
+            let out = render(&renderer, "bash", false, true);
             assert!(
                 out.contains("optional max_wait in milliseconds") && out.contains("`max_wait: 0`"),
                 "renamed timeout must appear:\n{out}"
@@ -5674,107 +5683,122 @@ mod tests {
         }
 
         #[test]
-        fn unix_shell_omits_utility_and_chaining_notes() {
-            let out = render(BashTool::default_description_template_enabled(), true);
-            // On a real bash/unix shell the utilities exist and `&&` works, so
-            // neither the unavailable-utilities note nor the `;`-chaining note
-            // renders — that guidance is trained in, not repeated in the schema.
-            assert!(
-                !out.contains("are NOT available in this shell"),
-                "must not emit PowerShell warning on Unix, got:\n{out}"
-            );
-            assert!(
-                !out.contains("'&&' is not supported"),
-                "must not emit the `;`-chaining note on Unix, got:\n{out}"
-            );
-            // The OS-neutral contract (timeout/kill mechanics) is still present.
-            assert!(out.contains("disables the wrapper timeout"));
+        fn unix_and_git_bash_keep_posix_syntax_and_platform_timeouts() {
+            let renderer = renderer(&[]);
+            for background in [true, false] {
+                for (name, windows, label) in [
+                    ("bash", false, "bash"),
+                    ("zsh", false, "zsh"),
+                    ("bash", true, "Git Bash"),
+                ] {
+                    let out = render(&renderer, name, windows, background);
+                    assert!(
+                        out.starts_with(&format!("Run a command in {label} ")),
+                        "{out}"
+                    );
+                    assert!(!out.contains("PowerShell"));
+                    assert!(!out.contains("cmd.exe"));
+                    assert!(!out.contains("Do not use Bash heredoc"));
+                    assert!(!out.contains("Unix utilities"));
+                    assert_eq!(out.contains("You do not need to use '&'"), background);
+                    assert_eq!(out.contains("terminates the child's Job Object"), windows);
+                    assert_eq!(out.contains("SIGTERM, escalated to SIGKILL"), !windows);
+                    assert_eq!(out.contains("setsid"), !windows && background);
+                    assert_eq!(out.contains("disables the wrapper timeout"), background);
+                }
+            }
         }
 
         #[test]
-        fn powershell_emits_unavailable_and_chaining_notes() {
-            let out = render(BashTool::default_description_template_enabled(), false);
-            assert!(out.contains(
-                "Unix utilities `grep`, `head`, `tail`, `sed`, `awk`, and `find` are NOT available in this shell"
-            ), "missing unavailability note, got:\n{out}");
-            assert!(
-                out.contains("'&&' is not supported in this shell"),
-                "missing the `;`-chaining note, got:\n{out}"
-            );
-            // The verbose legacy discouragement wording must not return.
-            assert!(
-                !out.contains("Avoid using this tool with the `find`, `grep`, `cat`, `head`"),
-                "legacy discouragement wording leaked, got:\n{out}"
-            );
+        fn native_windows_shells_get_their_own_syntax_in_both_modes() {
+            let renderer = renderer(&[]);
+            for background in [true, false] {
+                let ps51 = render(&renderer, "powershell", true, background);
+                let pwsh = render(&renderer, "pwsh", true, background);
+                let cmd = render(&renderer, "cmd.exe", true, background);
+                for out in [&ps51, &pwsh, &cmd] {
+                    assert!(out.contains("Do not use Bash heredoc syntax"), "{out}");
+                    assert!(out.contains("if Python is installed"));
+                    assert!(out.contains("Unix utilities"));
+                    assert!(!out.contains("Avoid using this tool with the `find`, `grep`"));
+                    assert!(out.contains("terminates the child's Job Object"));
+                    assert!(!out.contains("SIGTERM"));
+                    assert!(!out.contains("SIGKILL"));
+                    assert!(!out.contains("setsid"));
+                    assert!(!out.contains("nohup"));
+                    assert!(!out.contains("You do not need to use '&'"));
+                    assert_eq!(out.contains("disables the wrapper timeout"), background);
+                    assert_eq!(out.contains("is_background"), background);
+                    assert!(!out.contains("prefer"));
+                    assert!(!out.contains("dedicated"));
+                }
+                assert!(ps51.contains("Windows PowerShell 5.1 does not support `&&`"));
+                assert!(ps51.contains("Use `;`"));
+                assert!(ps51.contains("here-string"));
+                assert!(!ps51.contains("pwsh"));
+                assert!(pwsh.contains("PowerShell 7+ (pwsh)"));
+                assert!(pwsh.contains("Use `&&`"));
+                assert!(pwsh.contains("here-string"));
+                assert!(!pwsh.contains("5.1"));
+                assert!(cmd.starts_with("Run a command in cmd.exe "));
+                assert!(cmd.contains("Use `&&`"));
+                assert!(cmd.contains("or `&` to run it unconditionally"));
+                assert!(!cmd.contains("Use `;`"));
+                assert!(!cmd.contains("PowerShell"));
+                assert!(!cmd.contains("here-string"));
+            }
         }
 
-        /// Timeout/kill wording and the bash `&` note are shell-specific: Unix
-        /// shows SIGTERM/SIGKILL + setsid/nohup; Windows shows Job Object
-        /// termination and drops the Unix-only jargon and the trailing-`&` note.
         #[test]
-        fn timeout_and_ampersand_text_branch_on_shell() {
-            let enabled = BashTool::default_description_template_enabled();
-
-            // Unix (is_windows=false, utilities=true): SIGTERM/SIGKILL + setsid + `&` note.
-            let unix = render_flags(enabled, false, true);
-            assert!(unix.contains("SIGTERM, escalated to SIGKILL"));
-            assert!(unix.contains("setsid"));
-            assert!(unix.contains("You do not need to use '&' at the end"));
-
-            // PowerShell (is_windows=true, utilities=false): Job Object wording, no
-            // Unix jargon, no `&` note; OS-neutral timeout tail still present.
-            let pwsh = render_flags(enabled, true, false);
-            assert!(
-                pwsh.contains("terminates the child's Job Object"),
-                "missing Windows Job Object wording, got:\n{pwsh}"
-            );
-            assert!(
-                !pwsh.contains("SIGTERM"),
-                "Unix SIGTERM leaked, got:\n{pwsh}"
-            );
-            assert!(!pwsh.contains("SIGKILL"));
-            assert!(!pwsh.contains("setsid"));
-            assert!(!pwsh.contains("nohup"));
-            assert!(
-                !pwsh.contains("You do not need to use '&' at the end"),
-                "bash `&` note leaked into PowerShell description, got:\n{pwsh}"
-            );
-            assert!(
-                pwsh.contains("disables the wrapper timeout"),
-                "OS-neutral timeout tail dropped on Windows, got:\n{pwsh}"
-            );
-
-            // Windows + Git Bash (is_windows=true, utilities=true): the kill text is
-            // OS-level (Job Object) while the `&` note is shell-level — both appear.
-            let git_bash = render_flags(enabled, true, true);
-            assert!(git_bash.contains("terminates the child's Job Object"));
-            assert!(!git_bash.contains("SIGTERM"));
-            assert!(
-                git_bash.contains("You do not need to use '&' at the end"),
-                "Git Bash must keep the `&` note, got:\n{git_bash}"
-            );
-
-            // The disabled template branches the timeout line identically.
-            let pwsh_disabled = render_flags(
-                BashTool::default_description_template_disabled(),
-                true,
-                false,
-            );
-            assert!(pwsh_disabled.contains("terminates the child's Job Object"));
-            assert!(!pwsh_disabled.contains("SIGTERM"));
+        fn file_guidance_uses_only_registered_tool_names() {
+            let both = renderer(&[(ToolKind::Write, "save_text"), (ToolKind::Edit, "revise")]);
+            let edit_only = renderer(&[(ToolKind::Edit, "revise")]);
+            for background in [true, false] {
+                for shell in ["powershell", "pwsh", "cmd.exe"] {
+                    let out = render(&both, shell, true, background);
+                    assert!(out.contains("prefer `save_text`"), "{out}");
+                    assert!(!out.contains("revise"));
+                    let out = render(&edit_only, shell, true, background);
+                    assert!(out.contains("For file edits, prefer `revise`"), "{out}");
+                    assert!(!out.contains("create scripts or files"));
+                }
+            }
         }
 
-        /// The background-disabled template must branch on shell identically:
-        /// nothing on Unix, the unavailable-utilities + `;`-chaining notes on
-        /// non-bash shells, so containerized agents don't regress.
         #[test]
-        fn disabled_template_also_branches_on_shell() {
-            let unix = render(BashTool::default_description_template_disabled(), true);
-            let pwsh = render(BashTool::default_description_template_disabled(), false);
-            assert!(!unix.contains("are NOT available in this shell"));
-            assert!(!unix.contains("'&&' is not supported"));
-            assert!(pwsh.contains("are NOT available in this shell"));
-            assert!(pwsh.contains("'&&' is not supported in this shell"));
+        fn sdk_descriptions_render_only_the_active_shell_without_registry_assumptions() {
+            let ctx = ListToolsContext::default();
+            let out = BashTool.description(&ctx).description;
+            assert_eq!(out, BashConciseTool.description(&ctx).description);
+            let renderer = renderer(&[]);
+            let registered =
+                BashTool::rendered_description(None, &renderer, &BashParams::default());
+            assert_eq!(registered.split_once("\n\nUsage notes:").unwrap().0, out);
+            assert_eq!(
+                out.contains("Do not use Bash heredoc"),
+                !echo_agent_config::shell::has_unix_utilities()
+            );
+            assert!(!out.contains("${"));
+            assert!(!out.contains("{max_output_bytes}"));
+            assert!(!out.contains("prefer"));
+            assert!(!out.contains("background"));
+        }
+
+        #[test]
+        fn custom_descriptions_replace_default_guidance_in_both_modes() {
+            let renderer = renderer(&[(ToolKind::Write, "save_text")]);
+            for enabled_background in [true, false] {
+                let params = BashParams {
+                    enabled_background,
+                    ..Default::default()
+                };
+                let out = BashTool::rendered_description(
+                    Some("Use ${{ tools.by_kind.write }} with ${{ params.execute.timeout }}."),
+                    &renderer,
+                    &params,
+                );
+                assert_eq!(out, "Use save_text with timeout.");
+            }
         }
     }
 }

@@ -20,9 +20,38 @@ export interface SpreadsheetSheet {
 export interface OfficePreview {
   kind: OfficeKind; pages: OfficePage[]; sheets?: SpreadsheetSheet[]; notes: string[];
   pageVisual(index: number): Promise<PageVisual>;
-  renderPdf?(index: number, canvas: HTMLCanvasElement, width: number, signal: AbortSignal): Promise<void>;
+  renderPdf?(index: number, canvas: HTMLCanvasElement, width: number, signal: AbortSignal, purpose?: 'thumbnail'): Promise<void>;
   pageText(index: number): Promise<string>;
   dispose(): void;
+}
+
+// Scaling a page to CSS pixels and back can leave a whole pixel a few
+// floating-point steps above or below its intended value.
+function snapNearInteger(value: number): number {
+  if (!Number.isFinite(value)) throw new Error('页面尺寸无效');
+  const nearest = Math.round(value);
+  return Math.abs(value - nearest) <= 8 * Number.EPSILON * Math.abs(value) ? nearest : value;
+}
+
+export function floorDevicePixels(value: number): number {
+  return Math.floor(snapNearInteger(value));
+}
+
+export function pdfRenderSize(base: { width: number; height: number }, requestedPixelWidth: number, purpose?: 'thumbnail') {
+  if (![base.width, base.height, requestedPixelWidth].every(value => Number.isFinite(value) && value > 0)) {
+    throw new Error('PDF 页面尺寸无效');
+  }
+  // The scale-1 viewport already includes page rotation and user units.
+  // Round only the final canvas dimensions, never the PDF.js render scale.
+  // The 10% reading zoom floor would turn a 116px thumbnail of a very
+  // large page into a multi-megapixel canvas.
+  const minScale = purpose === 'thumbnail' ? 0 : 0.1;
+  const scale = Math.min(3, Math.max(minScale, requestedPixelWidth / base.width));
+  return {
+    width: Math.max(1, Math.ceil(snapNearInteger(base.width * scale))),
+    height: Math.max(1, Math.ceil(snapNearInteger(base.height * scale))),
+    scale,
+  };
 }
 
 export function officeBytes(content: string, maxBytes = 32 * 1024 * 1024): Uint8Array<ArrayBuffer> {

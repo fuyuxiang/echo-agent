@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { Cell, CellValue, Color, Font, Borders, Fill, Style } from 'exceljs';
-import { columnLabel, spreadsheetNumberFormat, officeArchive, officeBytes, officeKind, throwIfAborted, xmlNodes, xmlPart } from './office-preview';
+import { columnLabel, spreadsheetNumberFormat, officeArchive, officeBytes, officeKind, pdfRenderSize, throwIfAborted, xmlNodes, xmlPart } from './office-preview';
 import type { OfficePreview, OfficePage, SpreadsheetSheet, SheetCell, PageVisual } from './office-preview';
 import { spreadsheetPreviewBudget } from './spreadsheet-preview-budget';
 
@@ -129,7 +129,10 @@ async function loadPdf(bytes: Uint8Array, signal: AbortSignal): Promise<OfficePr
       throwIfAborted(signal);
       const group = await Promise.all(Array.from({ length: Math.min(6, pdf.numPages - start) }, async (_, offset) => {
         const index = start + offset; const page = await pdf.getPage(index + 1); const view = page.getViewport({ scale: 1 });
-        if (!Number.isFinite(view.width) || !Number.isFinite(view.height) || view.width <= 0 || view.height <= 0) throw new Error('PDF 页面尺寸无效');
+        // Validate before React lays out either the paper or its thumbnail.
+        // Finite page coordinates can still overflow at the maximum PDF scale.
+        if (![view.width, view.height].every(side => side * 0.1 > 0 && Number.isFinite(side * 3))
+          || !Number.isFinite(116 * (view.height / view.width))) throw new Error('PDF 页面尺寸无效');
         return { label: `第 ${index + 1} 页`, width: view.width, height: view.height, text: '' };
       }));
       pages.push(...group);
@@ -138,19 +141,12 @@ async function loadPdf(bytes: Uint8Array, signal: AbortSignal): Promise<OfficePr
     return { kind: 'pdf', pages, notes: [], async pageVisual(index) {
       const page = await pdf.getPage(index + 1); const view = page.getViewport({ scale: 1 });
       return { width: view.width, height: view.height };
-    }, async renderPdf(index, canvas, width, renderSignal) {
+    }, async renderPdf(index, canvas, width, renderSignal, purpose) {
       const page = await pdf.getPage(index + 1); throwIfAborted(renderSignal);
-      const base = page.getViewport({ scale: 1 });
-      const rawScale = width / base.width;
-      const view = page.getViewport({ scale: Math.min(3, Math.max(0.1, rawScale)) });
-      // Derive the backing store from the requested pixel width so auto-fit
-      // widths that land on whole pixels stay exact instead of gaining a
-      // rounding pixel from `scale * viewport` float noise.
-      const pixelWidth = rawScale >= 0.1 && rawScale <= 3 ? width : view.width;
-      const canvasWidth = Math.max(1, Math.ceil(pixelWidth));
-      const canvasHeight = Math.max(1, Math.ceil(pixelWidth * (base.height / base.width)));
-      if (canvasWidth > 16384 || canvasHeight > 16384 || canvasWidth * canvasHeight > 16 * 1024 * 1024) throw new Error('页面尺寸过大，请缩小后预览或用系统应用打开');
-      canvas.width = canvasWidth; canvas.height = canvasHeight;
+      const size = pdfRenderSize(page.getViewport({ scale: 1 }), width, purpose);
+      if (size.width > 16384 || size.height > 16384 || size.width * size.height > 16 * 1024 * 1024) throw new Error('页面尺寸过大，请缩小后预览或用系统应用打开');
+      const view = page.getViewport({ scale: size.scale });
+      canvas.width = size.width; canvas.height = size.height;
       const context = canvas.getContext('2d');
       if (!context) throw new Error('无法创建 PDF 画布');
       const rendering = page.render({ canvas, canvasContext: context, viewport: view });

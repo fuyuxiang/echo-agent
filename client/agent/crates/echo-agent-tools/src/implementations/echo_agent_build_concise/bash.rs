@@ -96,6 +96,10 @@ impl crate::types::tool_metadata::ToolMetadata for BashConciseTool {
         crate::types::tool_metadata::ToolMetadata::description_template(&BashTool)
     }
 
+    fn sanitized_description_template(&self) -> String {
+        crate::types::tool_metadata::ToolMetadata::sanitized_description_template(&BashTool)
+    }
+
     fn emitted_notifications(&self) -> &'static [&'static str] {
         crate::types::tool_metadata::ToolMetadata::emitted_notifications(&BashTool)
     }

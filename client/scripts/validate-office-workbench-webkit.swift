@@ -57,8 +57,11 @@ final class OfficeReview: NSObject, WKNavigationDelegate, WKScriptMessageHandler
             await open('经营数据.xlsx');await wait(()=>document.querySelector('[data-cell-address="B3"]'),'Excel cells');
             assert(document.querySelector('[data-cell-address="B3"]').textContent.includes('120,500.50'),'Excel currency format');await snapshot('xlsx');
             await open('春天.pdf');await wait(rendered,'PDF original page');
+            await snapshot('pdf');
+            // The optional source PDF may have almost no ink on its first page.
+            await open('混合纸张.pdf');await wait(rendered,'PDF with a known solid mark');
             const canvas=document.querySelector('.office-workbench__stage canvas');const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
-            let ink=0;for(let i=0;i<pixels.length;i+=16)if(pixels[i]<210||pixels[i+1]<210||pixels[i+2]<210)ink++;assert(ink>300,'PDF must paint real page content');await snapshot('pdf');
+            let ink=0;for(let i=0;i<pixels.length;i+=16)if(pixels[i+3]>200&&Math.min(pixels[i],pixels[i+1],pixels[i+2])<210)ink++;assert(ink>300,'PDF must paint real page content');
             report({action:'done',formats:['pptx','docx','xlsx','pdf'],viewport:[innerWidth,innerHeight]});
           } catch(error) { report({action:'fail',error:String(error)+'\n'+error.stack}); }
         })();

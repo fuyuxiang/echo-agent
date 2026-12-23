@@ -8,7 +8,7 @@ vi.mock('@/lib/office-preview-loaders', () => ({ loadOfficePreview: mocks.load }
 // The renderer engines are exercised in a real browser with real Office/PDF
 // files. Here the boundary is async ownership, navigation and clipboard work.
 vi.mock('../office/OfficePage', () => ({ default: ({ model, index, width, height, thumbnail }: { model: OfficePreview; index: number; width: number; height?: number; thumbnail?: boolean }) =>
-  thumbnail ? <span /> : <article data-width={width} data-height={height}>{model.pages[index].text}</article> }));
+  thumbnail ? <span data-thumbnail={index} /> : <article data-width={width} data-height={height}>{model.pages[index].text}</article> }));
 import OfficeWorkbench from '../office/OfficeWorkbench';
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(accept => { resolve = accept; }); return { promise, resolve }; }
@@ -127,22 +127,59 @@ describe('document workbench ownership and controls', () => {
     await screen.findByText('Slide');
     expect(slides.container.querySelector('.office-workbench__viewport')).not.toHaveClass('office-workbench__viewport--stable-gutter');
   });
-  it('sizes auto-fit pages from the fractional content box instead of rounded client dimensions', async () => {
-    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
-      width: 418.667, height: 573, top: 0, left: 0, right: 418.667, bottom: 573, x: 0, y: 0, toJSON: () => ({}),
-    } as DOMRect);
+  it('uses the observed content box even when the occupied scrollbar has a fractional width', async () => {
+    let resize!: (entries: Partial<ResizeObserverEntry>[]) => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: typeof resize) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('devicePixelRatio', 1.5);
     try {
-      mocks.load.mockResolvedValueOnce(documentModel(['Slide']));
-      const view = render(<OfficeWorkbench filename="deck.pptx" content="bytes" />);
+      mocks.load.mockResolvedValueOnce({ ...documentModel(), kind: 'pdf', pages: [{ label: 'A4', text: 'PDF page', width: 595, height: 842 }] });
+      render(<OfficeWorkbench filename="report.pdf" content="bytes" />);
       const article = await screen.findByRole('article');
-      // 418.667px outer width leaves 370.667px after padding; whole-device-pixel fit uses 370px.
-      expect(Number(article.dataset.width)).toBe(370);
-      const stage = view.container.querySelector<HTMLElement>('.office-workbench__stage')!;
-      expect(parseFloat(stage.style.width)).toBeCloseTo(418.667, 3);
-      expect(Number(article.dataset.width) + 48).toBeLessThanOrEqual(parseFloat(stage.style.width));
-      expect(view.container.querySelector('.office-workbench__viewport')).not.toHaveClass('office-workbench__viewport--stable-gutter');
+      const target = screen.getByRole('main');
+      const measure = (outer: number, content: number) => {
+        Object.defineProperty(target, 'clientWidth', { configurable: true, value: Math.round(content) });
+        act(() => resize([{ target, borderBoxSize: [{ inlineSize: outer, blockSize: 573 }], contentRect: new DOMRect(0, 0, content, 573) }]));
+        return Number(article.dataset.width);
+      };
+      const before = measure(419.25, 419.25);
+      expect(target).not.toHaveClass('office-workbench__viewport--stable-gutter');
+      expect(measure(420.625, 403.958)).toBe(before);
+      expect(target).toHaveClass('office-workbench__viewport--stable-gutter');
+      const after = measure(460.448, 443.78125);
+      expect(after).toBeCloseTo(593 / 1.5);
+      expect(after + 48).toBeLessThanOrEqual(443.78125);
+      act(() => resize([{ target: screen.getByRole('region') }]));
+      expect(Number(article.dataset.width)).toBe(after);
+      expect(measure(419.25, 419.25)).toBe(before);
     } finally {
-      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+  it('unmounts distant PDF canvases and reloads them when scrolling back', async () => {
+    const observations = new Map<Element, (nearby: boolean) => void>();
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+      observe(node: Element) { observations.set(node, isIntersecting => this.callback([{ isIntersecting }])); }
+      disconnect() {}
+    });
+    try {
+      mocks.load.mockResolvedValueOnce({ ...documentModel(), kind: 'pdf' });
+      const view = render(<OfficeWorkbench filename="report.pdf" content="bytes" />);
+      await screen.findByRole('article');
+      const [first, second] = [...observations.values()];
+      const mounted = () => [...view.container.querySelectorAll<HTMLElement>('[data-thumbnail]')].map(el => el.dataset.thumbnail);
+      act(() => first(true));
+      expect(mounted()).toEqual(['0']);
+      act(() => { first(false); second(true); });
+      expect(mounted()).toEqual(['1']);
+      act(() => { second(false); first(true); });
+      expect(mounted()).toEqual(['0']);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
   it('supports page navigation, search, zoom and leaving fullscreen when hidden', async () => {

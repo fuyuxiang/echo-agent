@@ -37,9 +37,21 @@ const wideWord = new Document({ sections: [{ children: [
   ] })] })] }),
 ] }] });
 writeFileSync(join(directory, '超宽图表.docx'), await Packer.toBuffer(wideWord));
-const mixedPdf=await PDFDocument.create();const mixedFont=await mixedPdf.embedFont(StandardFonts.Helvetica);
-for(const size of [[595,842],[842,595]]){const p=mixedPdf.addPage(size);p.drawText(`Mixed page ${size.join(' x ')}`,{x:60,y:size[1]-80,font:mixedFont,size:24});}
-writeFileSync(join(directory,'混合纸张.pdf'),await mixedPdf.save());
+const mixedPdf = await PDFDocument.create();
+const mixedFont = await mixedPdf.embedFont(StandardFonts.Helvetica);
+for (const size of [[595, 842], [842, 595], [612, 792]]) {
+  const p = mixedPdf.addPage(size);
+  p.drawText(`Mixed page ${size.join(' x ')}`, { x: 60, y: size[1] - 80, font: mixedFont, size: 24 });
+  // A solid mark makes the blank-canvas check independent of font rasterization.
+  p.drawRectangle({ x: 60, y: size[1] - 105, width: 220, height: 12, color: rgb(.18, .42, .32) });
+}
+writeFileSync(join(directory, '混合纸张.pdf'), await mixedPdf.save());
+// At 2x these pages straddle the 16 Mi-pixel limit by one PDF point.
+const longPdf = await PDFDocument.create();
+for (const height of [6765, 6766]) {
+  longPdf.addPage([620, height]).drawText('PDF canvas limit', { x: 60, y: height - 80 });
+}
+writeFileSync(join(directory, 'long.pdf'), await longPdf.save());
 const book = new ExcelJS.Workbook();
 const sheet = book.addWorksheet('经营数据'); sheet.columns = [{width:20},{width:19},{width:19},{width:19},{width:19},{width:22}];
 sheet.mergeCells('A1:F1'); sheet.getCell('A1').value = '2026 春季经营数据'; sheet.getCell('A1').font = { name: 'PingFang SC', size: 18, bold: true, color: { argb: 'FFFFFFFF' } }; sheet.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF356C53' } }; sheet.getRow(1).height = 40;
@@ -56,28 +68,127 @@ const unsafeXml = await unsafe.file('xl/worksheets/sheet1.xml').async('string');
 unsafe.file('xl/worksheets/sheet1.xml', unsafeXml.replace('</mergeCells>', '<mergeCell ref="A100:XFD1048576"/></mergeCells>'));
 writeFileSync(join(directory, '超大合并.xlsx'), await unsafe.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
 if (spring && existsSync(join(spring, '春天.pdf'))) copyFileSync(join(spring, '春天.pdf'), join(directory, '春天.pdf')); else { const pdf=await PDFDocument.create(); const font=await pdf.embedFont(StandardFonts.Helvetica);for(let i=1;i<=2;i++){const p=pdf.addPage([595,842]);p.drawText(`Spring PDF preview - page ${i}`,{x:60,y:750,size:24,font,color:rgb(.18,.42,.32)});}writeFileSync(join(directory,'春天.pdf'),await pdf.save()); }
-const names=['春天.pptx','春日计划.docx','经营数据.xlsx','春天.pdf','图文演示.pptx','分页长文.docx','混合纸张.pdf','超大合并.xlsx','超宽图表.docx'];
+const names=['春天.pptx','春日计划.docx','经营数据.xlsx','春天.pdf','图文演示.pptx','分页长文.docx','混合纸张.pdf','超大合并.xlsx','超宽图表.docx','long.pdf'];
 const routes=Object.fromEntries(names.map(name=>[`/__office-fixture/${encodeURIComponent(name)}`,join(directory,name)]));
 const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/office-workbench-review.tsx',fixtureRoutes:routes});
 const base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
+
+async function checkFractionalPdf(page) {
+  await page.goto(`${base}?file=${encodeURIComponent('混合纸张.pdf')}`);
+  await page.addStyleTag({ content: `
+    .office-workbench__viewport { flex: none; width: 419.25px; height: 573px; }
+    .office-workbench__viewport::-webkit-scrollbar { width: 17px; height: 17px; }
+  ` });
+  const viewport = page.locator('.office-workbench__viewport');
+  await viewport.locator('.office-page[data-page-rendered=true]').waitFor();
+  assert.equal(await page.evaluate(() => devicePixelRatio), 1.5);
+  const seen = new Map();
+  // Cross both the vertical-overflow threshold and the subpixel scrollbar
+  // rounding boundary, then approach the same widths from the other side.
+  for (const width of [419.25, 420.625, 430, 460.45, 460.55, 460.45, 430, 420.625, 419.25]) {
+    const sample = await viewport.evaluate(async (node, width) => {
+      node.style.width = `${width}px`;
+      const paper = node.querySelector('.office-page');
+      const widths = new Set();
+      for (let frame = 0; frame < 14; frame++) {
+        await new Promise(requestAnimationFrame);
+        if (frame >= 6) widths.add(paper.getBoundingClientRect().width);
+      }
+      // scrollWidth and clientWidth can round to the same integer even
+      // when Chromium has allocated a horizontal bar for one device pixel.
+      node.scrollLeft = 100;
+      const maxLeft = node.scrollLeft;
+      node.scrollLeft = 0;
+      return {
+        widths: [...widths], maxLeft, height: node.clientHeight,
+        gutter: node.getBoundingClientRect().width - node.clientWidth,
+        scrollable: node.scrollHeight > node.clientHeight,
+      };
+    }, width);
+    const detail = `at ${width}px: ${JSON.stringify(sample)}`;
+    assert.equal(sample.widths.length, 1, `auto-fit width oscillates ${detail}`);
+    assert.equal(sample.maxLeft, 0, `unexpected horizontal scroll ${detail}`);
+    assert.equal(sample.height, 573, `horizontal scrollbar consumed height ${detail}`);
+    assert(Math.abs(sample.gutter - (width > 420 ? 17 : 0)) < 1, `unexpected reserved space ${detail}`);
+    assert.equal(sample.scrollable, width > 460, `unexpected vertical overflow ${detail}`);
+    if (seen.has(width)) assert.deepEqual(sample, seen.get(width), `resize direction changed layout ${detail}`);
+    seen.set(width, sample);
+  }
+  const fitted = Array.from(seen.values(), sample => sample.widths[0]);
+  assert.deepEqual(fitted, [...fitted].sort((a, b) => a - b), 'reserving a scrollbar must not shrink the page as the viewport widens');
+  // A 612 pt Letter page fitted to 450 CSS px must use exactly 675 pixels.
+  await viewport.evaluate(node => { node.style.width = '498px'; node.style.height = '900px'; });
+  await page.getByRole('spinbutton', { name: '跳转到页码' }).fill('3');
+  const letter = viewport.locator('.office-page[data-page-index="2"][data-page-rendered=true] canvas');
+  assert.deepEqual(await letter.evaluate(c => [c.width, c.height]), [675, 874]);
+  await page.getByRole('slider', { name: '文档缩放' }).fill('150');
+  assert.deepEqual(await letter.evaluate(c => [c.width, c.height]), [1377, 1782]);
+  assert(await viewport.evaluate(node => {
+    node.scrollLeft = node.scrollWidth;
+    node.scrollTop = node.scrollHeight;
+    return node.scrollLeft > 0 && node.scrollTop > 0;
+  }), 'manual zoom must still allow panning in both directions');
+  await page.getByRole('button', { name: '适合宽度' }).click();
+  assert.deepEqual(await letter.evaluate(c => [c.width, c.height]), [675, 874]);
+}
+
+async function checkPdfCanvasLimit(page) {
+  await page.goto(`${base}?file=long.pdf`);
+  const stage = page.locator('.office-workbench__stage');
+  const painted = stage.locator('.office-page[data-page-rendered=true] canvas');
+  await stage.locator('[data-page-rendered=true], [role=alert]').first().waitFor();
+  assert.equal(await stage.getByRole('alert').count(), 0, 'a 1240 × 13530 canvas is inside the pixel budget');
+  assert.deepEqual(await painted.evaluate(c => [c.width, c.height]), [1240, 13530]);
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  const alert = stage.getByRole('alert');
+  assert.match(await alert.innerText(), /页面尺寸过大/);
+  // The alert container can span thousands of pixels. Check the text itself.
+  assert(await alert.evaluate(node => {
+    const view = node.closest('.office-workbench__viewport').getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const text = range.getBoundingClientRect();
+    return text.height > 0 && text.top >= view.top && text.bottom <= view.bottom;
+  }), 'the oversize message must be readable without scrolling');
+  await page.getByRole('slider', { name: '文档缩放' }).fill('95');
+  assert.deepEqual(await painted.evaluate(c => [c.width, c.height]), [1178, 12856]);
+}
+
 let browser;
 let page;
 try {
-  browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
-  page = await browser.newPage({ viewport: { width: 1120, height: 850 } });
-  page.setDefaultTimeout(30000);
+  browser = await (await reviewChromium()).launch({
+    headless: true, executablePath: process.env.CHROME_BIN,
+    // Emulating deviceScaleFactor alone leaves native scrollbar widths unscaled.
+    args: ['--force-device-scale-factor=1.5', '--window-size=1200,1100'],
+    ignoreDefaultArgs: ['--hide-scrollbars'],
+  });
   const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  const openPage = async options => {
+    const tab = await browser.newPage(options);
+    tab.setDefaultTimeout(30000);
+    tab.on('pageerror', error => errors.push(error.message));
+    return tab;
+  };
+  page = await openPage({ viewport: { width: 1120, height: 850 } });
   await page.goto(base);await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor({timeout:60000});
   console.log('PPT loaded',await page.locator('.office-workbench__page-count').innerText());
-  const slideFit = await page.locator('.office-workbench__viewport').evaluate(viewport => ({ gutter: getComputedStyle(viewport).scrollbarGutter, width: viewport.clientWidth, pageWidth: viewport.querySelector('.office-page').getBoundingClientRect().width }));
-  assert.notEqual(slideFit.gutter,'stable','fit-to-window slides must not reserve the paged scrollbar gutter');
-  assert(Math.abs(slideFit.pageWidth - (slideFit.width - 48)) < 1,'fit-to-window slides must use the full viewport width');
+  // OFFICE_REVIEW_SOURCE_DIR may supply a single slide or a landscape PDF.
+  // Keep those rendering checks and screenshots separate from the fixed fixtures.
   await page.screenshot({path:join(output,'pptx-light.png')});
+  await page.getByRole('tab',{name:'图文演示.pptx',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();await page.screenshot({path:join(output,'pptx-images.png')});
+  const slideFit = await page.locator('.office-workbench__viewport').evaluate(viewport => ({
+    gutter: getComputedStyle(viewport).scrollbarGutter,
+    available: viewport.getBoundingClientRect().width - 48,
+    width: viewport.querySelector('.office-page').getBoundingClientRect().width,
+    devicePixelRatio,
+  }));
+  assert.notEqual(slideFit.gutter,'stable','fit-to-window slides must not reserve the paged scrollbar gutter');
+  assert(Math.abs(slideFit.width - Math.floor(slideFit.available * slideFit.devicePixelRatio) / slideFit.devicePixelRatio) < 0.03,
+    `fit-to-window slides must use the full viewport width: ${JSON.stringify(slideFit)}`);
   await page.getByRole('button',{name:'下一页',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-index="1"][data-page-rendered=true]').waitFor();
   await page.getByRole('button',{name:'搜索文档',exact:true}).click();await page.getByRole('textbox',{name:'搜索文档内容'}).fill('春');await page.locator('.office-search-result').first().waitFor();assert(await page.locator('.office-search-result').count()>0);
   await page.getByRole('button',{name:'关闭文档搜索'}).click();await page.getByRole('button',{name:'全屏预览'}).click();await page.locator('.office-workbench--expanded').waitFor();await page.keyboard.press('Escape');assert.equal(await page.locator('.office-workbench--expanded').count(),0);
-  await page.getByRole('tab',{name:'图文演示.pptx',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();await page.screenshot({path:join(output,'pptx-images.png')});
   await page.getByRole('tab',{name:'春日计划.docx',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();
   const wordFrame=page.frameLocator('.office-workbench__stage iframe');assert(await wordFrame.getByText('春日计划',{exact:true}).isVisible());assert.equal(await wordFrame.locator('table tr').count(),4);assert.match(await page.locator('.office-workbench__page-count').innerText(),/1 \/ 2/,'Word section and page boundaries must be preserved');await page.screenshot({path:join(output,'docx-light.png')});
   await page.getByRole('tab', { name: '超宽图表.docx', exact: true }).click();
@@ -104,6 +215,8 @@ try {
   assert(await page.getByRole('gridcell').count()<1000,'spreadsheet grid must virtualize far rows');await page.getByRole('tab',{name:'阅读说明',exact:true}).click();await page.getByRole('gridcell',{name:/A1：保留合并/}).waitFor();
   await page.getByRole('tab',{name:'超大合并.xlsx',exact:true}).click();await page.getByRole('alert').filter({hasText:'合并区域合计超过'}).waitFor();
   await page.getByRole('tab',{name:'春天.pdf',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor({timeout:60000});
+  await page.screenshot({path:join(output,'pdf-light.png')});
+  await page.getByRole('tab',{name:'混合纸张.pdf',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();
   assert.equal(await page.locator('.office-workbench__viewport').evaluate(element=>getComputedStyle(element).scrollbarGutter),'stable','paged preview must reserve a stable scrollbar gutter');
   const autoFitPdf = await page.locator('.office-workbench__stage .office-page').evaluate(element => {
     const rect = element.getBoundingClientRect(), canvas = element.querySelector('canvas');
@@ -111,7 +224,9 @@ try {
   });
   const pdfScale = Math.min(2, autoFitPdf.devicePixelRatio);
   assert(Math.abs(autoFitPdf.width * autoFitPdf.devicePixelRatio - Math.round(autoFitPdf.width * autoFitPdf.devicePixelRatio)) < 0.01, `auto-fit page width must land on whole device pixels, got ${autoFitPdf.width}`);
-  assert.equal(autoFitPdf.canvasWidth, Math.ceil(autoFitPdf.width * pdfScale), 'auto-fit PDF backing store must match the page box at the render scale');
+  // The page box is already aligned to a device pixel. Layout can report
+  // 595.00006px for 595px, so rounding up again would invent a pixel.
+  assert.equal(autoFitPdf.canvasWidth, Math.round(autoFitPdf.width * pdfScale), 'auto-fit PDF backing store must match the page box at the render scale');
   assert(Math.abs(autoFitPdf.height * pdfScale - autoFitPdf.canvasHeight) < 0.01, 'auto-fit PDF page height must match its canvas backing store');
   const autoFitWidths = await page.evaluate(async () => {
     const element = document.querySelector('.office-workbench__stage .office-page'), widths = [];
@@ -133,9 +248,7 @@ try {
     return { ink, width, expectedWidth: Math.ceil(canvas.getBoundingClientRect().width * Math.min(2, devicePixelRatio)) };
   });
   assert(Math.abs(pdfPaint.width - pdfPaint.expectedWidth) <= 1, 'the marked PDF canvas must match the current zoom');
-  // Thin fixture text yields ~290 samples on Windows Chromium; this guards against a blank canvas without pinning a rasterizer.
-  assert(pdfPaint.ink > 200, `real PDF page must have painted content, found ${pdfPaint.ink} ink samples`);
-  await page.screenshot({path:join(output,'pdf-light.png')});
+  assert(pdfPaint.ink > 300, `real PDF page must have painted content, found ${pdfPaint.ink} ink samples`);
   await page.getByRole('tab',{name:'分页长文.docx',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();
   const longCount=Number((await page.locator('.office-workbench__page-count').innerText()).split('/')[1]);assert(longCount>3,'Word must paginate overflowing original paragraphs');
   await page.getByRole('spinbutton',{name:'跳转到页码'}).fill(String(longCount));await page.frameLocator('.office-workbench__stage iframe').getByText('长文结束标记',{exact:true}).waitFor();
@@ -147,6 +260,15 @@ try {
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'document workspace must not overflow the app window');
     if (file.endsWith('xlsx')) {
       assert.notEqual(await page.locator('.office-workbench__viewport').evaluate(element=>getComputedStyle(element).scrollbarGutter),'stable','sheet preview must not reserve the paged scrollbar gutter');
+      // Chromium snaps a 1px outline to a physical pixel at fractional scale.
+      const expected = await page.evaluate(() => {
+        const probe = document.createElement('span');
+        probe.style.cssText = 'outline: 1px solid; outline-offset: -1px';
+        document.body.append(probe);
+        const { outlineOffset, outlineWidth } = getComputedStyle(probe);
+        probe.remove();
+        return { outlineOffset, outlineWidth };
+      });
       for (const name of ['跳转到单元格', '单元格内容']) {
         const input = page.getByRole('textbox', { name, exact: true });
         await input.focus();
@@ -155,8 +277,8 @@ try {
           return { color: style.color, outlineColor: style.outlineColor, outlineOffset: style.outlineOffset, outlineWidth: style.outlineWidth };
         });
         assert.equal(focus.outlineColor, focus.color, `${name} needs a dark focus edge on the fixed white formula strip`);
-        assert.equal(focus.outlineOffset, '-1px');
-        assert.equal(focus.outlineWidth, '1px');
+        assert.equal(focus.outlineOffset, expected.outlineOffset);
+        assert.equal(focus.outlineWidth, expected.outlineWidth);
         await input.blur();
       }
     }
@@ -190,7 +312,13 @@ try {
   await page.getByRole('button',{name:'全屏预览',exact:true}).focus();await page.keyboard.press('Escape');assert.equal(await page.getByRole('dialog').count(),0,'second Escape closes the attachment');
   // Restore the original fixture for the independent native WebKit checks.
   writeFileSync(join(directory,'春日计划.docx'),await Packer.toBuffer(word));
-  assert.deepEqual(errors,[]);console.log(`Office workbench: PPT/DOCX/XLSX/PDF previews, navigation, search, fullscreen, formulas, virtualization, dark/narrow layouts passed. Screenshots: ${output}`);
+  await page.close();
+  page = await openPage({ viewport: null });
+  await checkFractionalPdf(page);
+  await page.close();
+  page = await openPage({ viewport: { width: 1120, height: 850 }, deviceScaleFactor: 2 });
+  await checkPdfCanvasLimit(page);
+  assert.deepEqual(errors,[]);console.log(`Office workbench: PPT/DOCX/XLSX/PDF previews, navigation, search, fullscreen, formulas, virtualization, dark/narrow layouts, fractional scrolling and canvas limits passed. Screenshots: ${output}`);
   if(process.argv.includes('--webkit') && process.platform==='darwin') {
     assertNativeReviewSessionUnlocked();
     const executable=join(output,'office-webkit-review'), run=promisify(execFile);

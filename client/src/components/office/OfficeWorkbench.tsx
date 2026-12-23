@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Copy, FileSpreadsheet, FileText, Maximize2, Minimize2, Minus, PanelLeft, Plus, Presentation, RotateCw, Search, Scan, X } from 'lucide-react';
 import { copyShareText } from '@/lib/share';
-import { officeKind, OFFICE_LABELS, searchExcerpt } from '@/lib/office-preview';
+import { floorDevicePixels, officeKind, OFFICE_LABELS, pdfRenderSize, searchExcerpt } from '@/lib/office-preview';
 import type { OfficeKind, OfficePreview } from '@/lib/office-preview';
 import { loadOfficePreview } from '@/lib/office-preview-loaders';
 import { useDevicePixelRatio } from '@/lib/use-device-pixel-ratio';
@@ -23,23 +23,20 @@ export interface OfficeWorkbenchProps {
 interface Match { page: number; excerpt: string; cell?: string; }
 const SEARCH_RESULT_LIMIT = 500;
 
-function pagedLayout(kind: Exclude<OfficeKind, 'sheet'>, metadata: OfficePreview['pages'][number] | undefined, width: number, height: number, manualZoom: number | null, devicePixelRatio: number) {
-  const fit = metadata ? Math.min(1, Math.max(0.1, (width - 48) / metadata.width), kind === 'pptx' ? Math.max(0.1, (height - 48) / metadata.height) : 10) : 1;
-  // Auto-fit widths land on whole device pixels; non-PDF heights keep the page
-  // aspect ratio (PDF aligns its height with the canvas backing store below).
-  // Fractional widths make the compositor resample the scaled iframe/SVG/canvas
-  // layer on every paint.
-  const fittedZoom = manualZoom === null && metadata
-    ? Math.max(1, Math.floor(fit * metadata.width * devicePixelRatio)) / (metadata.width * devicePixelRatio)
-    : fit;
-  const zoom = manualZoom ?? fittedZoom;
-  let pageWidth = metadata ? metadata.width * zoom : 0;
-  let pageHeight = metadata ? metadata.height * zoom : 0;
-  if (kind === 'pdf' && manualZoom === null && metadata) {
-    // Match the capped canvas backing store so the canvas maps 1:1 to CSS
-    // pixels at the render scale instead of being resampled by object-fit.
-    const scale = Math.min(2, devicePixelRatio);
-    pageHeight = Math.ceil(pageWidth * scale * (metadata.height / metadata.width)) / scale;
+const PAGE_MARGIN = 24;
+function pagedLayout(kind: Exclude<OfficeKind, 'sheet'>, page: OfficePreview['pages'][number], width: number, height: number, dpr: number) {
+  const availableHeight = height - 2 * PAGE_MARGIN;
+  const fit = Math.max(0.1, Math.min(1, (width - 2 * PAGE_MARGIN) / page.width, kind === 'pptx' ? availableHeight / page.height : 1));
+  const pixels = Math.max(1, floorDevicePixels(fit * page.width * dpr));
+  const pageWidth = Math.min(page.width, Math.max(page.width * 0.1, pixels / dpr));
+  const zoom = pageWidth / page.width;
+  let pageHeight = page.height * zoom;
+  if (kind === 'pdf') {
+    const scale = Math.min(2, dpr);
+    const canvas = pdfRenderSize(page, pageWidth * scale);
+    // Above the render cap the display and canvas can have different pixel grids.
+    pageHeight = canvas.width === pixels && dpr <= 2
+      ? canvas.height / scale : pageWidth * (canvas.height / canvas.width);
   }
   return { zoom, pageWidth, pageHeight };
 }
@@ -64,7 +61,13 @@ function PageThumbnail({ model, index, selected, onSelect }: { model: OfficePrev
   useEffect(() => {
     const node = ref.current; if (!node) return;
     if (typeof IntersectionObserver === "undefined") { setVisible(true); return; }
-    const observer = new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) { setVisible(true); observer.disconnect(); } }, { rootMargin: '180px' });
+    const observer = new IntersectionObserver(entries => {
+      const nearby = entries[entries.length - 1]?.isIntersecting ?? false;
+      setVisible(nearby);
+      // PDF canvases retain a backing store and would repaint on every DPR
+      // change. Release them outside the prefetch band, keeping the paper size.
+      if (nearby && model.kind !== 'pdf') observer.disconnect();
+    }, { root: node.closest('.office-workbench__navigation-scroll'), rootMargin: '180px 0px' });
     observer.observe(node); return () => observer?.disconnect();
   }, [model, index]);
   useEffect(() => { if (selected) ref.current?.scrollIntoView({ block: 'nearest' }); }, [selected]);
@@ -118,20 +121,36 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   useLayoutEffect(() => {
     const node = viewport.current, shell = root.current;
     if (!node || !shell) return;
-    const measure = () => {
-      const rect = node.getBoundingClientRect();
-      const outerWidth = rect.width || node.offsetWidth;
-      const outerHeight = rect.height || node.offsetHeight;
-      // clientWidth/clientHeight round fractional layout sizes to integers, so
-      // an auto-fit page sized from them can overflow the real content box by a
-      // subpixel and toggle scrollbars every frame. Derive the content box from
-      // the border box minus the scrollbar/gutter instead.
-      const gutterX = Math.max(0, Math.round(outerWidth - node.clientWidth));
-      const gutterY = Math.max(0, Math.round(outerHeight - node.clientHeight));
-      setDimensions({ width: outerWidth - gutterX, height: outerHeight - gutterY, outerWidth, outerHeight, shell: shell.clientWidth });
+    const measure = (entries?: ResizeObserverEntry[]) => {
+      const entry = entries?.find(item => item.target === node);
+      const shellWidth = shell.clientWidth;
+      if (entries && !entry) {
+        setDimensions(prev => prev.shell === shellWidth ? prev : { ...prev, shell: shellWidth });
+        return;
+      }
+      // Both the viewport and the occupied scrollbar can be fractional. Use
+      // the browser's content box directly once the first observation arrives.
+      const border = entry?.borderBoxSize?.[0];
+      const content = entry?.contentBoxSize?.[0];
+      const rect = border ? undefined : node.getBoundingClientRect();
+      const outerWidth = border?.inlineSize ?? (rect?.width || node.offsetWidth);
+      const outerHeight = border?.blockSize ?? (rect?.height || node.offsetHeight);
+      const width = content?.inlineSize ?? entry?.contentRect.width ?? Math.min(outerWidth, node.clientWidth);
+      const height = content?.blockSize ?? entry?.contentRect.height ?? Math.min(outerHeight, node.clientHeight);
+      setDimensions(prev => prev.width === width && prev.height === height && prev.outerWidth === outerWidth
+        && prev.outerHeight === outerHeight && prev.shell === shellWidth ? prev
+        : { width, height, outerWidth, outerHeight, shell: shellWidth });
     };
-    measure(); const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure); observer?.observe(node); observer?.observe(shell);
-    return () => observer?.disconnect();
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      const resize = () => measure();
+      window.addEventListener('resize', resize);
+      return () => window.removeEventListener('resize', resize);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    observer.observe(shell);
+    return () => observer.disconnect();
   }, [expanded, customView, Boolean(model)]);
   useEffect(() => { if (dimensions.shell < 600) setNavigation(false); }, [dimensions.shell < 600]);
   useEffect(() => { if (!active) setExpanded(false); }, [active]);
@@ -181,15 +200,26 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   // glyphs, horizontal scrolling and the user's explicit zoom setting.
   const sheetFit = sheetWidth > 0 && dimensions.width > 48
     ? Math.max(0.75, Math.min(1, (dimensions.width - 14) / sheetWidth)) : 1;
-  const devicePixelRatio = useDevicePixelRatio();
-  const paged = kind === 'sheet' ? null : pagedLayout(kind, metadata, dimensions.width, dimensions.height, manualZoom, devicePixelRatio);
-  const zoom = paged ? paged.zoom : manualZoom ?? sheetFit;
-  const pageWidth = paged?.pageWidth ?? 0, pageHeight = paged?.pageHeight ?? 0;
-  // Predict overflow from border-box dimensions so toggling the gutter cannot
-  // change the prediction itself; manual zoom never depends on the viewport.
-  const outerPaged = kind !== 'sheet' && metadata
-    ? pagedLayout(kind, metadata, dimensions.outerWidth, dimensions.outerHeight, manualZoom, devicePixelRatio) : null;
-  const stableGutter = manualZoom === null && outerPaged !== null && outerPaged.pageHeight + 48 > dimensions.outerHeight;
+  const devicePixelRatio = useDevicePixelRatio(kind !== 'sheet' && !customView && Boolean(model));
+  // Only the outer box decides whether to reserve a scrollbar. At the
+  // threshold, let the gutter use part of the margin before shrinking text.
+  let stableGutter = false;
+  let paged;
+  if (kind !== 'sheet' && metadata && manualZoom === null) {
+    const { width, height, outerWidth, outerHeight } = dimensions;
+    const outer = pagedLayout(kind, metadata, outerWidth, outerHeight, devicePixelRatio);
+    stableGutter = outer.pageHeight + 2 * PAGE_MARGIN > outerHeight;
+    const widthAtFullHeight = (outerHeight - 2 * PAGE_MARGIN) / metadata.height * metadata.width;
+    const fitWidth = stableGutter
+      ? Math.max(width, Math.min(outerWidth, width + PAGE_MARGIN, widthAtFullHeight + 2 * PAGE_MARGIN))
+      : width;
+    paged = fitWidth === outerWidth && height === outerHeight
+      ? outer : pagedLayout(kind, metadata, fitWidth, height, devicePixelRatio);
+  }
+  const zoom = manualZoom ?? paged?.zoom ?? (kind === 'sheet' ? sheetFit : 1);
+  const pageWidth = paged?.pageWidth ?? (metadata ? metadata.width * zoom : 0);
+  const pageHeight = paged?.pageHeight ?? (metadata ? metadata.height * zoom : 0);
+  const compactMargins = paged && pageWidth <= dimensions.width && pageWidth + 2 * PAGE_MARGIN > dimensions.width;
   const total = model?.pages.length ?? 0;
   const changePage = (value: number) => { if (total) setPage(Math.max(0, Math.min(total - 1, value))); };
   const changeZoom = (value: number) => setManualZoom(Math.min(2.5, Math.max(0.1, value)));
@@ -269,7 +299,7 @@ export default function OfficeWorkbench({ filename, content, path, active = true
         {customView ? <div className="office-workbench__custom">{children}</div> : error ? <div className="office-workbench__empty" role="alert"><FileText size={30} /><strong>暂时无法显示版式预览</strong><p>{error}</p><button type="button" onClick={reload}>重试预览</button>{fallback && <details><summary>查看可读取的内容</summary>{fallback}</details>}</div>
           : !model ? <div className="office-workbench__empty" role="status"><span className="office-workbench__spinner" /><strong>正在打开{OFFICE_LABELS[kind]}…</strong><p>正在读取页面与原始格式</p></div>
           : model.kind === 'sheet' && model.sheets ? <SpreadsheetCanvas key={page} sheet={model.sheets[page]} zoom={zoom} target={sheetTarget?.page === page ? sheetTarget : undefined} />
-          : metadata ? <div className="office-workbench__stage" style={{ width: Math.max(dimensions.width, pageWidth + 48), minHeight: Math.max(dimensions.height, pageHeight + 48) }}><OfficePage model={model} index={page} width={pageWidth} height={pageHeight} onEscape={() => setExpanded(false)} onSelectionText={onSelectionText} /></div> : null}
+          : metadata ? <div className="office-workbench__stage" style={compactMargins ? { paddingInline: 0 } : undefined}><OfficePage model={model} index={page} width={pageWidth} height={pageHeight} onEscape={() => setExpanded(false)} onSelectionText={onSelectionText} /></div> : null}
       </main>
     </div>
     {model?.kind === 'sheet' && <div className="office-workbench__sheet-tabs" role="tablist" aria-label="工作表">{model.pages.map((sheet, i) => <button type="button" key={i} role="tab" aria-selected={page === i} onClick={() => changePage(i)}>{sheet.label}</button>)}</div>}

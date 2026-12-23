@@ -5,7 +5,7 @@
 //! client-facing name mappings and stored in Resources. Tools and reminders
 //! call `render()` at runtime to resolve `${{ tools.by_kind.read }}`,
 //! `${{ params.edit.old_string }}`, etc. Host-shell flags
-//! (`is_windows`, `shell_uses_semicolon`, `has_unix_utilities`) are
+//! (`is_windows`, `shell_name`, `shell_uses_semicolon`, `has_unix_utilities`) are
 //! computed once at construction so templates can branch on the runtime
 //! environment without per-tool plumbing.
 //!
@@ -56,8 +56,9 @@ struct TemplateContext {
     params: HashMap<String, HashMap<String, String>>,
     /// `cfg!(not(unix))`.
     is_windows: bool,
-    /// `powershell.exe` 5.1 and `cmd.exe` chain with `;`; everything else
-    /// with `&&`. Used by templates that document command chaining.
+    /// Short name from the same selector as the local terminal backend.
+    shell_name: &'static str,
+    /// Only Windows PowerShell 5.1 needs `;` instead of `&&`.
     shell_uses_semicolon: bool,
     /// Whether `grep`, `head`, `tail`, `sed`, `awk`, `find` are usable
     /// from the active shell. False on Windows + PowerShell / cmd.exe;
@@ -213,6 +214,10 @@ impl TemplateRenderer {
                 tools: ToolsContext { by_kind: tools },
                 params,
                 is_windows: cfg!(not(unix)),
+                #[cfg(unix)]
+                shell_name: echo_agent_config::shell::detect_unix_shell_kind().name(),
+                #[cfg(not(unix))]
+                shell_name: echo_agent_config::shell::detect_windows_shell().name(),
                 // `chain_separator()` returns `"&&"` on Unix, so the
                 // comparison is naturally false there — no cfg guard needed.
                 shell_uses_semicolon: echo_agent_config::shell::chain_separator() == ";",

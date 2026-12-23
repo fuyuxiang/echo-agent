@@ -82,3 +82,85 @@ it("repaints a PDF at the new pixel ratio when display scaling changes without a
     else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
   }
 });
+
+it("shares the display listener and recovers a missed resolution event on focus", async () => {
+  const remove = vi.fn();
+  const media = vi.spyOn(window, "matchMedia").mockImplementation(() => ({
+    addEventListener: vi.fn(), removeEventListener: remove,
+  }) as unknown as MediaQueryList);
+  vi.stubGlobal("devicePixelRatio", 1);
+  try {
+    const renderPdf = vi.fn(async (_index: number, _canvas: HTMLCanvasElement, _width: number) => undefined);
+    const model = pdfWithRenderer(renderPdf);
+    const view = render(<><OfficePage model={model} index={0} width={595} /><OfficePage model={model} index={0} width={116} thumbnail /></>);
+    await waitFor(() => expect(renderPdf).toHaveBeenCalledTimes(2));
+    expect(media).toHaveBeenCalledTimes(1);
+    vi.stubGlobal("devicePixelRatio", 2);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    await waitFor(() => expect(renderPdf).toHaveBeenCalledTimes(4));
+    expect(renderPdf.mock.calls.slice(2).map(call => call[2])).toEqual([1190, 232]);
+    expect(media).toHaveBeenCalledTimes(2);
+    expect(media).toHaveBeenLastCalledWith("(resolution: 2dppx)");
+    view.unmount();
+    expect(remove).toHaveBeenCalledTimes(2);
+  } finally {
+    media.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("bounds thumbnail concurrency, skips cancelled work and never queues the main page", async () => {
+  const pending = new Map<number, () => void>();
+  const started: number[] = [];
+  const model = pdfWithRenderer(async (index, _canvas, _width, signal) => {
+    started.push(index);
+    if (index === 0) return;
+    await new Promise<void>(resolve => {
+      pending.set(index, resolve);
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  });
+  model.pages = Array(5).fill(page);
+  const pages = (indices: number[]) => <>
+    {indices.map(index => <OfficePage key={index} model={model} index={index} width={116} thumbnail />)}
+    <OfficePage model={model} index={0} width={595} />
+  </>;
+  const view = render(pages([1, 2, 3, 4]));
+  await waitFor(() => expect(started).toEqual([1, 2, 0]));
+  view.rerender(pages([1, 2, 4]));
+  await act(async () => pending.get(1)!());
+  expect(started).toEqual([1, 2, 0, 4]);
+  view.unmount();
+});
+
+it("detects a silent DPR change once and suspends the shared fallback when hidden or unmounted", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("devicePixelRatio", 1);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const renderPdf = vi.fn(async () => undefined);
+  const model = pdfWithRenderer(renderPdf);
+  const view = render(<><OfficePage model={model} index={0} width={595} /><OfficePage model={model} index={0} width={116} thumbnail /></>);
+  try {
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(renderPdf).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.stubGlobal("devicePixelRatio", 1.5);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(renderPdf).toHaveBeenCalledTimes(4);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(renderPdf).toHaveBeenCalledTimes(4);
+    hidden.mockReturnValue(true);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(vi.getTimerCount()).toBe(0);
+    hidden.mockReturnValue(false);
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(vi.getTimerCount()).toBe(1);
+  } finally {
+    view.unmount();
+    hidden.mockRestore();
+    vi.unstubAllGlobals();
+    const timers = vi.getTimerCount();
+    vi.useRealTimers();
+    expect(timers).toBe(0);
+  }
+});

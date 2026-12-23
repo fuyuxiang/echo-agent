@@ -11,7 +11,7 @@
 //! `bash`, or `cmd`. Result is cached for the process lifetime.
 
 /// Detected Windows shell and how to invoke it.
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 #[derive(Clone, Debug)]
 pub enum WindowsShell {
     GitBash(String),
@@ -23,7 +23,7 @@ pub enum WindowsShell {
 /// Detect the best available shell on Windows.
 ///
 /// If `ECHO_AGENT_SHELL` is set, it takes precedence over auto-detection.
-/// Otherwise the cascade is: pwsh → powershell.exe → Git Bash → cmd.exe.
+/// Otherwise the cascade is: pwsh → powershell.exe → Git Bash → powershell.exe.
 ///
 /// Result is cached for the process lifetime.
 #[cfg(not(unix))]
@@ -145,7 +145,7 @@ fn find_git_bash() -> Option<String> {
     None
 }
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 impl WindowsShell {
     /// Short display name for user-facing contexts (e.g. "bash", "pwsh").
     pub fn name(&self) -> &'static str {
@@ -163,10 +163,18 @@ impl WindowsShell {
     /// - `pwsh` (PowerShell 7+): `&&` added in PS 7.0.
     /// - Git Bash: standard bash `&&`.
     /// - `powershell.exe` (5.1): no `&&` support; use `;`.
-    /// - `cmd.exe`: `&&` works but is inconsistent with the `-Command`
-    ///   invocation style used elsewhere; use `;` for uniformity.
+    /// - `cmd.exe /C`: `&&` runs the next command on success. A semicolon
+    ///   is ordinary argument text.
     pub fn supports_chain_operator(&self) -> bool {
-        matches!(self, Self::Pwsh | Self::GitBash(_))
+        matches!(self, Self::Pwsh | Self::GitBash(_) | Self::Cmd)
+    }
+
+    fn chain_separator(&self) -> &'static str {
+        if self.supports_chain_operator() {
+            "&&"
+        } else {
+            ";"
+        }
     }
 
     /// Whether `grep`, `head`, `tail`, `sed`, `awk`, `find` are usable
@@ -192,9 +200,8 @@ impl WindowsShell {
 /// platform and detected shell.
 ///
 /// - Unix: always `"&&"` (bash/zsh).
-/// - Windows with pwsh or Git Bash: `"&&"` (both support pipeline chain
-///   operators).
-/// - Windows with powershell.exe (5.1) or cmd.exe: `";"`.
+/// - Windows with pwsh, Git Bash, or cmd.exe: `"&&"`.
+/// - Windows with powershell.exe (5.1): `";"`.
 pub fn chain_separator() -> &'static str {
     #[cfg(unix)]
     {
@@ -202,11 +209,7 @@ pub fn chain_separator() -> &'static str {
     }
     #[cfg(not(unix))]
     {
-        if detect_windows_shell().supports_chain_operator() {
-            "&&"
-        } else {
-            ";"
-        }
+        detect_windows_shell().chain_separator()
     }
 }
 
@@ -271,7 +274,7 @@ pub fn ampersand_semantics() -> AmpersandSemantics {
 }
 
 /// How to invoke a command in the detected Windows shell.
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 pub struct ShellInvocation {
     pub program: String,
     pub args: Vec<String>,
@@ -288,7 +291,7 @@ pub fn shell_command_argv(command: &str) -> ShellInvocation {
 
 /// Pure builder split out of `shell_command_argv` so tests can exercise every
 /// `WindowsShell` variant, not just the one installed on the test host.
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 fn invocation_for(shell: &WindowsShell, command: &str) -> ShellInvocation {
     // Force UTF-8 for descendant tools. Windows' legacy ANSI codepage (cp1252)
     // makes locale-sensitive children mis-decode UTF-8 subprocess output — e.g.
@@ -609,9 +612,32 @@ mod tests {
         let _ = detect_unix_shell_kind();
     }
 
+    // These mappings are pure and can be checked even on a Unix build host.
+    #[test]
+    fn windows_chain_operator_matches_the_selected_shell() {
+        for (shell, name, sep) in [
+            (WindowsShell::GitBash("bash.exe".into()), "bash", "&&"),
+            (WindowsShell::Pwsh, "pwsh", "&&"),
+            (WindowsShell::PowerShell, "powershell", ";"),
+            (WindowsShell::Cmd, "cmd.exe", "&&"),
+        ] {
+            assert_eq!(shell.name(), name);
+            assert_eq!(shell.chain_separator(), sep, "{name}");
+        }
+        let command = format!(
+            "echo first {} echo second",
+            WindowsShell::Cmd.chain_separator()
+        );
+        let inv = invocation_for(&WindowsShell::Cmd, &command);
+        assert_eq!(inv.program, "cmd");
+        assert_eq!(
+            inv.args,
+            ["/C", "chcp 65001>nul & echo first && echo second"]
+        );
+    }
+
     /// Only Git Bash bundles the Unix utilities; the PowerShell and cmd
     /// variants do not.
-    #[cfg(not(unix))]
     #[test]
     fn has_unix_utilities_only_true_for_gitbash() {
         assert!(
@@ -625,7 +651,6 @@ mod tests {
 
     /// Git Bash backgrounds with a bare `&`; PowerShell uses `&` as the call
     /// operator; `cmd.exe` uses it as a sequential separator.
-    #[cfg(not(unix))]
     #[test]
     fn ampersand_semantics_per_windows_shell() {
         assert_eq!(
@@ -649,7 +674,6 @@ mod tests {
 
     /// Every Windows shell variant injects the UTF-8 env defaults. Builds all
     /// four variants directly so it doesn't depend on the test host's shell.
-    #[cfg(not(unix))]
     #[test]
     fn invocation_for_sets_utf8_env_on_every_variant() {
         let variants = [
@@ -676,7 +700,6 @@ mod tests {
 
     /// GitBash keeps its pre-existing MSYS2 path-translation guards in addition
     /// to the UTF-8 defaults (the UTF-8 entries are appended, not replacing).
-    #[cfg(not(unix))]
     #[test]
     fn invocation_for_gitbash_keeps_msys_vars() {
         let inv = invocation_for(
@@ -698,7 +721,6 @@ mod tests {
     /// PowerShell/Pwsh prepend a UTF-8 output-encoding setup; cmd switches its
     /// console code page for descendants; Git Bash already emits UTF-8 and
     /// keeps the command untouched.
-    #[cfg(not(unix))]
     #[test]
     fn invocation_for_forces_utf8_output_on_windows_shells() {
         for shell in [WindowsShell::Pwsh, WindowsShell::PowerShell] {
