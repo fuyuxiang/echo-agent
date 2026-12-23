@@ -165,9 +165,52 @@ it.each([false, true])("Echo 连接微信=%s 时沿用会话界面，不轮询�
     ["assistant_actions", "assistant_files", "assistant_activity"].includes(String(command)))).toBe(false);
 });
 
+it("打开 Echo 只读取历史状态，重新打开时保留较新的本地状态和保存重试", async () => {
+  const session = {
+    sessionId: "assistant-history", cwd: "/workspace/Assistant/history", title: "Echo",
+    currentModelId: "model-a", status: "completed", updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const scope = { historyOnly: false, weixinConnected: false };
+  vi.mocked(client.agentRecoverSession).mockResolvedValueOnce({ modelId: session.currentModelId, historyOnly: true });
+  const save = vi.fn().mockResolvedValue(undefined);
+  const invokeOther = vi.mocked(invoke).getMockImplementation();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "assistant_open") return { ...session, ...scope };
+    if (command === "assistant_session_scope") return scope;
+    if (command === "assistant_preferences") return defaultAssistantPreferences;
+    if (command === "agent_set_session_status") return save(args);
+    return invokeOther?.(command, args) ?? null;
+  });
+  await start();
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  try {
+    const echo = screen.getByRole("button", { name: "打开我的助理" });
+    fireEvent.click(echo);
+    await screen.findByText("已进入会话");
+    expect(client.agentRecoverSession).toHaveBeenCalledWith(session.sessionId, session.cwd);
+    expect(useSessionsStore.getState().independent).toEqual([
+      expect.objectContaining({ ...session, assistantConversation: true }),
+    ]);
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "返回首页" }));
+    await screen.findByText("首页");
+    const latest = { sessionId: session.sessionId, status: "working" as const, updatedAt: "2026-01-02T00:00:00.000Z" };
+    let failWrite!: (error: Error) => void;
+    save.mockImplementationOnce(() => new Promise<void>((_, reject) => { failWrite = reject; }));
+    await act(async () => { useSessionsStore.getState().upsert(latest); });
+    fireEvent.click(echo);
+    await screen.findByText("已进入会话");
+    expect(useSessionsStore.getState().independent[0]).toMatchObject(latest);
+    failWrite(new Error("disk busy"));
+    await waitFor(() => expect(save.mock.calls).toEqual([[latest], [latest]]));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("Echo 历史权限变化时，在新会话发送普通查询", async () => {
   const previous = { sessionId: "assistant-previous", cwd: "/workspace/Assistant/previous", title: "Echo", currentModelId: "model-a" };
-  const current = { sessionId: "assistant-current", cwd: "/workspace/Assistant/current", title: "Echo", currentModelId: "model-a" };
+  const current = { sessionId: "assistant-current", cwd: "/workspace/Assistant/current", title: "Echo", currentModelId: "model-a", status: "completed" as const };
   const scope = { historyOnly: false, weixinConnected: true };
   vi.mocked(sessionCatalog).mockResolvedValue([previous, current]);
   vi.mocked(client.agentSend).mockClear();
@@ -189,6 +232,9 @@ it("Echo 历史权限变化时，在新会话发送普通查询", async () => {
     fireEvent.click(screen.getByRole("button", { name: "查询 Echo 项目" }));
     await waitFor(() => expect(client.agentSend).toHaveBeenCalled());
     expect(vi.mocked(client.agentSend).mock.calls.map(([sessionId]) => sessionId)).toEqual([current.sessionId]);
+    expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "agent_set_session_status")).toEqual([
+      ["agent_set_session_status", expect.objectContaining({ sessionId: current.sessionId, status: "working" })],
+    ]);
   } finally {
     vi.unstubAllGlobals();
   }

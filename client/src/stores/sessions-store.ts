@@ -7,8 +7,9 @@ import {
   persistSessionControl,
   readPersistedSessionControls,
   sessionControlStatus,
+  type SessionControl,
 } from "@/lib/session-control";
-import { persistSessionStatus } from "@/lib/session-status-persistence";
+import { discardSessionStatus, persistSessionStatus } from "@/lib/session-status-persistence";
 import { touchDraft } from "@/lib/draft-lifecycle";
 import { saveDraftAttachments } from "@/lib/draft-attachments";
 import { clearLegacyWorkspaceSideChats, legacyOpenSideChatTabs, legacyWorkspaceSideChats } from "@/lib/workspace-presentation";
@@ -176,6 +177,8 @@ interface SessionsState {
   setIndependent: (list: SessionSummary[]) => void;
   /** Merge a partial cwd-scoped hydration into the complete catalog. */
   mergeSessions: (list: SessionSummary[]) => void;
+  /** Accept an opened or continued native session without writing its status back. */
+  hydrateSession: (summary: SessionSummary) => void;
   setWorkspaces: (list: WorkspaceInfo[]) => void;
   setTasksOpen: (b: boolean) => void;
   setProjectsOpen: (b: boolean) => void;
@@ -200,7 +203,7 @@ interface SessionsState {
   removeSideChatThread: (parentId: string, threadId: string) => void;
   importSideChatThreads: (parentId: string, childIds: string[]) => void;
   setSessionDeleting: (id: string, deleting: boolean) => void;
-  /** Insert or merge a session entry. A cwd-less patch updates an existing row
+  /** Apply a live change, persisting any status transition. A cwd-less patch updates an existing row
    *  or waits for a later authoritative catalog hydration. */
   upsert: (s: Partial<SessionSummary> & { sessionId: string }) => void;
   /** Remove a session and update the working-directory picker count. */
@@ -213,6 +216,61 @@ export function selectHasFilter(s: {
   filterDate: string | null;
 }): boolean {
   return s.filterStatus !== null || s.filterDate !== null;
+}
+
+function addWorkspaceSession(workspaces: WorkspaceInfo[], { cwd, title }: SessionSummary) {
+  if (!workspaces.some(workspace => workspace.cwd === cwd)) {
+    return [{ cwd, sessionCount: 1, lastTitle: title }, ...workspaces];
+  }
+  return workspaces.map(workspace => workspace.cwd === cwd
+    ? { ...workspace, sessionCount: workspace.sessionCount + 1, lastTitle: title }
+    : workspace);
+}
+
+// Opening history can race a live change, including one still awaiting a
+// retry. Read the status and its timestamp together, without generating a
+// new observation or writing a native snapshot back to disk.
+function hydrateSummary(
+  entry: SessionSummary,
+  existing: SessionSummary | undefined,
+  patch: Partial<SessionSummary> | undefined,
+  control: SessionControl | undefined,
+): SessionSummary {
+  const merged = { ...entry, ...patch, cwd: entry.cwd };
+  const local = patch?.status ? patch : existing;
+  if (local?.status) {
+    const localTime = Date.parse(local.updatedAt ?? "");
+    const snapshotTime = Date.parse(entry.updatedAt ?? "");
+    // Native summaries can share the same last activity time even when
+    // status changes. Only a live transition wins a tie against a snapshot.
+    const liveTie = localTime === snapshotTime && lastStatusTimestampBySession.get(entry.sessionId) === localTime;
+    if (Number.isFinite(localTime) && (!Number.isFinite(snapshotTime) || localTime > snapshotTime || liveTie)) {
+      merged.status = local.status;
+      merged.updatedAt = local.updatedAt;
+    } else {
+      merged.status = entry.status ?? local.status;
+      merged.updatedAt = entry.updatedAt;
+    }
+  }
+  if (control) merged.status = sessionControlStatus(control);
+  return merged;
+}
+
+function mergeSessionSummaries(state: SessionsState, incoming: SessionSummary[]) {
+  const independent = [...state.independent];
+  const pendingSessionPatches = { ...state.pendingSessionPatches };
+  const persistedControls = readPersistedSessionControls();
+  for (const entry of incoming) {
+    const id = entry.sessionId;
+    if (state.deletedSessionIds.includes(id)) continue;
+    const index = independent.findIndex(item => item.sessionId === id);
+    const existing = independent[index];
+    const merged = hydrateSummary(entry, existing, pendingSessionPatches[id], persistedControls[id]);
+    delete pendingSessionPatches[id];
+    if (index === -1) independent.unshift(merged);
+    else independent[index] = { ...existing, ...merged };
+  }
+  return { independent, pendingSessionPatches };
 }
 
 export const useSessionsStore = create<SessionsState>((set, get) => ({
@@ -242,42 +300,20 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       );
       const persistedControls = readPersistedSessionControls();
       const independent = incoming.filter((entry) => !state.deletedSessionIds.includes(entry.sessionId)).map((entry) => {
-        const patch = pendingSessionPatches[entry.sessionId];
-        const existingStatus = existingById.get(entry.sessionId)?.status;
-        const persistedControl = persistedControls[entry.sessionId];
-        if (patch) delete pendingSessionPatches[entry.sessionId];
-        return {
-          ...entry,
-          ...(entry.status == null && existingStatus ? { status: existingStatus } : {}),
-          ...(patch ?? {}),
-          ...(persistedControl ? { status: sessionControlStatus(persistedControl) } : {}),
-          cwd: entry.cwd,
-        };
+        const id = entry.sessionId;
+        const merged = hydrateSummary(entry, existingById.get(id), pendingSessionPatches[id], persistedControls[id]);
+        delete pendingSessionPatches[id];
+        return merged;
       });
       return { independent, pendingSessionPatches };
     }),
-  mergeSessions: (incoming) =>
-    set((state) => {
-      const independent = [...state.independent];
-      const pendingSessionPatches = { ...state.pendingSessionPatches };
-      const persistedControls = readPersistedSessionControls();
-      for (const entry of incoming) {
-        if (state.deletedSessionIds.includes(entry.sessionId)) continue;
-        const patch = pendingSessionPatches[entry.sessionId];
-        delete pendingSessionPatches[entry.sessionId];
-        let merged = patch
-          ? { ...entry, ...patch, cwd: entry.cwd }
-          : entry;
-        const persistedControl = persistedControls[entry.sessionId];
-        if (persistedControl) {
-          merged = { ...merged, status: sessionControlStatus(persistedControl) };
-        }
-        const index = independent.findIndex((item) => item.sessionId === entry.sessionId);
-        if (index === -1) independent.unshift(merged);
-        else independent[index] = { ...independent[index], ...merged };
-      }
-      return { independent, pendingSessionPatches };
-    }),
+  mergeSessions: incoming => set(state => mergeSessionSummaries(state, incoming)),
+  hydrateSession: summary => set(state => {
+    if (state.deletedSessionIds.includes(summary.sessionId)) return state;
+    const merged = mergeSessionSummaries(state, [summary]);
+    if (merged.independent.length === state.independent.length) return merged;
+    return { ...merged, workspaces: addWorkspaceSession(state.workspaces, merged.independent[0]) };
+  }),
   setWorkspaces: (workspaces) => set({ workspaces }),
   setTasksOpen: (tasksOpen) => set({ tasksOpen }),
   setProjectsOpen: (projectsOpen) => set({ projectsOpen }),
@@ -437,15 +473,9 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       };
       // Keep the picker useful immediately after a session is created in a
       // manually selected folder. A later backend refresh corrects the count.
-      const existingWorkspace = state.workspaces.find((workspace) => workspace.cwd === cwd);
-      const workspaces = existingWorkspace
-        ? state.workspaces.map((workspace) => workspace.cwd === cwd
-            ? { ...workspace, sessionCount: workspace.sessionCount + 1, lastTitle: inserted.title }
-            : workspace)
-        : [{ cwd, sessionCount: 1, lastTitle: inserted.title }, ...state.workspaces];
       return {
         independent: [inserted, ...state.independent],
-        workspaces,
+        workspaces: addWorkspaceSession(state.workspaces, inserted),
         pendingSessionPatches,
       };
     });
@@ -453,6 +483,8 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
 
   remove: (id, explicitCwd) =>
     set((state) => {
+      discardSessionStatus(id);
+      lastStatusTimestampBySession.delete(id);
       // A deletion also invalidates late submission callbacks, including when
       // the catalog has already been refreshed and no longer contains this id.
       const draftKeys = new Set([id, sideChatDraftKey(id, LEGACY_SIDE_CHAT_ID)]);

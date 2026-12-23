@@ -24,7 +24,7 @@ vi.mock("@/lib/project-sharing", async importOriginal => ({
   useSharedProjectCatalog: () => sharedCatalogReview,
 }));
 
-vi.mock("@/lib/session-status-persistence", () => ({ persistSessionStatus: vi.fn() }));
+vi.mock("@/lib/session-status-persistence", () => ({ persistSessionStatus: vi.fn(), discardSessionStatus: vi.fn() }));
 
 vi.mock("@/lib/agent-client", () => ({
   agentRenameSession: vi.fn().mockResolvedValue(undefined),

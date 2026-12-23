@@ -37,6 +37,7 @@ vi.mock("../ChatView", () => ({ ChatView: (props: ComponentProps<typeof import("
   <button onClick={() => void props.onClientSlashCommand?.({ name: "rename", args: "命令任务标题" })}>命令重命名</button>
   <button onClick={() => {const id=useSessionStore.getState().sessionId; if(id) void props.onPrepareRetry?.(id);}}>预检重试</button>
   <button onClick={() => void props.onForked?.("fork", "source", "/workspace")}>接收真实fork结果</button>
+  <button onClick={() => void props.onForked?.("fork", "source", "/workspace", { ...fork, status: "completed" })}>接收已有接续摘要</button>
   <button onClick={() => void props.onSend("继续分叉")}>分叉下一轮</button>
   <button onClick={() => {
     const sessionId = useSessionStore.getState().sessionId;
@@ -83,6 +84,7 @@ vi.mock("@/lib/agent-client", async (original) => ({
 
 import App from "@/App";
 import * as client from "@/lib/agent-client";
+import { resetSessionStatusPersistenceForTests } from "@/lib/session-status-persistence";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useMessageQueueStore } from "@/stores/message-queue-store";
@@ -275,6 +277,41 @@ describe("manual memory commands", () => {
 });
 
 describe("App deletion feedback", () => {
+  it("合并真正失败的状态，删除后只重试仍存在的会话", async () => {
+    await start(false);
+    const save = vi.fn().mockRejectedValue(new Error("disk busy"));
+    const fallback = vi.mocked(invoke).getMockImplementation();
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "agent_set_session_status") return save(args);
+      return fallback?.(command, args) ?? null;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        const store = useSessionsStore.getState();
+        store.upsert({ sessionId: "source", status: "completed" });
+        store.upsert({ sessionId: "other", status: "failed" });
+        await vi.advanceTimersByTimeAsync(1250);
+      });
+      expect(save).toHaveBeenCalledTimes(6);
+      expect(screen.getByRole("status")).toHaveTextContent("2 个会话的最新状态暂未保存");
+
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "删除项目源会话" })); });
+      expect(screen.getByRole("status")).toHaveTextContent("1 个会话的最新状态暂未保存");
+      save.mockClear().mockResolvedValue(undefined);
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重试保存" })); });
+      expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "other", status: "failed" }));
+      expect(screen.queryByText(/暂未保存/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      warn.mockRestore();
+      resetSessionStatusPersistenceForTests();
+    }
+  });
+
   it.each([false, true])("deletes the task and project references, warning only for incomplete cleanup (%s)", async partial => {
     vi.mocked(client.agentDeleteSession).mockResolvedValue({ memorySummariesDeleted: 1, memoryCleanupWarning: partial ? "database busy" : null });
     await start(false);
@@ -346,6 +383,19 @@ describe("project conversation edits", () => {
 });
 
 describe("project fork continuation", () => {
+  it("重试接续返回已有会话时，保留原状态且不重复保存", async () => {
+    await start();
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "接收已有接续摘要" }));
+      await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("fork"));
+      expect(useSessionsStore.getState().independent.find(row => row.sessionId === "fork")?.status).toBe("completed");
+      expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "agent_set_session_status")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("发送认领的编辑稿，原对话保留，派发结果未知时暂停新对话的队列", async () => {
     await start();
     completeFork();

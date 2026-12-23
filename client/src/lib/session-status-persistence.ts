@@ -12,7 +12,7 @@ interface PendingStatusWrite {
   attempts: number;
   inFlight: boolean;
   timer?: ReturnType<typeof setTimeout>;
-  notifiedRevision?: number;
+  failure?: { error: unknown };
 }
 
 export interface SessionStatusPersistenceIssue {
@@ -23,26 +23,27 @@ export interface SessionStatusPersistenceIssue {
 }
 
 const pending = new Map<string, PendingStatusWrite>();
-const issueListeners = new Set<(issue: SessionStatusPersistenceIssue) => void>();
+type IssueListener = (issue: SessionStatusPersistenceIssue | null) => void;
+const issueListeners = new Set<IssueListener>();
 
 function tauriAvailable(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-function notifyFailure(entry: PendingStatusWrite, error: unknown): void {
-  if (entry.notifiedRevision === entry.revision) return;
-  entry.notifiedRevision = entry.revision;
-  console.warn("[EchoAgent] 会话状态持久化失败", {
+// In-flight writes and automatic retries do not need user intervention.
+function failedWrites() {
+  return [...pending.values()].filter(entry => entry.failure);
+}
+
+function notifyIssues(latest?: PendingStatusWrite): void {
+  const failed = failedWrites();
+  const entry = latest ?? failed[0];
+  const issue = entry ? {
     sessionId: entry.sessionId,
     status: entry.status,
-    error,
-  });
-  const issue = {
-    sessionId: entry.sessionId,
-    status: entry.status,
-    pendingCount: pending.size,
-    error,
-  };
+    pendingCount: failed.length,
+    error: entry.failure?.error,
+  } : null;
   for (const listener of issueListeners) {
     try {
       listener(issue);
@@ -62,34 +63,34 @@ async function flushSessionStatus(sessionId: string): Promise<void> {
   const updatedAt = entry.updatedAt;
   try {
     await invoke<void>("agent_set_session_status", { sessionId, status, updatedAt });
-    const current = pending.get(sessionId);
-    if (!current) return;
-    current.inFlight = false;
-    if (current.revision === revision) {
+    if (pending.get(sessionId) !== entry) return;
+    entry.inFlight = false;
+    if (entry.revision === revision) {
       pending.delete(sessionId);
     } else {
       void flushSessionStatus(sessionId);
     }
   } catch (error) {
-    const current = pending.get(sessionId);
-    if (!current) return;
-    current.inFlight = false;
-    if (current.revision !== revision) {
+    if (pending.get(sessionId) !== entry) return;
+    entry.inFlight = false;
+    if (entry.revision !== revision) {
       void flushSessionStatus(sessionId);
       return;
     }
 
-    current.attempts += 1;
-    if (current.attempts < MAX_AUTOMATIC_ATTEMPTS) {
-      const delay = RETRY_DELAYS_MS[current.attempts - 1] ?? RETRY_DELAYS_MS[1];
-      current.timer = setTimeout(() => {
-        const latest = pending.get(sessionId);
-        if (latest) latest.timer = undefined;
+    entry.attempts += 1;
+    if (entry.attempts < MAX_AUTOMATIC_ATTEMPTS) {
+      const delay = RETRY_DELAYS_MS[entry.attempts - 1] ?? RETRY_DELAYS_MS[1];
+      entry.timer = setTimeout(() => {
+        if (pending.get(sessionId) !== entry || entry.revision !== revision) return;
+        entry.timer = undefined;
         void flushSessionStatus(sessionId);
       }, delay);
       return;
     }
-    notifyFailure(current, error);
+    entry.failure = { error };
+    console.warn("[EchoAgent] 会话状态持久化失败", { sessionId, status, error });
+    notifyIssues(entry);
   }
 }
 
@@ -111,10 +112,11 @@ export function persistSessionStatus(
     existing.updatedAt = updatedAt;
     existing.revision += 1;
     existing.attempts = 0;
-    existing.notifiedRevision = undefined;
-    if (existing.timer) {
-      clearTimeout(existing.timer);
-      existing.timer = undefined;
+    clearTimeout(existing.timer);
+    existing.timer = undefined;
+    if (existing.failure) {
+      existing.failure = undefined;
+      notifyIssues();
     }
     if (!existing.inFlight) void flushSessionStatus(sessionId);
     return;
@@ -131,22 +133,31 @@ export function persistSessionStatus(
   void flushSessionStatus(sessionId);
 }
 
-/** Retry all writes that exhausted their automatic attempts. */
-export function retryPendingSessionStatuses(): number {
-  const retryCount = pending.size;
-  for (const entry of pending.values()) {
-    if (entry.timer) clearTimeout(entry.timer);
-    entry.timer = undefined;
-    entry.attempts = 0;
-    entry.notifiedRevision = undefined;
-    if (!entry.inFlight) void flushSessionStatus(entry.sessionId);
-  }
-  return retryCount;
+/** Only forget a write after the native deletion has succeeded. Late IPC
+ * results are ignored by identity, even if the same id is later imported. */
+export function discardSessionStatus(sessionId: string): void {
+  const entry = pending.get(sessionId);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  pending.delete(sessionId);
+  if (entry.failure) notifyIssues();
 }
 
-/** Subscribe to durable-write failures after automatic recovery is exhausted. */
+/** Retry only writes that exhausted their automatic attempts. */
+export function retryPendingSessionStatuses(): number {
+  const failed = failedWrites();
+  for (const entry of failed) {
+    entry.attempts = 0;
+    entry.failure = undefined;
+    void flushSessionStatus(entry.sessionId);
+  }
+  if (failed.length) notifyIssues();
+  return failed.length;
+}
+
+/** Changes to actionable failures. Null clears a previously issued warning. */
 export function onSessionStatusPersistenceIssue(
-  listener: (issue: SessionStatusPersistenceIssue) => void,
+  listener: IssueListener,
 ): () => void {
   issueListeners.add(listener);
   return () => issueListeners.delete(listener);

@@ -1772,19 +1772,25 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     return () => { disposed = true; exit.dispose(); stops.forEach((stop) => stop()); };
   }, [showToast, confirmAutomationExit, dismissAutomationExit]);
 
-  useEffect(() => onSessionStatusPersistenceIssue(({ pendingCount }) => {
-    showActionToast(
-      `${pendingCount} 个任务的最新状态暂未保存，任务执行不受影响`,
-      [{
-        label: "重试保存",
-        onClick: () => {
-          const retryCount = retryPendingSessionStatuses();
-          showToast(retryCount > 0 ? `正在重试保存 ${retryCount} 个任务状态` : "任务状态已保存");
-        },
-      }],
-      12_000,
-    );
-  }), [showActionToast, showToast]);
+  useEffect(() => {
+    let notice: number | undefined;
+    return onSessionStatusPersistenceIssue(issue => {
+      if (notice !== undefined) dismissToast(notice);
+      notice = undefined;
+      if (!issue) return;
+      notice = enqueueToast(
+        `${issue.pendingCount} 个会话的最新状态暂未保存，任务执行不受影响`,
+        [{
+          label: "重试保存",
+          onClick: () => {
+            const count = retryPendingSessionStatuses();
+            if (count) notice = enqueueToast(`正在重试保存 ${count} 个会话的状态`);
+          },
+        }],
+        12_000,
+      );
+    });
+  }, [dismissToast, enqueueToast]);
 
   const requireConfiguredModel = (): string | undefined => {
     if (!init?.auth.ready) {
@@ -1916,8 +1922,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   };
 
   const discardUnstartedTask = async (sessionId: string, cwd: string) => {
-    try { await agentDeleteSession(sessionId, cwd); }
-    catch (error) {
+    try {
+      await agentDeleteSession(sessionId, cwd);
+      sessionsStore.getState().remove(sessionId);
+    } catch (error) {
       console.warn("[EchoAgent] failed to clean up an unstarted task", error);
       showToast("本次消息尚未发送，空任务清理失败，可稍后从任务列表删除", 6000);
     }
@@ -2003,11 +2011,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     } catch (e) {
       console.error('[EchoAgent] handleSendNew error:', e);
       if (createdSessionId && sessionsStore.getState().currentSessionId !== createdSessionId) {
-        try {
-          await agentDeleteSession(createdSessionId, cwd);
-        } catch (cleanupError) {
-          console.warn("[EchoAgent] failed to clean up an unstarted session", cleanupError);
-        }
+        await discardUnstartedTask(createdSessionId, cwd);
       }
       const error = friendlyError(e);
       if (error.startsWith("任务默认权限已变化")) void usePermissionModeStore.getState().refreshProjectPermission();
@@ -2155,7 +2159,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         const session = await assistantOpen();
         if (!isCurrentRuntime() || sessionStore.getState().sessionId !== initialSessionId) return false;
         if (session.sessionId !== initialSessionId) {
-          sessionsStore.getState().upsert({ ...session, assistantConversation: true });
+          sessionsStore.getState().hydrateSession({ ...session, assistantConversation: true });
           await handleSelectSession(session.sessionId, session.cwd, false, true);
           if (!isCurrentRuntime() || sessionStore.getState().sessionId !== session.sessionId) return false;
           sessionId = session.sessionId;
@@ -3232,7 +3236,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       workspaceContinuations.current.set(sessionId, { destination, requestId });
       const fork = await sessionContinueInWorkspace(sessionId, cwd, destination, requestId);
       workspaceContinuations.current.delete(sessionId);
-      sessionsStore.getState().upsert(fork);
+      sessionsStore.getState().hydrateSession(fork);
       if (current()) await handleSelectSession(fork.sessionId, fork.cwd);
     } catch (error) {
       if (current()) showToast(friendlyError(error), 6000);
@@ -3263,7 +3267,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     };
     // The Runtime fork already exists. A failed project save must retain it
     // as a recoverable task rather than report that creating the fork failed.
-    sessionsStore.getState().upsert(fork);
+    sessionsStore.getState().hydrateSession(fork);
     const knowledge = useKnowledgeStore.getState();
     if (knowledge.sessionSources[newId] === undefined) {
       knowledge.setSessionSources(newId, [...(knowledge.sessionSources[sourceSessionId] ?? [])]);
@@ -3969,7 +3973,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const [session, preferences] = await Promise.all([assistantOpen(), assistantPreferences()]);
       if (selection !== selectionGenerationRef.current) return;
       if (!session?.sessionId) throw new Error("助理会话尚未准备好");
-      sessionsStore.getState().upsert({ ...session, assistantConversation: true });
+      sessionsStore.getState().hydrateSession({ ...session, assistantConversation: true });
       setAssistantSession({ sessionId: session.sessionId, scope: session, name: preferences.name || "Echo" });
       if (viewingAssistant && sessionsStore.getState().currentSessionId === session.sessionId && !sessionNotReady) {
         ++selectionGenerationRef.current;

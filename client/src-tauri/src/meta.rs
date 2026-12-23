@@ -1198,6 +1198,12 @@ fn set_session_status_at(
     };
     validate_lifecycle(&lifecycle)?;
     update_state_at(path, |state| {
+        // Deletion can finish after IPC admission, and native completion
+        // callbacks can also arrive late. Check the persisted binding under
+        // the same lock that removes it, without requiring the folder online.
+        if !state.session_workspaces.contains_key(session_id) {
+            return Err("会话工作区绑定不存在，无法保存任务状态".into());
+        }
         if !state.session_statuses.contains_key(session_id)
             && state.session_statuses.len() >= MAX_SESSION_ENTRIES
         {
@@ -1656,6 +1662,9 @@ mod tests {
     fn session_statuses_are_validated_persisted_and_recovered_after_restart() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("echoagent-state.json");
+        for id in ["session-running", "session-done"] {
+            bind_session_workspace_at(&path, id, "/workspace").unwrap();
+        }
 
         set_session_status_at(
             &path,
@@ -1669,7 +1678,7 @@ mod tests {
         // never overwrite a newer terminal state.
         set_session_status_at(&path, "session-done", "working", "2026-09-14T08:00:30Z").unwrap();
         assert!(
-            set_session_status_at(&path, "session-invalid", "made_up", "2026-09-14T08:02:00Z",)
+            set_session_status_at(&path, "session-done", "made_up", "2026-09-14T08:02:00Z",)
                 .is_err()
         );
 
@@ -1684,6 +1693,28 @@ mod tests {
             "2026-09-14T09:00:00Z"
         );
         assert_eq!(state.session_statuses["session-done"].status, "completed");
+    }
+
+    #[test]
+    fn late_status_writes_cannot_recreate_a_deleted_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("echoagent-state.json");
+        let offline = tmp.path().join("offline");
+        for id in ["deleted", "kept"] {
+            bind_session_workspace_at(&path, id, offline.to_str().unwrap()).unwrap();
+            set_session_status_at(&path, id, "working", "2026-09-14T08:00:00Z").unwrap();
+        }
+        assert!(clear_session_metadata_at(&path, "deleted").unwrap());
+        let after_delete = std::fs::read(&path).unwrap();
+        assert!(
+            set_session_status_at(&path, "deleted", "completed", "2026-09-14T08:01:00Z").is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), after_delete);
+        set_session_status_at(&path, "kept", "completed", "2026-09-14T08:01:00Z").unwrap();
+        let state = read_state_from(&path, true).unwrap();
+        assert!(!state.session_statuses.contains_key("deleted"));
+        assert_eq!(state.session_statuses["kept"].status, "completed");
+        assert!(!offline.exists());
     }
 
     #[test]

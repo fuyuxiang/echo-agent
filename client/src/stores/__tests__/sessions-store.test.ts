@@ -2,13 +2,14 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("@/lib/session-status-persistence", () => ({
   persistSessionStatus: vi.fn(),
+  discardSessionStatus: vi.fn(),
 }));
 import {
   getSideChatThread,
   useSessionsStore,
   HOME_DRAFT_KEY,
 } from "../sessions-store";
-import { persistSessionStatus } from "@/lib/session-status-persistence";
+import { discardSessionStatus, persistSessionStatus } from "@/lib/session-status-persistence";
 
 /**
  * Per-session Composer draft storage. The UI uses `drafts[sessionId]` (or a
@@ -25,8 +26,10 @@ describe("sessions-store drafts", () => {
     const store = useSessionsStore.getState();
     store.upsert(row);
     store.remove(row.sessionId);
+    expect(discardSessionStatus).toHaveBeenCalledWith(row.sessionId);
     vi.mocked(persistSessionStatus).mockClear();
     store.upsert({ ...row, status: "working" });
+    store.hydrateSession({ ...row, status: "completed" });
     store.mergeSessions([row]);
     store.setIndependent([row]);
     expect(useSessionsStore.getState().independent).toEqual([]);
@@ -90,6 +93,46 @@ describe("sessions-store drafts", () => {
       "working",
       updated.updatedAt,
     );
+  });
+
+  it("反复打开历史摘要只读取原状态与时间，工作区只计数一次", () => {
+    const summary = {
+      sessionId: "history", cwd: "/old", title: "历史记录",
+      status: "completed" as const, updatedAt: "2026-01-01T08:00:00.000Z",
+    };
+    const store = useSessionsStore.getState();
+    store.hydrateSession(summary);
+    store.hydrateSession(summary);
+    expect(useSessionsStore.getState().independent).toEqual([summary]);
+    expect(useSessionsStore.getState().workspaces).toEqual([{ cwd: "/old", sessionCount: 1, lastTitle: summary.title }]);
+    expect(persistSessionStatus).not.toHaveBeenCalled();
+  });
+
+  it("两个原生摘要活动时间相同时，允许刷新为最新的完成状态", () => {
+    const summary = { sessionId: "native-refresh", cwd: "/old", title: "历史记录", updatedAt: "2026-01-01T08:00:00Z" };
+    const store = useSessionsStore.getState();
+    store.setIndependent([{ ...summary, status: "working" }]);
+    store.setIndependent([{ ...summary, status: "completed" }]);
+    expect(useSessionsStore.getState().independent[0].status).toBe("completed");
+    expect(persistSessionStatus).not.toHaveBeenCalled();
+  });
+
+  it("接收摘要时采用更新的状态，保留先到的标题，刷新目录不覆盖刚发生的变化", () => {
+    const store = useSessionsStore.getState();
+    const summary = {
+      sessionId: "late-history", cwd: "/old", title: "原始标题",
+      status: "completed" as const, updatedAt: "2026-01-01T08:00:01.000Z",
+    };
+    store.upsert({ sessionId: summary.sessionId, status: "working", title: "更新标题", updatedAt: "2026-01-01T08:00:00.000Z" });
+    store.hydrateSession(summary);
+    expect(useSessionsStore.getState().independent).toEqual([{ ...summary, title: "更新标题" }]);
+    const latest = { sessionId: summary.sessionId, status: "paused" as const, updatedAt: "2026-01-01T08:00:02.000Z" };
+    store.upsert(latest);
+    store.hydrateSession({ ...summary, updatedAt: latest.updatedAt });
+    store.mergeSessions([summary]);
+    store.setIndependent([summary]);
+    expect(useSessionsStore.getState().independent[0]).toMatchObject(latest);
+    expect(persistSessionStatus).toHaveBeenCalledTimes(2);
   });
 
   it("setDraft 写入后可通过 drafts[id] 读回", () => {
