@@ -3276,14 +3276,13 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
     if saved.bot_id == binding.bot_id
         && saved.user_id == binding.user_id
         && saved.access_revision == binding.access_revision
+        && message.request_code.is_some()
     {
-        if message.request_code.is_some() {
-            app.state::<WeixinState>()
-                .pending
-                .lock()
-                .unwrap()
-                .mark_presented(&saved, &message.client_id, response_id);
-        }
+        app.state::<WeixinState>()
+            .pending
+            .lock()
+            .unwrap()
+            .mark_presented(&saved, &message.client_id, response_id);
     }
     if let Some(id) = message.echo_update_id.as_deref() {
         if saved.user_id == binding.user_id

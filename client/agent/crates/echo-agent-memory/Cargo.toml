@@ -21,7 +21,7 @@ chrono = { workspace = true }
 dunce = { workspace = true }
 flate2 = { workspace = true }
 fs2 = { workspace = true }
-git2 = { version = "0.21", default-features = false, features = [
+git2 = { workspace = true, features = [
     "vendored-libgit2",
 ] }
 notify = { workspace = true }

@@ -1933,17 +1933,19 @@ describe("session workbench entry paths", () => {
   });
   it("从更多进入回溯，仅在确认范围后调用当前会话并刷新", async () => {
     vi.mocked(rewindPoints).mockResolvedValue([{promptIndex:3,promptPreview:"交付核验"}]);
+    vi.mocked(rewindExecute).mockResolvedValueOnce({ targetPromptIndex: 3, revertedFiles: ["report.txt"] });
     const onRewound=vi.fn();
     render(<ThemeProvider><ChatView {...baseProps} onRewound={onRewound} /></ThemeProvider>);
     sessionItem("回溯…");
     fireEvent.click(screen.getByRole("button",{name:"仅文件"}));
     fireEvent.click(await screen.findByRole("button",{name:/回到此步执行前|恢复从此步起修改的文件/}));
     expect(rewindExecute).not.toHaveBeenCalled();
-    expect(await screen.findByRole("alertdialog",{name:"确认回溯（仅文件）？"})).toHaveTextContent("第 4 步执行前：交付核验");
-    expect(screen.getByRole("alertdialog",{name:"确认回溯（仅文件）？"})).toHaveTextContent("保留对话");
+    const dialog = await screen.findByRole("alertdialog", { name: "确认回溯（仅文件）？" });
+    expect(dialog).toHaveTextContent("第 4 步执行前：交付核验");
+    expect(dialog).toHaveTextContent("仅恢复下方可恢复的文件，对话保留");
     fireEvent.click(screen.getByRole("button",{name:"确认回溯"}));
-    await waitFor(()=>expect(rewindExecute).toHaveBeenCalledWith("workbench",3,"files_only",true,"revision"));
-    expect(onRewound).toHaveBeenCalledWith("workbench");
+    await waitFor(() => expect(onRewound).toHaveBeenCalledExactlyOnceWith("workbench"));
+    expect(rewindExecute).toHaveBeenCalledExactlyOnceWith("workbench", 3, "files_only", true, "revision");
   });
   it("接续直接创建并沿用原目录，不需要重复确认", async () => {
     const onForked=vi.fn();

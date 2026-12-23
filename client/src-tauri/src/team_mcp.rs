@@ -1054,23 +1054,26 @@ fn create_team_from_catalog(
         };
         let root = canonical_agents_directory(&root)?.ok_or("专家目录已不存在")?;
         let path = Path::new(&definition.path);
-        let metadata = std::fs::symlink_metadata(path)
+        // The bundled catalog uses dunce paths, while the directory and stored
+        // team identities use std's verbatim Windows paths.
+        let canonical = root.join(path.file_name().ok_or("专家定义文件名无效")?);
+        let metadata = std::fs::symlink_metadata(&canonical)
             .map_err(|error| format!("检查专家“{name}”的定义失败：{error}"))?;
         if !metadata.is_file()
             || metadata.file_type().is_symlink()
             || path.extension().and_then(|value| value.to_str()) != Some("md")
-            || path.parent() != Some(root.as_path())
-            || crate::agents_store::agent_definition_name(path)? != name
+            || dunce::simplified(&canonical) != dunce::simplified(path)
+            || crate::agents_store::agent_definition_name(&canonical)? != name
         {
             return Err(format!("专家“{name}”的定义已变更，请重新选择"));
         }
         if let Some(cwd) = workspace.as_deref() {
-            crate::agents_store::require_runtime_identity(&name, path, cwd)?;
+            crate::agents_store::require_runtime_identity(&name, &canonical, cwd)?;
         }
         registered.push(name.clone());
         team_members.push(TeamMember {
             name,
-            file: definition.path.clone(),
+            file: canonical.to_string_lossy().into_owned(),
         });
     }
     let created_at = std::time::SystemTime::now()

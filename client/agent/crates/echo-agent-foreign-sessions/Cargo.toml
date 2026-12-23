@@ -16,7 +16,7 @@ dirs = "6"
 # Non-UNC canonicalization so Windows path comparisons stay comparable.
 dunce = { workspace = true }
 # Branch lookup for session summaries.
-git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+git2 = { workspace = true, features = ["vendored-libgit2"] }
 # Per-workspace store-directory hashing for the optional peer-editor scanner.
 md5 = { workspace = true, optional = true }
 # Read-only/query-only access to the foreign SQLite stores.

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use toml::map::Map;
 use toml::Value;
 
@@ -1173,7 +1173,6 @@ async fn cancel_unconfirmed_task(tx: &echo_agent_acp::AcpAgentTx, session_id: &s
 
 #[tauri::command]
 pub async fn permission_mode_set(
-    app: AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, HarnessState>,
     permissions: State<'_, Permissions>,
@@ -1186,8 +1185,9 @@ pub async fn permission_mode_set(
     if !valid_session_id(&session_id) {
         return Err("会话 ID 无效或过长".into());
     }
+    let app = window.app_handle();
     if let Some(group_id) = crate::groups::permission_scope_for_session(&session_id) {
-        return crate::groups::set_permission_mode(&app, &state, &permissions, &group_id, &mode)
+        return crate::groups::set_permission_mode(app, &state, &permissions, &group_id, &mode)
             .await;
     }
     let _transition_guard = permission_transition_lock().lock().await;

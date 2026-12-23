@@ -1808,8 +1808,11 @@ describe("自动化会话模型同步", () => {
     act(() => useSessionsStore.getState().setDraft(id, "/"));
     fireEvent.click(screen.getByText("打开其他任务"));
     const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
+    // 恢复期间“发送”也可点击以显示等待提示，需等目录检查完成后再核对命令绑定。
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("commands_list", {
+      sessionId: missing ? null : id, cwd: missing ? null : cwd,
+    }));
     await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
-    expect(invoke).toHaveBeenCalledWith("commands_list", { sessionId: missing ? null : id, cwd: missing ? null : cwd });
     if (missing) {
       expect(invoke).not.toHaveBeenCalledWith("commands_list", expect.objectContaining({ sessionId: id }));
       expect(invoke).not.toHaveBeenCalledWith("agent_session_info", expect.anything());

@@ -139,12 +139,19 @@ try {
     }
 
     await go(targeted, { surface: "project" });
-    for (const tab of ["讨论", "任务", "资料与成果"]) {
+    for (const tab of ["对话", "任务会话", "资料与成果"]) {
       await page.getByRole("tab", { name: tab, exact: true }).click();
       await page.getByRole("tabpanel", { name: tab, exact: true }).waitFor();
       await capture(`project-${tab}`);
+      if (tab === "任务会话") {
+        await page.getByRole("button", { name: "我的会话记录", exact: true }).click();
+        const history = page.getByRole("dialog", { name: "我的会话记录", exact: true });
+        await history.getByRole("button", { name: "全部任务", exact: true }).click();
+        await page.getByRole("combobox", { name: "任务范围", exact: true }).waitFor();
+        await capture("project-全部任务");
+      }
     }
-    await page.getByRole("tab", { name: "讨论", exact: true }).click();
+    await page.getByRole("tab", { name: "对话", exact: true }).click();
     const projectDetails = page.getByRole("button", { name: "项目详情", exact: true });
     const activityButton = page.getByRole("button", { name: "活动记录", exact: true });
     if (!(await activityButton.isVisible())) await projectDetails.click();

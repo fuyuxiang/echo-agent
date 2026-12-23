@@ -2160,7 +2160,7 @@ async fn get_apply_context(worktree_path: &str) -> Result<ApplyContext> {
 
         // 2. Get dirty (uncommitted) changes in worktree
         let mut dirty_opts = DiffOptions::new();
-        dirty_opts.include_untracked(true);
+        dirty_opts.include_untracked(true).update_index(false);
 
         if let Ok(dirty_diff) =
             wt_repo.diff_tree_to_workdir_with_index(Some(&wt_tree), Some(&mut dirty_opts))

@@ -138,7 +138,7 @@ shellexpand = "3.1"
 
 # libgit2 for the startup git-info populator (no fork/exec, runs once on launch
 # in spawn_blocking; the render path never touches git directly).
-git2 = { version = "0.21", default-features = false, features = [
+git2 = { workspace = true, features = [
     "vendored-libgit2",
 ] }
 urlencoding = { workspace = true }

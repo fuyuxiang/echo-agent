@@ -980,6 +980,25 @@ fn test_parse_numstat_empty() {
 }
 
 #[tokio::test]
+async fn diffs_rejects_invalid_pathspec_instead_of_diffing_everything() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_repo, _) = init_git2_repo_with_commit(tmp.path());
+    std::fs::write(tmp.path().join("other.txt"), "new\n").unwrap();
+    let paths = ["bad\0path".to_string()];
+    let result = diffs(
+        tmp.path(),
+        Some(&paths),
+        "HEAD",
+        "working",
+        true,
+        false,
+        false,
+    )
+    .await;
+    assert!(result.is_err());
+}
+
+#[tokio::test]
 async fn diffs_head_to_working_reports_untracked_file_additions() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = git2::Repository::init(tmp.path()).unwrap();

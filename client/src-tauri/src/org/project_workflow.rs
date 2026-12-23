@@ -101,7 +101,6 @@ pub async fn org_project_read_delivery(
 
 #[tauri::command]
 pub async fn org_project_save_delivery(
-    app: AppHandle,
     window: tauri::Window,
     state: State<'_, OrgState>,
     project_id: String,
@@ -112,6 +111,7 @@ pub async fn org_project_save_delivery(
 ) -> Result<Option<String>, String> {
     let path = delivery_path(&project_id, &task_id, Some(&delivery_id))?;
     let context = project_operation_context(&state.inner, expected_generation).await?;
+    let app = window.app_handle().clone();
     save_organization_download(app, window, state, suggested_name, context, path).await
 }
 

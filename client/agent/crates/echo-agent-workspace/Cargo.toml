@@ -16,7 +16,7 @@ futures = { workspace = true }
 fs2 = { workspace = true }
 dirs = "6"
 parking_lot = { workspace = true }
-git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+git2 = { workspace = true, features = ["vendored-libgit2"] }
 ignore = { workspace = true }
 regex = { workspace = true }
 rand = { workspace = true }

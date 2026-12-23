@@ -30,8 +30,8 @@ describe("恢复后关联工作文件夹", () => {
     fireEvent.click(choose("官网"));
     const popup = await screen.findByRole("dialog", { name: "关联工作文件夹" });
     expect(within(popup).getByText("D:/新电脑/网站")).toBeVisible();
-    expect(popup).toHaveTextContent("「官网」的新任务");
-    expect(popup).toHaveTextContent("已有任务仍使用各自的工作目录");
+    expect(popup).toHaveTextContent("「官网」的新任务将使用此文件夹");
+    expect(popup).toHaveTextContent("已有任务的目录不变，不会移动或覆盖文件");
     expect(linkWorkFolder).not.toHaveBeenCalled();
     fireEvent.click(confirmButton());
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已关联 1 / 2"));

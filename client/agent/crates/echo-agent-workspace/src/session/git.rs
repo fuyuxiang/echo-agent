@@ -346,7 +346,7 @@ pub fn resolve_normalized_remote_urls(cwd: &Path) -> Vec<String> {
     };
     let mut urls = Vec::new();
     if let Ok(names) = repo.remotes() {
-        for name in names.iter().filter_map(|name| name.ok().flatten()) {
+        for name in names.iter().flatten() {
             if let Ok(remote) = repo.find_remote(name)
                 && let Ok(raw) = remote.url()
                 && let Some(n) = normalize_repo_url(raw)
@@ -388,7 +388,7 @@ pub fn resolve_persisted_session_git_metadata_sync(cwd: &Path) -> PersistedGitMe
     };
     let mut remotes = BTreeSet::new();
     if let Ok(remote_names) = repo.remotes() {
-        for name in remote_names.iter().filter_map(|name| name.ok().flatten()) {
+        for name in remote_names.iter().flatten() {
             if let Ok(remote) = repo.find_remote(name)
                 && let Ok(url) = remote.url()
             {
@@ -596,6 +596,7 @@ pub async fn checkout_branch(git_root: &Path, branch: &str, create: bool) -> Res
         let mut opts = StatusOptions::new();
         opts.include_untracked(false)
             .include_ignored(false)
+            .update_index(false)
             .exclude_submodules(true);
         let statuses = repo.statuses(Some(&mut opts))?;
         Ok(!statuses.is_empty())
@@ -822,11 +823,12 @@ fn collect_diff_stats(
     to: &str,
     pathspecs: Option<&[String]>,
     include_patch: bool,
-) -> DiffStatsResult {
+) -> Result<DiffStatsResult> {
     let base_ref = GitRef::parse(from);
     let head_ref = GitRef::parse(to);
     let mut opts = DiffOptions::new();
-    opts.ignore_submodules(true);
+    // libgit2 2 refreshes the index by default, even for a read-only diff.
+    opts.ignore_submodules(true).update_index(false);
     if matches!(head_ref, GitRef::Workdir) {
         opts.include_untracked(true)
             .recurse_untracked_dirs(true)
@@ -834,16 +836,16 @@ fn collect_diff_stats(
     }
     if let Some(specs) = pathspecs {
         for spec in specs {
-            opts.pathspec(spec);
+            opts.pathspec(spec)?;
         }
     }
     let diff = match create_diff(repo, &base_ref, &head_ref, false, &mut opts) {
         Some(d) => d,
         None => {
-            return DiffStatsResult {
+            return Ok(DiffStatsResult {
                 stats: HashMap::new(),
                 paths: Vec::new(),
-            };
+            });
         }
     };
     let mut stats = HashMap::new();
@@ -892,7 +894,7 @@ fn collect_diff_stats(
             },
         );
     }
-    DiffStatsResult { stats, paths }
+    Ok(DiffStatsResult { stats, paths })
 }
 /// Payload for the `echo.agent/git_head_changed` ACP extension notification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -919,7 +921,7 @@ pub async fn git_info(cwd: &Path) -> Result<GitInfoData> {
             .and_then(|h| h.shorthand().ok().map(String::from));
         let mut remotes_set = BTreeSet::new();
         if let Ok(remote_names) = repo.remotes() {
-            for name in remote_names.iter().filter_map(|name| name.ok().flatten()) {
+            for name in remote_names.iter().flatten() {
                 if let Ok(remote) = repo.find_remote(name)
                     && let Ok(url) = remote.url()
                 {
@@ -987,7 +989,7 @@ pub async fn list_branches(git_root: &Path) -> Result<GitBranchListData> {
         let mut branches = Vec::new();
         for result in repo.branches(None)? {
             let (branch, branch_type) = result?;
-            let Some(name) = branch.name()?.map(String::from) else {
+            let Ok(name) = std::str::from_utf8(branch.name_bytes()?) else {
                 continue;
             };
             if branch.get().symbolic_target().ok().flatten().is_some()
@@ -996,9 +998,9 @@ pub async fn list_branches(git_root: &Path) -> Result<GitBranchListData> {
                 continue;
             }
             let is_remote = branch_type == git2::BranchType::Remote;
-            let is_current = !is_remote && current_branch.as_deref() == Some(name.as_str());
+            let is_current = !is_remote && current_branch.as_deref() == Some(name);
             branches.push(GitBranchEntry {
-                name,
+                name: name.to_owned(),
                 current: is_current,
                 remote: is_remote,
             });
@@ -1408,12 +1410,12 @@ async fn status_ungated(
         let statuses = repo.statuses(Some(&mut opts))?;
         let need_stats = include_stats || include_patches;
         let staged_stats = if need_stats {
-            collect_diff_stats(&repo, "HEAD", "staged", None, include_patches).stats
+            collect_diff_stats(&repo, "HEAD", "staged", None, include_patches)?.stats
         } else {
             HashMap::new()
         };
         let unstaged_stats = if need_stats {
-            collect_diff_stats(&repo, "staged", "working", None, include_patches).stats
+            collect_diff_stats(&repo, "staged", "working", None, include_patches)?.stats
         } else {
             HashMap::new()
         };
@@ -1705,7 +1707,7 @@ async fn diffs_ungated(
         let DiffStatsResult {
             mut stats,
             paths: changed_paths,
-        } = collect_diff_stats(&repo, &effective_from, &to, paths.as_deref(), include_patch);
+        } = collect_diff_stats(&repo, &effective_from, &to, paths.as_deref(), include_patch)?;
         let final_paths = match paths {
             Some(p) if !p.is_empty() => p,
             _ => changed_paths,

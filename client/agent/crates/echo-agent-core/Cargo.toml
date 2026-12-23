@@ -13,7 +13,7 @@ echo-agent-tools = { path = "../echo-agent-tools" }
 echo-agent-tty-utils = { workspace = true }
 echo-agent-token-estimation = { workspace = true }
 minijinja = { version = "2", features = ["custom_syntax"] }
-git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+git2 = { workspace = true, features = ["vendored-libgit2"] }
 regex = { workspace = true }
 serde = { workspace = true }
 serde_yaml = { workspace = true }

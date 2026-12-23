@@ -16,8 +16,8 @@
 @container project-workspace (max-width:42rem) {
   .project-hub .project-people-fallback { display:block; }
 }
-.project-hub .project-members-avatars > span:nth-child(2) { color:var(--echo-status-success-text,var(--echo-text-strong)); background:var(--echo-status-success-bg,var(--echo-bg-secondary)); }
-.project-hub .project-members-avatars > span:nth-child(3) { color:var(--echo-status-warning-text,var(--echo-text-strong)); background:var(--echo-status-warning-bg,var(--echo-bg-secondary)); }
+.project-hub .project-members-avatars > span:nth-child(2) { color:var(--echo-badge-success-fg); background:var(--echo-badge-success-bg); }
+.project-hub .project-members-avatars > span:nth-child(3) { color:var(--echo-badge-warning-fg); background:var(--echo-badge-warning-bg); }
 .project-hub .project-members-avatars > span:nth-child(4n+1) { background:var(--echo-brand-soft); color:var(--project-brand); }
 .project-session-history .project-task-actions { display:flex; flex-wrap:wrap; gap:.4rem; padding:8px 0 16px; }
 .project-session-back { margin-bottom:12px; }

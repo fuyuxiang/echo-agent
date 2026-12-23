@@ -115,12 +115,8 @@ mod tests {
             .unwrap();
         let reopened = MemoryJobs::default();
         let owner = reopened.claim_source(path.clone(), true).unwrap().unwrap();
-        assert!(
-            consumer
-                .claim_source(path.clone(), false)
-                .unwrap()
-                .is_none()
-        );
+        let duplicate = consumer.claim_source(path.clone(), false).unwrap();
+        assert!(duplicate.is_none());
         assert!(owner.try_worker().unwrap().is_none());
         worker.mark_completed("checkpoint".into()).unwrap();
         drop(worker);
