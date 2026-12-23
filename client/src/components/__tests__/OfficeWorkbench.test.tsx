@@ -7,8 +7,8 @@ const mocks = vi.hoisted(() => ({ load: vi.fn() }));
 vi.mock('@/lib/office-preview-loaders', () => ({ loadOfficePreview: mocks.load }));
 // The renderer engines are exercised in a real browser with real Office/PDF
 // files. Here the boundary is async ownership, navigation and clipboard work.
-vi.mock('../office/OfficePage', () => ({ default: ({ model, index, thumbnail }: { model: OfficePreview; index: number; thumbnail?: boolean }) =>
-  thumbnail ? <span /> : <article>{model.pages[index].text}</article> }));
+vi.mock('../office/OfficePage', () => ({ default: ({ model, index, width, height, thumbnail }: { model: OfficePreview; index: number; width: number; height?: number; thumbnail?: boolean }) =>
+  thumbnail ? <span /> : <article data-width={width} data-height={height}>{model.pages[index].text}</article> }));
 import OfficeWorkbench from '../office/OfficeWorkbench';
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(accept => { resolve = accept; }); return { promise, resolve }; }
@@ -60,6 +60,26 @@ describe('document workbench ownership and controls', () => {
       expect(screen.getByRole('button', { name: '复制文档文本' })).toBeEnabled();
     } else view.unmount();
     await act(async () => { extraction.resolve('Late original text'); }); expect(copy).not.toHaveBeenCalled();
+  });
+  it('aligns auto-fit PDF pages to whole device pixels while keeping manual zoom unsnapped', async () => {
+    const originalRatio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1.25 });
+    try {
+      const model = { ...documentModel(['PDF page']), kind: 'pdf' as const, pages: [{ label: '第 1 页', text: 'PDF page', width: 595, height: 842 }] };
+      mocks.load.mockResolvedValue(model);
+      render(<OfficeWorkbench filename="report.pdf" content="bytes" />);
+      const article = await screen.findByRole('article');
+      const autoWidth = Number(article.dataset.width), autoHeight = Number(article.dataset.height);
+      expect(autoWidth).toBeLessThan(595);
+      expect(autoWidth * 1.25).toBeCloseTo(Math.floor(595 * 1.25), 8);
+      expect(autoHeight * 1.25).toBeCloseTo(Math.ceil(autoWidth * 1.25 * 842 / 595), 8);
+      fireEvent.change(screen.getByRole('slider', { name: '文档缩放' }), { target: { value: '80' } });
+      expect(article.dataset.width).toBe('476');
+      expect(Number(article.dataset.height)).toBeCloseTo(842 * 0.8, 8);
+    } finally {
+      if (originalRatio) Object.defineProperty(window, 'devicePixelRatio', originalRatio);
+      else delete (window as { devicePixelRatio?: number }).devicePixelRatio;
+    }
   });
   it('supports page navigation, search, zoom and leaving fullscreen when hidden', async () => {
     mocks.load.mockResolvedValue(documentModel());

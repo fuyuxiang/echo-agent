@@ -101,6 +101,21 @@ try {
   assert(await page.getByRole('gridcell').count()<1000,'spreadsheet grid must virtualize far rows');await page.getByRole('tab',{name:'阅读说明',exact:true}).click();await page.getByRole('gridcell',{name:/A1：保留合并/}).waitFor();
   await page.getByRole('tab',{name:'超大合并.xlsx',exact:true}).click();await page.getByRole('alert').filter({hasText:'合并区域合计超过'}).waitFor();
   await page.getByRole('tab',{name:'春天.pdf',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor({timeout:60000});
+  assert.equal(await page.locator('.office-workbench__viewport').evaluate(element=>getComputedStyle(element).scrollbarGutter),'stable','paged preview must reserve a stable scrollbar gutter');
+  const autoFitPdf = await page.locator('.office-workbench__stage .office-page').evaluate(element => {
+    const rect = element.getBoundingClientRect(), canvas = element.querySelector('canvas');
+    return { width: rect.width, height: rect.height, devicePixelRatio, canvasWidth: canvas?.width, canvasHeight: canvas?.height };
+  });
+  const pdfScale = Math.min(2, autoFitPdf.devicePixelRatio);
+  assert(Math.abs(autoFitPdf.width * autoFitPdf.devicePixelRatio - Math.round(autoFitPdf.width * autoFitPdf.devicePixelRatio)) < 0.01, `auto-fit page width must land on whole device pixels, got ${autoFitPdf.width}`);
+  assert.equal(autoFitPdf.canvasWidth, Math.ceil(autoFitPdf.width * pdfScale), 'auto-fit PDF backing store must match the page box at the render scale');
+  assert(Math.abs(autoFitPdf.height * pdfScale - autoFitPdf.canvasHeight) < 0.01, 'auto-fit PDF page height must match its canvas backing store');
+  const autoFitWidths = await page.evaluate(async () => {
+    const element = document.querySelector('.office-workbench__stage .office-page'), widths = [];
+    for (let frame = 0; frame < 12; frame++) { widths.push(element.getBoundingClientRect().width); await new Promise(requestAnimationFrame); }
+    return widths;
+  });
+  assert(Math.max(...autoFitWidths) - Math.min(...autoFitWidths) < 0.01, 'auto-fit page width must stay stable across frames');
   await page.getByRole('slider',{name:'文档缩放'}).fill('150');await page.getByRole('slider',{name:'文档缩放'}).fill('80');
   await page.getByRole('button',{name:'下一页',exact:true}).click();await page.getByRole('button',{name:'上一页',exact:true}).click();
   const paintedPdf = page.locator('.office-workbench__stage .office-page[data-page-index="0"][data-page-rendered=true] canvas');
@@ -115,6 +130,7 @@ try {
     return { ink, width, expectedWidth: Math.ceil(canvas.getBoundingClientRect().width * Math.min(2, devicePixelRatio)) };
   });
   assert(Math.abs(pdfPaint.width - pdfPaint.expectedWidth) <= 1, 'the marked PDF canvas must match the current zoom');
+  // Thin fixture text yields ~290 samples on Windows Chromium; this guards against a blank canvas without pinning a rasterizer.
   assert(pdfPaint.ink > 200, `real PDF page must have painted content, found ${pdfPaint.ink} ink samples`);
   await page.screenshot({path:join(output,'pdf-light.png')});
   await page.getByRole('tab',{name:'分页长文.docx',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();
@@ -127,6 +143,7 @@ try {
     await page.setViewportSize({width,height:800});await page.goto(`${base}?file=${encodeURIComponent(file)}&theme=${theme}`);await page.locator(file.endsWith('xlsx')?'.office-sheet__viewport':'.office-workbench__stage .office-page[data-page-rendered=true]').waitFor({timeout:60000});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'document workspace must not overflow the app window');
     if (file.endsWith('xlsx')) {
+      assert.notEqual(await page.locator('.office-workbench__viewport').evaluate(element=>getComputedStyle(element).scrollbarGutter),'stable','sheet preview must not reserve the paged scrollbar gutter');
       for (const name of ['跳转到单元格', '单元格内容']) {
         const input = page.getByRole('textbox', { name, exact: true });
         await input.focus();
