@@ -316,7 +316,7 @@ void (async () => {
           });
           report.agentOffice.receiptPath = officePath;
           report.agentOffice.receiptVisibleInDetails = true;
-          const closeDetails = document.querySelector('.tool-side-panel button[aria-label="关闭面板"]');
+          const closeDetails = document.querySelector('.tool-side-panel button[aria-label="收起工作区"]');
           if (!closeDetails) throw new Error('Native Office detail panel has no close control');
           closeDetails.click();
           const math = await waitFor(() => document.querySelector('.msg--assistant .msg__body > .markdown-body[data-md-theme="loose"] .katex'), 30000);

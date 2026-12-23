@@ -48,6 +48,7 @@ it("maps native review rows separately from verified files, including legacy ent
   }
 });
 
+
 it("manual exports bind the native receipt to the session and reload it from durable history", async () => {
   mocks.invoke.mockResolvedValueOnce(receipt);
   await expect(exportDocument("报告", "# 报告", "docx", "s")).resolves.toEqual(receipt);

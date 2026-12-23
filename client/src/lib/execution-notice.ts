@@ -72,11 +72,16 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
   const affectedKinds = new Set<Delivery | "computer">();
   const failedActions = new Set<string>();
   const pendingActions = new Set<string>();
+  const skipped: ToolCallView[] = [];
   let pendingTool: ToolCallView | undefined;
   for (const tool of tools) {
     const execution = states.get(tool.toolCallId);
     if (!execution || execution.state === "completed" || recovered.has(tool.toolCallId)) continue;
     const delivery = deliveryKind(tool);
+    if (execution.state === "skipped") {
+      if (delivery) skipped.push(tool);
+      continue;
+    }
     const pending = execution.state === "pending";
     // Legacy incomplete replays may say failed without a terminal receipt.
     const confirmedFailure = execution.state === "failed" && (!historyIncomplete || tool.finishedAt !== undefined);
@@ -126,9 +131,16 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
     const quota = isModelQuotaExhausted(detail);
     const interrupted = isModelStreamInterrupted(runtimeError ?? "")
       || isModelStreamInterrupted(message.agentResult ?? "");
-    const title = quota ? "模型额度已用尽" : runtimeFailureTitle(reason, category, detail, interrupted);
-    return { kind: "runtime", tone: "error", title, description: impact, tools: affected, pendingTool,
+    const unavailable = reason === "error" && [502, 503, 504].includes(message.modelStatusCode ?? 0);
+    const title = quota ? "模型额度已用尽" : unavailable ? "模型服务暂不可用" : runtimeFailureTitle(reason, category, detail, interrupted);
+    const description = unavailable && !quota ? `${impact ?? ""}原请求已保留，可稍后在当前任务继续。` : impact;
+    return { kind: "runtime", tone: "error", title, description, tools: affected, pendingTool,
       ...(quota ? { modelSettings: true } : {}) };
+  }
+  const permissionErrors = tools.filter(tool =>
+    tool.failureCode === "permission_request_failed" && !recovered.has(tool.toolCallId));
+  if (permissionErrors.length && (category === "PermissionRejected" || !hasAnswer)) {
+    return { kind: "runtime", tone: "error", title: "授权请求失败", description: impact, tools: permissionErrors };
   }
   if (affectedKinds.size) {
     const kind = affectedKinds.size === 1 ? affectedKinds.values().next().value : undefined;
@@ -147,6 +159,10 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
     title: category === "PermissionRejected" ? "未获授权，执行已停止" : category === "PermissionCancelled" ? "授权已取消，执行已停止" : "执行已停止",
     tools: [],
   };
+  if (skipped.length) {
+    const completedDelivery = tools.some(tool => deliveryKind(tool) && states.get(tool.toolCallId)?.state === "completed");
+    return { kind: "delivery", tone: "neutral", title: completedDelivery ? "部分交付操作已跳过" : "交付操作已跳过", tools: skipped };
+  }
   if (!hasAnswer && reason === "end_turn" && !tools.some((tool) => states.get(tool.toolCallId)?.state === "completed")) return {
     kind: "empty", tone: "warning", title: "本轮没有生成回复", tools: [],
   };

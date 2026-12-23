@@ -338,6 +338,35 @@ pub fn extract_pdf_plain_text_cursor(bytes: Vec<u8>) -> Result<String, String> {
     extract_pdf_plain_text(bytes, PageTextStyle::Cursor { total_pages: 0 })
 }
 
+/// Inspect the PDF text layer and identify pages that need visual verification.
+/// Page numbers are one-based. Count-only requests never decode page content.
+pub fn inspect_pdf_for_verification(
+    bytes: Vec<u8>,
+    check_text: bool,
+) -> Result<(String, usize, Vec<usize>), String> {
+    let (doc, page_count) = open_pdf_document(bytes)?;
+    let mut text = String::new();
+    let mut visual_pages = Vec::new();
+    if check_text {
+        for page in 0..page_count {
+            let page_text = doc.extract_text(page);
+            if !matches!(&page_text, Ok(text) if !text.trim().is_empty())
+                || !doc.page_image_handles(page).is_ok_and(|images| images.is_empty())
+            {
+                visual_pages.push(page + 1);
+            }
+            if let Ok(page_text) = page_text {
+                if text.len().saturating_add(page_text.len()) > 128 * 1024 * 1024 {
+                    return Err("PDF exceeds the 128 MiB extracted text limit".into());
+                }
+                text.push_str(&page_text);
+            }
+            text.push('\n');
+        }
+    }
+    Ok((text, page_count, visual_pages))
+}
+
 pub(crate) fn extract_pdf_records(
     bytes: &[u8],
 ) -> Result<Vec<super::document::DocumentRecord>, String> {

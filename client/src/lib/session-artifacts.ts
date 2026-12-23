@@ -15,7 +15,7 @@ export interface SessionArtifact {
   status: ToolCallView["status"];
   /** Set only by the output-aware collector; absent on legacy catalog rows. */
   verifiedOutput?: true;
-  /** Display-only hint for a declared path with no verified write receipt. */
+  /** Display-only problem state for a generated file that changed or disappeared. */
   pendingVerification?: true;
   /** A user-selected backup copy that can be opened independently of the original workspace. */
   restoredCopy?: true;

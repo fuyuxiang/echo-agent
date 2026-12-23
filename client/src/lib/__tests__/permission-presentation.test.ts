@@ -8,6 +8,22 @@ const request: PermissionRequest = {
 };
 
 describe("permission presentation", () => {
+  it("shows the PDF input scope when a large create request has been summarized", () => {
+    const request = {
+      requestId: "req", sessionId: "s", toolCallId: "call", toolKind: "other", title: "生成 PDF", options: [],
+      rawInput: { _truncated: true, tool_name: "echoagent-office__office_create", summary: {
+        format: "pdf", outputPath: "选段.pdf", pdfSourceCount: 1,
+        pdfSources: [{ path: "原文.pdf", pages: [[2, 4], [8, 8]] }],
+      } },
+    };
+    const view = permissionPresentation(request);
+    expect(view.preview).toContain("原文.pdf（第 2–4、8 页）");
+    expect(view.preview).toContain("选段.pdf");
+    expect(permissionPresentation({
+      ...request, rawInput: { ...request.rawInput, summary: { ...request.rawInput.summary, pdfSourceCount: 2 } },
+    }).purpose).toContain("无法核对完整范围");
+  });
+
   it.each(["UseTool", "MCPTool"])("显示 %s 最终写入路径、修订来源和覆盖范围", variant => {
     const view = (name: string, args: Record<string, unknown>) => permissionPresentation({
       ...request, title: name, toolKind: "other",
@@ -31,7 +47,8 @@ describe("permission presentation", () => {
     expect(view.preview).toContain("库存.xlsx");
     expect(view.preview).toContain("480");
     expect(view.preview).toContain("禁止覆盖");
-    expect(view.purpose).toContain("拒绝");
+    expect(view.purpose).toContain("不会覆盖");
+    expect(view.category).toBe("file");
     expect(JSON.stringify(view)).not.toContain("_truncated");
   });
   it("命令仅展示一次，标题本地化，原始请求不会被改写", () => {

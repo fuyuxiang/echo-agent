@@ -265,6 +265,7 @@ function TaskFilterMenu({
   onSelectStatus,
   onSelectDate,
   onClear,
+  onOpenArchived,
 }: {
   filterStatus: TaskStatusFilter | null;
   filterDate: string | null;
@@ -272,6 +273,7 @@ function TaskFilterMenu({
   onSelectStatus: (s: TaskStatusFilter | null) => void;
   onSelectDate: (d: string | null) => void;
   onClear: () => void;
+  onOpenArchived?: () => void;
 }) {
   return (
     <div className="task-filter-menu">
@@ -323,6 +325,8 @@ function TaskFilterMenu({
         </div>
       </div>
       <div className="task-filter-menu__divider" role="separator" />
+      {onOpenArchived && <button type="button" role="menuitem" tabIndex={-1} className="task-filter-menu__option"
+        onClick={onOpenArchived}><span className="task-filter-menu__option-label">管理已归档会话</span></button>}
       {/* 重置 */}
       <button
         type="button"
@@ -594,6 +598,7 @@ export function Sidebar({
   onNavigate,
   onOpenUnreadAutomations,
   onOpenSettings,
+  onOpenArchived,
   onToggleCollapse,
   onOpenSearch,
   onPlaceholder,
@@ -619,6 +624,7 @@ export function Sidebar({
   onNavigate: (label: string) => void;
   onOpenUnreadAutomations?: () => void;
   onOpenSettings: () => void;
+  onOpenArchived?: () => void;
   /** Collapse the sidebar; the window-owned control also restores it. */
   onToggleCollapse?: () => void;
   /** Open the session search overlay. */
@@ -1307,6 +1313,11 @@ export function Sidebar({
             onSelectStatus={setFilterStatus}
             onSelectDate={setFilterDate}
             onClear={clearFilters}
+            onOpenArchived={onOpenArchived && (() => {
+              setFilterOpen(false);
+              filterTriggerRef.current?.focus({ preventScroll: true });
+              onOpenArchived();
+            })}
           />
         </div>,
         document.body,

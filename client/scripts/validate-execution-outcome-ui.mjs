@@ -191,7 +191,7 @@ try {
     await panel.getByRole("heading", { name: "上传附件一", exact: true }).waitFor();
     assert.equal(await panel.locator(".tool-detail__status--pending").textContent(), "结果待确认");
     assert.equal(await header.getAttribute("aria-expanded"), "false");
-    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await panel.getByRole("button", { name: "收起工作区", exact: true }).click();
     evidence.push({ scenario, width, height, theme, detail: "upload-unknown" });
   }
   // Goal actions are driven by the runtime event, never by a message or a generic failure.

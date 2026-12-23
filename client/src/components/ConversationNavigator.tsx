@@ -18,11 +18,15 @@ export function ConversationNavigator({ turns, scrollRef, contentRef, onSelect }
       frame = 0;
       const rows = new Map(Array.from(viewport.querySelectorAll<HTMLElement>("[data-msg-id]"))
         .map(row => [row.dataset.msgId, row]));
+      const mounted = turns.flatMap(turn => {
+        const row = rows.get(turn.id);
+        return row ? [{ turn, top: row.getBoundingClientRect().top }] : [];
+      });
       const top = viewport.getBoundingClientRect().top;
-      const tops = turns.map(turn => rows.get(turn.id)?.getBoundingClientRect().top ?? Infinity);
       const atBottom = viewport.scrollHeight > viewport.clientHeight && viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2;
-      const index = atBottom ? turns.length - 1 : readingTurnIndex(tops, top + Math.min(120, viewport.clientHeight * .25));
-      setReadingId(turns[index]?.id ?? null);
+      const index = atBottom ? mounted.length - 1
+        : readingTurnIndex(mounted.map(row => row.top), top + Math.min(120, viewport.clientHeight * .25));
+      setReadingId(mounted[index]?.turn.id ?? null);
     };
     const schedule = () => { if (!frame) frame = window.requestAnimationFrame(update); };
     update();

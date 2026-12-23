@@ -96,9 +96,9 @@ export async function validateWorkbenchTransitions(page, base, output) {
     };
     await openView("文件变更"); await assertAnchor();
     assert.equal(await page.locator(".chatview__inner .chatview__runtime-view").count(),0);
-    await page.getByRole("button",{name:"关闭面板",exact:true}).click(); await assertAnchor();
+    await page.getByRole("button",{name:"收起工作区",exact:true}).click(); await assertAnchor();
     await openView("网页预览"); await assertAnchor();
-    await page.getByRole("button",{name:"关闭面板",exact:true}).click(); await assertAnchor();
+    await page.getByRole("button",{name:"收起工作区",exact:true}).click(); await assertAnchor();
   }
   await page.goto(`${base}&state=files&followSend=1`);
   await atBottom();
@@ -195,7 +195,7 @@ export async function validateWorkbenchTransitions(page, base, output) {
   assert.equal(await reportTab.getAttribute("aria-selected"), "true");
   await page.getByRole("button", { name: "更多文件操作", exact: true }).waitFor();
   await page.screenshot({path:join(output,"artifact-preview.png")});
-  await page.getByRole("button", { name: "关闭面板", exact: true }).click();
+  await page.getByRole("button", { name: "收起工作区", exact: true }).click();
   console.log("Message tool navigation preserves fresh reading snapshots.");
 
   for (const width of [900, 1280]) for (const theme of ["light", "dark"]) for (const mode of ["browser", "computer"]) {

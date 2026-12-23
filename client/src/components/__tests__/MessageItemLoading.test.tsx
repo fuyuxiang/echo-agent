@@ -41,7 +41,7 @@ describe("会话等待状态", () => {
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(view.container.querySelectorAll(".waiting-indicator")).toHaveLength(1);
     act(() => vi.advanceTimersByTime(30_000));
-    expect(screen.getByText("已用时 33 秒")).toBeVisible();
+    expect(screen.getByText(part.kind === "text" ? "已用时 33 秒" : "本轮已用时 33 秒")).toBeVisible();
   });
 
   it.each(["暂停", "完成", "错误"])("%s后停止等待提示", state => {

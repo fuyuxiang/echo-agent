@@ -110,6 +110,21 @@ if (Object.keys(initialSideChats).length && (!storedSideChats || Object.values(s
 
 export type TaskStatusFilter = "working" | "completed" | "failed" | "attention" | "planning";
 
+export type InlineMessageDraft = { text: string; attachments: string[] };
+const inlineMessageDrafts = new Map<string, Map<string, InlineMessageDraft>>();
+
+export function getInlineMessageDraft(sessionId: string, messageKey: string) {
+  return inlineMessageDrafts.get(sessionId)?.get(messageKey);
+}
+
+export function saveInlineMessageDraft(sessionId: string, messageKey: string, draft?: InlineMessageDraft) {
+  const drafts = inlineMessageDrafts.get(sessionId) ?? new Map<string, InlineMessageDraft>();
+  if (draft && !useSessionsStore.getState().deletedSessionIds.includes(sessionId)) drafts.set(messageKey, draft);
+  else drafts.delete(messageKey);
+  if (drafts.size) inlineMessageDrafts.set(sessionId, drafts);
+  else inlineMessageDrafts.delete(sessionId);
+}
+
 // Status writes cross an async IPC boundary. Give every transition for one
 // session a monotonic timestamp so a slower earlier request cannot overwrite a
 // newer terminal state when native commands complete out of order.
@@ -483,6 +498,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
 
   remove: (id, explicitCwd) =>
     set((state) => {
+      inlineMessageDrafts.delete(id);
       discardSessionStatus(id);
       lastStatusTimestampBySession.delete(id);
       // A deletion also invalidates late submission callbacks, including when

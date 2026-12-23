@@ -381,6 +381,13 @@ impl SessionActor {
         if let Some(c) = cancellation_category {
             extra.insert("cancellationCategory".to_string(), serde_json::json!(c));
         }
+        if let Some(status) = mapped
+            .as_ref()
+            .err()
+            .and_then(crate::sampling::error::http_status_from_error)
+        {
+            extra.insert("modelStatusCode".into(), serde_json::json!(status));
+        }
         let extra_meta = (!extra.is_empty()).then_some(extra);
         self.send_echo_agent_notification_with_extra_meta(
             crate::session::turn_completion::build_turn_completed(

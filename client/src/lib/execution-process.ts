@@ -166,7 +166,8 @@ export function summarizeExecutionProcess(
   const pendingToolCount = states.filter(({ state }) => state === "pending").length;
   const currentTool = [...states].reverse().find(({ state }) => state === "in_progress")?.tool;
   const recoveredTools = findToolRecoveries(parts);
-  const unresolvedToolCount = failedToolCount - recoveredTools.length;
+  const recovered = new Set(recoveredTools.map(tool => tool.failedToolCallId));
+  const unresolvedToolCount = states.filter(({ tool, state }) => state === "failed" && !recovered.has(tool.toolCallId)).length;
   const changedFiles = [...new Set(
     states.filter(({ state }) => state === "completed").flatMap(({ tool }) => toolDiffPaths(tool)),
   )];

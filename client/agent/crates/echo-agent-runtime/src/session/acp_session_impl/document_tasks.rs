@@ -7,6 +7,7 @@ use echo_agent_tools::types::resources::SessionFolder;
 struct DocumentGate {
     covered: usize,
     stalled: u8,
+    delivery_feedback_sent: bool,
 }
 #[derive(Clone, Default)]
 struct ContextRecoveries(u8);
@@ -234,6 +235,23 @@ impl SessionActor {
             delivery.filter_refused_sources(&mut task);
         }
         let Some(feedback) = task.pending_feedback() else {
+            // Missing declared deliverables are corrected by the agent before
+            // the turn ends, never handed to the user as a verification task.
+            let missing_declared = delivery.missing_declared_outputs();
+            if !missing_declared.is_empty() {
+                let mut gate = bridge
+                    .read_resource::<DocumentGate>()
+                    .await
+                    .unwrap_or_default();
+                if !gate.delivery_feedback_sent {
+                    gate.delivery_feedback_sent = true;
+                    bridge.update_resource(gate).await;
+                    return Ok(Some(format!(
+                        "以下声明的交付文件尚未找到或无法打开：{}。请先生成这些文件，或修正 todo_write.expectedOutputs 与最终回复；不要声称未生成的文件已经交付。",
+                        missing_declared.join("、")
+                    )));
+                }
+            }
             // A mention of a file (including a proposed future export) is
             // never a reason to start a write or request permission.
             if !delivery.has_receipts() {

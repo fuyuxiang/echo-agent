@@ -376,7 +376,7 @@ async fn dispatch_local(
             let args = op.args.clone();
             return tokio::task::spawn_blocking(move || {
                 crate::document_verification::verify(&args,
-                &echo_agent_tools::implementations::read_file::pdf::extract_pdf_plain_text_cursor)
+                    &echo_agent_tools::implementations::read_file::pdf::inspect_pdf_for_verification)
             })
             .await
             .map_err(|e| e.to_string())?;
@@ -626,7 +626,7 @@ async fn verify_for_session<R: tauri::Runtime>(
     tokio::task::spawn_blocking(move || {
         crate::document_verification::verify(
             &args,
-            &echo_agent_tools::implementations::read_file::pdf::extract_pdf_plain_text_cursor,
+            &echo_agent_tools::implementations::read_file::pdf::inspect_pdf_for_verification,
         )
     })
     .await
@@ -705,12 +705,22 @@ pub(crate) fn creation_destination(
         .join(name))
 }
 
-fn office_tools() -> Value {
+fn bundled_office_tools() -> &'static Value {
     static TOOLS: OnceLock<Value> = OnceLock::new();
-    TOOLS
-        .get_or_init(|| {
-            serde_json::from_str(include_str!("office-tools.json")).expect("bundled Office schema")
-        })
+    TOOLS.get_or_init(|| {
+        serde_json::from_str(include_str!("office-tools.json")).expect("bundled Office schema")
+    })
+}
+
+fn office_tools() -> Value {
+    bundled_office_tools().clone()
+}
+
+pub(crate) fn document_verification_schema() -> Value {
+    bundled_office_tools()["tools"]
+        .as_array()
+        .and_then(|tools| tools.iter().find(|tool| tool["name"] == "office_verify"))
+        .expect("bundled Office verification tool")["inputSchema"]
         .clone()
 }
 

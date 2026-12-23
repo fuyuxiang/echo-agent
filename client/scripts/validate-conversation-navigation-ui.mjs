@@ -88,6 +88,7 @@ try {
     assert.equal(await panel.locator(".artifacts-list:visible").count(), 0);
     await panel.getByRole("button",{name:"关闭标签 report.md",exact:true}).click();
     assert.equal(await page.locator(".artifact-file-preview:visible").count(),0);
+    if (!await page.getByRole("button",{name:"成果与进度",exact:true}).isVisible()) await panel.getByRole("button",{name:"收起工作区",exact:true}).click();
     await category("成果");
     await resultMenu.getByRole("menuitem",{name:/^report\.md/}).click();
     await workspaceFileAction(page, "查看关联工具");
@@ -97,14 +98,14 @@ try {
     await category("网页");
     const url=page.getByRole("textbox",{name:"预览网址"}); await url.fill("https://example.com/draft");
     await category("变更"); await category("网页"); assert.equal(await url.inputValue(),"https://example.com/draft");
-    await page.getByRole("button",{name:"收起工作区",exact:true}).click();
+    await panel.getByRole("button",{name:"收起工作区",exact:true}).click();
     await page.getByRole("button",{name:"展开工作区",exact:true}).click();
     await url.waitFor(); assert.equal(await url.inputValue(),"https://example.com/draft");
     const panelGeometry=await panel.evaluate(e=>({width:e.clientWidth,overflow:e.scrollWidth>e.clientWidth+1}));
     assert.equal(panelGeometry.overflow,false);
     await page.screenshot({path:join(output,`${width}-${theme}-workspace.png`)});
     evidence.push({width,height,theme,geometry,panelGeometry});
-    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await panel.getByRole("button", { name: "收起工作区", exact: true }).click();
   }
   // Use the production tree with a nested native directory response; the base
   // empty-tree fixture cannot detect lost expansion or generated-file identity.
@@ -185,6 +186,7 @@ try {
   assert(touchTargets.every(item=>item.width>=36 && item.height>=36));
   await touch.screenshot({path:join(output,"touch-reduced-motion.png")}); await touch.close();
   await page.setViewportSize({ width: 1024, height: 768 });
+  await page.evaluate(() => localStorage.removeItem("echoagent.workspace-presentation.v1"));
   await page.goto(`${base}&state=files&theme=dark`);
   await page.locator(".session-header").waitFor();
   await page.evaluate(() => {
@@ -219,7 +221,74 @@ try {
   await preview.getByRole("button", { name: "重新读取文件", exact: true }).click();
   await preview.getByRole("alert").getByText(/路径不存在/).waitFor({ state: "hidden" });
   assert.deepEqual(await page.evaluate(() => window.previewFallbackCalls), []);
+
+  const history = await browser.newPage({ viewport: { width: 1360, height: 860 } });
+  history.on("pageerror", error => errors.push(error.message));
+  await history.goto(`${base}&state=complete&inlineEdit=1`);
+  await history.getByRole("button", { name: "任务操作", exact: true }).waitFor();
+  const loadedAt = performance.now();
+  await history.evaluate(async () => {
+    const { useSessionStore } = await import("/src/stores/session-store.ts");
+    const markers = new Map([[0, "QA_RECORD 首条"], [2500, "QA_RECORD 中段"],
+      [4999, "[参考链接](https://example.test/QA_RECORD) **QA_RECORD** 末条"]]);
+    useSessionStore.getState().setMessages(Array.from({ length: 5000 }, (_, index) => ({
+      id: `qa-record-${index}`, role: index % 2 ? "assistant" : "user", complete: true,
+      promptId: `qa-turn-${Math.floor(index / 2)}`, promptIndex: Math.floor(index / 2),
+      ...(index === 4998 ? { attachments: ["/tmp/验收附件一.txt", "/tmp/验收附件二.txt"] } : {}),
+      parts: [{ kind: "text", text: markers.get(index) ?? `合成历史 ${index + 1}` }],
+    })));
+  });
+  const lastRecord = history.locator('[data-msg-id="qa-record-4999"]');
+  await lastRecord.waitFor();
+  const historyMountMs = Math.round(performance.now() - loadedAt);
+  assert.equal(await history.locator(".msg-wrap").count(), 120);
+  await history.getByRole("button", { name: "任务操作", exact: true }).click();
+  await history.getByRole("menuitem", { name: "查找当前会话", exact: true }).click();
+  const search = history.getByRole("textbox", { name: "查找", exact: true });
+  const findStartedAt = performance.now();
+  await search.fill("QA_RECORD");
+  let firstFindMs;
+  for (const index of [0, 2500, 4999]) {
+    await history.locator(`[data-msg-id="qa-record-${index}"] .find-hit-active`).waitFor();
+    if (index === 0) firstFindMs = Math.round(performance.now() - findStartedAt);
+    assert.equal(await history.locator(".findbar__count").textContent(), `${index === 0 ? 1 : index === 2500 ? 2 : 3}/3`);
+    assert.ok(await history.locator(".msg-wrap").count() <= 120);
+    if (index !== 4999) await search.press("Enter");
+  }
+  await search.press("Escape");
+  await history.getByRole("button", { name: "查看更早消息", exact: true }).click();
+  await lastRecord.waitFor({ state: "detached" });
+  await history.waitForFunction(() => document.activeElement?.getAttribute("data-msg-id") === "qa-record-4880");
+  await history.getByRole("button", { name: "查看较新消息", exact: true }).click();
+  await lastRecord.waitFor();
+  await history.waitForFunction(() => document.activeElement?.getAttribute("data-msg-id") === "qa-record-4891");
+  await history.getByRole("button", { name: "查看更早消息", exact: true }).click();
+  await lastRecord.waitFor({ state: "detached" });
+  await history.getByRole("button", { name: "回到最新消息", exact: true }).click();
+  await lastRecord.waitFor();
+  assert.equal(await history.locator(".msg-wrap").count(), 120);
+  const edited = history.locator('[data-msg-id="qa-record-4998"]');
+  await edited.getByRole("button", { name: "编辑消息", exact: true }).click();
+  await edited.getByRole("textbox", { name: "编辑消息内容" }).fill("翻页后继续编辑的草稿");
+  await edited.getByRole("button", { name: "移除附件" }).first().click();
+  await history.getByRole("button", { name: "查看更早消息", exact: true }).click();
+  await edited.waitFor({ state: "detached" });
+  await history.getByRole("button", { name: "回到最新消息", exact: true }).click();
+  assert.equal(await edited.getByRole("textbox", { name: "编辑消息内容" }).inputValue(), "翻页后继续编辑的草稿");
+  assert.equal(await edited.getByRole("button", { name: "移除附件" }).count(), 1);
+  await edited.getByRole("button", { name: "取消", exact: true }).click();
+  await edited.getByRole("button", { name: "编辑消息", exact: true }).click();
+  assert.equal(await edited.getByRole("textbox", { name: "编辑消息内容" }).inputValue(), "合成历史 4999");
+  assert.equal(await edited.getByRole("button", { name: "移除附件" }).count(), 2);
+  await edited.getByRole("button", { name: "取消", exact: true }).click();
+  const inputStartedAt = performance.now();
+  await history.getByRole("textbox", { name: "输入问题或任务", exact: true }).fill("QA 继续处理历史消息");
+  const historyResult = { messages: 5000, mounted: 120, mountMs: historyMountMs, firstFindMs,
+    draftMs: Math.round(performance.now() - inputStartedAt) };
+  assert.ok(historyResult.firstFindMs <= 2000, JSON.stringify(historyResult));
+  assert.ok(historyResult.draftMs <= 1000, JSON.stringify(historyResult));
+  await history.close();
   assert.deepEqual(errors,[]);
-  writeFileSync(join(output,"evidence.json"),JSON.stringify({evidence,errors},null,2));
-  console.log(JSON.stringify({ok:true,output,layouts:evidence.length,errors},null,2));
+  writeFileSync(join(output,"evidence.json"),JSON.stringify({evidence,history:historyResult,errors},null,2));
+  console.log(JSON.stringify({ok:true,output,layouts:evidence.length,history:historyResult,errors},null,2));
 } finally {await browser?.close();await server.close();}

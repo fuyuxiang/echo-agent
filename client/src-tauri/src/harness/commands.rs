@@ -2393,7 +2393,10 @@ async fn agent_send_impl(
             block
                 .meta
                 .get_or_insert_with(Default::default)
-                .insert("echoAgentReplyQuotes".into(), serde_json::json!(quotes));
+                .insert(
+                    echo_agent_runtime::session::helpers::host_prompt_context::REPLY_QUOTES_KEY.into(),
+                    serde_json::json!(quotes),
+                );
         }
     }
     if let (Some(previous), Some(agent_client_protocol::ContentBlock::Text(block))) =

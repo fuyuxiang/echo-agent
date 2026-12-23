@@ -26,7 +26,7 @@ import {
 } from "@/lib/session-control";
 import { terminalSessionStatus } from "@/lib/turn-status";
 import { readTurnIdentity, validPromptIndex, type ExecutionTurn } from "@/lib/execution-turn";
-import { officeReceiptFromRawOutput, type DocumentExportReceipt } from "@/lib/document-export";
+import { documentVerificationFromRawOutput, officeReceiptFromRawOutput, type DocumentExportReceipt, type DocumentVerificationReceipt } from "@/lib/document-export";
 import { knowledgeToolContent } from "@/lib/knowledge-tool-output";
 import { liveInfoToolContent } from "@/lib/live-info-tool-output";
 import { readMessageTimestamp } from "@/lib/message-time";
@@ -69,6 +69,8 @@ export interface ChatMessage {
   completedAt?: number;
   /** Local receipt time of an accepted live progress event; never replay time. */
   lastActivityAt?: number;
+  modelRetry?: { attempt: number; maxRetries?: number; kind?: string; statusCode?: number; nextAttemptAt?: number };
+  modelStatusCode?: number;
   /** True only for an assistant reconstructed from durable history replay.
    *  This lets the UI close a truncated historical tail without cancelling a
    *  genuinely live turn that is still running in the background. */
@@ -110,9 +112,11 @@ export interface ToolCallView {
   content: ToolCallContent[];
   rawInput?: unknown;
   failureCode?: string;
+  approvalWaitMs?: number;
   mcpError?: string;
   /** Native Office receipt derived from the Runtime's trusted MCP rawOutput. */
   officeReceipt?: DocumentExportReceipt;
+  documentVerification?: DocumentVerificationReceipt;
 }
 
 interface Usage {
@@ -595,6 +599,7 @@ function mergePaths(existing: string[] | undefined, incoming: string[]): string[
 }
 
 interface CompletionMetadata {
+  modelStatusCode?: number;
   promptId?: string;
   stopReason?: string;
   cancelTrigger?: string;
@@ -638,6 +643,7 @@ function completeStreamingAssistant(
       ? { cancellationCategory: completion.cancellationCategory }
       : {}),
     ...(agentResult ? { agentResult } : {}),
+    ...(completion.modelStatusCode !== undefined ? { modelStatusCode: completion.modelStatusCode } : {}),
     ...(completion.completedAt != null ? { endedAt: completion.completedAt } : {}),
   };
   const activeIndex = transcript.streamingMessageId
@@ -676,6 +682,7 @@ function completeStreamingAssistant(
         messages[matchingCompleted] = {
           ...messages[matchingCompleted],
           ...terminalMetadata,
+          modelRetry: undefined,
           ...(completion.completedAt != null ? { completedAt } : {}),
         };
         return { ...transcript, messages };
@@ -735,6 +742,7 @@ function completeStreamingAssistant(
   const completedMessage: ChatMessage = {
     ...transcript.messages[targetIndex],
     complete: true,
+    modelRetry: undefined,
     ...terminalMetadata,
     ...(completion.completedAt != null || (!transcript.messages[targetIndex].replayed
       && transcript.messages[targetIndex].startedAt != null) ? { completedAt } : {}),
@@ -1129,6 +1137,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
             cancelTrigger: p.cancelTrigger,
             cancellationCategory: p.cancellationCategory,
             agentResult: p.agentResult,
+            modelStatusCode: p.modelStatusCode,
           });
       const control: SessionControl | undefined = preserveCurrentControl
         ? completed.control
@@ -1686,6 +1695,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         "usage_update",
         "plan",
         "plan_approval_request",
+        "model_retry",
       ]);
       const updateMeta = (u as unknown as { _meta?: Record<string, unknown> })._meta;
       const eventId = typeof updateMeta?.eventId === "string" && updateMeta.eventId.length <= 4096
@@ -1812,6 +1822,23 @@ export const useSessionStore = create<SessionState>((set, get) => {
         };
 
         switch (t) {
+          case "model_retry": {
+            if (isReplay || !updatePromptId || activeMessage?.promptId !== updatePromptId || activeMessage.complete) return tr;
+            const raw = u as { attempt?: unknown; maxRetries?: unknown; kind?: unknown; statusCode?: unknown; backoffMs?: unknown };
+            if (typeof raw.attempt !== "number" || !Number.isSafeInteger(raw.attempt) || raw.attempt < 1) return tr;
+            const maxRetries = typeof raw.maxRetries === "number" && Number.isSafeInteger(raw.maxRetries)
+              && raw.maxRetries >= raw.attempt ? raw.maxRetries : undefined;
+            const messages = tr.messages.slice();
+            const index = messageIndexById(messages, tr.streamingMessageId);
+            const retryStartedAt = readMessageTimestamp(updateMeta?.agentTimestampMs) ?? Date.now();
+            messages[index] = { ...activeMessage, modelRetry: {
+              attempt: raw.attempt, maxRetries, kind: boundedString(raw.kind, 40),
+              statusCode: Number.isInteger(raw.statusCode) ? Number(raw.statusCode) : undefined,
+              nextAttemptAt: typeof raw.backoffMs === "number" && raw.backoffMs >= 0 && raw.backoffMs <= 300_000
+                ? retryStartedAt + raw.backoffMs : undefined,
+            } };
+            return { ...tr, messages };
+          }
           case "user_message_chunk": {
             const chunk = normalizeUserChunk(u as unknown as Record<string, unknown>);
             if (chunk.hidden) {
@@ -1875,7 +1902,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
               isReplay,
             );
             const nextMessages = messages === tr.messages ? messages.slice() : messages;
-            nextMessages[index] = appendText(messages[index], "text", delta, streamId, {
+            nextMessages[index] = appendText({ ...messages[index], modelRetry: undefined }, "text", delta, streamId, {
               ...(phase ? { phase } : {}),
               ...activeStageMetadata(tr.executionStageTitle),
             });
@@ -1896,7 +1923,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
               isReplay,
             );
             const nextMessages = messages === tr.messages ? messages.slice() : messages;
-            nextMessages[index] = appendText(messages[index], "thought", delta, streamId, activeStageMetadata(tr.executionStageTitle));
+            nextMessages[index] = appendText({ ...messages[index], modelRetry: undefined }, "thought", delta, streamId, activeStageMetadata(tr.executionStageTitle));
             return {
               ...tr,
               messages: nextMessages,
@@ -1941,10 +1968,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
               mcpError: mcpErrorFromRawOutput(rawOutput),
               failureCode: toolFailureCode(rawOutput),
               officeReceipt: officeReceipt ?? undefined,
+              documentVerification: documentVerificationFromRawOutput(rawOutput) ?? undefined,
               documentProgress: documentProgressFromRawOutput(rawOutput),
             };
             const nextMessages = messages === tr.messages ? messages.slice() : messages;
-            nextMessages[index] = upsertToolCall(messages[index], view, streamId, tr.executionStageTitle);
+            nextMessages[index] = upsertToolCall({ ...messages[index], modelRetry: undefined }, view, streamId, tr.executionStageTitle);
             return {
               ...tr,
               messages: nextMessages,
@@ -1982,6 +2010,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
             }
             const rawOutput = raw.rawOutput ?? raw.raw_output;
             const officeReceipt = officeReceiptFromRawOutput(rawOutput);
+            const verification = documentVerificationFromRawOutput(rawOutput);
             const documentProgress = documentProgressFromRawOutput(rawOutput);
             const resultContent = knowledgeToolContent(rawOutput) ?? liveInfoToolContent(rawOutput);
             if (raw.rawOutput !== undefined || raw.raw_output !== undefined) {
@@ -1989,8 +2018,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
               const failureCode = toolFailureCode(rawOutput);
               if (failureCode) deltaFields.failureCode = failureCode;
             }
+            const approvalWait = rawOutput && typeof rawOutput === "object" && "desktopApprovalWaitMs" in rawOutput
+              ? rawOutput.desktopApprovalWaitMs : undefined;
             if (resultContent) deltaFields.content = resultContent;
             if (documentProgress) deltaFields.documentProgress = documentProgress;
+            if (verification) deltaFields.documentVerification = verification;
             if (officeReceipt) {
               deltaFields.officeReceipt = officeReceipt;
               deltaFields.content = [
@@ -2013,6 +2045,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
                 if (p.kind !== "tool_call") return p;
                 if (p.toolCall.toolCallId !== tcId) return p;
                 const prior = p.toolCall;
+                const permissionTiming = typeof approvalWait === "number" && Number.isSafeInteger(approvalWait) && approvalWait >= 0
+                  ? { approvalWaitMs: (prior.approvalWaitMs ?? 0) + approvalWait } : {};
                 const lastBlock = prior.content[prior.content.length - 1];
                 const toolCall = terminalStatus && prior.failureCode === REPLAY_RESULT_MISSING ? {
                   ...prior,
@@ -2022,7 +2056,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
                 } : prior;
                 return {
                   ...p,
-                  toolCall: { ...toolCall, ...deltaFields,
+                  toolCall: { ...toolCall, ...deltaFields, ...permissionTiming,
                     startedAt: p.toolCall.startedAt ?? (deltaFields.status === "in_progress" ? toolTimestamp : undefined),
                   } as ToolCallView,
                 };
@@ -2137,6 +2171,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
                 cancelTrigger: boundedString(meta.cancelTrigger, 128),
                 cancellationCategory: boundedString(meta.cancellationCategory, 128),
                 agentResult: boundedString(raw.agent_result ?? raw.agentResult, MAX_MESSAGE_TEXT_CHARS),
+                modelStatusCode: typeof meta.modelStatusCode === "number" && Number.isInteger(meta.modelStatusCode)
+                  && meta.modelStatusCode >= 100 && meta.modelStatusCode <= 599 ? meta.modelStatusCode : undefined,
                 completedAt,
               });
               return {

@@ -83,6 +83,7 @@ const ONE_WORD_ALLOWLIST: &[&str] = &[
 pub(crate) const SUGGEST_PROMPT_SYSTEM: &str = "You predict what the USER will type next into their coding agent CLI.\n\
     You are shown a transcript of the conversation so far. The agent's latest reply ends the transcript.\n\n\
     FIRST: look at the user's recent messages and original request.\n\
+    Honor the user's most recent decisions. Do not suggest an action the user just declined, skipped, or cancelled.\n\
     Your job is to predict what THEY would type next — not what you think they should do.\n\
     THE TEST: would they think \"I was just about to type that\"?\n\n\
     EXAMPLES:\n\

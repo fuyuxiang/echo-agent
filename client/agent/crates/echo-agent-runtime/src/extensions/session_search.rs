@@ -66,6 +66,8 @@ pub struct SearchSessionHit {
     pub matched_fields: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet_segments: Option<Vec<(String, bool)>>,
 }
 
 /// Route `echo.agent/session/search` extension method calls.
@@ -113,6 +115,7 @@ fn to_response(resp: SessionSearchResponse) -> SearchSessionsResponse {
                 score: row.score,
                 matched_fields: row.matched_fields,
                 snippet: row.snippet,
+                snippet_segments: row.snippet_segments,
             })
             .collect(),
         next_offset: resp.next_offset,

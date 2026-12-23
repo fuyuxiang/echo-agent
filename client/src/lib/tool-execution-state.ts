@@ -10,6 +10,9 @@ const failureLabels: Readonly<Partial<Record<string, string>>> = {
   not_found: "工具不可用",
   not_implemented: "此操作不受支持",
   permission_denied: "没有操作权限",
+  policy_denied: "操作被安全规则阻止",
+  permission_rule_denied: "当前授权规则禁止此操作",
+  permission_request_failed: "授权请求失败",
   unauthorized: "连接器未通过授权",
   timeout: "操作超时",
   cancelled: "操作已取消",
@@ -24,6 +27,22 @@ const failureLabels: Readonly<Partial<Record<string, string>>> = {
   render_limited: "结果超出显示上限",
   terminal_error: "命令执行失败",
 };
+
+export function toolSkipLabel(tool: ToolCallView): string | undefined {
+  if (tool.status !== "failed") return;
+  if (tool.failureCode === "permission_rejected") return "用户已拒绝";
+  if (tool.failureCode === "permission_cancelled") return "授权已取消";
+  if (tool.failureCode === "permission_skipped") return "用户已跳过";
+  if (tool.failureCode === "permission_not_executed") return "操作已跳过";
+  if (tool.failureCode || tool.mcpError) return;
+  // Older transcripts lack a structured disposition. Recognize only the
+  // Runtime's historical single-text refusal receipt for display purposes.
+  const first = tool.content[0];
+  if (tool.content.length === 1 && first?.type === "text") {
+    if (/^User rejected the execution(?: and excluded `[^`]+` from future runs in this project)? for tool `[^`]+`\s*$/.test(first.text)) return "用户已拒绝";
+    if (/^User cancelled the execution for tool `[^`]+`\s*$/.test(first.text)) return "授权已取消";
+  }
+}
 
 export function toolFailureLabel(tool: ToolCallView): string | undefined {
   if (tool.failureCode && Object.prototype.hasOwnProperty.call(failureLabels, tool.failureCode)) {
@@ -45,15 +64,24 @@ function isAutomationTool(tool: ToolCallView): boolean {
 
 /** A completed transport does not prove that a desktop action succeeded. */
 function stateFromOutcome(tool: ToolCallView, outcome: ComputerOutcome | null, executionEnded: boolean, verifiedLater = false) {
+  if (tool.status === "completed") {
+    switch (tool.documentVerification?.status) {
+      case "verified_document_content": return { state: "completed" as const, label: "文件核验通过", outcome };
+      case "document_mismatch": return { state: "failed" as const, label: "文件核验未通过", outcome };
+      case "document_verification_inconclusive": return { state: "pending" as const, label: "需要视觉复核", outcome };
+      case "file_changed_during_readback": return { state: "pending" as const, label: "文件已变化，需重新核对", outcome };
+    }
+  }
   const pending = tool.failureCode === REPLAY_RESULT_MISSING
     || outcome?.unknown || tool.status === "completed" && outcome?.pendingVerification
     || executionEnded && tool.status === "in_progress";
-  const state = verifiedLater && outcome?.pendingVerification ? "completed"
+  const skipped = toolSkipLabel(tool);
+  const state = skipped ? "skipped" : verifiedLater && outcome?.pendingVerification ? "completed"
     : pending ? "pending" : outcome?.status === "failed" ? "failed" : tool.status;
-  const label = verifiedLater && outcome?.pendingVerification ? "后续任务已核验"
+  const label = skipped ?? (verifiedLater && outcome?.pendingVerification ? "后续任务已核验"
     : state === "pending" ? (outcome?.pendingVerification ? outcome.label : "结果待确认")
     : state === "completed" ? outcome?.label ?? "完成"
-      : state === "failed" ? toolFailureLabel(tool) ?? "失败" : "运行中";
+      : state === "failed" ? toolFailureLabel(tool) ?? "失败" : "运行中");
   return { state, label, outcome };
 }
 

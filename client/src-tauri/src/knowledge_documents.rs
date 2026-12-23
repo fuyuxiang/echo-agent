@@ -490,6 +490,47 @@ fn relationship_targets(
     Ok(targets)
 }
 
+/// Read Word body text and its linked running text. The knowledge preview
+/// uses body text alone, while delivery checks include headers and footers.
+pub(crate) fn word_verification_text(parts: &HashMap<String, String>) -> Result<String, String> {
+    let main = parts.get("word/document.xml").ok_or("Word 正文缺失")?;
+    let mut text = paragraphs(main)?;
+    let targets = parts
+        .get("word/_rels/document.xml.rels")
+        .map(|rels| relationship_targets(rels, "word"))
+        .transpose()?
+        .unwrap_or_default();
+    let mut reader = Reader::from_str(main);
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        match reader.read_event().map_err(|error| error.to_string())? {
+            Event::Start(element) | Event::Empty(element)
+                if matches!(element.local_name().as_ref(), b"headerReference" | b"footerReference") =>
+            {
+                let id = relationship_id(&element, &reader).ok_or("Word 页眉或页脚关系缺失")?;
+                let target = targets.get(&id).ok_or("Word 页眉或页脚关系无法解析")?;
+                if seen.insert(target.path.as_str()) {
+                    let content = parts.get(&target.path).ok_or("Word 页眉或页脚内容缺失")?;
+                    text.push_str("\n\n");
+                    text.push_str(&paragraphs(content)?);
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    for kind in ["footnotes", "endnotes"] {
+        if let Some(target) = targets.values().find(|target| {
+            target.kind.as_deref().and_then(|kind| kind.rsplit('/').next()) == Some(kind)
+        }) {
+            let notes = parts.get(&target.path).ok_or("Word 脚注或尾注内容缺失")?;
+            text.push_str("\n\n");
+            text.push_str(&paragraphs(notes)?);
+        }
+    }
+    Ok(text)
+}
+
 fn presentation(parts: &[(String, String)]) -> Result<String, String> {
     let find = |name: &str| {
         parts

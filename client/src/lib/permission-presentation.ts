@@ -16,18 +16,38 @@ export function permissionPresentation(request: PermissionRequest) {
   if (raw?._truncated === true) {
     const summary = record(raw.summary);
     const tool = text(raw.tool_name) ?? request.toolKind;
+    const create = tool === "echoagent-office__office_create";
+    const output = text(summary?.outputPath);
+    const target = output ?? (create ? summary?.defaultOutput === true
+      ? "当前工作区 / EchoPilot成果（自动命名）" : "完整路径不可用" : undefined);
+    const pdfSources = Array.isArray(summary?.pdfSources) ? summary.pdfSources.flatMap(value => {
+      const source = record(value);
+      const path = text(source?.path);
+      if (!path) return [];
+      const ranges = source?.pages;
+      if (ranges != null && (!Array.isArray(ranges) || !ranges.length || ranges.some(range =>
+        !Array.isArray(range) || range.length !== 2 || !range.every(Number.isSafeInteger)))) return [];
+      const pages = Array.isArray(ranges)
+        ? ranges.map(([start, end]) => start === end ? String(start) : `${start}–${end}`).join("、") : undefined;
+      return [`来源 PDF  ${path}（${pages ? `第 ${pages} 页` : "全部页面"}）`];
+    }) : [];
+    const incompleteSourceScope = typeof summary?.pdfSourceCount === "number"
+      && summary.pdfSourceCount !== pdfSources.length;
     const entries = [
-      ["工具", tool], ["操作", text(summary?.operation)], ["格式", text(summary?.format)],
-      ["来源", text(summary?.source)], ["目标", text(summary?.outputPath)],
+      ["工具", create ? undefined : tool], ["操作", create ? "创建 1 个新文件" : text(summary?.operation)], ["格式", text(summary?.format)],
+      ["来源", text(summary?.source)], ["目标", target],
       ["文件", text(summary?.path) ?? text(summary?.file_path) ?? text(summary?.filePath)],
       ["目录", text(summary?.cwd)],
-      ["覆盖", summary?.overwrite === true ? "允许覆盖" : summary?.overwrite === false ? "禁止覆盖" : undefined],
+      ["覆盖", create || summary?.overwrite === false ? "禁止覆盖" : summary?.overwrite === true ? "允许覆盖" : undefined],
     ];
-    const counts = Object.entries({ replacementsCount: "替换处数", valuesCount: "输入数", batchCount: "计算项数", pdfPagesCount: "来源页数", rowsCount: "行数", cellsCount: "单元格数" })
+    const counts = Object.entries({ replacementsCount: "替换处数", valuesCount: "输入数", batchCount: "计算项数", pdfSourceCount: "来源 PDF 数", rowsCount: "行数", cellsCount: "单元格数" })
       .flatMap(([key, label]) => typeof summary?.[key] === "number" ? [label + " " + summary[key]] : []);
-    return { category: "tool", label: "工具", title: "是否允许此操作？",
-      purpose: "参数过长，仅显示摘要。无法核对完整范围或覆盖行为时，请拒绝。",
-      preview: [...entries.flatMap(([label, value]) => value ? [label + "  " + value] : []), ...counts].join("\n"),
+    return { category: create ? "file" : "tool", label: create ? "文件" : "工具",
+      title: create ? "是否允许创建此文件？" : "是否允许此操作？",
+      purpose: create && !incompleteSourceScope && (output || summary?.defaultOutput === true)
+        ? "目标已存在时不会覆盖。文件内容因过长未展开。"
+        : "参数过长，仅显示摘要。无法核对完整范围或覆盖行为时，请拒绝。",
+      preview: [...entries.flatMap(([label, value]) => value ? [label + "  " + value] : []), ...counts, ...pdfSources].join("\n"),
       previewKind: "摘要", details: undefined };
   }
   const wrapped = (raw?.variant === "UseTool" || raw?.variant === "MCPTool") && record(raw.tool_input);

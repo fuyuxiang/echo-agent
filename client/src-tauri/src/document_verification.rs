@@ -7,6 +7,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+type PdfInspection = Result<(String, usize, Vec<usize>), String>;
+
 /// Resolve an existing document in the authoritative task workspace. A generated
 /// file need not have been named in the user's original request to be checked.
 pub fn workspace_path(workspace: &Path, requested: &str) -> Result<PathBuf, String> {
@@ -32,7 +34,7 @@ pub fn workspace_path(workspace: &Path, requested: &str) -> Result<PathBuf, Stri
 
 pub fn verify(
     args: &Value,
-    extract_pdf: &dyn Fn(Vec<u8>) -> Result<String, String>,
+    extract_pdf: &dyn Fn(Vec<u8>, bool) -> PdfInspection,
 ) -> Result<Value, String> {
     inspect(args, extract_pdf, false)
 }
@@ -44,12 +46,12 @@ pub(crate) fn read_word(path: &Path) -> Result<Value, String> {
     {
         return Err("只支持 DOCX".into());
     }
-    inspect(&json!({"path":path}), &|_| Err("只支持 DOCX".into()), true)
+    inspect(&json!({"path":path}), &|_, _| Err("只支持 DOCX".into()), true)
 }
 
 fn inspect(
     args: &Value,
-    extract_pdf: &dyn Fn(Vec<u8>) -> Result<String, String>,
+    extract_pdf: &dyn Fn(Vec<u8>, bool) -> PdfInspection,
     read_word: bool,
 ) -> Result<Value, String> {
     let path = args["path"].as_str().ok_or("path_required")?;
@@ -85,9 +87,19 @@ fn inspect(
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_lowercase();
+    let contains = args["containsText"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let excludes = args["excludesText"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let check_text = !contains.is_empty() || !excludes.is_empty();
+    if contains.len() > 64 || excludes.len() > 64 {
+        return Err("verification_limit: too many text requirements".into());
+    }
     let mut parts = HashMap::new();
-    let text = if extension == "pdf" {
-        extract_pdf(bytes).map_err(|e| format!("pdf_text_unavailable: {e}"))?
+    let mut visual_pages = Vec::new();
+    let mut office_visual_content = false;
+    let (text, pdf_pages) = if extension == "pdf" {
+        let (text, count, pages) = extract_pdf(bytes, check_text).map_err(|e| format!("pdf_inspection_unavailable: {e}"))?;
+        visual_pages = pages;
+        (text, Some(count))
     } else if ["docx", "xlsx", "pptx"].contains(&extension.as_str()) {
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| format!("invalid_office_document: {e}"))?;
@@ -98,6 +110,11 @@ fn inspect(
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let name = entry.name().map_err(|e| e.to_string())?.into_owned();
+            let area = match extension.as_str() { "docx" => "word/", "pptx" => "ppt/", _ => "xl/" };
+            office_visual_content |= name.strip_prefix(area).is_some_and(|name| {
+                ["media/", "embeddings/", "charts/", "diagrams/", "drawings/"]
+                    .iter().any(|prefix| name.starts_with(prefix))
+            });
             if !(name.ends_with(".xml") || name.ends_with(".rels"))
                 || !(name.starts_with("word/")
                     || name.starts_with("xl/")
@@ -120,7 +137,14 @@ fn inspect(
             }
             parts.insert(name, data);
         }
-        crate::knowledge_documents::extract(&extension, parts.clone().into_iter().collect())?
+        let text = if extension == "docx" && check_text && !read_word {
+            crate::knowledge_documents::word_verification_text(&parts)?
+        } else if check_text || read_word || extension == "pptx" {
+            crate::knowledge_documents::extract(&extension, parts.clone().into_iter().collect())?
+        } else {
+            String::new()
+        };
+        (text, None)
     } else {
         return Err("unsupported_format: use exact text verification for plain-text files".into());
     };
@@ -129,39 +153,112 @@ fn inspect(
         return Ok(json!({"path":path,"format":"docx","readOnly":true,
             "truncated":preview.len()<text.len(),"text":preview}));
     }
-    let contains = args["containsText"].as_array().cloned().unwrap_or_default();
-    let expected_cells = args["cells"].as_array().cloned().unwrap_or_default();
-    if contains.is_empty() && expected_cells.is_empty() {
+    let expected_cells = args["cells"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let expected_pages = args
+        .get("expectedPageCount")
+        .map(|count| {
+            count
+                .as_u64()
+                .filter(|count| (1..=1000).contains(count))
+                .ok_or("invalid_page_count")
+        })
+        .transpose()?;
+    if contains.is_empty()
+        && excludes.is_empty()
+        && expected_cells.is_empty()
+        && expected_pages.is_none()
+    {
         return Err(
-            "verification_requirements_required: provide text fragments or exact spreadsheet cells"
+            "verification_requirements_required: provide text fragments, exact spreadsheet cells or a page count"
                 .into(),
         );
     }
-    if contains.len() > 64 || expected_cells.len() > 128 {
+    if expected_cells.len() > 128 {
         return Err("verification_limit: too many requirements".into());
     }
     let mut checks = vec![];
-    for fragment in contains {
+    if let Some(expected) = expected_pages {
+        let actual =
+            match extension.as_str() {
+                "pdf" => pdf_pages.ok_or("pdf_page_count_unavailable")?,
+                "pptx" => count_slides(
+                    parts
+                        .get("ppt/presentation.xml")
+                        .ok_or("presentation_missing")?,
+                )?,
+                _ => return Err(
+                    "page_count_requires_pdf_or_pptx: Word pagination requires a rendered document"
+                        .into(),
+                ),
+            };
+        checks.push(json!({"kind":"page_count","expected":expected,"actual":actual,"matches":actual as u64 == expected}));
+    }
+    let incomplete_text = !visual_pages.is_empty() || office_visual_content;
+    for (fragment, must_exist) in contains
+        .iter()
+        .map(|v| (v, true))
+        .chain(excludes.iter().map(|v| (v, false)))
+    {
         let fragment = fragment
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 64000)
             .ok_or("invalid_text_requirement")?;
-        checks.push(json!({"kind":"text_contains","matches":text.contains(fragment)}));
+        let kind = if must_exist {
+            "text_contains"
+        } else {
+            "text_excludes"
+        };
+        let found = text.contains(fragment);
+        let matches = (found || !incomplete_text).then_some(found == must_exist);
+        checks.push(json!({"kind":kind,"matches":matches}));
     }
     if !expected_cells.is_empty() {
         if extension != "xlsx" {
             return Err("cells_require_xlsx".into());
         }
         for cell in expected_cells {
-            checks.push(json!({"kind":"cell","sheet":cell["sheet"],"cell":cell["cell"],"matches":xlsx_cell(&parts,&cell)?}));
+            checks.push(json!({"kind":"cell","sheet":cell["sheet"],"cell":cell["cell"],"matches":xlsx_cell(&parts,cell)?}));
         }
     }
     let after = std::fs::metadata(target).map_err(|e| e.to_string())?;
     let stable = after.len() == metadata.len() && after.modified().ok() == metadata.modified().ok();
-    let verified = stable && checks.iter().all(|c| c["matches"] == true);
-    Ok(
-        json!({"path":path,"format":extension,"verified":verified,"status":if verified{"verified_document_content"}else if !stable{"file_changed_during_readback"}else{"document_mismatch"},"checks":checks,"coverage":"requested extracted text and exact cached spreadsheet cell values; layout and formula recalculation are not verified"}),
-    )
+    let status = if !stable {
+        "file_changed_during_readback"
+    } else if checks.iter().any(|check| check["matches"] == false) {
+        "document_mismatch"
+    } else if checks.iter().any(|check| check["matches"].is_null()) {
+        "document_verification_inconclusive"
+    } else {
+        "verified_document_content"
+    };
+    let text_scope = check_text.then_some(match extension.as_str() {
+        "docx" => "word_body_headers_footers_and_notes",
+        "pptx" => "presentation_slide_text",
+        "xlsx" => "worksheet_cell_text",
+        _ => "pdf_page_text_layer",
+    });
+    Ok(json!({
+        "path":path, "format":extension, "verified":status == "verified_document_content",
+        "status":status, "checks":checks, "textScope":text_scope,
+        "pdfPagesRequiringVisualReview":visual_pages, "officeVisualContentUnchecked":check_text && office_visual_content,
+        "coverage":"requested text in textScope, page counts, cached cell values and stored formulas; visual content, layout and recalculation require separate checks",
+    }))
+}
+fn count_slides(xml: &str) -> Result<usize, String> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut count = 0;
+    loop {
+        match reader.read_event().map_err(|e| e.to_string())? {
+            Event::Empty(element) | Event::Start(element)
+                if element.local_name().as_ref() == b"sldId" =>
+            {
+                count += 1
+            }
+            Event::Eof => return Ok(count),
+            _ => {}
+        }
+    }
 }
 fn attrs(event: &quick_xml::events::BytesStart<'_>) -> HashMap<String, String> {
     event
@@ -188,6 +285,17 @@ fn xlsx_cell(parts: &HashMap<String, String>, expected: &Value) -> Result<bool, 
     let wanted = expected["value"]
         .as_str()
         .ok_or("cell_value_must_be_text")?;
+    let wanted_formula = expected
+        .get("formula")
+        .map(|formula| {
+            formula
+                .as_str()
+                .filter(|text| !text.is_empty() && text.len() <= 2048)
+                .map(|text| text.strip_prefix('=').unwrap_or(text))
+                .filter(|text| !text.trim().is_empty())
+                .ok_or("invalid_formula_requirement")
+        })
+        .transpose()?;
     let mut reader =
         quick_xml::Reader::from_str(parts.get("xl/workbook.xml").ok_or("workbook_missing")?);
     let mut relation = None;
@@ -251,6 +359,8 @@ fn xlsx_cell(parts: &HashMap<String, String>, expected: &Value) -> Result<bool, 
     let mut kind = String::new();
     let mut value = String::new();
     let mut reading = false;
+    let mut formula = String::new();
+    let mut reading_formula = false;
     loop {
         match reader.read_event().map_err(|e| e.to_string())? {
             Event::Start(e) if e.local_name().as_ref() == b"c" => {
@@ -258,6 +368,8 @@ fn xlsx_cell(parts: &HashMap<String, String>, expected: &Value) -> Result<bool, 
                 found = a.get("r").is_some_and(|r| r == address);
                 kind = a.get("t").cloned().unwrap_or_default();
                 value.clear();
+                formula.clear();
+                reading_formula = false;
             }
             Event::Start(e)
                 if found
@@ -265,6 +377,13 @@ fn xlsx_cell(parts: &HashMap<String, String>, expected: &Value) -> Result<bool, 
             {
                 reading = true
             }
+            Event::Start(e) if found && e.local_name().as_ref() == b"f" => reading_formula = true,
+            Event::Text(t) if found && reading_formula => formula.push_str(
+                &quick_xml::escape::unescape(&t.decode().map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?,
+            ),
+            Event::GeneralRef(r) if found && reading_formula => formula.push_str(&entity(&r)?),
+            Event::End(e) if e.local_name().as_ref() == b"f" => reading_formula = false,
             Event::Text(t) if found && reading => value.push_str(
                 &quick_xml::escape::unescape(&t.decode().map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?,
@@ -286,7 +405,9 @@ fn xlsx_cell(parts: &HashMap<String, String>, expected: &Value) -> Result<bool, 
                 } else {
                     value
                 };
-                return Ok(actual == wanted);
+                return Ok(
+                    actual == wanted && wanted_formula.is_none_or(|wanted| formula == wanted)
+                );
             }
             Event::Eof => break,
             _ => {}
@@ -353,18 +474,30 @@ mod tests {
         let before = std::fs::read(&output).unwrap();
         for requested in ["春天.pptx", output.to_str().unwrap()] {
             let path = workspace_path(&workspace.0, requested).unwrap();
-            let args = json!({"path":path,"containsText":["春日迟迟", "万物生长"]});
+            let args = json!({"path":path,"containsText":["春日迟迟", "万物生长"],
+                "excludesText":["冬日"],"expectedPageCount":1});
             let receipt =
-                verify(&args, &|_| Err("PDF parser must not run for PPTX".into())).unwrap();
+                verify(&args, &|_, _| Err("PDF parser must not run for PPTX".into())).unwrap();
             assert_eq!(receipt["verified"], true);
             assert_eq!(receipt["status"], "verified_document_content");
             let mismatch = verify(
                 &json!({"path":path,"containsText":["冬天"]}),
-                &|_| unreachable!(),
+                &|_, _| unreachable!(),
             )
             .unwrap();
             assert_eq!(mismatch["verified"], false);
             assert_eq!(mismatch["status"], "document_mismatch");
+            let mismatch = verify(
+                &json!({"path":path,"excludesText":["春日迟迟"],"expectedPageCount":2}),
+                &|_, _| unreachable!(),
+            )
+            .unwrap();
+            assert_eq!(mismatch["verified"], false);
+            assert!(mismatch["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|check| check["matches"] == false));
         }
         assert_eq!(std::fs::read(&output).unwrap(), before);
     }
@@ -394,17 +527,61 @@ mod tests {
         let path = fixture.0.to_str().unwrap();
         let args = json!({"path":path,"containsText":["中文成果"]});
         assert_eq!(
-            verify(&args, &|_| Err("unused".into())).unwrap()["verified"],
+            verify(&args, &|_, _| Err("unused".into())).unwrap()["verified"],
             true
         );
         assert_eq!(
             verify(
                 &json!({"path":path,"containsText":["缺失内容"]}),
-                &|_| Err("unused".into())
+                &|_, _| Err("unused".into())
             )
             .unwrap()["verified"],
             false
         );
+    }
+
+    #[test]
+    fn checks_linked_word_headers_and_reports_unchecked_visual_content() {
+        let fixture = package("docx", &[
+            ("word/document.xml", "<w:document xmlns:w='word' xmlns:r='rel'><w:body><w:p><w:r><w:t>正文</w:t></w:r></w:p><w:sectPr><w:headerReference r:id='rId1'/><w:footerReference r:id='rId2'/></w:sectPr></w:body></w:document>"),
+            ("word/_rels/document.xml.rels", "<Relationships><Relationship Id='rId1' Target='running-header.xml'/><Relationship Id='rId2' Target='footer.xml'/></Relationships>"),
+            ("word/running-header.xml", "<w:hdr xmlns:w='word'><w:p><w:r><w:t>待移除页眉</w:t></w:r></w:p></w:hdr>"),
+            ("word/footer.xml", "<w:ftr xmlns:w='word'><w:p><w:r><w:t>版本一</w:t></w:r></w:p></w:ftr>"),
+            ("word/media/image.png", "visual fixture"),
+        ]);
+        let result = verify(
+            &json!({"path":fixture.0,"excludesText":["待移除页眉","无法从图片确定"],"containsText":["正文","版本一"]}),
+            &|_, _| unreachable!(),
+        ).unwrap();
+        assert_eq!(result["status"], "document_mismatch");
+        assert_eq!(result["checks"][1]["matches"], true);
+        assert_eq!(result["checks"][2]["matches"], false);
+        assert!(result["checks"][3]["matches"].is_null());
+        assert_eq!(result["officeVisualContentUnchecked"], true);
+    }
+
+    #[test]
+    fn pdf_count_can_succeed_even_when_text_requires_visual_review() {
+        let workspace = Workspace::new();
+        let path = workspace.0.join("scan.pdf");
+        std::fs::write(&path, b"PDF extraction fixture").unwrap();
+        let result = verify(&json!({"path":path,"expectedPageCount":2}), &|_, check_text| {
+            assert!(!check_text);
+            Ok((String::new(), 2, vec![]))
+        }).unwrap();
+        assert_eq!(result["verified"], true);
+        let result = verify(
+            &json!({"path":path,"expectedPageCount":2,"containsText":["正文"],"excludesText":["无法确认"]}),
+            &|_, check_text| {
+                assert!(check_text);
+                Ok(("正文".into(), 2, vec![2]))
+            },
+        ).unwrap();
+        assert_eq!(result["status"], "document_verification_inconclusive");
+        assert_eq!(result["verified"], false);
+        assert_eq!(result["pdfPagesRequiringVisualReview"], json!([2]));
+        assert_eq!(result["checks"][1]["matches"], true);
+        assert!(result["checks"][2]["matches"].is_null());
     }
     #[test]
     fn verifies_empty_shared_string_slots_without_shifting_cells() {
@@ -419,7 +596,7 @@ mod tests {
                 let args =
                     json!({"path":fixture.0,"cells":[{"sheet":"客户","cell":"A1","value":value}]});
                 assert_eq!(
-                    verify(&args, &|_| Err("unused".into())).unwrap()["verified"],
+                    verify(&args, &|_, _| Err("unused".into())).unwrap()["verified"],
                     expected
                 );
             }
@@ -432,17 +609,23 @@ mod tests {
             ("xl/workbook.xml","<workbook xmlns:r='rel'><sheets><sheet name='客户' sheetId='1' r:id='rId1'/></sheets></workbook>"),
             ("xl/_rels/workbook.xml.rels","<Relationships><Relationship Id='rId1' Target='worksheets/sheet1.xml'/></Relationships>"),
             ("xl/sharedStrings.xml","<sst><si>\n<t>甲&amp;乙</t>\n</si></sst>"),
-            ("xl/worksheets/sheet1.xml","<worksheet><sheetData><row r='1'><c r='A1' t='s'><v>0</v></c><c r='B1'><v>42</v></c></row></sheetData></worksheet>")]);
+            ("xl/worksheets/sheet1.xml","<worksheet><sheetData><row r='1'><c r='A1' t='s'><v>0</v></c><c r='B1'><f>IF(A1=&quot;甲&amp;乙&quot;,42,0)</f><v>42</v></c></row></sheetData></worksheet>")]);
         let path = fixture.0.to_str().unwrap();
-        let args = json!({"path":path,"cells":[{"sheet":"客户","cell":"A1","value":"甲&乙"},{"sheet":"客户","cell":"B1","value":"42"}]});
+        let args = json!({"path":path,"cells":[{"sheet":"客户","cell":"A1","value":"甲&乙"},{"sheet":"客户","cell":"B1","value":"42","formula":"=IF(A1=\"甲&乙\",42,0)"}]});
         assert_eq!(
-            verify(&args, &|_| Err("unused".into())).unwrap()["verified"],
+            verify(&args, &|_, _| Err("unused".into())).unwrap()["verified"],
             true
+        );
+        let mut wrong = args.clone();
+        wrong["cells"][1]["formula"] = json!("6*7");
+        assert_eq!(
+            verify(&wrong, &|_, _| unreachable!()).unwrap()["verified"],
+            false
         );
         let mut wrong = args;
         wrong["cells"][0]["sheet"] = json!("其他表");
         assert_eq!(
-            verify(&wrong, &|_| Err("unused".into())).unwrap()["verified"],
+            verify(&wrong, &|_, _| Err("unused".into())).unwrap()["verified"],
             false
         );
     }

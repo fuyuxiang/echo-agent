@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "office_create",
-      "description": "Create a real file in the task workspace using the built-in generator. For Markdown (.md), TXT, CSV and JSON, use format md/txt/csv/json and put the full UTF-8 file text in content. Supply valid comma-separated records for CSV and a valid JSON value for JSON. Do not wrap file contents in Markdown fences. For docx/pdf/xlsx/pptx use markdown for basic exported documents, workbook for Excel formulas/charts, slides for PPTX with an exact page count, or pdfPages to copy or reorder existing PDF pages. PDF example: {\"title\":\"Selected pages\",\"format\":\"pdf\",\"pdfPages\":[{\"path\":\"report.pdf\",\"pages\":[[2,4],[1,1]]}]}. To split into several files, use one call per output. PPTX example: {\"title\":\"Overview\",\"format\":\"pptx\",\"slides\":[{\"title\":\"Cover\",\"body\":\"Summary\"}]}. Put the cover and all other pages in slides. outputPath is relative to the task workspace, or an absolute path inside it; honor the user's output directory/name. Never overwrites existing files. Reuse requestId for retries. Returns a verified file receipt. Formulas: arithmetic, comparisons, SUM/AVERAGE/MIN/MAX/COUNT/ROUND/ABS/PRODUCT/MEDIAN/IF/IFERROR, local/cross-sheet references. No external workbooks. For Office content checks use office_verify. This file tool needs no shell or desktop mode.",
+      "description": "Create a real file in the task workspace using the built-in generator. For Markdown (.md), TXT, CSV and JSON, use format md/txt/csv/json and put the full UTF-8 file text in content. Supply valid comma-separated records for CSV and a valid JSON value for JSON. Do not wrap file contents in Markdown fences. For docx/pdf/xlsx/pptx use markdown for basic exported documents, workbook for Excel formulas/charts, slides for PPTX with an exact page count, or pdfPages to copy or reorder existing PDF pages. PDF example: {\"title\":\"Selected pages\",\"format\":\"pdf\",\"pdfPages\":[{\"path\":\"report.pdf\",\"pages\":[[2,4],[1,1]]}]}. To split into several files, use one call per output. PPTX example: {\"title\":\"Overview\",\"format\":\"pptx\",\"slides\":[{\"title\":\"Cover\",\"body\":\"Summary\"}]}. Put the cover and all other pages in slides. outputPath is relative to the task workspace, or an absolute path inside it; honor the user's output directory/name. Never overwrites existing files. Reuse requestId for retries. Returns a verified file receipt. Formulas: arithmetic, comparisons, SUM/AVERAGE/MIN/MAX/COUNT/ROUND/ABS/PRODUCT/MEDIAN/IF/IFERROR/SUMIF/SUMIFS/COUNTIF/COUNTIFS, local/cross-sheet references. Use condition-based formulas for grouped summaries that must update when categories change. No external workbooks. For Office content checks use office_verify. This file tool needs no shell or desktop mode.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -396,7 +396,7 @@
     },
     {
       "name": "office_verify",
-      "description": "Read-only content verification of a DOCX/XLSX/PPTX/PDF in the current task workspace, including newly generated files whose path was not specified by the user. Use after office_create when content checks are needed. Checks requested text fragments and exact cached XLSX cell values; does not verify layout or recalculate formulas. This is a file operation: no application UI, computer tools, automation_begin, or desktop mode is needed. Supply at least one text fragment or cell check.",
+      "description": "Read-only content verification of a DOCX/XLSX/PPTX/PDF in the current task workspace. Derive checks from the user's latest requirements and authorized facts. Use containsText for required text, excludesText for text that must be absent, and cells for exact saved XLSX values with optional formula checks. Use expectedPageCount for PDF pages or PPTX slides. The receipt reports textScope and uses document_verification_inconclusive when a text check requires visual review. Formula checks compare stored formulas without recalculation. Document layout requires separate review. No application UI or desktop mode is needed. Supply at least one requirement.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -417,6 +417,16 @@
               "maxLength": 64000
             }
           },
+          "excludesText": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": { "type": "string", "minLength": 1, "maxLength": 64000 }
+          },
+          "expectedPageCount": {
+            "type": "integer", "minimum": 1, "maximum": 1000,
+            "description": "Exact page count for PDF or exact slide count for PPTX. Word pagination requires rendering separately."
+          },
           "cells": {
             "type": "array",
             "minItems": 1,
@@ -433,7 +443,8 @@
                 },
                 "value": {
                   "type": "string"
-                }
+                },
+                "formula": { "type": "string", "minLength": 1, "maxLength": 2048 }
               },
               "required": [
                 "sheet",
@@ -451,6 +462,12 @@
             "required": [
               "containsText"
             ]
+          },
+          {
+            "required": ["excludesText"]
+          },
+          {
+            "required": ["expectedPageCount"]
           },
           {
             "required": [

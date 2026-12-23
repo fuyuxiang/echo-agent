@@ -37,7 +37,7 @@ try {
     });
     assert.ok(fits, `long directory path overflow at ${width}`);
     await page.screenshot({path:join(output, `files-${width}-${theme}.png`)});
-    await page.getByRole("button", {name:"关闭面板",exact:true}).click();
+    await page.getByRole("button", {name:"收起工作区",exact:true}).click();
 
     await page.goto(`${base}?surface=workbench&workspace=missing&theme=${theme}`);
     const warning = page.locator(".toast").filter({ hasText: "该对话的工作目录可能已被重命名或删除" });
@@ -77,7 +77,7 @@ try {
     await directory.getByRole("button", { name: "恢复连接", exact: true }).waitFor({ state: "detached" });
     await openFolder.click();
     await page.waitForFunction(() => window.workbenchCalls.some(c => c.command === "open_path" && c.args.path.includes("desktop-client")));
-    await page.getByRole("button", {name:"关闭面板",exact:true}).click();
+    await page.getByRole("button", {name:"收起工作区",exact:true}).click();
     assert.equal(await input.inputValue(), "保留这条草稿");
     assert.ok(await retry.isEnabled(), "restoring the directory must restore reply actions");
   }
@@ -118,13 +118,13 @@ try {
     assert.equal(await page.evaluate(() => window.workbenchCalls.filter(call => ["open_path", "reveal_in_folder"].includes(call.command)).length), 0);
     await webPreview.getByRole("button", {name:"在系统浏览器中打开"}).click();
     await page.waitForFunction(path => window.workbenchCalls.some(call => call.command === "open_path" && call.args.path === path), deliveredHtmlPath);
-    await panel.getByRole("button", {name:"关闭面板", exact:true}).click();
+    await panel.getByRole("button", {name:"收起工作区", exact:true}).click();
 
     const report = page.getByRole("link", {name:"使用说明", exact:true});
     assert.equal(await report.getAttribute("title"), "在右侧预览");
     await report.click();
     await panel.getByText("使用 说明.md", {exact:true}).last().waitFor();
-    await panel.getByRole("button", {name:"关闭面板", exact:true}).click();
+    await panel.getByRole("button", {name:"收起工作区", exact:true}).click();
     const reference = page.getByRole("link", {name:"notes.md", exact:true});
     await reference.click();
     await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "reveal_in_folder" && call.args.path === "notes.md"));

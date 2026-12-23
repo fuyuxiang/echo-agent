@@ -80,7 +80,7 @@ export async function validateExecutionProgressInteractions(page, base, output) 
   await notice.getByRole("button", { name: "查看详情" }).click();
   assert.equal(await page.locator(".tool-detail__status").textContent(), "结果待确认");
   // Reloading the same conversation retains its workspace panel visibility.
-  await page.getByRole("button", { name: "关闭面板", exact: true }).click();
+  await page.getByRole("button", { name: "收起工作区", exact: true }).click();
 
   await reset();
   assert.equal(await page.locator(".tool-side-panel").isVisible(), false);

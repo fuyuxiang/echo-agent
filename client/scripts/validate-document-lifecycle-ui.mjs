@@ -24,7 +24,7 @@ try {
       await page.evaluate(() => { window.documentReview.delayCopy = true; });
       await page.getByRole('button', { name: '创建可编辑副本', exact: true }).click();
       await page.waitForFunction(() => typeof window.documentReview.releaseCopy === 'function');
-      await page.getByRole('button', { name: '关闭面板', exact: true }).click();
+      await page.getByRole('button', { name: '收起工作区', exact: true }).click();
       assert.equal(await page.locator('.document-workbench').count(), 1, 'Closing must retain the actual document component');
       await page.evaluate(() => window.documentReview.releaseCopy());
       await page.waitForFunction(path => Boolean(window.documentReview.records[path]), copyPath);
@@ -45,7 +45,7 @@ try {
       await page.getByRole('textbox', { name: '文档编辑区', exact: true }).fill(retained);
       await page.getByRole('button', { name: '让 Agent 修改', exact: true }).click();
       await page.waitForFunction(() => typeof window.documentReview.releaseDraftSave === 'function');
-      await page.getByRole('button', { name: '关闭面板', exact: true }).click();
+      await page.getByRole('button', { name: '收起工作区', exact: true }).click();
       await page.evaluate(() => window.documentReview.releaseDraftSave());
       await page.waitForFunction(({ path, text }) => JSON.stringify(window.documentReview.records[path].document).includes(text), { path: copyPath, text: retained });
       assert.equal(await page.getByTestId('document-context').count(), 0, 'A closed view must not inject Agent context after saving');

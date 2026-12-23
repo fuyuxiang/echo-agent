@@ -5,6 +5,7 @@ import { inferTurnOrigin } from "./execution-turn";
 import { usePromptPredictionStore } from "@/stores/prompt-prediction-store";
 import type { ChatMessage } from "@/stores/session-store";
 import type { ModelOption } from "@/components/ModelSelector";
+import { toolSkipLabel } from "./tool-execution-state";
 
 export interface PromptPrediction { sessionId: string; turnId: string; generation: number; text: string }
 
@@ -30,6 +31,7 @@ export function usePromptPrediction({ sessionId, messages, busy, draft, models =
   const turnId = last?.role === "assistant" && last.complete && !last.replayed
     && (origin === "user" || origin === "plan_resume")
     && (!last.stopReason || last.stopReason === "end_turn")
+    && !last.parts.some(part => part.kind === "tool_call" && toolSkipLabel(part.toolCall))
     && last.parts.some(part => part.kind === "text" && part.text.trim())
     ? last.promptId ?? last.id : null;
   // Opening a completed transcript does not generate a new prediction. Only a

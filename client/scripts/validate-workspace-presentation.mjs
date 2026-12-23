@@ -56,8 +56,16 @@ export async function validateWorkspacePresentation(browser, base) {
     await middle.click();
     assert.equal(await emptyResults.getAttribute("aria-disabled"), "true");
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "展开工作区", exact: true }).click();
+    const expand = page.getByRole("button", { name: "展开工作区", exact: true });
+    const expandBox = await expand.boundingBox();
+    await expand.click();
     await tab("新标签页").waitFor();
+    assert.equal(await header.getByRole("button", { name: "展开工作区", exact: true }).count(), 0, "Header expand entry yields to the workspace panel");
+    const collapseBox = await panel.getByRole("button", { name: "收起工作区", exact: true }).boundingBox();
+    assert.ok(expandBox && collapseBox
+      && Math.abs(expandBox.x - collapseBox.x) < 1 && Math.abs(expandBox.y - collapseBox.y) < 1
+      && Math.abs(expandBox.width - collapseBox.width) < 1 && Math.abs(expandBox.height - collapseBox.height) < 1,
+      `Workspace collapse control takes over the expand entry position: ${JSON.stringify({ expandBox, collapseBox })}`);
     assert.equal(await mainTabs.getByRole("tab").count(), 1);
     assert.equal(await tab("新标签页").getAttribute("aria-selected"), "true");
     await panel.getByRole("button", { name: "关闭标签 新标签页", exact: true }).click();
@@ -98,14 +106,14 @@ export async function validateWorkspacePresentation(browser, base) {
     await customizer.getByRole("button", { name: "调整任务文件顺序", exact: true }).press("ArrowLeft");
     await customizer.getByRole("button", { name: "完成", exact: true }).click();
     assert.deepEqual(await homeEntries.getByRole("button").allTextContents(), ["侧边聊天", "变更", "任务文件", "终端"]);
-    assert.ok(await panel.getByRole("button", { name: "更多工具", exact: true }).evaluate(button => button === document.activeElement));
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "更多工具");
     await panel.getByRole("button", { name: "更多工具", exact: true }).click();
     await launcherMenu.getByRole("menuitem", { name: "自定义", exact: true }).click();
     await customizer.getByRole("button", { name: "自定义选项", exact: true }).click();
     await page.getByRole("menuitem", { name: "恢复默认", exact: true }).click();
     await customizer.getByRole("button", { name: "完成", exact: true }).click();
     assert.deepEqual(await homeEntries.getByRole("button").allTextContents(), ["侧边聊天", "变更", "终端", "任务文件"]);
-    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await panel.getByRole("button", { name: "收起工作区", exact: true }).click();
     await page.goto(base + "&state=empty&tasksInitialFailure=1", { waitUntil: "domcontentloaded", timeout: 45_000 });
     await middle.click();
     await page.getByRole("menuitem", { name: "任务进度", exact: true }).click();
@@ -121,11 +129,12 @@ export async function validateWorkspacePresentation(browser, base) {
     await openChanges();
     await panel.getByRole("region", { name: "文件变更" }).waitFor();
     assert.equal(await panel.getByRole("button", { name: "Git 工作区", exact: true }).count(), 0);
-    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await panel.getByRole("button", { name: "收起工作区", exact: true }).click();
 
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await middle.waitFor();
     assert.deepEqual(await headerActions(), ["任务操作", "成果与进度", "展开工作区"]);
+    const expandBoxAtRest = await page.getByRole("button", { name: "展开工作区", exact: true }).boundingBox();
     await middle.press("ArrowDown");
     await results.getByRole("menuitem", { name: "使用 说明.md", exact: true }).waitFor();
     assert.deepEqual((await results.getByRole("menuitem").allTextContents()).sort(), ["index.html", "使用 说明.md", "查看全部成果"]);
@@ -230,6 +239,12 @@ export async function validateWorkspacePresentation(browser, base) {
     await tab("接口.md").click();
     await panel.getByRole("button", { name: "最大化", exact: true }).click();
     await panel.getByRole("button", { name: "恢复", exact: true }).waitFor();
+    assert.equal(await header.isVisible(), false, "Maximized workspace owns the top row");
+    const maximizedCloseBox = await panel.getByRole("button", { name: "收起工作区", exact: true }).boundingBox();
+    assert.ok(expandBoxAtRest && maximizedCloseBox
+      && Math.abs(expandBoxAtRest.x - maximizedCloseBox.x) < 1 && Math.abs(expandBoxAtRest.y - maximizedCloseBox.y) < 1
+      && Math.abs(expandBoxAtRest.width - maximizedCloseBox.width) < 1 && Math.abs(expandBoxAtRest.height - maximizedCloseBox.height) < 1,
+      `Maximized collapse control takes over the expand entry position: ${JSON.stringify({ expandBoxAtRest, maximizedCloseBox })}`);
     await page.evaluate(async () => {
       const { useSessionStore } = await import("/src/stores/session-store.ts");
       useSessionStore.getState().startStreaming("review-conversation", "workspace-maximized-stop");
@@ -242,7 +257,7 @@ export async function validateWorkspacePresentation(browser, base) {
     await dismissApproval("workspace-full-approval", "拒绝本次", "deny");
     await composer.waitFor();
     assert.ok(await panel.evaluate(node => !node.classList.contains("tool-side-panel--maximized")));
-    await panel.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await panel.getByRole("button", { name: "收起工作区", exact: true }).click();
     await page.getByRole("button", { name: "展开工作区", exact: true }).click();
     assert.equal(await tab("接口.md").getAttribute("aria-selected"), "true");
     await page.reload();
@@ -385,8 +400,15 @@ export async function validateWorkspacePresentation(browser, base) {
     await dismissApproval("workspace-narrow-approval", "允许一次", "allow");
     await panel.waitFor({ state: "hidden" });
     await composer.waitFor();
+    const narrowExpandBox = await page.getByRole("button", { name: "展开工作区", exact: true }).boundingBox();
     await page.getByRole("button", { name: "展开工作区", exact: true }).click();
     await panel.getByText("侧边聊天回复", { exact: true }).waitFor();
+    assert.equal(await header.isVisible(), false, "Narrow full-view workspace owns the top row");
+    const narrowCloseBox = await panel.getByRole("button", { name: "收起工作区", exact: true }).boundingBox();
+    assert.ok(narrowExpandBox && narrowCloseBox
+      && Math.abs(narrowExpandBox.x - narrowCloseBox.x) < 1 && Math.abs(narrowExpandBox.y - narrowCloseBox.y) < 1
+      && Math.abs(narrowExpandBox.width - narrowCloseBox.width) < 1 && Math.abs(narrowExpandBox.height - narrowCloseBox.height) < 1,
+      `Narrow full-view collapse control takes over the expand entry position: ${JSON.stringify({ narrowExpandBox, narrowCloseBox })}`);
     await page.evaluate(() => { window.workspaceAuditHoldSideTurn = true; });
     await sideInput.press("Enter");
     await page.waitForFunction(() => typeof window.workspaceAuditReleaseSideTurn === "function");
@@ -425,6 +447,38 @@ export async function validateWorkspacePresentation(browser, base) {
     console.log("Workspace: contextual header, results preview, split input/stop/approval, full and narrow approval, session tab restoration, merged changes, terminal and side chat passed.");
   } finally {
     await page.close();
+  }
+  const narrowContext = await browser.newContext({ viewport: { width: 320, height: 700 }, userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
+  const narrow = await narrowContext.newPage();
+  narrow.setDefaultTimeout(15000);
+  try {
+    await narrow.goto(base + "&platform=mac&windowChrome=1&state=running&theme=light", { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await narrow.locator(".session-header").waitFor();
+    if (await narrow.getByRole("button", { name: "收起侧边栏", exact: true }).isVisible()) await narrow.getByRole("button", { name: "收起侧边栏", exact: true }).click();
+    await narrow.getByRole("button", { name: "展开工作区", exact: true }).click();
+    const narrowPanel = narrow.getByRole("complementary", { name: "工作区面板" });
+    await narrowPanel.getByRole("button", { name: "终端", exact: true }).click();
+    await narrowPanel.getByRole("textbox", { name: "终端输入", exact: true }).waitFor();
+    const crowded = await narrowPanel.evaluate(node => {
+      const header = node.querySelector(".tool-side-panel__header");
+      const close = header.querySelector('button[aria-label="收起工作区"]');
+      const rect = element => { const box = element.getBoundingClientRect(); return { left: box.left, right: box.right }; };
+      return {
+        overflow: header.scrollWidth - header.clientWidth,
+        header: rect(header),
+        close: rect(close),
+        stop: Boolean(header.querySelector('button[aria-label="停止主任务"]')),
+        terminalMenu: Boolean(header.querySelector(".workspace-terminal__header-actions button")),
+      };
+    });
+    assert.ok(crowded.stop && crowded.terminalMenu, "Narrow terminal header exposes task stop and terminal menu");
+    assert.ok(crowded.overflow <= 1, `Crowded terminal header must not overflow: ${JSON.stringify(crowded)}`);
+    assert.ok(crowded.close.right <= crowded.header.right + 1 && crowded.close.left >= crowded.header.left,
+      `Crowded terminal header must keep the collapse control reachable: ${JSON.stringify(crowded)}`);
+    await narrowPanel.getByRole("button", { name: "收起工作区", exact: true }).click();
+    await narrow.getByRole("button", { name: "展开工作区", exact: true }).waitFor();
+  } finally {
+    await narrowContext.close();
   }
 }
 

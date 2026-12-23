@@ -71,7 +71,11 @@ try {
   for(const [width,theme] of [[1280,"light"],[390,"dark"]]) {
     await page.setViewportSize({width,height:900});
     await page.goto(`${base}?surface=workbench&state=empty&noNativeTask=1&theme=${theme}&networkApproval=1`,{waitUntil:"domcontentloaded"});
-    await page.locator(".session-header").waitFor();
+    await page.waitForFunction(() => {
+      const panel = document.querySelector("#session-workspace");
+      const header = document.querySelector(".session-header");
+      return (panel && !panel.hidden) || (header && getComputedStyle(header).visibility !== "hidden");
+    });
     const narrow = width < 720;
     if (narrow) await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
     await openWorkspaceView(page,"网页");

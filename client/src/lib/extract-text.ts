@@ -73,22 +73,28 @@ export interface HighlightSegment {
  * 用于搜索结果高亮。空 query 时返回整段作为一个非命中片段。
  */
 export function highlightSegments(text: string, query: string): HighlightSegment[] {
-  if (!query) return [{ text, hit: false }];
+  return createTextHighlighter(query)(text);
+}
+
+/** Reuse one literal matcher while searching multiple rendered text nodes. */
+export function createTextHighlighter(query: string): (text: string) => HighlightSegment[] {
+  if (!query) return text => [{ text, hit: false }];
   // 转义正则元字符,避免 `(`、`.` 等破坏 RegExp 构造。
   const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(escaped, "gi");
-  const segs: HighlightSegment[] = [];
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) segs.push({ text: text.slice(last, m.index), hit: false });
-    segs.push({ text: m[0], hit: true });
-    last = m.index + m[0].length;
-    // 防御零宽匹配死循环(转义后不会发生,但保险)。
-    if (m[0].length === 0) re.lastIndex++;
-  }
-  if (last < text.length) segs.push({ text: text.slice(last), hit: false });
-  return segs;
+  return text => {
+    const segs: HighlightSegment[] = [];
+    let last = 0;
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(text)) !== null) {
+      if (match.index > last) segs.push({ text: text.slice(last, match.index), hit: false });
+      segs.push({ text: match[0], hit: true });
+      last = match.index + match[0].length;
+    }
+    if (last < text.length) segs.push({ text: text.slice(last), hit: false });
+    return segs;
+  };
 }
 
 /** 大小写不敏感地判断文本是否命中 query(空白 query 视为未命中)。 */

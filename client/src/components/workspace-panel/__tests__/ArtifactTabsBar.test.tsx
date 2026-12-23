@@ -63,15 +63,12 @@ describe("ArtifactTabsBar keyboard navigation", () => {
   it.each(["click", "Delete"])("唯一的新标签页通过关闭操作返回工作区", action => {
     const onSelect = vi.fn();
     const onClose = vi.fn();
-    const onNewTab = vi.fn();
     const onCloseFixedTab = vi.fn();
     render(<ArtifactTabsBar tabs={[start]} activeTabId={start.id} fixedTabId={start.id}
-      onSelect={onSelect} onClose={onClose} onNewTab={onNewTab} onCloseFixedTab={onCloseFixedTab} />);
-    fireEvent.click(screen.getByRole("button", { name: "新标签页" }));
+      onSelect={onSelect} onClose={onClose} onCloseFixedTab={onCloseFixedTab} />);
     const close = screen.getByRole("button", { name: "关闭标签 新标签页" });
     if (action === "click") fireEvent.click(close);
     else fireEvent.keyDown(screen.getByRole("tab", { name: "新标签页" }), { key: "Delete" });
-    expect(onNewTab).toHaveBeenCalledOnce();
     expect(onCloseFixedTab).toHaveBeenCalledOnce();
     expect(onSelect).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();

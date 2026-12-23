@@ -6,7 +6,7 @@ import { partitionAssistantParts } from "@/lib/execution-process";
 import { buildSessionMarkdown } from "@/lib/export-markdown";
 import { extractPlainText } from "@/lib/extract-text";
 import { toolExecutionState } from "@/lib/tool-execution-state";
-import type { AcpContentBlock, AcpSessionUpdate, PromptComplete } from "@/lib/types";
+import type { AcpContentBlock, AcpSessionUpdate, HostSessionUpdate, PromptComplete } from "@/lib/types";
 
 /**
  * Per-session transcript store. The whole point of this refactor is that
@@ -80,6 +80,69 @@ const userMessageTextForTest = (m: ReturnType<typeof useSessionStore.getState>["
 
 describe("session-store transcripts", () => {
   beforeEach(resetStore);
+
+  it("shows retry progress only for the matching live prompt and clears it on recovery", () => {
+    const store = useSessionStore.getState();
+    store.setSession("A");
+    store.startStreaming("A", "active");
+    const retry = {
+      sessionUpdate: "model_retry",
+      __sessionId: "A",
+      attempt: 1,
+      maxRetries: 3,
+      kind: "http_status",
+      statusCode: 503,
+      backoffMs: 2000,
+    } satisfies HostSessionUpdate;
+    const current = () => {
+      const { messages } = useSessionStore.getState();
+      return messages[messages.length - 1]?.modelRetry;
+    };
+    store.applyUpdate({ ...retry, _meta: { promptId: "superseded" } });
+    store.applyUpdate({ ...retry, _meta: { promptId: "active", isReplay: true } });
+    expect(current()).toBeUndefined();
+    store.applyUpdate({ ...retry, _meta: { promptId: "active" } });
+    expect(current()).toMatchObject({ attempt: 1, maxRetries: 3, statusCode: 503, nextAttemptAt: expect.any(Number) });
+    store.applyUpdate({ ...chunk("已恢复", "A"), _meta: { promptId: "active" } });
+    expect(current()).toBeUndefined();
+  });
+
+  it("retains the actual terminal model status on durable replay", () => {
+    const store = useSessionStore.getState();
+    store.setSession("A");
+    store.applyUpdate({
+      sessionUpdate: "turn_completed", __sessionId: "A", promptId: "failed",
+      stopReason: "error", _meta: { isReplay: true, modelStatusCode: 503 },
+    } satisfies HostSessionUpdate);
+    const { messages } = useSessionStore.getState();
+    expect(messages[messages.length - 1]).toMatchObject({
+      promptId: "failed", complete: true, stopReason: "error", modelStatusCode: 503,
+    });
+  });
+
+  it("shows the semantic result of a completed Office verification tool", () => {
+    const store = useSessionStore.getState();
+    store.setSession("A");
+    store.startStreaming("A", "verify");
+    store.applyUpdate({
+      sessionUpdate: "tool_call", __sessionId: "A", toolCallId: "file-check", title: "核对文件",
+      _meta: { promptId: "verify" },
+    });
+    store.applyUpdate({
+      sessionUpdate: "tool_call_update", __sessionId: "A", toolCallId: "file-check",
+      status: "completed", _meta: { promptId: "verify" },
+      rawOutput: { type: "MCP", server_name: "echoagent-office", tool_name: "echoagent-office__office_verify", output: {
+        OkayOutput: JSON.stringify({
+          verified: false, status: "document_verification_inconclusive", pdfPagesRequiringVisualReview: [2, 3],
+        }),
+      } },
+    });
+    const { messages } = useSessionStore.getState();
+    const part = messages[messages.length - 1]?.parts.find(part => part.kind === "tool_call");
+    if (part?.kind !== "tool_call") throw new Error("expected tool card");
+    expect(part.toolCall.documentVerification?.pdfPagesRequiringVisualReview).toEqual([2, 3]);
+    expect(toolExecutionState(part.toolCall)).toMatchObject({ state: "pending", label: "需要视觉复核" });
+  });
 
   it("changes a historical turn only on its native edit receipt, preserving the prefix and queue identity", () => {
     const store = useSessionStore.getState();

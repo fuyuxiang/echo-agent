@@ -178,17 +178,17 @@ describe("execution record control and result consistency", () => {
       parts: [tool, action("备用天气来源", "completed", "web_fetch"),
         { kind: "text", phase: "final_answer", text: "北京天气晴。" }],
     }} /></ThemeProvider>);
-    const entry = screen.getByRole("button", { name: "用时 14 秒 · 查看过程" });
+    const entry = screen.getByRole("button", { name: "本轮用时 14 秒 · 查看过程" });
     expect(entry).toHaveAttribute("aria-expanded", "false");
-    expect(entry).toHaveTextContent(/^用时 14 秒$/);
+    expect(entry).toHaveTextContent(/^本轮用时 14 秒$/);
     expect(entry).toHaveAttribute("title", "查看执行记录");
     expect(screen.getByText("北京天气晴。")).toBeVisible();
     expect(screen.queryByText("部分操作未完成")).toBeNull();
     expect(screen.queryByText("已完成 1 项操作 · 1 项失败")).toBeNull();
     entry.focus();
     await user.keyboard("{Enter}");
-    expect(entry).toHaveAccessibleName("用时 14 秒 · 收起过程");
-    expect(entry).toHaveTextContent(/^用时 14 秒$/);
+    expect(entry).toHaveAccessibleName("本轮用时 14 秒 · 收起过程");
+    expect(entry).toHaveTextContent(/^本轮用时 14 秒$/);
     expect(entry).toHaveAttribute("title", "收起执行记录");
     expect(screen.getByRole("button", { name: /备用天气来源$/ })).toBeVisible();
     await user.click(screen.getByRole("button", { name: /首个天气来源$/ }));

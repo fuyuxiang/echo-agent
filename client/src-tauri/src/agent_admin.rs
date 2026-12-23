@@ -1193,6 +1193,8 @@ pub struct SearchHit {
     pub title: Option<String>,
     /// Snippet of matched content (FTS5 highlights).
     pub snippet: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet_segments: Option<Vec<(String, bool)>>,
     /// Match rank (lower = better).
     pub rank: Option<f64>,
     pub updated_at: Option<String>,
@@ -1230,6 +1232,8 @@ struct RawSearchHit {
     title: Option<String>,
     #[serde(default)]
     snippet: Option<String>,
+    #[serde(default)]
+    snippet_segments: Option<Vec<(String, bool)>>,
     #[serde(default, alias = "score")]
     rank: Option<f64>,
     #[serde(default)]
@@ -1358,6 +1362,10 @@ fn visible_search_hits(
             cwd: h.cwd.map(|value| bounded_text(value, MAX_LOCAL_PATH_CHARS)),
             title: h.title.map(|value| bounded_text(value, 1_024)),
             snippet: h.snippet.map(|value| bounded_text(value, 64 * 1024)),
+            snippet_segments: h.snippet_segments.filter(|segments| {
+                segments.len() <= 128
+                    && segments.iter().map(|(text, _)| text.len()).sum::<usize>() <= 64 * 1024
+            }),
             rank: h.rank,
             updated_at: h.updated_at.map(|value| bounded_text(value, 128)),
         })
@@ -2937,6 +2945,7 @@ mod tests {
                 cwd: Some(cwd.to_string_lossy().into_owned()),
                 title: Some(id.into()),
                 snippet: Some(format!("{id} content")),
+                snippet_segments: None,
                 rank: None,
                 updated_at: None,
             })

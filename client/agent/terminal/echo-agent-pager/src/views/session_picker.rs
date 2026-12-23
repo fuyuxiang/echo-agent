@@ -1136,6 +1136,7 @@ mod tests {
             cwd: "/r".into(),
             updated_at: chrono::Utc::now().to_rfc3339(),
             snippet: None,
+            snippet_segments: None,
             score: 1.0,
             matched_fields: vec![],
         }

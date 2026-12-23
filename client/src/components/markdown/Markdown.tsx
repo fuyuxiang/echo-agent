@@ -11,6 +11,10 @@ import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import remarkMath from "remark-math";
+import remarkParse from "remark-parse";
+import remarkRehype from "remark-rehype";
+import { unified, type PluggableList } from "unified";
+import type { Root } from "hast";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -25,12 +29,13 @@ import { remarkLinkifyIt } from "./plugins/remark-linkify-it";
 import { rehypeCodeBlock } from "./plugins/rehype-code-block";
 import { rehypeInlineCode } from "./plugins/rehype-inline-code";
 import { rehypeFixAutolinkBoundary } from "./plugins/rehype-fix-autolink-boundary";
-import { rehypeFindHighlight } from "./plugins/rehype-find-highlight";
+import { markdownFindTextNodes, rehypeFindHighlight } from "./plugins/rehype-find-highlight";
 import { MarkdownPre } from "./MarkdownPre";
 import { MarkdownPreMermaid } from "./MarkdownPreMermaid";
 import { MarkdownPreviewImage } from "./MarkdownPreviewImage";
 import { MarkdownInlineCode } from "./MarkdownInlineCode";
 import type { MarkdownConfig, MarkdownProps } from "./types";
+import { highlightSegments } from "@/lib/extract-text";
 
 function localLinkPath(href?: string): string | undefined {
   if (!href || /^(?:[a-z][a-z\d+.-]*:|[/\\]{2}|[?#])/i.test(href)) return;
@@ -166,6 +171,61 @@ function buildSanitizeSchema(config?: MarkdownConfig) {
     };
   }
   return schema;
+}
+
+function markdownRemarkPlugins(schemes?: MarkdownConfig["customUrlSchemes"]): PluggableList {
+  const linkify = new LinkifyIt({ fuzzyLink: false, fuzzyIP: false });
+  for (const scheme of schemes ?? []) {
+    if (scheme.linkifyValidate) linkify.add(`${scheme.scheme}:`, { validate: scheme.linkifyValidate });
+  }
+  return [
+    remarkGfm,
+    remarkBreaks,
+    [remarkMath, { singleDollarTextMath: true }],
+    [remarkLinkifyIt, { linkify }],
+    remarkCodeLanguage,
+  ];
+}
+
+function markdownRehypePlugins(sanitizeSchema: ReturnType<typeof buildSanitizeSchema>): PluggableList {
+  return [
+    [rehypeSanitize, sanitizeSchema],
+    rehypeFixAutolinkBoundary,
+    rehypeCodeBlock,
+    rehypeInlineCode,
+    [rehypeKatex, {
+      strict: false,
+      throwOnError: false,
+      errorColor: "#cc0000",
+      macros: {
+        "\\RR": "\\mathbb{R}",
+        "\\NN": "\\mathbb{N}",
+        "\\ZZ": "\\mathbb{Z}",
+        "\\QQ": "\\mathbb{Q}",
+        "\\CC": "\\mathbb{C}",
+      },
+    }],
+    [rehypeHighlight, { languages: { ...common } }],
+  ];
+}
+
+/** Use the same text nodes as the renderer's highlighter, without mounting a row. */
+export function createMarkdownFindReader(config?: MarkdownConfig) {
+  const processor = unified().use(remarkParse).use(markdownRemarkPlugins(config?.customUrlSchemes))
+    .use(remarkRehype, { allowDangerousHtml: true }).use(markdownRehypePlugins(buildSanitizeSchema(config)));
+  return (source: string): string[] => {
+    // A single line of plain words has one text node. No parser or syntax
+    // highlighter is needed for these common messages.
+    if (source.length <= 200 && /^[\p{L}\p{N}][\p{L}\p{N} ，。！？、：；]*$/u.test(source)
+      && !source.endsWith(" ")) return [source];
+    const prepared = preprocessMarkdown(source);
+    try {
+      return markdownFindTextNodes(processor.runSync(processor.parse(prepared)) as Root);
+    } catch {
+      // The renderer falls back to unmarked text when Markdown parsing fails.
+      return [];
+    }
+  };
 }
 
 /* ---------- error boundary ---------- */
@@ -334,15 +394,6 @@ function MarkdownInner({
 
   const sanitizeSchema = useMemo(() => buildSanitizeSchema(config), [config]);
 
-  const linkify = useMemo(() => {
-    const instance = new LinkifyIt({ fuzzyLink: false, fuzzyIP: false });
-    config?.customUrlSchemes?.forEach((s) => {
-      if (!s.linkifyValidate) return;
-      instance.add(`${s.scheme}:`, { validate: s.linkifyValidate });
-    });
-    return instance;
-  }, [config?.customUrlSchemes]);
-
   const urlTransform = useMemo(() => {
     const prefixes = (config?.customUrlSchemes ?? []).map(
       (scheme) => `${scheme.scheme.toLowerCase()}:`,
@@ -356,60 +407,12 @@ function MarkdownInner({
     };
   }, [config?.customUrlSchemes]);
 
-  const remarkPlugins = useMemo(
-    () => [
-      remarkGfm,
-      remarkBreaks,
-      [remarkMath, { singleDollarTextMath: true }] as const,
-      [remarkLinkifyIt, { linkify }] as const,
-      remarkCodeLanguage,
-    ],
-    [linkify],
-  );
-
-  /**
-   * Plugin order matters:
-   * 1. sanitize before katex (katex emits MathML + styles)
-   * 2. code-block / inline-code before highlight (extract raw content)
-   * 3. highlight last
-   * 4. find-highlight runs AFTER sanitize so <mark> isn't stripped; sanitize
-   *    schema 已显式允许 mark + className(find-hit / find-hit-active)。
-   */
-  const rehypePlugins = useMemo(
-    () => {
-      const plugins: unknown[] = [
-        [rehypeSanitize, sanitizeSchema] as const,
-        rehypeFixAutolinkBoundary,
-        rehypeCodeBlock,
-        rehypeInlineCode,
-        [
-          rehypeKatex,
-          {
-            strict: false,
-            throwOnError: false,
-            errorColor: "#cc0000",
-            macros: {
-              "\\RR": "\\mathbb{R}",
-              "\\NN": "\\mathbb{N}",
-              "\\ZZ": "\\mathbb{Z}",
-              "\\QQ": "\\mathbb{Q}",
-              "\\CC": "\\mathbb{C}",
-            },
-          },
-        ] as const,
-        [rehypeHighlight, { languages: { ...common } }] as const,
-      ];
-      // 会话内查找:把命中处包成 <mark>。query 为空时插件内部短路,无开销。
-      if (findQuery) {
-        plugins.push([
-          rehypeFindHighlight,
-          { query: findQuery },
-        ] as const);
-      }
-      return plugins;
-    },
-    [sanitizeSchema, findQuery],
-  );
+  const remarkPlugins = useMemo(() => markdownRemarkPlugins(config?.customUrlSchemes), [config?.customUrlSchemes]);
+  const rehypePlugins = useMemo(() => {
+    const plugins = markdownRehypePlugins(sanitizeSchema);
+    if (findQuery) plugins.push([rehypeFindHighlight, { query: findQuery }]);
+    return plugins;
+  }, [sanitizeSchema, findQuery]);
 
   const components = useMemo(
     () => ({
@@ -506,7 +509,7 @@ function MarkdownInner({
         ...codeProps
       }: {
         children?: ReactNode;
-        node?: { data?: { inline?: boolean } };
+        node?: { data?: { inline?: boolean; rawCode?: string } };
         className?: string;
       } & React.HTMLAttributes<HTMLElement>) => {
         if (!node?.data?.inline) {
@@ -518,6 +521,8 @@ function MarkdownInner({
         }
         return (
           <MarkdownInlineCode
+            rawCode={node.data.rawCode}
+            showingFindHits={Boolean(findQuery && node.data.rawCode && highlightSegments(node.data.rawCode, findQuery).some(segment => segment.hit))}
             pathClickHandler={config?.pathClickHandler}
             resolveCode={config?.resolveCode}
             openCodeLink={config?.openCodeLink}
@@ -590,7 +595,7 @@ function MarkdownInner({
         <img {...imgProps} src={src} alt={alt ?? ""} />
       ) : <MarkdownImage src={src} alt={alt} config={config} {...imgProps} />,
     }),
-    [config, complete, theme],
+    [config, complete, theme, findQuery],
   );
 
   const themeClass =

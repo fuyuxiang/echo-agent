@@ -32,6 +32,7 @@ fn content_hit(id: &str) -> echo_agent_runtime::extensions::session_search::Sear
         cwd: "/repo".into(),
         updated_at: chrono::Utc::now().to_rfc3339(),
         snippet: Some("native transcript match".into()),
+        snippet_segments: None,
         score: 1.0,
         matched_fields: vec![],
     }

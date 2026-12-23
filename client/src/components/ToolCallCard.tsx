@@ -83,6 +83,7 @@ export function ToolCallCard({ tc, onOpen, executionEnded = false,
   const { state, label: statusLabel } = executionState ?? toolExecutionState(tc, executionEnded);
   const pendingResult = state === "pending";
   const statusCls = pendingResult ? "toolcall--pending" :
+    state === "skipped" ? "" :
     state === "completed"
       ? "toolcall--ok"
       : state === "failed"
@@ -91,7 +92,7 @@ export function ToolCallCard({ tc, onOpen, executionEnded = false,
 
   // 状态符号：完成态用 SVG 对勾（文本 "✓" U+2713 在 macOS WKWebView 下依赖
   // 字体回退，可能渲染成 tofu/emoji 样式）；"!" / "…" 是 ASCII/通用字符，安全。
-  const statusMark = pendingResult ? "?" :
+  const statusMark = pendingResult ? "?" : state === "skipped" ? "–" :
     state === "completed" ? (
       <CheckIcon size={10} strokeWidth={3} />
     ) : state === "failed" ? (
@@ -205,10 +206,12 @@ export function ToolCallDetailBody({
     | CommandOutputContent
     | undefined;
   const images = tc.content.filter((c) => c.type === "image") as ImageToolContent[];
-  const texts = tc.content.filter((c): c is TextContent => c.type === "text" && Boolean(c.text.trim()));
+  const texts = state === "skipped" ? [] : tc.content.filter((c): c is TextContent => c.type === "text" && Boolean(c.text.trim()));
   const mcpError = tc.status === "failed" ? tc.mcpError : undefined;
   const officeTool = isOfficeCreateTool(tc);
   const officeReceipt = officeReceiptFromToolCall(tc);
+  const verification = tc.documentVerification;
+  const skippedOutput = state === "skipped" && officeTool ? officeInputFromToolCall(tc)?.outputPath : undefined;
   const renderer = detectToolCallRenderer(tc);
   const parsedOrganizationResult = useMemo(() => renderer === "knowledge"
     ? parseOrganizationResult(texts[0]?.text)
@@ -221,7 +224,7 @@ export function ToolCallDetailBody({
     ? parseOrganizationResult(texts[0]?.text)
     : null;
   const commandInput = inline && renderer === "command" && !cmd ? executionActivityLabel(tc) : undefined;
-  const showInlineStatus = inline && (state === "pending" || state === "failed");
+  const showInlineStatus = inline && (verification || state === "pending" || state === "failed" || state === "skipped");
   const status = <span className={`tool-detail__status tool-detail__status--${state}`}>
     {statusLabel === "完成" ? "已完成" : statusLabel}
   </span>;
@@ -233,7 +236,7 @@ export function ToolCallDetailBody({
     ? formatWebSearchResult(texts[0].text) : undefined;
   const technicalText = ["read", "edit", "command"].includes(renderer);
   const visibleTexts = inline && !technicalText ? texts.filter(t => !isStructuredText(t.text)) : texts;
-  const hasResult = Boolean(officeReceipt || tc.documentProgress || diff || cmd || commandInput || images.length
+  const hasResult = Boolean(state === "skipped" || officeReceipt || verification || tc.documentProgress || diff || cmd || commandInput || images.length
     || organizationResult || personalResult || searchResult || visibleTexts.length || mcpError);
 
   return (
@@ -246,6 +249,15 @@ export function ToolCallDetailBody({
         </div>
         <h3 className="tool-detail__title">{officeTool ? "生成办公文档" : renderer === "knowledge" ? "组织知识" : renderer === "personal-knowledge" ? "个人知识库" : tc.title}</h3>
       </>}
+      {typeof skippedOutput === "string" && <p className="toolcall__text">目标文件 {skippedOutput}</p>}
+      {tc.approvalWaitMs !== undefined && <span className="execution-process__meta">
+        授权用时 {Math.round(tc.approvalWaitMs / 1000)} 秒
+      </span>}
+      {verification?.pdfPagesRequiringVisualReview.length ? <p className="toolcall__text">
+        需查看 PDF 第 {verification.pdfPagesRequiringVisualReview.slice(0, 12).join("、")} 页
+        {verification.pdfPagesRequiringVisualReview.length > 12 && `等 ${verification.pdfPagesRequiringVisualReview.length} 页`}
+      </p> : null}
+      {verification?.officeVisualContentUnchecked && <p className="toolcall__text">图片、图表或嵌入对象需要单独查看。</p>}
       {mcpError && !texts.some((entry) => entry.text.trim() === mcpError) && (
         <pre className="toolcall__text">{mcpError}</pre>
       )}
@@ -326,7 +338,7 @@ export function ToolCallDetailBody({
           {snippet && <p>{snippet}</p>}
         </li>)}</ul> : <p>未找到可查看的来源。</p>}
       </div>}
-      {!officeReceipt && !organizationResult && !personalResult && !searchResult && visibleTexts.map((t, i) => (
+      {!officeReceipt && !verification && !organizationResult && !personalResult && !searchResult && visibleTexts.map((t, i) => (
         <pre key={i} className="toolcall__text">
           {t.text}
         </pre>

@@ -11,7 +11,7 @@ import { executionSource, resolveExecutionTurn, turnPresentation, validPromptInd
 import { useSessionStore, type ChatMessage, type ToolCallView } from "@/stores/session-store";
 import { usePromptPrediction } from "@/lib/use-prompt-prediction";
 import { canContinueInterruptedTurn, getExecutionNotice } from "@/lib/execution-notice";
-import { getOpenSideChatThread, useSessionsStore } from "@/stores/sessions-store";
+import { getInlineMessageDraft, getOpenSideChatThread, saveInlineMessageDraft, useSessionsStore } from "@/stores/sessions-store";
 import { useContinuationStore } from "@/stores/continuation-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { createMarkdownHostConfig } from "@/lib/markdown-host";
@@ -37,7 +37,7 @@ import { PermissionInlineCard } from "./PermissionDialog";
 import { QuestionInlineCard } from "./QuestionInlineCard";
 import { SessionInteractionNotice } from "./SessionInteractionNotice";
 import { ToolSidePanel, type ToolSidePanelMode } from "./ToolSidePanel";
-import { FindBar, isFindHit, type FindOccurrence } from "./FindBar";
+import { FindBar, type FindOccurrence } from "./FindBar";
 import { buildQuestionHistory } from "./QuestionHistoryPopover";
 import { ConversationNavigator } from "./ConversationNavigator";
 import { buildConversationTurns } from "@/lib/conversation-navigation";
@@ -51,6 +51,11 @@ import { QueuePanel } from "./QueuePanel";
 import { useMessageQueueStore } from "@/stores/message-queue-store";
 import { selectQuestionForSession, useQuestionStore } from "@/stores/question-store";
 import { buildTimeline, dayLabel } from "@/lib/timeline-utils";
+import { useConversationPage } from "@/lib/use-conversation-page";
+import { createTextHighlighter } from "@/lib/extract-text";
+import { createMarkdownFindReader } from "./markdown/Markdown";
+import { partitionAssistantParts } from "@/lib/execution-process";
+import { executionToolStates } from "@/lib/tool-execution-state";
 import { useMessageDay } from "@/lib/message-time";
 import { formatAgentError, friendlyError } from "@/lib/error-format";
 import { useSubagentStore } from "@/stores/subagent-store";
@@ -61,7 +66,7 @@ import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import { useStickToBottom } from "./use-stick-to-bottom";
 import { isGlobalShortcutBlocked } from "@/lib/keyboard-scope";
 import { matchesShortcut } from "@/lib/keyboard-shortcuts";
-import { appendReplyQuotes, stripAttachmentTransportContext } from "@/lib/user-message";
+import { stripAttachmentTransportContext, stripInjectedUserContext } from "@/lib/user-message";
 import { automationStatusForMessage, computerTaskRunning } from "@/lib/computer-task";
 import type { BrowserOpenRequest } from "./BrowserPreview";
 import { AutomationApprovalCard } from "./AutomationControls";
@@ -325,7 +330,6 @@ export function ChatView({
   const messageDay = useMessageDay();
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
-  const [findOccurrences, setFindOccurrences] = useState<FindOccurrence[]>([]);
   const [findActive, setFindActive] = useState<FindOccurrence | null>(null);
   const [jumpTargetId, setJumpTargetId] = useState<string | null>(null);
   const jumpHighlightTimerRef = useRef<number | null>(null);
@@ -335,6 +339,12 @@ export function ChatView({
   const sessionSummary = catalog.find(row => row.sessionId === sessionId);
   const origin = sessionSummary?.continuation;
   const inheritedIds = useMemo(() => inheritedMessageIds(messages, origin), [messages, origin]);
+  const ownTimeline = useMemo(() => origin ? buildTimeline(messages.filter(message => !inheritedIds.has(message.id))) : timeline,
+    [origin, messages, inheritedIds, timeline]);
+  const inheritedTimeline = useMemo(() => origin ? buildTimeline(messages.filter(message => inheritedIds.has(message.id))) : [],
+    [origin, messages, inheritedIds]);
+  const mainPage = useConversationPage(ownTimeline, sessionId);
+  const inheritedPage = useConversationPage(inheritedTimeline, sessionId);
   const forkTargets = useMemo(() => continuationTargets(messages), [messages]);
   const messageIndices = useMemo(() => new Map(messages.map((message,index) => [message.id,index])), [messages]);
   const latestQuestionIndex = useMemo(() => messages.map(message => message.role).lastIndexOf("user"), [messages]);
@@ -357,17 +367,12 @@ export function ChatView({
   const closeFind = useCallback(() => {
     setFindOpen(false);
     setFindQuery("");
-    setFindOccurrences([]);
     setFindActive(null);
   }, []);
   const openFind = useCallback(() => {
     setFindOpen(true);
     expandHistory(true);
   }, [expandHistory]);
-  const findHitIds = useMemo(
-    () => [...new Set(findOccurrences.map((occurrence) => occurrence.messageId))],
-    [findOccurrences],
-  );
   useLayoutEffect(() => {
     closeFind();
     setJumpTargetId(null);
@@ -479,6 +484,7 @@ export function ChatView({
       }
       const accepted = await onSend("续做原任务", [], undefined, instruction, previous?.promptId);
       if (accepted === false && activeSessionRef.current === sessionId) onToast?.("暂时无法继续，请检查当前任务状态后重试");
+      else if (accepted !== false && activeSessionRef.current === sessionId) goToLatest();
     } catch (cause) { if (activeSessionRef.current === sessionId) onToast?.(`继续失败：${friendlyError(cause)}`); }
     finally { continuingRef.current.delete(sessionId); setContinuingSessions(new Set(continuingRef.current)); }
   };
@@ -512,8 +518,9 @@ export function ChatView({
   });
 
   const [editingMessage, setEditingMessage] = useState<{
-    sessionId: string; messageId: string; recoveryQueueItemId?: string;
+    sessionId: string; messageId: string; draftKey: string; recoveryQueueItemId?: string;
   }>();
+  const editFocus = useRef<string>();
   useLayoutEffect(() => {
     setEditingMessage(undefined);
   }, [sessionId]);
@@ -665,7 +672,7 @@ export function ChatView({
           ? onRetrySend({
               sessionId: targetSessionId,
               displayText,
-              promptText: retryUser.agentText ?? appendReplyQuotes(displayText, retryUser.replyQuotes),
+              promptText: retryUser.agentText ?? (displayText || "请参考引用内容。"),
               attachments: retryAttachments,
               ...(retryUser.replyQuotes?.length ? { replyQuotes: retryUser.replyQuotes } : {}),
               kind,
@@ -698,7 +705,7 @@ export function ChatView({
         ? onRetrySend({
             sessionId: targetSessionId,
             displayText,
-            promptText: restoredPromptText ?? retryUser.agentText ?? appendReplyQuotes(displayText, retryUser.replyQuotes),
+            promptText: restoredPromptText ?? retryUser.agentText ?? (displayText || "请参考引用内容。"),
             attachments: retryAttachments,
             ...(retryUser.replyQuotes?.length ? { replyQuotes: retryUser.replyQuotes } : {}),
             kind,
@@ -898,7 +905,8 @@ export function ChatView({
   const inlineRuntimeError = errorBelongsToTurn && terminalMessage
     && ["runtime", "environment"].includes(getExecutionNotice(terminalMessage, streaming, error ?? undefined)?.kind ?? "") ? error ?? undefined : undefined;
 
-  const scrollContent = useMemo(() => ({ messages: displayMessages, assistantUpdates }), [displayMessages, assistantUpdates]);
+  const scrollContent = useMemo(() => ({ messages: displayMessages, assistantUpdates, end: mainPage.end }),
+    [displayMessages, assistantUpdates, mainPage.end]);
   const {
     scrollRef,
     contentRef,
@@ -910,9 +918,13 @@ export function ChatView({
     streaming,
     sessionId,
   });
+  const goToLatest = useCallback(() => {
+    mainPage.latest();
+    scrollToBottom();
+  }, [mainPage.latest, scrollToBottom]);
   const sendAndFollow = async (send: typeof onSend, ...args: Parameters<typeof onSend>) => {
     const accepted = await send(...args);
-    if (accepted !== false && useSessionStore.getState().sessionId === sessionId) scrollToBottom();
+    if (accepted !== false && useSessionStore.getState().sessionId === sessionId) goToLatest();
     return accepted;
   };
   const sendComposerMessage = async (text: string, attachments: string[] = [], replyQuotes?: string[]) => {
@@ -920,7 +932,7 @@ export function ChatView({
     if (activeDocumentEdit) {
       await documentSession(activeDocumentEdit.sessionId, activeDocumentEdit.path).flush();
       if (useSessionStore.getState().sessionId !== activeDocumentEdit.sessionId) return false;
-      promptText = documentEditPrompt(activeDocumentEdit, appendReplyQuotes(text, replyQuotes));
+      promptText = documentEditPrompt(activeDocumentEdit, text || "请参考引用内容。");
     }
     const accepted = replyQuotes?.length
       ? await sendAndFollow(onSend, text, attachments, undefined, promptText, undefined, undefined, replyQuotes)
@@ -986,7 +998,10 @@ export function ChatView({
         onToast?.(`${friendlyError(error)} 编辑稿已保存在接续对话的待发送队列中。`);
         return true;
       }
-      if (useSessionStore.getState().sessionId === targetId) scrollToBottom();
+      if (useSessionStore.getState().sessionId === targetId) {
+        if (targetId === sessionId) goToLatest();
+        else scrollToBottom();
+      }
       return true;
     } finally {
       retryingSessionsRef.current.delete(sessionId);
@@ -1024,7 +1039,10 @@ export function ChatView({
     try {
       const accepted = await sendSavedEdit(() => useMessageQueueStore.getState()
         .getQueue(sessionId).find(item => item.id === id && (item.editTarget || item.pendingConversationEdit))?.id);
-      if (accepted) setEditingMessage(current => current?.recoveryQueueItemId === id ? undefined : current);
+      if (accepted && editingMessage?.recoveryQueueItemId === id) {
+        saveInlineMessageDraft(editingMessage.sessionId, editingMessage.draftKey);
+        setEditingMessage(current => current?.recoveryQueueItemId === id ? undefined : current);
+      }
       return accepted;
     } catch (error) {
       onToast?.(friendlyError(error));
@@ -1127,24 +1145,28 @@ export function ChatView({
     }
   }, [messages, activeTool, transitionWorkspace]);
   const jumpToQuestion = useCallback((messageId: string) => {
-    if (inheritedIds.has(messageId)) expandHistory(true);
-    const row = Array.from(scrollRef.current?.querySelectorAll<HTMLElement>("[data-msg-id]") ?? [])
-      .find((node) => node.dataset.msgId === messageId);
-    if (!row) return;
+    if (inheritedIds.has(messageId)) {
+      expandHistory(true);
+      inheritedPage.reveal(messageId);
+    } else mainPage.reveal(messageId);
     pauseFollowing();
     if (jumpHighlightTimerRef.current !== null) window.clearTimeout(jumpHighlightTimerRef.current);
     setJumpTargetId(messageId);
     const align = () => {
       if (useSessionStore.getState().sessionId !== sessionId) return;
+      const row = Array.from(scrollRef.current?.querySelectorAll<HTMLElement>("[data-msg-id]") ?? [])
+        .find(node => node.dataset.msgId === messageId);
+      if (!row) return false;
       row.focus({ preventScroll: true });
       row.scrollIntoView?.({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+      return true;
     };
-    if (inheritedIds.has(messageId) && !historyExpanded) requestAnimationFrame(align); else align();
+    if (!align()) requestAnimationFrame(align);
     jumpHighlightTimerRef.current = window.setTimeout(() => {
       setJumpTargetId(null);
       jumpHighlightTimerRef.current = null;
     }, 2200);
-  }, [pauseFollowing, scrollRef, inheritedIds, expandHistory, sessionId, historyExpanded]);
+  }, [pauseFollowing, scrollRef, inheritedIds, expandHistory, sessionId, inheritedPage.reveal, mainPage.reveal]);
 
   const handledConversationNavigation = useRef<number>();
   useEffect(() => {
@@ -1152,7 +1174,7 @@ export function ChatView({
       || handledConversationNavigation.current === conversationNavigation.sequence) return;
     if (conversationNavigation.focusComposer) {
       handledConversationNavigation.current = conversationNavigation.sequence;
-      scrollToBottom();
+      goToLatest();
       scrollRef.current?.closest(".chatview")?.querySelector<HTMLTextAreaElement>(".echo-composer__input")?.focus({preventScroll:true});
       return;
     }
@@ -1167,7 +1189,7 @@ export function ChatView({
     }
     handledConversationNavigation.current = conversationNavigation.sequence;
     jumpToQuestion(anchor);
-  }, [conversationNavigation, sessionId, modelLoading, messages, jumpToQuestion, onToast, scrollRef, scrollToBottom]);
+  }, [conversationNavigation, sessionId, modelLoading, messages, jumpToQuestion, onToast, scrollRef, goToLatest]);
 
   const restoredSequenceRef = useRef<number | null>(null);
   const restoreFrameRef = useRef<number | null>(null);
@@ -1226,49 +1248,98 @@ export function ChatView({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [messages.length, openFind]);
-  // Markdown 和用户消息都完成渲染后，从实际 mark 收集唯一可信的命中顺序。
+  const findTextReader = useMemo(() => createMarkdownFindReader(markdownConfig), [markdownConfig]);
+  const stableFindText = useMemo(() => new WeakMap<ChatMessage, { answer: string[]; process: string[] }>(),
+    [assistantChat, findTextReader]);
+  const normalizedFindQuery = findQuery.trim();
+  const shouldIndexFind = findOpen && Boolean(normalizedFindQuery);
+  const findText = useMemo(() => {
+    if (!shouldIndexFind) return [];
+    return displayMessages.flatMap(message => {
+      if (message.role === "user" && (message.continuationOf || editingMessage?.messageId === message.id
+        && editingMessage.sessionId === sessionId)) return [];
+      const active = streaming && streamingMessageId === message.id && !message.complete;
+      const native = message.role === "assistant"
+        ? automationStatusForMessage(message, messages, automation.status, streaming)
+        : undefined;
+      let text = !active && !native ? stableFindText.get(message) : undefined;
+      if (!text) {
+        if (message.role === "assistant") {
+          const groups = partitionAssistantParts(message.parts, {
+            organizeProgress: true, includePublicProgress: assistantChat, active,
+            execution: executionToolStates(message.parts.flatMap(part => part.kind === "tool_call" ? [part.toolCall] : []), !active, native),
+          });
+          text = {
+            answer: groups.responseParts.flatMap(part => findTextReader(part.text)),
+            process: assistantChat ? [] : groups.processParts.flatMap(part =>
+              part.kind === "text" && part.phase !== "commentary" ? findTextReader(part.text) : []),
+          };
+        } else {
+          text = { process: [], answer: message.parts.flatMap(part =>
+            part.kind === "text" ? [stripInjectedUserContext(part.text)] : []) };
+        }
+        if (!active && !native) stableFindText.set(message, text);
+      }
+      return [{ id: message.id, ...text }];
+    });
+  }, [assistantChat, automation.status, displayMessages, editingMessage?.messageId, editingMessage?.sessionId,
+    findTextReader, messages, sessionId, shouldIndexFind, stableFindText, streaming, streamingMessageId]);
+  const { findOccurrences, findHitIds, findProcessIds } = useMemo(() => {
+    const findOccurrences: FindOccurrence[] = [];
+    const findHitIds = new Set<string>();
+    const findProcessIds = new Set<string>();
+    const highlight = createTextHighlighter(normalizedFindQuery);
+    for (const { id, process, answer } of findText) {
+      for (const [scope, nodes] of [["process", process], ["answer", answer]] as const) {
+        let localIndex = 0;
+        for (const text of nodes) {
+          for (const segment of highlight(text)) {
+            if (!segment.hit) continue;
+            findOccurrences.push({ messageId: id, localIndex: localIndex++, scope });
+            findHitIds.add(id);
+            if (scope === "process") findProcessIds.add(id);
+          }
+        }
+      }
+    }
+    return { findOccurrences, findHitIds, findProcessIds };
+  }, [findText, normalizedFindQuery]);
+
+  const findScroll = useRef<{ key: string; pending: boolean; behavior: ScrollBehavior }>();
   useLayoutEffect(() => {
-    if (!findOpen || !findQuery) {
-      setFindOccurrences([]);
+    const root = scrollRef.current;
+    root?.querySelectorAll(".find-hit-active").forEach(node => node.classList.remove("find-hit-active"));
+    if (!findActive) {
+      findScroll.current = undefined;
       return;
     }
-    const next: FindOccurrence[] = [];
-    scrollRef.current?.querySelectorAll<HTMLElement>("[data-msg-id]").forEach((messageNode) => {
-      const messageId = messageNode.dataset.msgId;
-      if (!messageId) return;
-      messageNode.querySelectorAll(".find-hit").forEach((_, localIndex) => {
-        next.push({ messageId, localIndex });
-      });
-    });
-    setFindOccurrences(next);
-  }, [findOpen, findQuery, messages]);
-
-  // 激活样式和滚动都落到具体命中，避免多命中消息只滚到容器顶部。
-  // 滚动行为区分两种场景:query 变化(立即跳) 与 Enter 上下切换(平滑滚),
-  // 避免快速键击时动画叠加导致定位漂移。
-  const findPrevQueryRef = useRef(findQuery);
-  useEffect(() => {
-    const root = scrollRef.current;
-    root?.querySelectorAll(".find-hit-active").forEach((node) => {
-      node.classList.remove("find-hit-active");
-    });
-    // Query changes clear the active occurrence until the freshly rendered
-    // marks have been collected. Do not mark the query as handled yet, or the
-    // first real hit would incorrectly use smooth scrolling.
-    if (!findActive) return;
-    const messageNode = Array.from(
-      root?.querySelectorAll<HTMLElement>("[data-msg-id]") ?? [],
-    ).find((node) => node.dataset.msgId === findActive.messageId);
-    const hit = messageNode?.querySelectorAll<HTMLElement>(".find-hit")[findActive.localIndex];
+    const key = JSON.stringify([sessionId, normalizedFindQuery, findActive]);
+    if (findScroll.current?.key !== key) {
+      const movingBetweenHits = Boolean(findScroll.current);
+      const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      findScroll.current = { key, pending: true, behavior: movingBetweenHits && !reducedMotion ? "smooth" : "auto" };
+    }
+    const scroll = findScroll.current;
+    const row = Array.from(root?.querySelectorAll<HTMLElement>("[data-msg-id]") ?? [])
+      .find(node => node.dataset.msgId === findActive.messageId);
+    if (!row && scroll.pending) {
+      pauseFollowing();
+      if (inheritedIds.has(findActive.messageId)) inheritedPage.reveal(findActive.messageId);
+      else mainPage.reveal(findActive.messageId);
+      return;
+    }
+    const matches = Array.from(row?.querySelectorAll<HTMLElement>(".find-hit") ?? [])
+      .filter(hit => Boolean(hit.closest(".execution-process")) === (findActive.scope === "process"));
+    const hit = matches[findActive.localIndex];
     if (!hit) return;
     hit.classList.add("find-hit-active");
-    const queryJustChanged = findPrevQueryRef.current !== findQuery;
-    findPrevQueryRef.current = findQuery;
-    hit.scrollIntoView?.({
-      behavior: queryJustChanged ? "auto" : "smooth",
-      block: "center",
-    });
-  }, [findActive, findOccurrences, findQuery]);
+    if (scroll.pending) {
+      scroll.pending = false;
+      pauseFollowing();
+      hit.scrollIntoView?.({ behavior: scroll.behavior, block: "center" });
+    }
+  }, [findActive, findOccurrences, normalizedFindQuery, scrollRef, inheritedIds, sessionId,
+    pauseFollowing, inheritedPage.reveal, mainPage.reveal]);
   const closeWorkspace = () => transitionWorkspace(null);
   const openTaskProgress = (view: TaskProgressView) => {
     if (scrollRef.current?.closest(".chatview")?.querySelector(".tool-side-panel--maximized:not([hidden])")) closeWorkspace();
@@ -1454,8 +1525,10 @@ export function ChatView({
                 // 重试只对最后一条 assistant 消息开放（重试中间消息没有语义）。
                 const isLastAssistant =
                   m.role === "assistant" && messages[messages.length - 1]?.id === m.id;
+                const draftKey = m.promptId ?? m.id;
+                const editKey = JSON.stringify([sessionId, m.id]);
                 // 会话内查找:命中容器高亮(当前命中更深一层)。
-                const findCls = findOpen && isFindHit(findHitIds, m.id)
+                const findCls = findOpen && findHitIds.has(m.id)
                   ? m.id === findActive?.messageId
                     ? " msg-wrap--find-current"
                     : " msg-wrap--find-hit"
@@ -1485,17 +1558,33 @@ export function ChatView({
                       onToast={onToast}
                       onOpenTool={handleOpenTool}
                       onOpenArtifact={handleSelectArtifact}
-                      findQuery={findOpen ? findQuery : undefined}
+                      findQuery={findOpen ? normalizedFindQuery : undefined}
+                      findProcessMatch={findProcessIds.has(m.id)}
+                      findProcessSelection={findActive?.messageId === m.id && findActive.scope === "process"
+                        ? findActive.localIndex : undefined}
                       edit={!assistantChat && sessionId && onPrepareRetry && onRetrySend && m.role === "user"
                         && !m.continuationOf && m.complete && !inheritedIds.has(m.id)
                         && (editedDocument || m.promptId && validPromptIndex(m.promptIndex)) ? {
                         active: editingMessage?.sessionId === sessionId && editingMessage.messageId === m.id,
                         sendDisabled: inlineSendDisabled,
                         document: editedDocument,
-                        onOpen: () => { pauseFollowing(); setEditingMessage({ sessionId, messageId: m.id }); },
-                        onClose: () => setEditingMessage((current) => (
-                          current?.sessionId === sessionId && current.messageId === m.id ? undefined : current
-                        )),
+                        draft: getInlineMessageDraft(sessionId, draftKey),
+                        onDraftChange: value => saveInlineMessageDraft(sessionId, draftKey, value),
+                        takeFocus: () => {
+                          if (editFocus.current !== editKey) return false;
+                          editFocus.current = undefined;
+                          return true;
+                        },
+                        onOpen: () => {
+                          pauseFollowing();
+                          editFocus.current = editKey;
+                          setEditingMessage({ sessionId, messageId: m.id, draftKey });
+                        },
+                        onClose: () => {
+                          saveInlineMessageDraft(sessionId, draftKey);
+                          setEditingMessage(current => current?.sessionId === sessionId && current.messageId === m.id
+                            ? undefined : current);
+                        },
                         onSend: (text, attachments) => sendEditedMessage(m.id, text, attachments),
                       } : undefined}
                       onContinueInNewConversation={forkTargets.has(m.id) && onForked ? () => { void startContinuation(forkTargets.get(m.id)); } : undefined}
@@ -1547,9 +1636,15 @@ export function ChatView({
   );
   const renderConversation = () => {
     const updates = assistantUpdates ?? [];
-    if (!updates.length) return timeline.map(renderTimelineNode);
-    let next = 0;
-    const nodes = timeline.flatMap(node => {
+    if (!updates.length) return mainPage.visible.map(renderTimelineNode);
+    let startTime: number | undefined;
+    for (let index = mainPage.start - 1; index >= 0 && startTime === undefined; index--) {
+      const node = ownTimeline[index];
+      if (node.kind === "message") startTime = assistantMessageTime(node.message);
+    }
+    let next = startTime === undefined ? 0 : updates.findIndex(update => Date.parse(update.at) >= startTime);
+    if (next < 0) next = updates.length;
+    const nodes = mainPage.visible.flatMap(node => {
       const time = node.kind === "message" ? assistantMessageTime(node.message) : undefined;
       const before = [];
       while (time !== undefined && updates[next] && Date.parse(updates[next].at) < time) {
@@ -1557,7 +1652,29 @@ export function ChatView({
       }
       return [...before, renderTimelineNode(node)];
     });
-    return [...nodes, ...updates.slice(next).map(renderAssistantUpdate)];
+    return mainPage.hasLater ? nodes : [...nodes, ...updates.slice(next).map(renderAssistantUpdate)];
+  };
+  const renderHistoryPage = (page: ReturnType<typeof useConversationPage>, content: React.ReactNode) => {
+    const changePage = (direction: "earlier" | "later", event: React.MouseEvent<HTMLButtonElement>) => {
+      const button = event.currentTarget;
+      const adjacent = direction === "earlier" ? "nextElementSibling" : "previousElementSibling";
+      let boundary = button[adjacent];
+      while (boundary && !boundary.hasAttribute("data-msg-id")) boundary = boundary[adjacent];
+      pauseFollowing();
+      page[direction]();
+      requestAnimationFrame(() => {
+        if (!(boundary instanceof HTMLElement) || !boundary.isConnected) return;
+        boundary.focus({ preventScroll: true });
+        boundary.scrollIntoView?.({ block: direction === "earlier" ? "end" : "start" });
+      });
+    };
+    return <>
+      {page.hasEarlier && <button type="button" className="btn btn--ghost chatview__history-page" data-history-earlier
+        onClick={event => changePage("earlier", event)}>查看更早消息</button>}
+      {content}
+      {page.hasLater && <button type="button" className="btn btn--ghost chatview__history-page" data-history-later
+        onClick={event => changePage("later", event)}>查看较新消息</button>}
+    </>;
   };
 
   return (
@@ -1578,9 +1695,13 @@ export function ChatView({
             onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
             onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
           }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
-          searchable={searchable} activeView={workspaceView} onView={openWorkspace} onCloseView={closeWorkspace}
+          searchable={searchable} activeView={workspaceView} onView={openWorkspace}
           onToggleWorkspace={() => {
+            const handOffFocus = document.activeElement?.classList.contains("session-header__workspace-toggle");
             transitionWorkspace(workspaceViewRef.current ? null : restoredWorkspace(workspaceOwner) ?? "start");
+            if (handOffFocus && workspaceViewRef.current) requestAnimationFrame(() => {
+              document.querySelector<HTMLElement>('#session-workspace .tool-side-panel__actions button[aria-label="收起工作区"]')?.focus();
+            });
           }}
           onFind={() => findOpen ? closeFind() : openFind()} findOpen={findOpen}
         />}
@@ -1662,11 +1783,11 @@ export function ChatView({
                 expanded={historyExpanded} onToggle={() => { pauseFollowing(); if (historyExpanded) closeFind(); expandHistory(!historyExpanded); }} onOpen={onOpenContinuationSession} />}
               {origin ? <>
                 <div id="conversation-inherited-history" hidden={!historyExpanded}>
-                  {buildTimeline(messages.filter(message => inheritedIds.has(message.id))).map(renderTimelineNode)}
+                  {historyExpanded && renderHistoryPage(inheritedPage, inheritedPage.visible.map(renderTimelineNode))}
                 </div>
                 <div className="conversation-continuation-boundary">从这里开始新对话</div>
-                {buildTimeline(messages.filter(message => !inheritedIds.has(message.id))).map(renderTimelineNode)}
-              </> : renderConversation()}
+                {renderHistoryPage(mainPage, mainPage.visible.map(renderTimelineNode))}
+              </> : renderHistoryPage(mainPage, renderConversation())}
               {!feedbackTarget && taskFeedback}
               {!streaming && sessionId && activeBackgroundOwner === sessionId && hasExecutionProgress && taskView !== "subagents" &&
                 <button type="button" className="btn btn--ghost" onClick={() => openTaskProgress("subagents")}>
@@ -1681,11 +1802,11 @@ export function ChatView({
           {sessionId && <AnswerSelectionActions key={`answer-selection:${sessionId}`} scrollRef={scrollRef} contentRef={contentRef}
             onAddToChat={addReplyQuote}
             onAskInSideChat={askAboutAnswer} />}
-          {!following && (displayMessages.length > 0 || !!assistantUpdates?.length) && (
+          {(!following || mainPage.hasLater) && (displayMessages.length > 0 || !!assistantUpdates?.length) && (
             <button
               type="button"
               className="chatview__jump-latest"
-              onClick={scrollToBottom}
+              onClick={goToLatest}
               aria-label="回到最新消息"
             >
               <ArrowDown size={20} strokeWidth={1.75} aria-hidden="true" />

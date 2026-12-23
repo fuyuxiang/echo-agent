@@ -139,7 +139,7 @@ try {
   await page.getByRole("complementary",{name:"工作区面板"}).waitFor();
   await openView("文件变更");
   assert.equal(await page.getByRole("complementary",{name:"工作区面板"}).count(),1,"one shared details container");
-  await page.getByRole("button",{name:"关闭面板",exact:true}).click();
+  await page.getByRole("button",{name:"收起工作区",exact:true}).click();
   await page.getByRole("navigation", {name:"当前会话轮次导航"}).getByRole("button").first().click();
   await page.locator(".msg-wrap--jump-target").waitFor();
   await sessionAction("回溯…");
@@ -182,7 +182,7 @@ try {
     if (state === "paused") await page.getByText("任务已暂停，可继续执行",{exact:true}).waitFor();
     if (state === "failed") await page.getByRole("alert").filter({hasText:"本轮任务失败"}).waitFor();
     await page.screenshot({path:join(output,`state-${state}.png`)});
-    const closePanel = page.getByRole("button", { name: "关闭面板", exact: true });
+    const closePanel = page.getByRole("button", { name: "收起工作区", exact: true });
     if (await closePanel.isVisible()) await closePanel.click();
   }
   for (const [width,font] of [[1440,16],[900,16],[390,16],[320,16],[390,20],[320,20]]) for (const theme of ["light","dark"]) {

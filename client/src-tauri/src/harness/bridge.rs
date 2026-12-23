@@ -809,11 +809,46 @@ fn capped_json_for_frontend(value: Option<&Value>) -> Option<Value> {
     if let Some(overwrite) = input["overwrite"].as_bool() {
         fields["overwrite"] = Value::Bool(overwrite);
     }
+    if summary["tool_name"] == "echoagent-office__office_create" {
+        // Office creation publishes exactly one file with persist_noclobber.
+        // Preserve the creation contract even when the content is too large
+        // for IPC. A missing outputPath and an omitted long path are distinct.
+        fields["overwrite"] = Value::Bool(false);
+        fields["fileCount"] = 1.into();
+        fields["defaultOutput"] = Value::Bool(input.get("outputPath").is_none());
+        if let Some(path) = input["outputPath"].as_str().filter(|path| {
+            !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
+        }) {
+            fields["outputPath"] = Value::String(path.to_owned());
+        }
+        if let Some(sources) = input["pdfPages"].as_array() {
+            fields["pdfSourceCount"] = sources.len().into();
+            if sources.len() <= 12 {
+                let visible = sources.iter().map(|source| {
+                    let path = source["path"].as_str().filter(|path| {
+                        !path.is_empty() && path.len() <= 1024 && !path.chars().any(char::is_control)
+                    })?;
+                    let pages = if source["pages"].is_null() {
+                        None
+                    } else {
+                        let ranges = source["pages"].as_array().filter(|ranges| ranges.len() <= 30)?;
+                        Some(ranges.iter().map(|range| {
+                            let [start, end] = range.as_array()?.as_slice() else { return None };
+                            Some([u32::try_from(start.as_u64()?).ok()?, u32::try_from(end.as_u64()?).ok()?])
+                        }).collect::<Option<Vec<_>>>()?)
+                    };
+                    Some(serde_json::json!({"path": path, "pages": pages}))
+                }).collect::<Option<Vec<_>>>();
+                if let Some(visible) = visible {
+                    fields["pdfSources"] = serde_json::json!(visible);
+                }
+            }
+        }
+    }
     for key in [
         "replacements",
         "values",
         "batch",
-        "pdfPages",
         "rows",
         "cells",
     ] {
@@ -1125,6 +1160,8 @@ pub struct CompleteEvent {
     pub cancellation_category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_status_code: Option<u16>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovery_summary: bool,
 }
@@ -2175,6 +2212,11 @@ pub(crate) fn parse_complete_event(params: &Value) -> CompleteEvent {
         cancel_trigger: string_field("cancelTrigger", "cancel_trigger"),
         cancellation_category: string_field("cancellationCategory", "cancellation_category"),
         agent_result: string_field("agentResult", "agent_result"),
+        model_status_code: params.get("modelStatusCode")
+            .or_else(|| meta.and_then(|fields| fields.get("modelStatusCode")))
+            .and_then(Value::as_u64)
+            .filter(|status| (100..=599).contains(status))
+            .map(|status| status as u16),
         recovery_summary: false,
     }
 }
@@ -2570,6 +2612,52 @@ fn handle_session_notification(app: &AppHandle, params: &Value) {
         }
         "subagent_spawned" | "subagent_progress" | "subagent_finished" => {
             emit_subagent_event(app, session_id, kind, update, params);
+        }
+        "retry_state" => {
+            let meta = params.get("_meta");
+            if meta
+                .and_then(|m| m.get("isReplay"))
+                .and_then(Value::as_bool)
+                == Some(true)
+                || update["type"] != "retrying"
+            {
+                return;
+            }
+            if let Some(prompt_id) = meta.and_then(|m| m.get("promptId")).and_then(Value::as_str) {
+                // Provider details can contain URLs and response bodies.
+                // Publish the classified state and timing, not the error text.
+                let status = params["_meta"]["retryStatusCode"].as_u64();
+                let retry_limit = if matches!(status, Some(500..=599)) {
+                    // The transport budget counts the initial request as an attempt.
+                    update
+                        .get("max_retries")
+                        .unwrap_or(&update["maxRetries"])
+                        .as_u64()
+                        .map(|attempts| attempts.saturating_sub(1))
+                } else {
+                    None
+                };
+                let retry = serde_json::json!({
+                    "sessionUpdate": "model_retry",
+                    "attempt": update["attempt"],
+                    "maxRetries": retry_limit,
+                    "kind": params["_meta"]["retryKind"],
+                    "statusCode": status,
+                    "backoffMs": params["_meta"]["retryBackoffMs"],
+                });
+                let _ = app.emit(
+                    "agent://update",
+                    UpdateEvent {
+                        session_id: Some(session_id.to_owned()),
+                        meta: Some(serde_json::json!({
+                            "promptId": prompt_id,
+                            "eventId": params["_meta"]["eventId"],
+                            "agentTimestampMs": params["_meta"]["agentTimestampMs"],
+                        })),
+                        update: retry,
+                    },
+                );
+            }
         }
         "task_backgrounded" | "memory_context_used" | "goal_updated" => {
             let _ = app.emit(
@@ -3494,7 +3582,7 @@ mod tests {
     #[test]
     fn forwards_durable_turn_completion_with_session_and_replay_metadata() {
         let params = serde_json::json!({
-            "_meta": { "isReplay": true, "agentTimestampMs": 1_788_000_000_000_i64 }
+            "_meta": { "isReplay": true, "agentTimestampMs": 1_788_000_000_000_i64, "modelStatusCode": 503 }
         });
         let update = serde_json::json!({
             "sessionUpdate": "turn_completed",
@@ -3505,8 +3593,21 @@ mod tests {
             .expect("serializable update");
         assert_eq!(value["sessionId"], "s-1");
         assert_eq!(value["_meta"]["isReplay"], true);
+        assert_eq!(value["_meta"]["modelStatusCode"], 503);
         assert_eq!(value["sessionUpdate"], "turn_completed");
         assert_eq!(value["stop_reason"], "end_turn");
+    }
+
+    #[test]
+    fn live_completion_forwards_the_terminal_model_status_on_both_rails() {
+        let update = serde_json::json!({"sessionUpdate":"turn_completed","prompt_id":"p","stop_reason":"error"});
+        let params = serde_json::json!({"_meta":{"modelStatusCode":503}});
+        let durable = parse_live_durable_completion("s", &params, &update).unwrap();
+        let immediate = parse_complete_event(&serde_json::json!({
+            "sessionId":"s", "promptId":"p", "stopReason":"error", "modelStatusCode":503,
+        }));
+        assert_eq!(durable.model_status_code, Some(503));
+        assert_eq!(immediate.model_status_code, durable.model_status_code);
     }
 
     #[test]
@@ -3900,6 +4001,7 @@ mod tests {
             cancel_trigger: None,
             cancellation_category: None,
             agent_result: None,
+            model_status_code: None,
             recovery_summary: false,
         };
         assert!(claim_public_completion(&first));

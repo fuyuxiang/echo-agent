@@ -15,6 +15,7 @@ const MAX_COPIED_PDF_PAGES: u32 = 1000;
 const EDITABLE_SOURCE_WARNING: &str =
     "Word 文件已保存，应用内编辑稿未能保存。可在 Word 中继续编辑。";
 const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+static OFFICE_WORKERS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
 
 #[derive(Clone, Copy)]
 enum OutputPolicy<'a> {
@@ -172,6 +173,17 @@ pub(crate) async fn generate(
             .await
             .map_err(|error| format!("无法生成文本文件：{error}"));
     }
+    // Each worker has a separate Node heap. Bound aggregate usage while
+    // allowing plain-text writes to remain independent of Office traffic.
+    let workers = OFFICE_WORKERS.get_or_init(|| {
+        let capacity =
+            std::thread::available_parallelism().map_or(2, |cpus| (cpus.get() / 2).clamp(1, 4));
+        tokio::sync::Semaphore::new(capacity)
+    });
+    let _worker = tokio::time::timeout(EXPORT_TIMEOUT, workers.acquire())
+        .await
+        .map_err(|_| "等待文档处理空位超时，请稍后重试")?
+        .map_err(|_| "文档处理服务已关闭")?;
     let script = office_resource(app, "worker.mjs")?;
     let font = office_resource(app, "fonts/NotoSansCJKsc-Regular.otf")?;
     let executable = office_resource(app, crate::office_node::NODE_RELATIVE)?;

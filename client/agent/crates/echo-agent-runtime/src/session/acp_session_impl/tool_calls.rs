@@ -9,6 +9,27 @@ use super::desktop_delivery::Refusal;
 use super::*;
 use echo_agent_tools::desktop_office::OfficeCall;
 
+fn permission_rejection_code(decision: &Decision, event: Option<&PermissionEvent>) -> &'static str {
+    use echo_agent_workspace::permission::{PromptOutcomeKind, reasons};
+    let outcome = event.filter(|event| event.user_prompted).and_then(|event| event.prompt_outcome.as_deref());
+    if matches!(decision, Decision::PolicyDeny(_)) {
+        "policy_denied"
+    } else if event.is_none() || outcome == Some(PromptOutcomeKind::Error.wire_str()) {
+        "permission_request_failed"
+    } else if [
+        PromptOutcomeKind::RejectOnce,
+        PromptOutcomeKind::RejectAlwaysBash,
+        PromptOutcomeKind::RejectAlwaysMcpTool,
+        PromptOutcomeKind::RejectAlwaysDomain,
+    ].iter().any(|kind| outcome == Some(kind.wire_str())) {
+        "permission_rejected"
+    } else if event.and_then(|event| event.decision_reason.as_deref()) == Some(reasons::SESSION_DENY) {
+        "permission_rule_denied"
+    } else {
+        "permission_denied"
+    }
+}
+
 fn desktop_action(
     input: &ToolInput,
     office: Option<&OfficeCall>,
@@ -773,10 +794,11 @@ impl SessionActor {
             let mut permitted = Vec::new();
             for prepared in approved {
                 if super::desktop_approval::overlaps_refusal(&task, &prepared) {
-                    self.handle_tool_not_executed(
+                    self.report_unexecuted_tool(
                         &prepared.call_id,
                         &prepared.tool_call_id,
                         "This operation overlaps a declined action. Do not repeat it.".into(),
+                        Some("permission_not_executed"),
                     )
                     .await?;
                     self.events.tool_finished();
@@ -798,7 +820,9 @@ impl SessionActor {
             .lock()
             .expect("current_prompt_id mutex poisoned")
             .clone();
-        let batch = Arc::new(tokio::sync::Mutex::new(super::desktop_approval::ReviewBatch::default()));
+        let batch = Arc::new(tokio::sync::Mutex::new(
+            super::desktop_approval::ReviewBatch::default(),
+        ));
         let dispatch_futures: Vec<_> = approved
             .iter()
             .enumerate()
@@ -906,19 +930,29 @@ impl SessionActor {
             let prepared = approved_slots[idx]
                 .take()
                 .expect("dispatch index should match an approved slot exactly once");
+            if let Some(super::desktop_approval::DesktopAuthorization::Reviewed(approval)) =
+                &prepared.desktop_approval
+                && let Some(wait_ms) = approval.take_wait_ms()
+            {
+                self.report_permission_wait_ms(&prepared.tool_call_id, wait_ms)
+                    .await;
+            }
             if let Err(error) = &result
                 && let Some(refusal) = super::desktop_approval::refusal(error)
             {
                 let super::desktop_approval::Refused::Reviewed(refusal) = refusal else {
-                    self.handle_tool_not_executed(
+                    self.report_unexecuted_tool(
                         &prepared.call_id,
                         &prepared.tool_call_id,
                         "Operation skipped after a batch refusal or cancellation.".into(),
+                        Some("permission_not_executed"),
                     )
                     .await?;
                     self.events.tool_finished();
                     continue;
                 };
+                self.report_permission_wait(&prepared.tool_call_id, refusal.event.as_ref())
+                    .await;
                 let outcome = self
                     .handle_permission_refusal(
                         &refusal.decision,
@@ -1907,6 +1941,8 @@ impl SessionActor {
                     resolved,
                 ),
             );
+            self.report_permission_wait(&tool_call_id, manager_event.as_ref())
+                .await;
             if !matches!(decision, Decision::Allow | Decision::Ask) {
                 let outcome = self
                     .handle_permission_refusal(
@@ -2109,8 +2145,13 @@ impl SessionActor {
                 } else {
                     format!("{reason} for tool `{tool_name}`")
                 };
-                self.handle_tool_not_executed(call_id, tool_call_id, message)
-                    .await?;
+                self.report_unexecuted_tool(
+                    call_id,
+                    tool_call_id,
+                    message,
+                    Some(permission_rejection_code(decision, event)),
+                )
+                .await?;
                 let (tool_input, tool_input_truncated) =
                     echo_agent_hooks::event::truncate_payload(input.clone());
                 self.dispatch_hook(
@@ -2153,8 +2194,13 @@ impl SessionActor {
             }
             Decision::Cancelled => {
                 let message = format!("User cancelled the execution for tool `{tool_name}`");
-                self.handle_tool_not_executed(call_id, tool_call_id, message)
-                    .await?;
+                self.report_unexecuted_tool(
+                    call_id,
+                    tool_call_id,
+                    message,
+                    Some("permission_cancelled"),
+                )
+                .await?;
                 Ok(ToolLoop::Cancelled)
             }
             Decision::FollowupMessage(followup) => {
@@ -2162,8 +2208,13 @@ impl SessionActor {
                     "The user elected to avoid running the {tool_name} tool. The tool was not executed. \
                      Please refer to the user's message for next steps."
                 );
-                self.handle_tool_not_executed(call_id, tool_call_id, message)
-                    .await?;
+                self.report_unexecuted_tool(
+                    call_id,
+                    tool_call_id,
+                    message,
+                    Some("permission_skipped"),
+                )
+                .await?;
                 Ok(ToolLoop::FollowupMessage(followup.clone()))
             }
             Decision::Allow | Decision::Ask => {
@@ -3498,6 +3549,8 @@ impl SessionActor {
                 request_id,
                 attempt,
                 max_retries,
+                status_code,
+                backoff,
                 kind,
                 reason,
                 doom_loop_triggers,
@@ -3533,13 +3586,27 @@ impl SessionActor {
                         "reason": crate::util::truncate(&reason, 300),
                     })),
                 );
-                self.send_echo_agent_notification(EchoAgentSessionUpdate::RetryState(
-                    crate::extensions::notification::RetryState::Retrying {
-                        attempt,
-                        max_retries,
-                        reason,
-                    },
-                ))
+                let mut meta = serde_json::Map::from_iter([
+                    ("retryKind".into(), json!(kind.as_str())),
+                    ("retryStatusCode".into(), json!(status_code)),
+                    ("retryBackoffMs".into(), json!(backoff.as_millis() as u64)),
+                ]);
+                let prompt_id = self.turn_stream_drained.lock().as_ref()
+                    .filter(|pending| pending.request_id == request_id)
+                    .and_then(|pending| pending.prompt_id.clone());
+                if let Some(prompt_id) = prompt_id {
+                    meta.insert("promptId".into(), json!(prompt_id));
+                }
+                self.send_echo_agent_notification_with_extra_meta(
+                    EchoAgentSessionUpdate::RetryState(
+                        crate::extensions::notification::RetryState::Retrying {
+                            attempt,
+                            max_retries,
+                            reason,
+                        },
+                    ),
+                    Some(meta),
+                )
                 .await;
             }
             SamplingEvent::Failed { request_id, error } => {
@@ -3640,13 +3707,51 @@ impl SessionActor {
         tool_call_id: &acp::ToolCallId,
         reason: String,
     ) -> Result<(), acp::Error> {
+        self.report_unexecuted_tool(model_call_id, tool_call_id, reason, None)
+            .await
+    }
+
+    async fn report_permission_wait(
+        &self,
+        tool_call_id: &acp::ToolCallId,
+        event: Option<&PermissionEvent>,
+    ) {
+        let Some(wait_ms) = event
+            .filter(|event| event.user_prompted)
+            .and_then(|event| event.wait_ms)
+        else {
+            return;
+        };
+        self.report_permission_wait_ms(tool_call_id, wait_ms).await;
+    }
+
+    async fn report_permission_wait_ms(&self, tool_call_id: &acp::ToolCallId, wait_ms: u64) {
+        self.send_update(
+            acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                tool_call_id.clone(),
+                acp::ToolCallUpdateFields::new()
+                    .raw_output(Some(json!({ "desktopApprovalWaitMs": wait_ms }))),
+            )),
+            None,
+        )
+        .await;
+    }
+
+    async fn report_unexecuted_tool(
+        &self,
+        model_call_id: &str,
+        tool_call_id: &acp::ToolCallId,
+        reason: String,
+        failure: Option<&str>,
+    ) -> Result<(), acp::Error> {
         let tool_update = acp::ToolCallUpdate::new(
             tool_call_id.clone(),
             acp::ToolCallUpdateFields::new()
                 .status(Some(acp::ToolCallStatus::Failed))
                 .content(Some(vec![acp::ToolCallContent::from(
                     acp::ContentBlock::Text(acp::TextContent::new(reason.clone())),
-                )])),
+                )]))
+                .raw_output(failure.map(|code| json!({ "desktopToolFailure": code }))),
         );
         self.send_update(acp::SessionUpdate::ToolCallUpdate(tool_update), None)
             .await;

@@ -699,6 +699,7 @@ pub(crate) struct ModelAuthMemo {
 /// One sampler request's stream-ordering barrier.
 pub(crate) struct TurnStreamDrain {
     pub(crate) request_id: echo_agent_sampler::RequestId,
+    pub(crate) prompt_id: Option<String>,
     pub(crate) completed: tokio::sync::oneshot::Sender<()>,
 }
 

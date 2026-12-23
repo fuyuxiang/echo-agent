@@ -4,6 +4,8 @@ import { detectPath, truncatePathDisplay } from "./utils/path-detector";
 
 type Props = {
   children?: ReactNode;
+  rawCode?: string;
+  showingFindHits?: boolean;
   className?: string;
   pathClickHandler?: MarkdownConfig["pathClickHandler"];
   resolveCode?: MarkdownConfig["resolveCode"];
@@ -29,6 +31,8 @@ function childrenToCode(children: ReactNode): string {
 
 export const MarkdownInlineCode = memo(function MarkdownInlineCode({
   children,
+  rawCode,
+  showingFindHits = false,
   className = "",
   pathClickHandler,
   resolveCode,
@@ -37,7 +41,7 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
   requestId,
   renderPathIcon,
 }: Props) {
-  const code = useMemo(() => childrenToCode(children), [children]);
+  const code = useMemo(() => rawCode ?? childrenToCode(children), [rawCode, children]);
 
   const pathDetection = useMemo(() => {
     if (!pathClickHandler?.onPathClick && !resolveCode) return { isPath: false as const };
@@ -167,7 +171,7 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
         }}
       >
         {iconNode ? <span className="md-clickable-path-icon">{iconNode}</span> : null}
-        {truncatePathDisplay(code)}
+        {showingFindHits ? children : truncatePathDisplay(code)}
       </code>
     );
   }

@@ -11,6 +11,32 @@ const message = (parts: MessagePart[], extra: Partial<ChatMessage> = {}): ChatMe
 });
 
 describe("execution notices are about observable impact", () => {
+  it("uses the terminal model response to show a service outage", () => {
+    const notice = getExecutionNotice(message([], {
+      stopReason: "error",
+      parts: [],
+      modelStatusCode: 503,
+    }));
+    expect(notice).toMatchObject({ kind: "runtime", tone: "error", title: "模型服务暂不可用" });
+    expect(notice?.description).toContain("原请求已保留");
+  });
+
+  it("does not reuse the last 503 retry notification after a terminal 400", () => {
+    const notice = getExecutionNotice(message([], {
+      stopReason: "error", modelStatusCode: 400,
+      modelRetry: { attempt: 3, maxRetries: 3, statusCode: 503 },
+    }));
+    expect(notice?.title).toBe("本轮未能继续");
+  });
+
+  it("keeps permission channel failures distinct from a user's refusal", () => {
+    const failed = tool("write_file", "failed", { failureCode: "permission_request_failed" });
+    const notice = getExecutionNotice(message([failed], { stopReason: "cancelled", cancellationCategory: "PermissionRejected" }));
+    expect(notice).toMatchObject({ kind: "runtime", title: "授权请求失败", tools: [
+      expect.objectContaining({ failureCode: "permission_request_failed" }),
+    ] });
+  });
+
   it.each(["result_unknown", "dispatched_unverified"])("%s 的电脑操作在轮次结束后仍提示核验，避免重复操作", status => {
     const part = tool("other", "completed", { toolName: "computer_click", content: [{ type: "text", text: JSON.stringify({ status }) }] });
     const notice = getExecutionNotice(message([part]));
@@ -73,6 +99,19 @@ describe("execution notices are about observable impact", () => {
     const failed = tool("write_file", "failed");
     expect(getExecutionNotice(message([failed], { parts: [failed, { kind: "text", text: "所有工作都已完成" }] }))?.title)
       .toBe("文件保存失败");
+  });
+
+  it("保留用户拒绝的交付详情，不把它当作文件保存失败", () => {
+    const pdf = tool("other", "failed", { toolName: "echoagent-office__office_create",
+      failureCode: "permission_rejected", rawInput: { outputPath: "会议纪要.pdf" } });
+    expect(getExecutionNotice(message([pdf]))).toMatchObject({
+      kind: "delivery", tone: "neutral", title: "交付操作已跳过",
+      tools: [expect.objectContaining({ failureCode: "permission_rejected" })],
+    });
+    const ppt = tool("other", "completed", { toolCallId: "presentation", toolName: "echoagent-office__office_create" });
+    expect(getExecutionNotice(message([ppt, pdf]))?.title).toBe("部分交付操作已跳过");
+    const xlsx = tool("write_file", "failed", { toolCallId: "another" });
+    expect(getExecutionNotice(message([pdf, xlsx]))?.title).toBe("文件保存失败");
   });
   it("历史记录缺失不会制造失败；涉及交付时明确保留不确定性", () => {
     const legacy = { stopReason: "cancelled", cancellationCategory: "session_replay_incomplete", replayed: true };

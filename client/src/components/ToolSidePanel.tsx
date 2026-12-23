@@ -818,21 +818,20 @@ export function ToolSidePanel({
       aria-label="调整工作面板宽度" aria-valuemin={MIN_WIDTH} aria-valuemax={panelMaxWidth} aria-valuenow={renderedPanelWidth}
       onPointerDown={event => beginResize(event, "panel")} onKeyDown={event => resizeByKey(event, "panel")} />}
     <div className="task-details__shell">
-      <header className="tool-side-panel__header">
+      <header className="tool-side-panel__header" data-tauri-drag-region={fullView ? "" : undefined}>
         {(onBack || listView && !showList && !split) && <button type="button" className="tool-side-panel__icon-btn" onClick={navigateBack} aria-label={backLabel} title={backLabel}><ArrowLeft size={16} /></button>}
         <ArtifactTabsBar tabs={visibleTabs} activeTabId={activeContentTab?.id ?? currentSurface?.id} fixedTabId={currentSurface?.id}
-          onNewTab={openNewTab}
           onCloseFixedTab={currentSurface?.id === "surface:start" ? () => handleViewChange("artifacts") : undefined}
           onSelect={pickTab} onClose={closeTab} onReorder={contentTabs.length > 1 ? reorderTabs : undefined} />
-        {currentSurface?.id !== "surface:start" && <button type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={openNewTab}><Plus size={17} /></button>}
+        <button type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={openNewTab}><Plus size={17} /></button>
         <div className="tool-side-panel__actions">
           {view === "terminal" && <div className="workspace-terminal__header-actions" ref={setTerminalToolbar} />}
-          {fullView && onStopMainTask && <button type="button" className="tool-side-panel__icon-btn"
+          {fullView && onStopMainTask && <button type="button" className="tool-side-panel__icon-btn tool-side-panel__icon-btn--stop"
             disabled={stopMainTaskDisabled} onClick={onStopMainTask} aria-label="停止主任务" title="停止主任务并保留会话记录">
             <Square size={14} fill="currentColor" aria-hidden="true" />
           </button>}
           {canSplit && <button type="button" className="tool-side-panel__icon-btn" disabled={approvalPending} onClick={() => setMaximized(m => !m)} aria-label={maximized ? "恢复" : "最大化"} title={maximized ? "恢复并排" : "铺满工作区"}>{maximized ? <RestoreIcon size="sm" /> : <MaximizeIcon size="sm" />}</button>}
-          <button type="button" className="tool-side-panel__icon-btn" onClick={returnToChat} aria-label="关闭面板" title="收起工作区"><PanelRightClose size={16} aria-hidden="true" /></button>
+          <button type="button" className="tool-side-panel__icon-btn" onClick={returnToChat} aria-label="收起工作区" title="收起工作区"><PanelRightClose size={16} aria-hidden="true" /></button>
         </div>
       </header>
       {!showToolDetail && <ViewSelector view={view} onChange={handleViewChange} />}

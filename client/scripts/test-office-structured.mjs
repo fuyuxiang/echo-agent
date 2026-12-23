@@ -22,6 +22,34 @@ function createViaWorker(request, output) {
   assert.equal(result.status, 0, result.stderr || String(result.error));
 }
 try {
+  const regionalSummary = join(directory, "regional-summary.xlsx");
+  for (const [region, amount, appended, expected] of [
+    ["华东", 600, null, [1800, 400, 2, 3]],
+    ["华南", 600, null, [1200, 1000, 1, 3]],
+    ["华南", 800, ["华东", 200, "有效"], [1400, 1200, 2, 4]],
+  ]) {
+    createViaWorker({ title: "按地区归类", format: "xlsx", workbook: { sheets: [
+      { name: "明细", rows: [["地区", "金额", "状态"], ["华东", 1200, "有效"],
+        [region, amount, "有效"], ["华南", 400, "有效"], ["华东", 999, "取消"], ...(appended ? [appended] : [])] },
+      { name: "汇总", rows: [["地区", "金额", "笔数"], ["华东", { formula: 'SUMIFS(明细!B2:B20,明细!A2:A20,A2,明细!C2:C20,"有效")' },
+        { formula: 'COUNTIFS(明细!A2:A20,A2,明细!C2:C20,"有效")' }],
+      ["华南", { formula: 'SUMIF(明细!A2:A20,A3,明细!B2:B20)' }, { formula: 'COUNTIF(明细!C2:C20,"有*")' }]] },
+    ] } }, regionalSummary);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.readFile(regionalSummary);
+    const sheet = book.getWorksheet("汇总");
+    assert.deepEqual(["B2", "B3", "C2", "C3"].map(address => sheet.getCell(address).result), expected);
+    assert.ok(sheet.getCell("B2").formula.startsWith("SUMIFS("));
+  }
+  const criteria = join(directory, "criteria-semantics.xlsx");
+  createViaWorker({ title: "条件公式兼容性", format: "xlsx", workbook: { sheets: [
+    { name: "明细", rows: [[0, 10], [1, 20], [0, 30]] },
+    { name: "汇总", rows: [[{ formula: "COUNTIFS(明细!A1:A3,D1)" },
+      { formula: "SUMIF(明细!A1:A3,0,明细!B1)" }, { formula: "SUMIF(明细!A1:A3,0,明细!B1:D3)" }]] },
+  ] } }, criteria);
+  const criteriaBook = new ExcelJS.Workbook();
+  await criteriaBook.xlsx.readFile(criteria);
+  assert.deepEqual(["A1", "B1", "C1"].map(address => criteriaBook.getWorksheet("汇总").getCell(address).result), [2, 40, 40]);
   const xlsx = join(directory, "monthly.xlsx");
   const income = [100, 120, 140, 160, 180, 102], cost = [60, 72, 84, 96, 108, 60];
   const rows = [

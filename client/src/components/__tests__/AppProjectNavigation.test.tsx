@@ -40,7 +40,7 @@ vi.mock("@/components/ChatView", async () => {
     <SessionHeader sessionId={useSessionsStore.getState().currentSessionId!} title={props.title ?? ""}
       projectBreadcrumb={props.projectBreadcrumb} onRename={props.onRename} leading={props.headerLeading}
       searchable={false}
-      activeView={null} onView={() => {}} onCloseView={() => {}} onFind={() => {}} findOpen={false} />
+      activeView={null} onView={() => {}} onFind={() => {}} findOpen={false} />
     <div>已进入会话<span data-testid="session-cwd">{props.cwd}</span><button onClick={props.onNewTask}>从任务新建</button></div>
     {props.notice}
     {props.introduction}

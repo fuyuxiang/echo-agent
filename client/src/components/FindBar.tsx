@@ -3,7 +3,7 @@
  *
  * 在当前对话的消息列表中查找关键词(大小写不敏感),按「出现处」维度计数与导航:
  * 同一条消息中多次命中会展开为多次 occurrence,跨消息累计总命中数。
- * 命中列表由调用方从最终渲染 DOM 收集，确保计数、导航与实际高亮完全一致。
+ * 调用方提供按消息顺序排列的命中，支持尚未挂载的历史页面。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -18,10 +18,11 @@ export interface FindOccurrence {
   messageId: string;
   /** 该消息内第几次出现(0-based)。 */
   localIndex: number;
+  scope?: "answer" | "process";
 }
 
 interface FindBarProps {
-  /** 从最终渲染结果收集到的全部命中。 */
+  /** 按消息顺序排列的全部命中。 */
   occurrences: FindOccurrence[];
   /** 受控开关。 */
   open: boolean;
@@ -43,18 +44,17 @@ export function FindBar({
   onClose,
   onActiveChange,
 }: FindBarProps) {
-  const [activeIdx, setActiveIdx] = useState(0);
+  const [selection, setSelection] = useState({ query, index: 0 });
   const inputRef = useRef<HTMLInputElement>(null);
 
   const total = occurrences.length;
-  const effectiveActiveIdx = total > 0 ? Math.min(activeIdx, total - 1) : 0;
+  const effectiveActiveIdx = total > 0 && selection.query === query ? Math.min(selection.index, total - 1) : 0;
   const active: FindOccurrence | null = total > 0
     ? occurrences[effectiveActiveIdx]
     : null;
 
-  // query 变化时回到第一条命中。
   useEffect(() => {
-    setActiveIdx(0);
+    setSelection(current => current.query === query ? current : { query, index: 0 });
   }, [query]);
 
   // 暴露当前命中给父级(用于滚动 + 高亮)。
@@ -73,9 +73,9 @@ export function FindBar({
   const step = useCallback(
     (dir: 1 | -1) => {
       if (total === 0) return;
-      setActiveIdx((effectiveActiveIdx + dir + total) % total);
+      setSelection({ query, index: (effectiveActiveIdx + dir + total) % total });
     },
-    [effectiveActiveIdx, total],
+    [effectiveActiveIdx, query, total],
   );
 
   // 键盘:Enter 下一个,Shift+Enter 上一个,Esc 关闭。

@@ -323,6 +323,10 @@
   padding: 24px 24px 16px;
 }
 
+.chatview__history-page {
+  align-self: flex-start;
+}
+
 .chatview__footer {
   padding: 6px 24px 10px;
 }

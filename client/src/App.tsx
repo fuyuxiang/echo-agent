@@ -177,7 +177,6 @@ import {
   EXPERT_PERSONA_BEGIN,
   EXPERT_PERSONA_END,
   stripInjectedUserContext,
-  appendReplyQuotes,
 } from "./lib/user-message";
 import {
   beginAgentTurn,
@@ -345,7 +344,7 @@ function prepareExistingProjectTurn(sessionId: string, body: string) {
 }
 
 function queuedUserPrompt(text: string, replyQuotes?: string[], document?: DocumentEditContext) {
-  const body = appendReplyQuotes(text, replyQuotes);
+  const body = text.trim() || !replyQuotes?.length ? text : "请参考引用内容。";
   if (!document) return body;
   return refreshDocumentEdit(document).then((current) => documentEditPrompt(current, body));
 }
@@ -2189,7 +2188,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       }
       const bodyOrPromise = queueItemId
         ? queuedUserPrompt(sendText, replyQuotes, queuedDocument)
-        : promptTextOverride ?? appendReplyQuotes(sendText, replyQuotes);
+        : promptTextOverride ?? queuedUserPrompt(sendText, replyQuotes);
       const body = bodyOrPromise instanceof Promise ? await bodyOrPromise : bodyOrPromise;
       const candidate = prepareExistingProjectTurn(sessionId, body);
       const prepared = candidate instanceof Promise ? await candidate : candidate;
@@ -4115,6 +4114,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             kind: "unread", sequence: ++automationNavigationSequenceRef.current,
           }))}
           onOpenSettings={() => openSettings("general")}
+          onOpenArchived={() => openSettings("archived")}
           onOpenSearch={openSearch}
           onPlaceholder={handlePlaceholder}
           onToast={showToast}

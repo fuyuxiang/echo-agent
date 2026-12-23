@@ -71,7 +71,7 @@ describe("assistant execution process", () => {
       active={!complete} parts={parts} hasFinalAnswer={hasFinalAnswer} generatingAnswer={generatingAnswer} startedAt={startedAt}
       completedAt={complete ? startedAt + 14_000 : undefined} /></ThemeProvider>;
     const { container, rerender } = render(view([thought]));
-    const entry = screen.getByRole("button", { name: "正在思考 · 已用时 0 秒 · 展开过程" });
+    const entry = screen.getByRole("button", { name: "正在思考 · 本轮已用时 0 秒 · 展开过程" });
     expect(entry).toHaveTextContent("正在思考");
     expect(entry.querySelector(".waiting-indicator")).toHaveAttribute("aria-hidden", "true");
     expect(screen.queryByText(thought.text)).toBeNull();
@@ -89,7 +89,7 @@ describe("assistant execution process", () => {
     expect(entry).toHaveTextContent("正在生成回复");
 
     rerender(view([thought, commentary, completedSearch], true, true));
-    expect(entry).toHaveAccessibleName("用时 14 秒 · 查看过程");
+    expect(entry).toHaveAccessibleName("本轮用时 14 秒 · 查看过程");
     expect(entry).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(entry);
     expect(screen.getByRole("region", { name: "执行过程详情" })).toHaveTextContent(commentary.text);

@@ -199,7 +199,7 @@ window.__echoNativeLocalReview = async ({ invoke, context, scope }) => {
     const meetingId = `${n.slice(0, 8)}-${n.slice(8, 12)}-4${n.slice(13, 16)}-a${n.slice(17, 20)}-${n.slice(20, 32)}`;
     const initial = { version: 1, home: scope.home, nonce: n, label: `本地通知验收-${n}`,
       finalLabel: `本地通知恢复-${n}`, channelId: null, meetingId, meetingTitle: `隔离缺文件恢复-${n}`,
-      audioPath: `${scope.home}/meetings/${meetingId}/原生缺文件恢复.wav`,
+      audioPath: `${scope.home}/meetings/${meetingId}/recording.wav`,
       originalMinutes: `# 显式隔离测试记录\n这是验收 fixture，未录音、未转写。${n}`,
       minutes: `# 本地恢复校对\n缺文件错误后可继续编辑和保存。${n}` };
     if (restart) {

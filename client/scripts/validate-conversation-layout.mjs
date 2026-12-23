@@ -44,7 +44,7 @@ export async function validateConversationLayout(page, output) {
     }
     await page.screenshot({ path: join(output, `conversation-dock-${width}-${theme}.png`) });
     layouts += 1;
-    await page.getByRole("button", { name: "关闭面板", exact: true }).click();
+    await page.getByRole("button", { name: "收起工作区", exact: true }).click();
     await summaryAligned();
     await page.getByRole("button", { name: "收起侧边栏", exact: true }).click();
     await summaryAligned();
@@ -53,10 +53,10 @@ export async function validateConversationLayout(page, output) {
 
     const viewport = page.locator(".chatview__scroll");
     for (const label of ["变更", "运行"]) {
-      const closeLabel = label === "运行" ? "收起任务进度" : "关闭面板";
+      const closeLabel = label === "运行" ? "收起任务进度" : "收起工作区";
       await page.locator('.sidebar__conv[data-session-id="review-conversation"] .sidebar__conv-select').click();
       // Returning to A restores its details view as well as its reading position.
-      const closeDetails = page.getByRole("button", { name: "关闭面板", exact: true });
+      const closeDetails = page.getByRole("button", { name: "收起工作区", exact: true });
       if (await closeDetails.isVisible()) await closeDetails.click();
       const jump = page.getByRole("button", { name: "回到最新消息" });
       if (await jump.isVisible()) await jump.click();

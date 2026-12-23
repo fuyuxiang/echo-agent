@@ -37,7 +37,8 @@ export function groupDeliveries(files: readonly SessionArtifact[], messages: rea
 export function DeliveryCards({ files, cwd, onOpen, onToast }: {
   files: SessionArtifact[]; cwd?: string; onOpen: (file: SessionArtifact) => void; onToast?: (message: string) => void;
 }) {
-  return <div className="delivery-files" role="group" aria-label={files.some(f => f.pendingVerification) ? "本轮文件和待核实项" : "本次交付的文件"}>
+  const hasProblems = files.some(f => f.pendingVerification);
+  return <div className="delivery-files" role="group" aria-label={hasProblems ? "本轮文件和异常项" : "本次交付的文件"}>
     {files.map(file => {
       const path = file.path;
       const name = path.split(/[\\/]/).pop() || path;
@@ -46,12 +47,12 @@ export function DeliveryCards({ files, cwd, onOpen, onToast }: {
           <FileTypeIcon name={name} kind="file" size={21} />
           <div className="delivery-file__review-text">
             <strong title={path}>{name}</strong>
-            <span>{file.removed ? (file.size ? "文件已变化，请重新核实" : "未找到计划交付的文件") : "待核实 · 无法确认由本轮生成"}</span>
+            <span>{file.removed ? (file.size ? "文件生成后被修改，请重新打开确认" : "文件已被删除") : "文件当前不可用"}</span>
           </div>
-          {!file.removed && <button type="button" aria-label={"查看 " + name + " 所在位置"} title={path}
+          {file.size ? <button type="button" aria-label={"查看 " + name + " 所在位置"} title={path}
             onClick={() => void openLocalPath(path, { cwd, onToast, revealOnly: true })}>
             <FolderOpen size={15} aria-hidden="true" />查看位置
-          </button>}
+          </button> : null}
         </div>;
       }
       return <div className="delivery-file" key={file.id}>

@@ -118,7 +118,6 @@ export function ArtifactTabsBar({
   onClose,
   onReorder,
   fixedTabId,
-  onNewTab,
   onCloseFixedTab,
 }: {
   tabs: UnifiedTab[];
@@ -128,7 +127,6 @@ export function ArtifactTabsBar({
   onReorder?: (orderedIds: string[]) => void;
   /** A launcher or list view can label the current surface without becoming a saved tab. */
   fixedTabId?: string;
-  onNewTab?: () => void;
   onCloseFixedTab?: () => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -471,11 +469,7 @@ export function ArtifactTabsBar({
             tabIndex={tab.id === (activeTabIdForRender ?? renderedTabs[0]?.id) ? 0 : -1}
             title={tab.subtitle ?? tab.label}
           >
-            {tab.id === START_TAB_ID && onNewTab
-              ? <button type="button" className="artifact-tab__new" aria-label="新标签页" title="新标签页"
-                  onPointerDown={event => event.stopPropagation()}
-                  onClick={event => { event.stopPropagation(); onNewTab(); }}><Plus size={16} aria-hidden /></button>
-              : <span className="artifact-tab__icon">{pickTabIcon(tab)}</span>}
+            <span className="artifact-tab__icon">{pickTabIcon(tab)}</span>
             <span className="artifact-tab__name">{tab.label}</span>
             {(tab.id !== fixedTabId || canCloseLauncher) && <button
               type="button"

@@ -11,8 +11,9 @@ export function rehypeInlineCode() {
         parent &&
         parent.type === "element" &&
         (parent as Element).tagName === "pre";
-      if (!node.data) node.data = {};
-      (node.data as { inline?: boolean }).inline = !isCodeBlock;
+      const data = (node.data ??= {}) as { inline?: boolean; rawCode?: string };
+      data.inline = !isCodeBlock;
+      if (!isCodeBlock) data.rawCode = node.children.flatMap(child => child.type === "text" ? [child.value] : []).join("");
     });
   };
 }

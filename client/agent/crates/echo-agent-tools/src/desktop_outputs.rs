@@ -7,7 +7,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::UNIX_EPOCH,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const JOURNAL: &str = "desktop-outputs.json";
@@ -343,6 +343,12 @@ struct JournalRow {
     row: Output,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    observed: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn identity(path: &Path) -> Option<String> {
@@ -385,10 +391,13 @@ fn load_file(folder: &Path, name: &str) -> io::Result<Vec<JournalRow>> {
 
 pub fn list(folder: &Path, cwd: &Path) -> io::Result<Vec<Output>> {
     let root = dunce::canonicalize(cwd)?;
-    current_rows(&root, load(folder)?)
+    Ok(current_rows(&root, load(folder)?)?
+        .into_iter()
+        .map(|entry| entry.row)
+        .collect())
 }
 
-fn current_rows(root: &Path, mut rows: Vec<JournalRow>) -> io::Result<Vec<Output>> {
+fn current_rows(root: &Path, mut rows: Vec<JournalRow>) -> io::Result<Vec<JournalRow>> {
     rows.retain_mut(|entry| {
         let r = &mut entry.row;
         if !r.path.starts_with(&root)
@@ -414,7 +423,7 @@ fn current_rows(root: &Path, mut rows: Vec<JournalRow>) -> io::Result<Vec<Output
         }
         true
     });
-    Ok(rows.into_iter().map(|entry| entry.row).collect())
+    Ok(rows)
 }
 
 // Review entries are display hints. Never put them in the delivery journal:
@@ -424,6 +433,7 @@ fn current_rows(root: &Path, mut rows: Vec<JournalRow>) -> io::Result<Vec<Output
 pub struct DisplayOutput {
     #[serde(flatten)]
     pub output: Output,
+    /// A previously observed deliverable whose file changed or disappeared.
     pub pending_verification: bool,
 }
 
@@ -443,35 +453,59 @@ pub fn list_for_display(folder: &Path, cwd: &Path) -> io::Result<Vec<DisplayOutp
             return Ok(rows);
         }
     };
-    for output in current_rows(&root, review)? {
-        if !rows.iter().any(|existing| {
-            !existing.output.removed
-                && existing.output.path == output.path
-                && existing.output.prompt_id == output.prompt_id
-        }) {
-            rows.push(DisplayOutput {
-                output,
-                pending_verification: true,
-            });
+    for entry in current_rows(&root, review)? {
+        // Unobserved declarations and legacy hints are never user-facing states.
+        if !entry.observed {
+            continue;
         }
+        if rows.iter().any(|existing| {
+            !existing.output.removed
+                && existing.output.path == entry.row.path
+                && existing.output.prompt_id == entry.row.prompt_id
+        }) {
+            continue;
+        }
+        rows.push(DisplayOutput {
+            pending_verification: entry.row.removed,
+            output: entry.row,
+        });
     }
     Ok(rows)
 }
 
-/// Keep unresolved paths attached to their original reply across later turns.
+fn changed_since(root: &Path, path: &Path, since: SystemTime) -> bool {
+    if stamp(root, path).is_none() {
+        return false;
+    }
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    [metadata.modified(), metadata.created()]
+        .into_iter()
+        .any(|time| time.is_ok_and(|time| time >= since))
+}
+
+/// Keep observed deliverables attached to their original reply across later turns.
 /// Inspect only explicitly declared, non-refused paths, never the workspace.
+/// Files changed since the turn started stay display hints, never verified
+/// receipts. Returns the declared paths observed changing during the turn.
 pub fn publish_review(
     folder: &Path,
     cwd: &Path,
     session: &str,
     prompt: &str,
     candidates: &[PathBuf],
-) -> io::Result<()> {
+    turn_started: Option<SystemTime>,
+) -> io::Result<Vec<PathBuf>> {
     if candidates.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let Some(turn_started) = turn_started else {
+        return Ok(Vec::new());
+    };
     let root = dunce::canonicalize(cwd)?;
     let mut rows: Vec<JournalRow> = Vec::new();
+    let mut observed = Vec::new();
     for path in candidates.iter().take(20) {
         if rows.iter().any(|entry| entry.row.path == *path)
             || is_input(session, path)
@@ -484,18 +518,6 @@ pub fn publish_review(
             continue;
         }
         let Some((size, modified)) = stamp(&root, path) else {
-            if fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-                rows.push(JournalRow {
-                    row: Output {
-                        path: path.clone(),
-                        prompt_id: prompt.into(),
-                        size: 0,
-                        produced_at: 0,
-                        removed: true,
-                    },
-                    identity: None,
-                });
-            }
             continue;
         };
         if size == 0 {
@@ -505,6 +527,10 @@ pub fn publish_review(
         if !readable(path) || identity(path).as_ref() != Some(&id) {
             continue;
         }
+        if !changed_since(&root, path, turn_started) {
+            continue;
+        }
+        observed.push(path.clone());
         rows.push(JournalRow {
             row: Output {
                 path: path.clone(),
@@ -514,9 +540,11 @@ pub fn publish_review(
                 removed: false,
             },
             identity: Some(id),
+            observed: true,
         });
     }
-    merge_review(folder, rows, &[])
+    merge_review(folder, rows, &[])?;
+    Ok(observed)
 }
 
 fn merge_review(folder: &Path, updates: Vec<JournalRow>, verified: &[PathBuf]) -> io::Result<()> {
@@ -631,6 +659,7 @@ impl Observation {
                         || identity(path) != bound_identity,
                 },
                 identity: bound_identity,
+                observed: false,
             });
         }
         for p in self.before.keys().filter(|p| !after.contains_key(*p)) {
@@ -643,6 +672,7 @@ impl Observation {
                     removed: true,
                 },
                 identity: None,
+                observed: false,
             });
         }
         if changes.is_empty() {
@@ -774,7 +804,15 @@ mod tests {
                 )
                 .unwrap();
             assert!(verified.is_empty(), "{data:?}");
-            publish_review(&root, &root, "s", "invalid", std::slice::from_ref(&path)).unwrap();
+            publish_review(
+                &root,
+                &root,
+                "s",
+                "invalid",
+                std::slice::from_ref(&path),
+                None,
+            )
+            .unwrap();
             assert!(load_file(&root, REVIEW).unwrap().is_empty());
         }
         let mut valid = r#"{"标题":["\uD83D\uDE00",true,null,0,-2,1.25,{}]}"#
@@ -794,8 +832,17 @@ mod tests {
         let root = dunce::canonicalize(tmp.path()).unwrap();
         let path = root.join("report.csv");
         fs::write(&path, "col1,col2").unwrap();
-        let publish =
-            || publish_review(&root, &root, "s", "p", std::slice::from_ref(&path)).unwrap();
+        let publish = || {
+            publish_review(
+                &root,
+                &root,
+                "s",
+                "p",
+                std::slice::from_ref(&path),
+                Some(SystemTime::UNIX_EPOCH),
+            )
+            .unwrap();
+        };
         let inputs = bind_inputs("s", &[path.to_string_lossy().into_owned()]);
         publish();
         assert!(list_for_display(&root, &root).unwrap().is_empty());
@@ -804,18 +851,91 @@ mod tests {
         assert!(list(&root, &root).unwrap().is_empty());
         let visible = list_for_display(&root, &root).unwrap();
         assert_eq!(visible.len(), 1);
-        assert!(visible[0].pending_verification);
+        assert!(!visible[0].pending_verification);
         fs::write(&path, "replacement").unwrap();
-        assert!(list_for_display(&root, &root).unwrap()[0].output.removed);
+        let changed = list_for_display(&root, &root).unwrap();
+        assert!(changed[0].output.removed && changed[0].pending_verification);
         fs::remove_file(&path).unwrap();
         publish();
         let missing = list_for_display(&root, &root).unwrap();
         assert!(missing[0].output.removed && missing[0].pending_verification);
         assert_eq!(missing[0].output.size, 0);
-        publish_review(&root, &root, "s", "next", &[]).unwrap();
+        publish_review(&root, &root, "s", "next", &[], None).unwrap();
         let retained = list_for_display(&root, &root).unwrap();
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].output, missing[0].output);
+    }
+
+    #[test]
+    fn only_files_changed_during_the_turn_become_displayable_deliverables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let path = root.join("report.png");
+        fs::write(&path, "png").unwrap();
+        let publish = |since| {
+            publish_review(
+                &root,
+                &root,
+                "s",
+                "turn",
+                std::slice::from_ref(&path),
+                Some(since),
+            )
+            .unwrap()
+        };
+        let future = SystemTime::now() + std::time::Duration::from_secs(3600);
+        assert!(publish(future).is_empty());
+        assert!(list_for_display(&root, &root).unwrap().is_empty());
+
+        assert_eq!(publish(SystemTime::UNIX_EPOCH), vec![path.clone()]);
+        let visible = list_for_display(&root, &root).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert!(!visible[0].pending_verification && !visible[0].output.removed);
+        assert!(list(&root, &root).unwrap().is_empty());
+        fs::write(&path, "replacement").unwrap();
+        let changed = list_for_display(&root, &root).unwrap();
+        assert!(changed[0].pending_verification && changed[0].output.removed);
+
+        let missing = root.join("missing.png");
+        assert!(
+            publish_review(
+                &root,
+                &root,
+                "s",
+                "turn",
+                std::slice::from_ref(&missing),
+                Some(SystemTime::UNIX_EPOCH),
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            list_for_display(&root, &root)
+                .unwrap()
+                .iter()
+                .all(|row| row.output.path != missing)
+        );
+    }
+
+    #[test]
+    fn legacy_unobserved_review_rows_are_not_displayed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let path = root.join("legacy.csv");
+        fs::write(&path, "col1,col2").unwrap();
+        let legacy = JournalRow {
+            row: Output {
+                path: path.clone(),
+                prompt_id: "legacy".into(),
+                size: 9,
+                produced_at: 1,
+                removed: false,
+            },
+            identity: identity(&path),
+            observed: false,
+        };
+        fs::write(root.join(REVIEW), serde_json::to_vec(&[legacy]).unwrap()).unwrap();
+        assert!(list_for_display(&root, &root).unwrap().is_empty());
     }
 
     #[test]
@@ -825,17 +945,18 @@ mod tests {
         let a = root.join("a.csv");
         let b = root.join("b.csv");
         fs::write(&a, "pending").unwrap();
-        let publish = |id, paths: &[PathBuf]| publish_review(&root, &root, "s", id, paths).unwrap();
+        fs::write(&b, "pending").unwrap();
+        let publish = |id, paths: &[PathBuf]| {
+            publish_review(&root, &root, "s", id, paths, Some(SystemTime::UNIX_EPOCH)).unwrap();
+        };
         publish("first", std::slice::from_ref(&a));
         publish("chat", &[]);
         publish("second", &[b.clone(), b.clone()]);
         let visible = list_for_display(&root, &root).unwrap();
         assert_eq!(visible.len(), 2);
-        assert!(visible.iter().all(|row| row.pending_verification));
+        assert!(visible.iter().all(|row| !row.pending_verification));
         assert_eq!(visible[0].output.prompt_id, "first");
-        assert!(!visible[0].output.removed);
         assert_eq!(visible[1].output.prompt_id, "second");
-        assert!(visible[1].output.removed);
         assert!(list(&root, &root).unwrap().is_empty());
 
         publish("retry", std::slice::from_ref(&a));
@@ -854,7 +975,7 @@ mod tests {
         assert_eq!(visible[0].output.prompt_id, "success");
         assert!(!visible[0].pending_verification);
         assert_eq!(visible[1].output.path, b);
-        assert!(visible[1].pending_verification);
+        assert!(!visible[1].pending_verification);
         assert_eq!(list(&root, &root).unwrap().len(), 1);
     }
 
@@ -865,8 +986,19 @@ mod tests {
         let paths = (0..=MAX_ROWS)
             .map(|i| root.join(format!("{i}.csv")))
             .collect::<Vec<_>>();
+        for path in &paths {
+            fs::write(path, "x").unwrap();
+        }
         for batch in paths.chunks(20) {
-            publish_review(&root, &root, "s", "prompt", batch).unwrap();
+            publish_review(
+                &root,
+                &root,
+                "s",
+                "prompt",
+                batch,
+                Some(SystemTime::UNIX_EPOCH),
+            )
+            .unwrap();
         }
         let rows = load_file(&root, REVIEW).unwrap();
         assert_eq!(rows.len(), MAX_ROWS);
@@ -874,7 +1006,15 @@ mod tests {
         assert_eq!(rows.last().unwrap().row.path, paths[MAX_ROWS]);
 
         let long_id = "p".repeat(MAX_BYTES as usize / 2);
-        publish_review(&root, &root, "s", &long_id, &paths[..2]).unwrap();
+        publish_review(
+            &root,
+            &root,
+            "s",
+            &long_id,
+            &paths[..2],
+            Some(SystemTime::UNIX_EPOCH),
+        )
+        .unwrap();
         let rows = load_file(&root, REVIEW).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].row.path, paths[1]);

@@ -275,7 +275,7 @@ describe("SearchOverlay", () => {
       target: { value: "任务" },
     });
 
-    expect(await screen.findByText("主任务内容")).toBeInTheDocument();
+    expect((await screen.findByText("任务", { selector: "mark" })).parentElement).toHaveTextContent("主任务内容");
     expect(screen.queryByText("子代理记录")).toBeNull();
     expect(screen.queryByText("子代理内容")).toBeNull();
   });
@@ -292,11 +292,24 @@ describe("SearchOverlay", () => {
     const onSelect = vi.fn();
     render(<SearchOverlay open onClose={vi.fn()} onSelect={onSelect} />);
     fireEvent.change(screen.getByRole("textbox", { name: "搜索会话标题或内容" }), { target: { value: "验收" } });
-    await userEvent.click((await screen.findByText("正文包含验收")).closest("button")!);
+    const hit = await screen.findByText("验收", { selector: "mark" });
+    expect(hit.parentElement).toHaveTextContent("正文包含验收");
+    await userEvent.click(hit.closest("button")!);
     expect(sessionSearchPage).toHaveBeenNthCalledWith(1, "验收", 0, 30);
     expect(sessionSearchPage).toHaveBeenNthCalledWith(2, "验收", 30, 30);
     expect(onSelect).toHaveBeenCalledWith("active", "/home");
     expect(screen.queryByText("历史任务 0")).toBeNull();
+  });
+
+  it("highlights the actual indexed word when the query matches through stemming", async () => {
+    const task = { sessionId: "cache-task", title: "性能分析", cwd: "/home" };
+    useSessionsStore.getState().setIndependent([task]);
+    vi.mocked(sessionSearchPage).mockResolvedValue(page([{
+      ...task, snippet: "更新 [cache] 策略", snippetSegments: [["更新 ", false], ["cache", true], [" 策略", false]],
+    }]));
+    render(<SearchOverlay open onClose={vi.fn()} onSelect={vi.fn()} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索会话标题或内容" }), { target: { value: "caches" } });
+    expect((await screen.findByText("cache", { selector: "mark" })).parentElement).toHaveTextContent("更新 cache 策略");
   });
 
   it("索引未就绪时提示刷新，索引完成后才显示确实无匹配", async () => {

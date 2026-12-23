@@ -36,7 +36,7 @@ export function SessionNavigation({ sidebarCollapsed, onToggleSidebar, onNewTask
 
 /** One non-scrolling session header. Domain state and workspace navigation stay in ChatView. */
 export function SessionHeader({ sessionId, title, onRename, actions, searchable, activeView,
-  onView, onCloseView, onToggleWorkspace, onFind, findOpen, navigation, leading, historyDisabled, projectBreadcrumb,
+  onView, onToggleWorkspace, onFind, findOpen, navigation, leading, historyDisabled, projectBreadcrumb,
   artifacts = [], allArtifacts = artifacts, onOpenArtifact, onOpenTaskProgress,
 }: {
   sessionId: string;
@@ -46,7 +46,6 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
   searchable: boolean;
   activeView: string | null;
   onView: (view: WorkspaceTarget) => void;
-  onCloseView: () => void;
   onToggleWorkspace?: () => void;
   onFind: () => void;
   findOpen: boolean;
@@ -113,12 +112,12 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
             onClick={() => { close(true); onOpenTaskProgress(); }}><ListChecks size={15} aria-hidden="true" />任务进度</button>}
         </>}
       </ActionMenu>
-      <button type="button" className="main-topbar__btn session-header__workspace-toggle"
-        aria-label={activeView ? "收起工作区" : "展开工作区"} data-tip={activeView ? "收起工作区" : "展开工作区"}
-        aria-expanded={Boolean(activeView)} aria-controls="session-workspace"
-        onClick={onToggleWorkspace ?? (() => activeView ? onCloseView() : onView("start"))}>
+      {!activeView && <button type="button" className="main-topbar__btn session-header__workspace-toggle"
+        aria-label="展开工作区" data-tip="展开工作区"
+        aria-expanded={false} aria-controls="session-workspace"
+        onClick={onToggleWorkspace ?? (() => onView("start"))}>
         <PanelRight size={18} aria-hidden="true" />
-      </button>
+      </button>}
     </div>
   </header>;
 }

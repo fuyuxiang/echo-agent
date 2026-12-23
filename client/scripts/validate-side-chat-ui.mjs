@@ -305,7 +305,11 @@ try {
   const sideInput = side.getByRole("textbox", { name: "侧边聊天输入", exact: true });
   const openSideChat = async (suffix = "") => {
     await page.goto(base + suffix);
-    await page.locator(".session-header").waitFor();
+    await page.waitForFunction(() => {
+      const panel = document.querySelector("#session-workspace");
+      const header = document.querySelector(".session-header");
+      return (panel && !panel.hidden) || (header && getComputedStyle(header).visibility !== "hidden");
+    });
     const expand = page.getByRole("button", { name: "展开工作区", exact: true });
     if (await expand.count()) await expand.click();
     if (!await side.isVisible()) {

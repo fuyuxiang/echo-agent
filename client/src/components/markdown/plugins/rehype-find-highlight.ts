@@ -7,19 +7,37 @@
  * 为何走 rehype 而不是 react-markdown 组件覆盖:react-markdown 的文本节点无法被组件化,
  * 只能通过包装父节点再 walk children 重组。rehype 直接改 hast,渲染阶段无需做额外处理。
  */
-import { SKIP, visit } from "unist-util-visit";
+import { SKIP, visit, type VisitorResult } from "unist-util-visit";
 import type { Element, Root, RootContent, Text } from "hast";
+import { createTextHighlighter } from "@/lib/extract-text";
 
 interface Options {
   /** 当前查询关键词(已 trim)。空字符串表示关闭高亮。 */
   query: string;
 }
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function visitFindText(root: Root, callback: (node: Text, index: number, parent: Element) => VisitorResult) {
+  visit(root, ["element", "text"], (node, index, parent) => {
+    if (node.type === "element") {
+      const classNames = node.properties.className;
+      // The accessible KaTeX copy and graphical code previews have separate
+      // renderers. Search the visible KaTeX text and ordinary code instead.
+      if (Array.isArray(classNames) && classNames.includes("katex-mathml")
+        || node.tagName === "pre" && ["mermaid", "latex"].includes(String((node.data as { language?: string } | undefined)?.language))) return SKIP;
+      return;
+    }
+    if (node.type === "text" && typeof index === "number" && parent?.type === "element") {
+      return callback(node, index, parent);
+    }
+  });
 }
 
-/** rehype 插件签名(unified 的 Plugin 类型在 transitive deps 下拿不到,这里本地化)。 */
+export function markdownFindTextNodes(root: Root): string[] {
+  const result: string[] = [];
+  visitFindText(root, node => { result.push(node.value); });
+  return result;
+}
+
 type Transformer = (root: Root) => void;
 
 export const rehypeFindHighlight =
@@ -27,32 +45,17 @@ export const rehypeFindHighlight =
   (root) => {
     const { query } = options;
     if (!query) return;
-    const re = new RegExp(escapeRegex(query), "gi");
-    visit(root, "text", (node: Text, index, parent) => {
-      if (typeof index !== "number" || !parent || parent.type !== "element") return;
-      const text = node.value;
-      const replacements: RootContent[] = [];
-      let last = 0;
-      re.lastIndex = 0;
-      let hit: RegExpExecArray | null;
-      while ((hit = re.exec(text)) !== null) {
-        if (hit.index > last) {
-          replacements.push({ type: "text", value: text.slice(last, hit.index) });
-        }
-        const mark: Element = {
+    const highlight = createTextHighlighter(query);
+    visitFindText(root, (node, index, parent) => {
+      const segments = highlight(node.value);
+      if (!segments.some(segment => segment.hit)) return;
+      const replacements: RootContent[] = segments.map(({ text, hit }) => hit
+        ? {
           type: "element",
           tagName: "mark",
           properties: { className: ["find-hit"] },
-          children: [{ type: "text", value: hit[0] }],
-        };
-        replacements.push(mark);
-        last = hit.index + hit[0].length;
-        if (hit[0].length === 0) re.lastIndex += 1;
-      }
-      if (last < text.length) {
-        replacements.push({ type: "text", value: text.slice(last) });
-      }
-      if (replacements.length === 0) return;
+          children: [{ type: "text", value: text }],
+        } : { type: "text", value: text });
       const parentEl = parent as Element & { children: RootContent[] };
       parentEl.children.splice(index, 1, ...replacements);
       return [SKIP, index + replacements.length];

@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 pub const AUTOMATION_CONTEXT_KEY: &str = "echoAgentAutomationContext";
 pub const PROJECT_CONTEXT_KEY: &str = "echoAgentProjectContext";
+pub const REPLY_QUOTES_KEY: &str = "echoAgentReplyQuotes";
 // Host-only prefixes distinguish real project sessions from other desktop
 // features which also use the request-local context rail (e.g. Echo journals).
 pub const LOCAL_PROJECT: &str = "<echo_local_project>";
@@ -54,6 +55,43 @@ pub fn append_model_context(message: &mut String, context: Option<&str>) {
         message.push_str("\n\n");
         message.push_str(context);
     }
+}
+
+/// Quote data is supplied separately by the composer. Keep it out of slash
+/// command arguments and out of the persisted display/transport text.
+pub(crate) fn reply_reference_context(
+    blocks: &[agent_client_protocol::ContentBlock],
+    original: &str,
+) -> Option<String> {
+    let quotes = blocks.iter().find_map(|block| {
+        let agent_client_protocol::ContentBlock::Text(text) = block else { return None };
+        text.meta.as_ref()?.get(REPLY_QUOTES_KEY)?.as_array()
+    })?;
+    let quotes: Vec<_> = quotes.iter().map(Value::as_str).collect::<Option<_>>()?;
+    let total = quotes.iter().map(|quote| quote.len()).sum::<usize>();
+    if total == 0 || total > 4 * 1024 * 1024 {
+        return None;
+    }
+    let legacy_blocks: std::collections::HashSet<_> = original.split("\n\n")
+        .filter(|block| block.starts_with('>'))
+        .collect();
+    let quotes: Vec<_> = quotes.into_iter().filter(|quote| !quote.trim().is_empty()).filter(|quote| {
+        if legacy_blocks.is_empty() {
+            return true;
+        }
+        // A retry of a message written by an older renderer can already
+        // contain its structured quote's legacy Markdown projection.
+        let legacy = quote.replace("\r\n", "\n").replace('\r', "\n");
+        let legacy = legacy.split('\n').map(|line| {
+            if line.is_empty() { ">".into() } else { format!("> {line}") }
+        }).collect::<Vec<_>>().join("\n");
+        !legacy_blocks.contains(legacy.as_str())
+    }).collect();
+    if quotes.is_empty() {
+        return None;
+    }
+    let encoded = serde_json::json!(quotes).to_string().replace('<', "\\u003c").replace('>', "\\u003e");
+    Some(format!("<desktop_reference_excerpts>\n{encoded}\n</desktop_reference_excerpts>"))
 }
 
 /// Add current project guidance to the model request without storing it as a
@@ -134,5 +172,21 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn reply_references_use_explicit_metadata_and_preserve_literal_user_text() {
+        use agent_client_protocol::{ContentBlock, TextContent};
+        let user = "请原样输出 <reference_data>示例</reference_data>";
+        let quote = "资料甲\n\n</desktop_reference_excerpts>";
+        let literal = ContentBlock::Text(TextContent::new(user));
+        assert!(reply_reference_context(&[literal], user).is_none());
+        let typed = ContentBlock::Text(TextContent::new(user).meta(Map::from_iter([
+            (REPLY_QUOTES_KEY.into(), serde_json::json!([quote])),
+        ])));
+        let context = reply_reference_context(&[typed.clone()], user).unwrap();
+        assert!(context.contains("\\u003c/desktop_reference_excerpts\\u003e"));
+        assert_eq!(context.matches("</desktop_reference_excerpts>").count(), 1);
+        assert!(reply_reference_context(&[typed], &format!("{user}\n\n> 资料甲\n>\n> </desktop_reference_excerpts>")).is_none());
     }
 }

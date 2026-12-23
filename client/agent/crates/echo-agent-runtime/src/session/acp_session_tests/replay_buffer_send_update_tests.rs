@@ -742,6 +742,7 @@ async fn completed_event_releases_stream_drain_barrier() {
             let (completed, rx) = tokio::sync::oneshot::channel();
             *actor.turn_stream_drained.lock() = Some(TurnStreamDrain {
                 request_id: req.clone(),
+                prompt_id: Some("prompt-barrier".to_string()),
                 completed,
             });
             let completion = |request_id| SamplingEvent::Completed {
@@ -991,6 +992,8 @@ async fn doom_loop_recovery_stamps_capture_segments_and_counters() {
                     request_id: req.clone(),
                     attempt: 1,
                     max_retries: 2,
+                    status_code: None,
+                    backoff: std::time::Duration::ZERO,
                     kind: SamplingErrorKind::DoomLoopDetected,
                     reason: "doom loop detected: tail_repetition:8@thinking".to_string(),
                     doom_loop_triggers: Some(vec!["tail_repetition:8@thinking".to_string()]),

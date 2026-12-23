@@ -12,6 +12,12 @@ export interface DocumentExportReceipt {
   editableSourceWarning?: string;
 }
 
+export interface DocumentVerificationReceipt {
+  status: "verified_document_content" | "document_mismatch" | "document_verification_inconclusive" | "file_changed_during_readback";
+  pdfPagesRequiringVisualReview: number[];
+  officeVisualContentUnchecked: boolean;
+}
+
 const OFFICE_CREATE_TOOL = "echoagent-office__office_create";
 const OFFICE_UPDATE_TOOL = "echoagent-office__office_document_update";
 const OFFICE_REVISE_TOOL = "echoagent-office__office_revise_docx";
@@ -74,6 +80,33 @@ export function officeReceiptFromRawOutput(raw: unknown): DocumentExportReceipt 
   const text = (details as Record<string, unknown>).OkayOutput;
   if (typeof text !== "string" || text.length > 4096) return null;
   try { return validReceipt(JSON.parse(text)); } catch { return null; }
+}
+
+export function documentVerificationFromRawOutput(raw: unknown): DocumentVerificationReceipt | null {
+  const output = recordInput(raw);
+  if (output?.type !== "MCP" || output.is_error === true) return null;
+  const tool = output.tool_name;
+  const office = output.server_name === "echoagent-office"
+    && (tool === "office_verify" || tool === "echoagent-office__office_verify");
+  const desktop = output.server_name === "echoagent-automation"
+    && (tool === "computer_verify_document" || tool === "echoagent-automation__computer_verify_document");
+  if (!office && !desktop) return null;
+  const encoded = recordInput(output.output)?.OkayOutput;
+  if (typeof encoded !== "string" || encoded.length > 64 * 1024) return null;
+  try {
+    const receipt = recordInput(JSON.parse(encoded));
+    const status = receipt?.status;
+    if ((status !== "verified_document_content" && status !== "document_mismatch"
+      && status !== "document_verification_inconclusive" && status !== "file_changed_during_readback")
+      || receipt?.verified !== (status === "verified_document_content")) return null;
+    const pages = receipt.pdfPagesRequiringVisualReview;
+    return {
+      status,
+      pdfPagesRequiringVisualReview: Array.isArray(pages)
+        ? pages.filter((page): page is number => Number.isSafeInteger(page) && page >= 1).slice(0, 1000) : [],
+      officeVisualContentUnchecked: receipt.officeVisualContentUnchecked === true,
+    };
+  } catch { return null; }
 }
 
 export function exportDocument(

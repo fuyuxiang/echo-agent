@@ -1385,6 +1385,11 @@ impl acp::Agent for MvpAgent {
             if let Some(ref c) = cancellation_category {
                 payload["cancellationCategory"] = serde_json::json!(c);
             }
+            if let Some(status) = mapped.as_ref().err()
+                .and_then(crate::sampling::error::http_status_from_error)
+            {
+                payload["modelStatusCode"] = serde_json::json!(status);
+            }
             let params = serde_json::value::to_raw_value(&payload)
                 .expect("prompt_complete params serialization");
             self.gateway

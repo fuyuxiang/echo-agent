@@ -12,6 +12,7 @@ const numeric = value => {
   ensure(typeof value === "number" && Number.isFinite(value), "数值必须是有限数字");
   return value;
 };
+const conditionalFunctions = new Set(["SUMIF", "SUMIFS", "COUNTIF", "COUNTIFS"]);
 class FormulaValueError extends Error {}
 function roundDecimal(value, places) {
   ensure(Number.isInteger(places) && Math.abs(places) <= 12, "ROUND 参数无效");
@@ -38,6 +39,13 @@ const cellAddress = value => {
   ensure(column <= 16384 && row <= 1048576, "单元格超出 Excel 范围");
   return { address: cell, row, column };
 };
+function rangeEndAddress(start, rows, columns) {
+  let label = "";
+  for (let column = start.column + columns - 1; column > 0; column = Math.floor((column - 1) / 26)) {
+    label = String.fromCharCode(65 + (column - 1) % 26) + label;
+  }
+  return label + (start.row + rows - 1);
+}
 function range(sheet, source) {
   const parts = text(source, 64).split(":");
   ensure(parts.length <= 2, "范围必须是 A1 或 A1:B5");
@@ -79,7 +87,8 @@ function formulaTree(formula) {
       if (peek() !== ")") do { args.push(comparison()); if (peek() !== ",") break; take(","); } while (true);
       take(")");
       const fn = token.toUpperCase();
-      ensure(["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ROUND", "IF", "IFERROR", "ABS", "MEDIAN", "PRODUCT"].includes(fn), "不支持的公式函数：" + fn);
+      ensure(["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "ROUND", "IF", "IFERROR", "ABS", "MEDIAN", "PRODUCT"].includes(fn)
+        || conditionalFunctions.has(fn), "不支持的公式函数：" + fn);
       ensure(fn === "IF" ? args.length >= 2 && args.length <= 3
         : fn === "ABS" ? args.length === 1 : ["ROUND", "IFERROR"].includes(fn) ? args.length === 2 : args.length >= 1, fn + " 参数数量无效");
       node = { fn, args };
@@ -100,6 +109,90 @@ function formulaTree(formula) {
   const tree = comparison();
   ensure(at === tokens.length, "公式存在多余内容");
   return tree;
+}
+
+// Excel's wildcards must not turn a cell criterion into an arbitrary regex.
+function wildcardMatcher(pattern) {
+  const tokens = Array.from(pattern.matchAll(/~[~?*]|[?*]|./gsu), token => token[0]);
+  return value => {
+    const chars = Array.from(value);
+    let at = 0, from = 0, star = -1, retry = 0;
+    while (at < chars.length) {
+      const token = tokens[from];
+      if (token === "*") { star = from++; retry = at; }
+      else if (token === "?" || token?.replace(/^~(?=[~?*])/, "") === chars[at]) { at++; from++; }
+      else if (star >= 0) { from = star + 1; at = ++retry; }
+      else return false;
+    }
+    return tokens.slice(from).every(token => token === "*");
+  };
+}
+
+function criterionMatcher(criterion) {
+  ensure(criterion == null || ["string", "number", "boolean"].includes(typeof criterion), "汇总条件须为单个值");
+  const match = typeof criterion === "string" ? /^(<=|>=|<>|=|<|>)([\s\S]*)$/.exec(criterion) : null;
+  const operator = match?.[1] ?? "=";
+  const normalize = value => {
+    if (value == null) return "";
+    if (typeof value !== "string") return value;
+    const trimmed = value.trim();
+    return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed) && Number.isFinite(Number(trimmed))
+      ? Number(trimmed) : value.toLowerCase();
+  };
+  const expected = normalize(match ? match[2] : criterion);
+  const wildcard = typeof expected === "string" && /[~?*]/.test(expected) && ["=", "<>"].includes(operator)
+    ? wildcardMatcher(expected) : null;
+  return value => {
+    const actual = normalize(value);
+    const equal = wildcard ? typeof value === "string" && wildcard(value.toLowerCase()) : actual === expected;
+    if (operator === "=") return equal;
+    if (operator === "<>") return !equal;
+    if (typeof actual !== typeof expected) return false;
+    if (operator === ">") return actual > expected;
+    if (operator === ">=") return actual >= expected;
+    if (operator === "<") return actual < expected;
+    return actual <= expected;
+  };
+}
+
+function conditionalAggregate(fn, nodes, evaluate) {
+  const [first, ...tail] = nodes;
+  const ranges = fn === "SUMIFS" ? tail : fn === "SUMIF" ? nodes.slice(0, 2) : nodes;
+  ensure(ranges.length >= 2 && ranges.length % 2 === 0
+    && (fn !== "SUMIF" || nodes.length <= 3) && (fn !== "COUNTIF" || nodes.length === 2), fn + " 参数数量无效");
+  const sumNode = fn === "SUMIFS" ? first : fn === "SUMIF" ? nodes[2] ?? first : undefined;
+  const readRange = node => {
+    ensure(node?.ref, fn + " 需要单元格引用作为范围");
+    const start = cellAddress(node.ref.slice(node.ref.lastIndexOf("!") + 1));
+    const end = node.end ? cellAddress(node.end) : start;
+    const value = evaluate(node);
+    return { rows: end.row - start.row + 1, columns: end.column - start.column + 1,
+      values: Array.isArray(value) ? value : [value] };
+  };
+  const conditions = [];
+  for (let index = 0; index < ranges.length; index += 2) {
+    const criterionNode = ranges[index + 1];
+    const criterion = evaluate(criterionNode);
+    // A reference to a blank cell is the numeric criterion zero in Excel.
+    const expected = criterion == null && criterionNode.ref && !criterionNode.end ? 0 : criterion;
+    conditions.push({ ...readRange(ranges[index]), matches: criterionMatcher(expected) });
+  }
+  const { rows, columns, values } = conditions[0];
+  // SUMIF takes the area starting at the first cell of sum_range and
+  // uses the criteria range dimensions. SUMIFS requires equal shapes.
+  const amounts = sumNode && readRange(fn === "SUMIF" && nodes.length === 3 && sumNode.ref ? {
+    ref: sumNode.ref,
+    end: rangeEndAddress(cellAddress(sumNode.ref.slice(sumNode.ref.lastIndexOf("!") + 1)), rows, columns),
+  } : sumNode);
+  ensure([...conditions, ...(amounts ? [amounts] : [])].every(range => range.rows === rows && range.columns === columns), fn + " 的范围尺寸必须一致");
+  let result = 0;
+  for (let index = 0; index < values.length; index++) {
+    if (conditions.every(condition => condition.matches(condition.values[index]))) {
+      const amount = amounts ? amounts.values[index] : 1;
+      if (typeof amount === "number") result = numeric(result + amount);
+    }
+  }
+  return result;
 }
 
 function calculate(book) {
@@ -130,6 +223,7 @@ function calculate(book) {
       if (n.fn) {
         if (n.fn === "IF") { const condition = scalar(evaluate(n.args[0])); ensure(["boolean", "number"].includes(typeof condition), "IF 条件必须是布尔值或数值"); return condition ? evaluate(n.args[1]) : n.args[2] ? evaluate(n.args[2]) : false; }
         if (n.fn === "IFERROR") { ensure(n.args.length === 2, "IFERROR 需要 2 个参数"); try { return evaluate(n.args[0]); } catch (e) { if (!(e instanceof FormulaValueError)) throw e; return evaluate(n.args[1]); } }
+        if (conditionalFunctions.has(n.fn)) return conditionalAggregate(n.fn, n.args, evaluate);
         const args = n.args.map(evaluate);
         if (n.fn === "ABS") return Math.abs(numeric(scalar(args[0])));
         if (n.fn === "ROUND") return roundDecimal(numeric(scalar(args[0])), args[1]);

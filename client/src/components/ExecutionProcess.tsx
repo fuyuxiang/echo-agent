@@ -13,7 +13,10 @@ import { isLatestDocumentProgress, type DocumentProgress } from "@/lib/document-
 import { executionStages } from "@/lib/execution-stages";
 import { useTheme } from "./ThemeProvider";
 import { WaitingIndicator } from "./WaitingIndicator";
-import type { MessagePart, ToolCallView } from "@/stores/session-store";
+import { modelRetryLabel } from "./LoadingRow";
+import { createMarkdownFindReader } from "./markdown/Markdown";
+import { highlightSegments } from "@/lib/extract-text";
+import type { ChatMessage, MessagePart, ToolCallView } from "@/stores/session-store";
 import { activeToolLabel, formatProcessDuration } from "@/lib/execution-process";
 import { findToolRecoveries } from "@/lib/tool-recovery";
 import type { KnowledgeTurnTrace } from "@/stores/knowledge-store";
@@ -46,8 +49,11 @@ interface ExecutionProcessProps {
   hasFinalAnswer?: boolean;
   generatingAnswer?: boolean;
   waitingReason?: string;
+  modelRetry?: ChatMessage["modelRetry"];
   markdownConfig?: MarkdownConfig;
   findQuery?: string;
+  findProcessMatch?: boolean;
+  findProcessSelection?: number;
   onOpenTool?: (tool: ToolCallView) => void;
   onOpenToolPath?: (tool: ToolCallView, path: string) => void;
   knowledgeTrace?: KnowledgeTurnTrace;
@@ -201,7 +207,8 @@ export function ExecutionProcess({
   sessionId, messageId, cwd, automationStatus, parts, active: messageActive, autoExpand = false, onReview, currentStageTitle,
   startedAt, completedAt, lastActivityAt, agentResult, showElapsed = true, showRecords = true,
   hasResultFeedback = false, hasFinalAnswer = false, generatingAnswer = false,
-  waitingReason: requestedWaitingReason, markdownConfig, findQuery, onOpenTool, onOpenToolPath,
+  waitingReason: requestedWaitingReason, modelRetry, markdownConfig, findQuery, findProcessMatch,
+  findProcessSelection, onOpenTool, onOpenToolPath,
   knowledgeTrace, onOpenKnowledgePath, revealRequest = 0,
 }: ExecutionProcessProps) {
   // Native work can continue after the model turn. Keep its actual lifecycle
@@ -227,9 +234,15 @@ export function ExecutionProcess({
   const previousActive = useRef(active);
   const previousAutomaticOpen = useRef(shouldAutoOpen);
   const [collapsedSearch, setCollapsedSearch] = useState<string>();
-  const searchMatch = Boolean(findQuery && parts.some(part => part.kind === "text"
-    && part.phase !== "commentary" && part.text.toLocaleLowerCase().includes(findQuery.toLocaleLowerCase())));
-  const expanded = open || searchMatch && collapsedSearch !== findQuery;
+  const searchMatch = useMemo(() => {
+    if (!findQuery) return false;
+    if (findProcessMatch !== undefined) return findProcessMatch;
+    const read = createMarkdownFindReader(markdownConfig);
+    return parts.some(part => part.kind === "text" && part.phase !== "commentary"
+      && read(part.text).some(text => highlightSegments(text, findQuery).some(segment => segment.hit)));
+  }, [findQuery, findProcessMatch, markdownConfig, parts]);
+  const searchSelection = JSON.stringify([findQuery, findProcessSelection]);
+  const expanded = open || searchMatch && collapsedSearch !== searchSelection;
   const [now, setNow] = useState(Date.now);
   const [resumedAt, setResumedAt] = useState(0);
   const previousWaiting = useRef(waitingReason);
@@ -315,7 +328,8 @@ export function ExecutionProcess({
   if (waitingReason) title = requestedWaitingReason ? undefined : waitingReason;
   else if (automationStatus && showNativeStatus) title = computerTaskLabel(automationStatus);
   else if (active) {
-    if (finalAnswerStarted) title = generatingAnswer ? "正在生成回复" : "正在整理结果";
+    if (modelRetry) title = modelRetryLabel(modelRetry, now);
+    else if (finalAnswerStarted) title = generatingAnswer ? "正在生成回复" : "正在整理结果";
     else if (longWait) title = idleMs >= 90_000 && waitingFor === "模型"
       ? "模型暂未响应，可停止后继续" : `正在等待${waitingFor}返回`;
     else if (knowledgeTrace?.personal?.state === "searching") title = "正在检索个人知识库";
@@ -331,7 +345,7 @@ export function ExecutionProcess({
   }
   const duration = showElapsed && startedAt != null && (active || completedAt != null)
     ? formatProcessDuration((active ? now : completedAt!) - startedAt, { spaced: true }) : null;
-  const timeLabel = duration && `${active ? "已用时" : "用时"} ${duration}`;
+  const timeLabel = duration && `${active ? "本轮已用时" : "本轮用时"} ${duration}`;
   const showMotion = active && !waitingReason;
   const state = waitingReason ? "waiting"
     : active ? "running"
@@ -349,7 +363,7 @@ export function ExecutionProcess({
     onReview?.();
     const next = !expanded;
     userToggled.current = true;
-    setCollapsedSearch(!next && searchMatch ? findQuery : undefined);
+    setCollapsedSearch(!next && searchMatch ? searchSelection : undefined);
     rememberExecutionDisclosureChoice(sessionId, messageId, next);
     setOpen(next);
   };

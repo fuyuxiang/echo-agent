@@ -7,6 +7,7 @@ import type { SearchHit, SessionSummary } from "@/lib/types";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { TrayActionCancelled } from "@/lib/desktop-tray-connection";
 import { isManagedTaskWorkspace, shortWorkspacePath } from "@/lib/display-path";
+import { highlightSegments } from "@/lib/extract-text";
 
 const FULL_TEXT_PAGE_SIZE = 30;
 const MAX_AUTO_SEARCH_PAGES = 5;
@@ -19,6 +20,14 @@ function SearchWorkspace({ cwd, homeCwd }: { cwd?: string; homeCwd?: string }) {
       {cwd && <span className="sr-only">{cwd}</span>}
     </>
   );
+}
+
+function SearchSnippet({ hit, query }: { hit: SearchHit; query: string }) {
+  const segments = hit.snippetSegments
+    ?? highlightSegments(hit.snippet ?? "", query.trim()).map(({ text, hit }) => [text, hit] as const);
+  return <span className="conversation-search-modal__item-snippet">
+    {segments.map(([text, matched], index) => matched ? <mark key={index}>{text}</mark> : text)}
+  </span>;
 }
 
 /**
@@ -370,7 +379,7 @@ export function SearchOverlay({
                         data-result-key={`session:${h.sessionId}`}
                         onClick={() => void openSession(h.sessionId, h.cwd)}
                         disabled={openingId !== null}
-                        title={h.cwd ?? h.sessionId}
+                        title={h.title || undefined}
                       >
                         <span className="conversation-search-modal__item-body">
                           <span className="conversation-search-modal__item-heading">
@@ -379,11 +388,7 @@ export function SearchOverlay({
                             </span>{" "}
                             {h.cwd && <SearchWorkspace cwd={h.cwd} homeCwd={homeCwd} />}
                           </span>
-                          {h.snippet && (
-                            <span className="conversation-search-modal__item-snippet">
-                              {h.snippet}
-                            </span>
-                          )}
+                          {(h.snippetSegments?.length || h.snippet) && <SearchSnippet hit={h} query={query} />}
                         </span>
                       </button>
                     </li>

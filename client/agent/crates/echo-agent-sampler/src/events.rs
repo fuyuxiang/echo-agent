@@ -129,6 +129,8 @@ pub enum SamplingEvent {
         request_id: RequestId,
         attempt: u32,
         max_retries: u32,
+        status_code: Option<u16>,
+        backoff: std::time::Duration,
         /// Typed retry class so consumers never have to sniff `reason`
         /// (e.g. the shell's doom-loop recovery counter).
         kind: SamplingErrorKind,

@@ -1393,8 +1393,10 @@ impl SessionActor {
             echo_agent_sampler::RequestId::random()
         };
         let (completed, stream_drained_rx) = tokio::sync::oneshot::channel();
+        let prompt_id = self.current_prompt_id.lock().ok().and_then(|id| id.clone());
         *self.turn_stream_drained.lock() = Some(TurnStreamDrain {
             request_id: request_id.clone(),
+            prompt_id,
             completed,
         });
         let _barrier = DrainBarrier {

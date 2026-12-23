@@ -505,8 +505,8 @@ export function BrowserPreview({
         showFind();
       }
     }}>
-      <div className="browser-preview__tab-strip">
-        <div className="browser-preview__tabs" aria-label="网页标签" hidden={Boolean(onTabsChange)}>
+      {!onTabsChange && <div className="browser-preview__tab-strip">
+        <div className="browser-preview__tabs" aria-label="网页标签">
           {view?.tabs.map(tab => (
             <div className="browser-preview__tab" key={tab.id}>
               <button type="button" aria-pressed={tab.id === view.activeId} title={tab.url} disabled={busy || sharedBusy}
@@ -518,13 +518,11 @@ export function BrowserPreview({
             </div>
           ))}
         </div>
-        <button type="button" className="browser-preview__nav-btn" aria-label="网页工具" title="网页工具"
-          aria-expanded={tools} onClick={() => setTools(!tools)}><MoreHorizontal size={16} aria-hidden="true" /></button>
         <button type="button" className="browser-preview__nav-btn" aria-label="新建网页标签" title="新建网页标签"
           disabled={busy || !ready || !webAvailable || sharedBusy} onClick={() => { setPermission(null); void run({ kind: "new" }); }}>
           <AddIcon size="sm" />
         </button>
-      </div>
+      </div>}
       <form className="browser-preview__toolbar" onSubmit={event => {
         event.preventDefault();
         if (!normalized || busy || sharedBusy) return;
@@ -550,6 +548,8 @@ export function BrowserPreview({
           disabled={!normalized || (!ready && webAvailable) || busy || sharedBusy}><ArrowRight size={16} aria-hidden="true" /></button>
         <button type="button" className="browser-preview__nav-btn" aria-label="在系统浏览器中打开" title="在系统浏览器中打开"
           disabled={!normalized && !externalArtifactPath} onClick={openExternally}><ExternalLink size={16} aria-hidden="true" /></button>
+        <button type="button" className="browser-preview__nav-btn" aria-label="网页工具" title="网页工具"
+          aria-expanded={tools} onClick={() => setTools(!tools)}><MoreHorizontal size={16} aria-hidden="true" /></button>
       </form>
       {tools && <div className="browser-preview__status browser-preview__status-actions browser-preview__tools" role="group" aria-label="网页工具">
         <button type="button" disabled={!hasPage || sharedBusy} onClick={showFind}><Search size={14} /> 页内查找</button>

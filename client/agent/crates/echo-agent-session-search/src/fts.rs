@@ -77,6 +77,7 @@ pub struct SessionSearchRow {
     pub score: f32,
     pub matched_fields: Vec<String>,
     pub snippet: Option<String>,
+    pub snippet_segments: Option<Vec<(String, bool)>>,
 }
 
 /// Result of a `SessionSearchIndex::query()` call.
@@ -659,6 +660,10 @@ impl SessionSearchIndex {
             if match_range.is_some() {
                 matched_fields.push("content".into());
             }
+            let (snippet, snippet_segments) = search_snippet(
+                match_range.filter(|_| include_content)
+                    .map(|(start, end)| substring_snippet(&content, start, end)),
+            );
             Ok(SessionSearchRow {
                 session_id: row.get(0)?,
                 cwd: row.get(1)?,
@@ -666,9 +671,8 @@ impl SessionSearchIndex {
                 updated_at_unix: row.get(3)?,
                 score: 0.0,
                 matched_fields,
-                snippet: match_range
-                    .filter(|_| include_content)
-                    .map(|(start, end)| substring_snippet(&content, start, end)),
+                snippet,
+                snippet_segments,
             })
         })?;
         let mut results = rows.collect::<Result<Vec<_>, _>>()?;
@@ -724,6 +728,7 @@ impl SessionSearchIndex {
                 score: 1.0,
                 matched_fields: vec!["session_id".to_string()],
                 snippet: None,
+                snippet_segments: None,
             })
         })?;
         let results: Vec<SessionSearchRow> = rows.collect::<Result<_, _>>()?;
@@ -757,7 +762,7 @@ impl SessionSearchIndex {
         )?;
 
         let snippet_expr = if include_content {
-            "snippet(session_docs_fts, 1, '[', ']', ' … ', 18)"
+            "snippet(session_docs_fts, 1, '\x01', '\x02', ' … ', 18)"
         } else {
             "NULL"
         };
@@ -790,7 +795,7 @@ impl SessionSearchIndex {
                 let title: String = row.get("title")?;
                 let updated_at_unix: i64 = row.get("updated_at")?;
                 let rank: f64 = row.get("rank")?;
-                let snippet: Option<String> = row.get("snippet")?;
+                let (snippet, snippet_segments) = search_snippet(row.get("snippet")?);
                 let hl_title: String = row.get("hl_title")?;
                 let hl_content: String = row.get("hl_content")?;
 
@@ -819,6 +824,7 @@ impl SessionSearchIndex {
                     score,
                     matched_fields,
                     snippet,
+                    snippet_segments,
                 })
             },
         )?;
@@ -910,13 +916,39 @@ fn substring_snippet(text: &str, start: usize, end: usize) -> String {
         .nth(80)
         .map_or(text.len(), |(index, _)| end + index);
     format!(
-        "{}{}[{}]{}{}",
+        "{}{}\x01{}\x02{}{}",
         if left > 0 { "… " } else { "" },
         &text[left..start],
         &text[start..end],
         &text[end..right],
         if right < text.len() { " …" } else { "" }
     )
+}
+
+type SearchSnippet = (Option<String>, Option<Vec<(String, bool)>>);
+
+fn search_snippet(marked: Option<String>) -> SearchSnippet {
+    let Some(marked) = marked else { return (None, None) };
+    let mut segments = Vec::new();
+    let mut legacy = String::new();
+    let mut rest = marked.as_str();
+    while let Some((before, tail)) = rest.split_once('\x01') {
+        let Some((hit, after)) = tail.split_once('\x02') else { break };
+        if !before.is_empty() {
+            legacy.push_str(before);
+            segments.push((before.into(), false));
+        }
+        legacy.push('[');
+        legacy.push_str(hit);
+        legacy.push(']');
+        segments.push((hit.into(), true));
+        rest = after;
+    }
+    if !rest.is_empty() {
+        legacy.push_str(rest);
+        segments.push((rest.into(), false));
+    }
+    (Some(legacy), Some(segments))
 }
 
 /// True when `query` is a UUID or a hyphenated hex prefix long enough to be
@@ -1549,6 +1581,19 @@ mod tests {
         let qr = index.query("borrow checker", None, 10, 0, true).unwrap();
         assert_eq!(qr.results.len(), 1);
         assert!(qr.results[0].snippet.is_some());
+    }
+
+    #[test]
+    fn snippet_segments_keep_real_stem_matches_and_literal_brackets() {
+        let tmp = TempDir::new().unwrap();
+        let index = open(&tmp);
+        index.upsert_doc(&test_doc("s1", "Performance", "reuse the [cache] for repeated rendering")).unwrap();
+        let result = index.query("caches rendering", None, 10, 0, true).unwrap();
+        let segments = result.results[0].snippet_segments.as_ref().unwrap();
+        assert_eq!(segments.iter().filter(|(_, matched)| *matched)
+            .map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["cache", "rendering"]);
+        assert_eq!(segments.iter().map(|(text, _)| text.as_str()).collect::<String>(),
+            "reuse the [cache] for repeated rendering");
     }
 
     #[test]

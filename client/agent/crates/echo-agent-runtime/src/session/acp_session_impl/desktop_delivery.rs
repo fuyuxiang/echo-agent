@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -31,6 +32,10 @@ pub(super) struct DesktopDelivery {
     #[serde(skip)]
     pub verification_error: Option<String>,
     prompt_id: String,
+    /// Host clock at turn admission; used only to mark declared files changed
+    /// during this turn without elevating them to verified receipts.
+    #[serde(skip)]
+    turn_started: Option<SystemTime>,
     pub(super) goal_id: Option<String>,
     // Only one goal can be suspended. Ordinary turns must not inherit its
     // permissions, refusals, or file receipts.
@@ -71,6 +76,7 @@ impl DesktopDelivery {
         }
         self.continuing = continuing;
         self.prompt_id = id.to_owned();
+        self.turn_started = Some(SystemTime::now());
         self.desktop = true;
         self
     }
@@ -217,6 +223,10 @@ impl DesktopDelivery {
     }
 
     pub(super) fn record_write(&mut self, path: &Path, digest: Option<String>) {
+        // Tool targets may keep the Windows verbatim prefix from the raw session
+        // cwd, while `workspace` (and persisted keys) are simplified.
+        let path = dunce::simplified(path);
+        let path: &Path = &path;
         if !path.starts_with(&self.workspace) {
             return;
         }
@@ -224,9 +234,10 @@ impl DesktopDelivery {
         self.write_hashes.remove(path);
         self.written_by.remove(path);
         let Some(digest) = digest else { return };
-        self.recent_writes.insert(path.to_owned(), digest.clone());
+        self.recent_writes
+            .insert(path.to_path_buf(), digest.clone());
         if self.receipts.contains_key(path) || self.expected_outputs.iter().any(|p| p == path) {
-            self.write_hashes.insert(path.to_owned(), digest);
+            self.write_hashes.insert(path.to_path_buf(), digest);
             self.written_by
                 .insert(path.to_path_buf(), self.prompt_id.clone());
         }
@@ -270,7 +281,7 @@ impl DesktopDelivery {
         folder: &Path,
         session: &str,
         verified: &[PathBuf],
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<Vec<PathBuf>> {
         let candidates = self
             .unverified_paths(verified)
             .into_iter()
@@ -283,6 +294,7 @@ impl DesktopDelivery {
             session,
             &self.prompt_id,
             &candidates,
+            self.turn_started,
         )
     }
 
@@ -301,15 +313,42 @@ impl DesktopDelivery {
             .collect()
     }
 
+    fn display_path(&self, path: &Path) -> String {
+        path.strip_prefix(&self.workspace)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    }
+
+    #[cfg(test)]
     pub(super) fn unverified(&self, verified: &[PathBuf]) -> Vec<String> {
         self.unverified_paths(verified)
             .into_iter()
-            .map(|p| {
-                p.strip_prefix(&self.workspace)
-                    .unwrap_or(p)
-                    .display()
-                    .to_string()
-            })
+            .map(|p| self.display_path(p))
+            .collect()
+    }
+
+    pub(super) fn missing_declared_outputs(&self) -> Vec<String> {
+        if self.plan_only {
+            return Vec::new();
+        }
+        self.expected_outputs
+            .iter()
+            .filter(|p| !echo_agent_tools::desktop_outputs::readable(p))
+            .map(|p| self.display_path(p))
+            .collect()
+    }
+
+    pub(super) fn missing_declared(
+        &self,
+        verified: &[PathBuf],
+        observed: &[PathBuf],
+    ) -> Vec<String> {
+        self.unverified_paths(verified)
+            .into_iter()
+            .filter(|p| !observed.contains(*p))
+            .filter(|p| !echo_agent_tools::desktop_outputs::readable(p))
+            .map(|p| self.display_path(p))
             .collect()
     }
 
@@ -318,16 +357,18 @@ impl DesktopDelivery {
             serde_json::from_str(result).map_err(|_| "无效的文件回执")?;
         let saved = Path::new(receipt["path"].as_str().ok_or("缺少文件路径")?);
         let digest = receipt["sha256"].as_str().ok_or("缺少文件摘要")?;
+        let path = dunce::simplified(path);
+        let path: &Path = &path;
         if !path.starts_with(&self.workspace)
-            || dunce::simplified(saved) != path
+            || dunce::simplified(saved).as_os_str() != path.as_os_str()
             || digest.len() != 64
             || !digest.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err("文件回执与实际操作不匹配");
         }
-        self.receipts
-            .insert(path.into(), digest.to_ascii_lowercase());
-        self.record_write(path, Some(digest.to_ascii_lowercase()));
+        let digest = digest.to_ascii_lowercase();
+        self.receipts.insert(path.to_path_buf(), digest.clone());
+        self.record_write(path, Some(digest));
         Ok(())
     }
 
@@ -691,6 +732,71 @@ mod tests {
             .publish_outputs(observe(), &root)
             .unwrap()
             .is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_write_and_receipt_paths_match_simplified_workspace() {
+        use echo_agent_tools::desktop_outputs::Observation;
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let verbatim = |path: &Path| PathBuf::from(format!(r"\\?\{}", path.display()));
+        let path = root.join("report.txt");
+        let target = verbatim(&path);
+        assert_ne!(target, path);
+
+        let mut d = DesktopDelivery::default().begin_turn(&root, "a", None);
+        d.declare_outputs(&["report.txt".into()]).unwrap();
+        let observation = Observation::begin(&root, &[]).unwrap();
+        std::fs::write(&path, "hello").unwrap();
+        d.record_write(&target, Some(hash(b"hello")));
+        assert!(d.written_by.contains_key(&path));
+        let verified = d.publish_outputs(observation, &root).unwrap();
+        assert_eq!(verified, vec![path.clone()]);
+        assert!(d.unverified(&verified).is_empty());
+
+        let mut receipt = DesktopDelivery::default().begin_turn(&root, "b", None);
+        receipt.declare_outputs(&["receipt.txt".into()]).unwrap();
+        let receipt_path = root.join("receipt.txt");
+        std::fs::write(&receipt_path, "ok").unwrap();
+        let expected = hash(b"ok");
+        let payload = serde_json::json!({"path": receipt_path, "sha256": expected}).to_string();
+        receipt
+            .record_receipt(&verbatim(&receipt_path), &payload)
+            .unwrap();
+        assert_eq!(
+            receipt.receipts.get(&receipt_path).map(String::as_str),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
+    fn observed_script_output_is_displayable_but_never_journaled() {
+        use echo_agent_tools::desktop_outputs::{Observation, list, list_for_display};
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let folder = temp.path().join("session");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut d = DesktopDelivery::default().begin_turn(&root, "p", None);
+        d.declare_outputs(&["chart.png".into()]).unwrap();
+        let observation = Observation::begin(&root, &[]).unwrap();
+        let path = root.join("chart.png");
+        std::fs::write(&path, "png").unwrap();
+        let verified = d.publish_outputs(observation, &folder).unwrap();
+        assert!(verified.is_empty());
+        let observed = d.publish_review(&folder, "s", &verified).unwrap();
+        assert_eq!(observed, vec![path.clone()]);
+        let rows = list_for_display(&folder, &root).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].pending_verification && !rows[0].output.removed);
+        assert!(list(&folder, &root).unwrap().is_empty());
+        assert!(d.missing_declared(&verified, &observed).is_empty());
+        assert!(d.missing_declared_outputs().is_empty());
+
+        let mut missing = DesktopDelivery::default().begin_turn(&root, "q", None);
+        missing.declare_outputs(&["missing.png".into()]).unwrap();
+        assert_eq!(missing.missing_declared_outputs(), vec!["missing.png"]);
+        assert_eq!(missing.missing_declared(&[], &[]), vec!["missing.png"]);
     }
 
     #[test]

@@ -106,6 +106,13 @@ pub(crate) async fn run_request_task(
     } else {
         resolve_max_retries(configured_max_retries)
     };
+    // Bound the foreground Desktop recovery loop even when a provider has a
+    // higher generic retry budget. User cancellation still interrupts backoff.
+    let max_retries = if config.client_identifier.as_deref() == Some("echo-agent-desktop") {
+        max_retries.min(4)
+    } else {
+        max_retries
+    };
 
     // Build the initial client. Configuration errors here are fatal
     // (no point retrying with the same broken config).
@@ -175,7 +182,7 @@ pub(crate) async fn run_request_task(
             // The failed SSE attempt never published tool calls. Resample
             // only this inference, with the same history and existing tool
             // results, using a complete response that needs no ID assembly.
-            emit_retrying(&event_tx, &request_id, 1, 1, error);
+            emit_retrying(&event_tx, &request_id, 1, 1, error, Duration::ZERO);
             let completion = tokio::select! {
                 biased;
                 _ = cancel_token.cancelled() => {
@@ -335,6 +342,7 @@ pub(crate) async fn run_request_task(
                         doom_retry_count,
                         doom_max_retries,
                         &error,
+                        backoff,
                     );
                     if sleep_or_cancel(backoff, &cancel_token).await {
                         continue;
@@ -451,7 +459,14 @@ async fn apply_retry_decision(
     match decision {
         RetryDecision::Retry { backoff } => {
             *retry_count += 1;
-            emit_retrying(event_tx, request_id, *retry_count, max_retries, err);
+            emit_retrying(
+                event_tx,
+                request_id,
+                *retry_count,
+                max_retries,
+                err,
+                backoff,
+            );
             if sleep_or_cancel(backoff, cancel_token).await {
                 true
             } else {
@@ -461,7 +476,14 @@ async fn apply_retry_decision(
         }
         RetryDecision::RetryWithBackoff { backoff, .. } => {
             *retry_count += 1;
-            emit_retrying(event_tx, request_id, *retry_count, max_retries, err);
+            emit_retrying(
+                event_tx,
+                request_id,
+                *retry_count,
+                max_retries,
+                err,
+                backoff,
+            );
             if sleep_or_cancel(backoff, cancel_token).await {
                 true
             } else {
@@ -512,12 +534,26 @@ async fn apply_retry_decision(
             );
             emit_images_stripped(event_tx, request_id, stripped_urls, reason);
             *retry_count += 1;
-            emit_retrying(event_tx, request_id, *retry_count, max_retries, err);
+            emit_retrying(
+                event_tx,
+                request_id,
+                *retry_count,
+                max_retries,
+                err,
+                Duration::ZERO,
+            );
             true
         }
         RetryDecision::RetryWithClientRebuild { backoff } => {
             *retry_count += 1;
-            emit_retrying(event_tx, request_id, *retry_count, max_retries, err);
+            emit_retrying(
+                event_tx,
+                request_id,
+                *retry_count,
+                max_retries,
+                err,
+                backoff,
+            );
             if !sleep_or_cancel(backoff, cancel_token).await {
                 handle_cancellation(event_tx, request_id, completion_tx);
                 return false;
@@ -1004,12 +1040,15 @@ fn emit_retrying(
     attempt: u32,
     max_retries: u32,
     err: &SamplingError,
+    backoff: Duration,
 ) {
     let info = SamplingErrorInfo::from(err);
     let _ = event_tx.send(SamplingEvent::Retrying {
         request_id: request_id.clone(),
         attempt,
         max_retries,
+        status_code: info.status_code,
+        backoff,
         kind: info.kind,
         reason: err.to_string(),
         doom_loop_triggers: info.doom_loop_triggers,

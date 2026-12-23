@@ -29,6 +29,7 @@ import { Button } from "./Button";
 import { AttachmentList } from "./AttachmentList";
 import { useTheme } from "./ThemeProvider";
 import type { ChatMessage, ToolCallView } from "@/stores/session-store";
+import type { InlineMessageDraft } from "@/stores/sessions-store";
 import { openLocalPath } from "@/lib/agent-client";
 import {
   attachmentBasename,
@@ -110,6 +111,9 @@ type MessageEdit = {
   active: boolean;
   sendDisabled: boolean;
   document?: { title: string; selectedText: string };
+  draft?: InlineMessageDraft;
+  onDraftChange?: (draft: InlineMessageDraft) => void;
+  takeFocus?: () => boolean;
   onOpen: () => void;
   onClose: () => void;
   onSend: (text: string, attachments: string[]) => boolean | void | Promise<boolean | void>;
@@ -123,8 +127,8 @@ function InlineMessageEditor({ initialText, initialAttachments, replyQuotes, cwd
   edit: MessageEdit;
   onCancel: () => void;
 }) {
-  const [text, setText] = useState(initialText);
-  const [attachments, setAttachments] = useState(initialAttachments);
+  const [text, setText] = useState(edit.draft?.text ?? initialText);
+  const [attachments, setAttachments] = useState(edit.draft?.attachments ?? initialAttachments);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
@@ -137,7 +141,7 @@ function InlineMessageEditor({ initialText, initialAttachments, replyQuotes, cwd
 
   useLayoutEffect(() => {
     const field = input.current;
-    if (!field) return;
+    if (!field || edit.takeFocus?.() === false) return;
     field.focus({ preventScroll: true });
     field.setSelectionRange(field.value.length, field.value.length);
   }, []);
@@ -192,11 +196,19 @@ function InlineMessageEditor({ initialText, initialAttachments, replyQuotes, cwd
       }
     }}>
     {replyQuotes?.length ? <div className="msg__reply-quotes"><ReplyQuotes quotes={replyQuotes} /></div> : null}
-    <AttachmentList paths={attachments} cwd={cwd} onRemove={sending ? undefined
-      : (path) => setAttachments((files) => files.filter((file) => file !== path))} />
+    <AttachmentList paths={attachments} cwd={cwd} onRemove={sending ? undefined : (path) => {
+      const next = attachments.filter(file => file !== path);
+      setAttachments(next);
+      edit.onDraftChange?.({ text, attachments: next });
+    }} />
     <textarea ref={input} className="msg__inline-edit-input" aria-label="编辑消息内容" aria-describedby={sendDescription ? descriptionId : undefined} rows={1}
       placeholder="补充消息内容…" value={text} readOnly={sending}
-      onChange={(event) => { setText(event.target.value); setError(""); }} />
+      onChange={(event) => {
+        const next = event.target.value;
+        setText(next);
+        edit.onDraftChange?.({ text: next, attachments });
+        setError("");
+      }} />
     {sendDescription && <p className="msg__inline-edit-description" id={descriptionId}>{sendDescription}</p>}
     <div className="msg__inline-edit-footer">
       {error && <span className="msg__inline-edit-error" role="alert">{error}</span>}
@@ -252,6 +264,8 @@ export const MessageItem = memo(function MessageItem({
   latest = false,
   onToast,
   findQuery,
+  findProcessMatch,
+  findProcessSelection,
   authorName,
   autoExpandProcess = false,
   onReviewProcess,
@@ -315,6 +329,8 @@ export const MessageItem = memo(function MessageItem({
   latest?: boolean;
   /** 会话内查找的当前关键词,Markdown 渲染时把命中处染出。 */
   findQuery?: string;
+  findProcessMatch?: boolean;
+  findProcessSelection?: number;
 }) {
   const { theme } = useTheme();
   const editTrigger = useRef<HTMLButtonElement>(null);
@@ -590,7 +606,7 @@ export const MessageItem = memo(function MessageItem({
         </div> : <span className="sr-only">EchoPilot</span>)}
         <div className="msg__body">
           {streaming && waitingForModel && !runtimeError && !message.complete && message.parts.length === 0 && !hasExecutionProcess && (
-            <LoadingRow key={`${sessionId}:${message.id}`} startedAt={message.startedAt} showElapsed={!assistantChat} />
+            <LoadingRow key={`${sessionId}:${message.id}`} startedAt={message.startedAt} showElapsed={!assistantChat} modelRetry={message.modelRetry} />
           )}
           {assistantGroups && hasExecutionProcess
             && (
@@ -614,8 +630,11 @@ export const MessageItem = memo(function MessageItem({
                 hasFinalAnswer={hasFinalAnswer}
                 generatingAnswer={generatingInProcess}
                 waitingReason={waitingReason}
+                modelRetry={streaming ? message.modelRetry : undefined}
                 markdownConfig={markdownConfig}
                 findQuery={findQuery}
+                findProcessMatch={findProcessMatch}
+                findProcessSelection={findProcessSelection}
                 onOpenTool={onOpenTool}
                 onOpenToolPath={onOpenArtifact ? (tool, path) => onOpenArtifact({
                   id: path, path, kind: tool.kind, title: tool.title, toolCallId: tool.toolCallId, status: tool.status,
@@ -633,7 +652,7 @@ export const MessageItem = memo(function MessageItem({
           {deliveryFiles && onOpenArtifact &&
             <DeliveryCards files={deliveryFiles} cwd={cwd} onOpen={onOpenArtifact} onToast={onToast} />}
           {generatingAnswer && !generatingInProcess && (
-            <LoadingRow startedAt={message.startedAt} writing showElapsed={!assistantChat} />
+            <LoadingRow startedAt={message.startedAt} writing showElapsed={!assistantChat} modelRetry={message.modelRetry} />
           )}
           {notice && <div className={`execution-notice execution-notice--${notice.tone}`} role={notice.tone === "neutral" ? "status" : "alert"}>
             <NoticeIcon className="execution-notice__icon" size={14} strokeWidth={1.75} aria-hidden="true" />

@@ -996,6 +996,17 @@ fn read_image_attachment(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[test]
+fn prompt_blocks_preserve_literal_reference_markers() {
+    let text = "请原样输出 <reference_data>样例</reference_data>（数据范围开始）";
+    let blocks = build_prompt_blocks(text, &[], None).unwrap();
+    let acp::ContentBlock::Text(block) = &blocks[0] else {
+        panic!("expected text")
+    };
+    assert_eq!(block.text, text);
+    assert_eq!(block.meta.as_ref().unwrap()["displayText"], text);
+}
+
 /// Build a typed ACP prompt. `displayText` and the original attachment paths
 /// live in content metadata so history replay can restore the exact user-facing
 /// bubble without exposing injected project/expert context.
@@ -1018,7 +1029,7 @@ pub(crate) fn build_prompt_blocks(
         referenced.push(format!("- @{raw}"));
     }
     let prompt_text = if referenced.is_empty() {
-        text.to_string()
+        text.to_owned()
     } else {
         format!(
             "{text}\n\n附件（图片已随消息提供，其他文件可按本次请求的范围按需查阅）：\n{}",

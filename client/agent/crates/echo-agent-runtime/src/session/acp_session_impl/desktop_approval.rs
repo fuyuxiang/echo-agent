@@ -209,6 +209,7 @@ pub(super) struct DesktopApproval {
     workspace: PathBuf,
     manager: PermissionHandle,
     verdict: std::sync::Mutex<Verdict>,
+    wait_ms: std::sync::Mutex<Option<u64>>,
     access: AccessKind,
     update: acp::ToolCallUpdate,
     paths: RequestPathContext,
@@ -248,6 +249,7 @@ impl DesktopApproval {
             workspace: actor.tool_context.cwd.as_path().to_owned(),
             manager: actor.permissions.clone(),
             verdict: Default::default(),
+            wait_ms: Default::default(),
             access: access.clone(),
             update: update.clone(),
             paths: paths.clone(),
@@ -287,6 +289,10 @@ impl DesktopApproval {
         let verdict = self.verdict.get_mut().unwrap();
         verdict.revision = revision;
         verdict.committed = desktop_permission_preference(&self.operation.owner);
+    }
+
+    pub(super) fn take_wait_ms(&self) -> Option<u64> {
+        self.wait_ms.lock().unwrap().take()
     }
 
     /// A verdict received during a transition is usable only after the host
@@ -343,6 +349,12 @@ impl DesktopApproval {
             if decision.decision != Decision::Allow {
                 return Err(ToolError::permission_denied("权限复核未通过，操作未执行")
                     .with_source(Refused::Reviewed(Box::new(decision))));
+            }
+            if let Some(ms) = decision.event.as_ref().filter(|event| event.user_prompted)
+                .and_then(|event| event.wait_ms)
+            {
+                let mut total = self.wait_ms.lock().unwrap();
+                *total = Some(total.unwrap_or(0).saturating_add(ms));
             }
             verdict = Verdict {
                 revision: decision.mode_revision,
