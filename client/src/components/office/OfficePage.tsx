@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { OfficePreview, PageVisual } from '@/lib/office-preview';
 
-export default function OfficePage({ model, index, width, thumbnail = false, onEscape, onSelectionText }: {
-  model: OfficePreview; index: number; width: number; thumbnail?: boolean; onEscape?: () => void; onSelectionText?: (text: string) => void;
+export default function OfficePage({ model, index, width, height, thumbnail = false, onEscape, onSelectionText }: {
+  model: OfficePreview; index: number; width: number; height?: number; thumbnail?: boolean; onEscape?: () => void; onSelectionText?: (text: string) => void;
 }) {
   const pdfWidth = model.kind === 'pdf' ? width : undefined;
   // Paint belongs to this request even when navigating back to the same page
@@ -36,7 +36,7 @@ export default function OfficePage({ model, index, width, thumbnail = false, onE
   const current = state?.request === request ? state : null;
   const metadata = current?.visual ?? model.pages[index];
   const ratio = metadata ? metadata.height / metadata.width : 9 / 16;
-  return <div className={`office-page office-page--${model.kind}${thumbnail ? ' office-page--thumbnail' : ''}`} style={{ width, height: width * ratio }} data-page-index={index} data-page-rendered={Boolean(ready && current?.visual)}>
+  return <div className={`office-page office-page--${model.kind}${thumbnail ? ' office-page--thumbnail' : ''}`} style={{ width, height: height ?? width * ratio }} data-page-index={index} data-page-rendered={Boolean(ready && current?.visual)}>
     {current?.error ? <span className="office-page__error" role={thumbnail ? undefined : 'alert'}>{thumbnail ? '无法预览' : current.error}</span> : <>
       {model.kind === 'pdf' ? <canvas ref={canvas} style={{ visibility: ready ? undefined : 'hidden' }} role={thumbnail ? undefined : 'img'} aria-label={thumbnail ? undefined : `第 ${index + 1} 页 PDF`} />
         : current?.source ? <img src={current.source} alt={thumbnail ? '' : `幻灯片 ${index + 1}：${model.pages[index].label}`} draggable={false}

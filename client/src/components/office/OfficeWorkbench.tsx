@@ -149,7 +149,21 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   const sheetFit = sheetWidth > 0 && dimensions.width > 48
     ? Math.max(0.75, Math.min(1, (dimensions.width - 14) / sheetWidth)) : 1;
   const fit = kind === 'sheet' ? sheetFit : metadata ? Math.min(1, Math.max(0.1, (dimensions.width - 48) / metadata.width), kind === 'pptx' ? Math.max(0.1, (dimensions.height - 48) / metadata.height) : 10) : 1;
-  const zoom = manualZoom ?? fit;
+  // Auto-fit pages land on whole device pixels. Fractional widths make the
+  // compositor resample the scaled iframe/SVG/canvas layer on every paint.
+  const devicePixelRatio = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+  const fittedZoom = manualZoom === null && kind !== 'sheet' && metadata
+    ? Math.max(1, Math.floor(fit * metadata.width * devicePixelRatio)) / (metadata.width * devicePixelRatio)
+    : fit;
+  const zoom = manualZoom ?? fittedZoom;
+  let pageWidth = metadata ? metadata.width * zoom : 0;
+  let pageHeight = metadata ? metadata.height * zoom : 0;
+  if (kind === 'pdf' && manualZoom === null && metadata) {
+    // Match the canvas backing store (rounded up at the rendered scale) so the
+    // canvas maps 1:1 to device pixels instead of being resampled by object-fit.
+    const scale = Math.min(2, devicePixelRatio);
+    pageHeight = Math.ceil(pageWidth * scale * (metadata.height / metadata.width)) / scale;
+  }
   const total = model?.pages.length ?? 0;
   const changePage = (value: number) => { if (total) setPage(Math.max(0, Math.min(total - 1, value))); };
   const changeZoom = (value: number) => setManualZoom(Math.min(2.5, Math.max(0.1, value)));
@@ -229,7 +243,7 @@ export default function OfficeWorkbench({ filename, content, path, active = true
         {customView ? <div className="office-workbench__custom">{children}</div> : error ? <div className="office-workbench__empty" role="alert"><FileText size={30} /><strong>暂时无法显示版式预览</strong><p>{error}</p><button type="button" onClick={reload}>重试预览</button>{fallback && <details><summary>查看可读取的内容</summary>{fallback}</details>}</div>
           : !model ? <div className="office-workbench__empty" role="status"><span className="office-workbench__spinner" /><strong>正在打开{OFFICE_LABELS[kind]}…</strong><p>正在读取页面与原始格式</p></div>
           : model.kind === 'sheet' && model.sheets ? <SpreadsheetCanvas key={page} sheet={model.sheets[page]} zoom={zoom} target={sheetTarget?.page === page ? sheetTarget : undefined} />
-          : metadata ? <div className="office-workbench__stage" style={{ width: Math.max(dimensions.width, metadata.width * zoom + 48), minHeight: Math.max(dimensions.height, metadata.height * zoom + 48) }}><OfficePage model={model} index={page} width={metadata.width * zoom} onEscape={() => setExpanded(false)} onSelectionText={onSelectionText} /></div> : null}
+          : metadata ? <div className="office-workbench__stage" style={{ width: Math.max(dimensions.width, pageWidth + 48), minHeight: Math.max(dimensions.height, pageHeight + 48) }}><OfficePage model={model} index={page} width={pageWidth} height={pageHeight} onEscape={() => setExpanded(false)} onSelectionText={onSelectionText} /></div> : null}
       </main>
     </div>
     {model?.kind === 'sheet' && <div className="office-workbench__sheet-tabs" role="tablist" aria-label="工作表">{model.pages.map((sheet, i) => <button type="button" key={i} role="tab" aria-selected={page === i} onClick={() => changePage(i)}>{sheet.label}</button>)}</div>}

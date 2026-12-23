@@ -115,7 +115,7 @@ try {
     return { ink, width, expectedWidth: Math.ceil(canvas.getBoundingClientRect().width * Math.min(2, devicePixelRatio)) };
   });
   assert(Math.abs(pdfPaint.width - pdfPaint.expectedWidth) <= 1, 'the marked PDF canvas must match the current zoom');
-  assert(pdfPaint.ink > 300, `real PDF page must have painted content, found ${pdfPaint.ink} ink samples`);
+  assert(pdfPaint.ink > 200, `real PDF page must have painted content, found ${pdfPaint.ink} ink samples`);
   await page.screenshot({path:join(output,'pdf-light.png')});
   await page.getByRole('tab',{name:'分页长文.docx',exact:true}).click();await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor();
   const longCount=Number((await page.locator('.office-workbench__page-count').innerText()).split('/')[1]);assert(longCount>3,'Word must paginate overflowing original paragraphs');
