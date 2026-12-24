@@ -92,6 +92,14 @@ pub(super) async fn dispatch_tool(
         &prepared.tool_call_id.0,
         Some(session_id),
     );
+    if let Some(snapshot) = &prepared.tool_result_snapshot {
+        if workspace_ops.is_proxy() {
+            return Err(echo_agent_tool_runtime::ToolError::permission_denied(
+                "无法在远程工作区回取已核验的本机会话工具结果",
+            ));
+        }
+        return snapshot.scope(dispatch).await;
+    }
     if let Some(root) = &prepared.desktop_terminal_root {
         if workspace_ops.is_proxy() {
             return Err(echo_agent_tool_runtime::ToolError::invalid_arguments(

@@ -123,6 +123,7 @@ async fn desktop_office_permission_is_bound_and_honors_policy() {
                         display_cwd: None,
                         edit: None,
                         office: bind.then_some(op),
+                        tool_result: None,
                     };
                     let call = acp::ToolCallUpdate::new(
                         acp::ToolCallId::new(Arc::from("tc")),

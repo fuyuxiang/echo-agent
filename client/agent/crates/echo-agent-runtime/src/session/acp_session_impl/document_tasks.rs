@@ -1,7 +1,47 @@
 //! Document task continuity and a last guard for all model-facing tool text.
 use super::*;
+use echo_agent_sampling_types::{
+    TOOL_RESULT_SOFT_TRIM_SEPARATOR, ToolResultItem, ToolResultReference,
+};
 use echo_agent_tools::implementations::read_file::document;
 use echo_agent_tools::types::resources::SessionFolder;
+
+fn render_tool_preview(text: &str, reference: &ToolResultReference, cap: usize) -> Arc<str> {
+    let footer = reference.preview_footer();
+    let text = text.strip_suffix(&footer).unwrap_or(text);
+    let prefix_cap = cap
+        .saturating_sub(2048)
+        .max(256)
+        .min(cap.saturating_sub(footer.len()));
+    let prefix = echo_agent_sampling_types::conversation::truncate_bytes(text, prefix_cap);
+    format!("{prefix}{footer}").into()
+}
+
+/// Identify a candidate legacy footer. Its call binding must still be verified
+/// against the original before the candidate can become projection metadata.
+fn legacy_tool_preview<'a>(
+    text: &'a str,
+    session_folder: &std::path::Path,
+) -> Option<(&'a str, ToolResultReference)> {
+    let (prefix, reference) = ToolResultReference::parse_preview(text)?;
+    let name = std::path::Path::new(&reference.path)
+        .strip_prefix(session_folder.join("tool-results"))
+        .ok()?
+        .to_str()?
+        .strip_suffix(".txt")?;
+    if reference.bytes <= prefix.len() as u64
+        || name.len() != 64
+        || !name.bytes().all(|character| character.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    // Historical request pruning may have kept only a head and tail of the
+    // preview. The head must still agree with the original whose digest is checked.
+    let head = prefix
+        .split_once(TOOL_RESULT_SOFT_TRIM_SEPARATOR)
+        .map_or(prefix, |(head, _)| head);
+    Some((head, reference))
+}
 
 #[derive(Clone, Default)]
 struct DocumentGate {
@@ -333,12 +373,17 @@ impl SessionActor {
     /// is bounded. Never cut without a working retrieval path.
     pub(super) async fn bound_tool_text(
         &self,
-        text: String,
-        id: &str,
+        result: &mut ToolResultItem,
         cap: usize,
-    ) -> Result<String, acp::Error> {
-        if text.len() <= cap {
-            return Ok(text);
+        executed_here: bool,
+        original: Option<&Arc<str>>,
+    ) -> Result<(), acp::Error> {
+        if result.content.len() <= cap {
+            return Ok(());
+        }
+        if let Some(reference) = &result.full_output {
+            result.content = render_tool_preview(&result.content, reference, cap);
+            return Ok(());
         }
         let bridge = self.tool_bridge_handle();
         let Some(folder) = bridge.read_resource::<SessionFolder>().await else {
@@ -346,26 +391,41 @@ impl SessionActor {
                 "工具输出超过本次处理容量，且无法保存完整内容。本轮已停止，请在当前任务重试。",
             ));
         };
-        let dir = folder.0.join("tool-results");
-        tokio::fs::create_dir_all(&dir)
+        if !executed_here
+            && original.is_none()
+            && let Some((prefix, reference)) = legacy_tool_preview(&result.content, &folder.0)
+            && super::tool_result_files::verify_legacy_reference(
+                folder.0.clone(),
+                reference.path.clone().into(),
+                reference.bytes,
+                result.tool_call_id.clone(),
+                prefix.to_owned(),
+            )
+            .await
+            .unwrap_or(false)
+        {
+            result.content = render_tool_preview(&result.content, &reference, cap);
+            result.full_output = Some(reference);
+            return Ok(());
+        }
+        let original = original.unwrap_or(&result.content);
+        let path = self
+            .tool_result_files
+            .save(
+                &folder.0,
+                &result.tool_call_id,
+                original.clone(),
+                executed_here.then_some(self.session_info.id.0.as_ref()),
+            )
             .await
             .map_err(|e| acp::Error::internal_error().data(format!("保存工具结果失败：{e}")))?;
-        let name = document::revision(format!("{id}\n{text}").as_bytes());
-        let path = dir.join(format!("{name}.txt"));
-        if !path.exists() {
-            tokio::fs::write(&path, text.as_bytes())
-                .await
-                .map_err(|e| acp::Error::internal_error().data(format!("保存工具结果失败：{e}")))?;
-        }
-        let prefix = echo_agent_sampling_types::conversation::truncate_bytes(
-            &text,
-            cap.saturating_sub(2048).max(256),
-        );
-        Ok(format!(
-            "{prefix}\n\n[Bounded tool preview; full output ({} bytes) saved at {}. Use read_file with document.mode=read/search and offset/limit to retrieve additional content. Do not infer unread content. Save intermediate findings before continuing.]",
-            text.len(),
-            path.display()
-        ))
+        let reference = ToolResultReference {
+            path: path.to_string_lossy().into_owned(),
+            bytes: original.len() as u64,
+        };
+        result.content = render_tool_preview(&result.content, &reference, cap);
+        result.full_output = Some(reference);
+        Ok(())
     }
 
     pub(super) async fn tool_text_cap(&self) -> usize {
@@ -384,6 +444,7 @@ impl SessionActor {
         &self,
         request: &mut ConversationRequest,
     ) -> Result<(), RequestBudgetError> {
+        let originals = std::mem::take(&mut request.soft_trimmed_tool_results);
         let Some(config) = self.chat_state_handle.get_sampling_config().await else {
             return Ok(());
         };
@@ -402,18 +463,53 @@ impl SessionActor {
                 |item| matches!(item, ConversationItem::Assistant(a) if !a.tool_calls.is_empty()),
             )
             .unwrap_or(request.items.len());
+        if !originals.is_empty()
+            && let Some(folder) = self
+                .tool_bridge_handle()
+                .read_resource::<SessionFolder>()
+                .await
+        {
+            for item in &mut request.items {
+                let ConversationItem::ToolResult(result) = item else {
+                    continue;
+                };
+                let Some(original) = originals.get(&result.tool_call_id) else {
+                    continue;
+                };
+                if result.full_output.is_some() {
+                    continue;
+                }
+                match self
+                    .tool_result_files
+                    .restore_existing(&folder.0, &result.tool_call_id, original.clone())
+                    .await
+                {
+                    Ok(Some(path)) => {
+                        let reference = ToolResultReference {
+                            path: path.to_string_lossy().into_owned(),
+                            bytes: original.len() as u64,
+                        };
+                        result.content =
+                            format!("{}{}", result.content, reference.preview_footer()).into();
+                        result.full_output = Some(reference);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "unable to restore soft-trimmed tool result")
+                    }
+                }
+            }
+        }
         for cap in [24 * 1024, 8 * 1024, 2048] {
             if crate::sampling::estimate_request_tokens(request) <= available {
                 return Ok(());
             }
             for item in request.items.iter_mut().take(latest_call) {
-                if let ConversationItem::ToolResult(result) = item {
-                    if result.content.len() > cap {
-                        result.content = self
-                            .bound_tool_text(result.content.to_string(), &result.tool_call_id, cap)
-                            .await?
-                            .into();
-                    }
+                if let ConversationItem::ToolResult(result) = item
+                    && result.content.len() > cap
+                {
+                    let original = originals.get(&result.tool_call_id);
+                    self.bound_tool_text(result, cap, false, original).await?;
                 }
             }
         }

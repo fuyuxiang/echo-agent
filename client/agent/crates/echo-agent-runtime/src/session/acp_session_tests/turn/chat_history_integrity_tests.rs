@@ -610,7 +610,13 @@ async fn oversized_tool_output_stops_on_storage_failure_even_with_recovery() {
                 } else {
                     assert!(outcome.is_ok(), "{outcome:?}");
                     assert!(rows[0].contains("Bounded tool preview"));
-                    assert_eq!(std::fs::read_dir(results).unwrap().count(), 1);
+                    let files = std::fs::read_dir(results).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+                    assert_eq!(files.len(), 1);
+                    assert!(actor.tool_result_files
+                        .snapshot(actor.session_info.id.0.as_ref(), &files[0].path())
+                        .await
+                        .unwrap()
+                        .is_some());
                 }
                 let mut completed = 0;
                 while let Ok(event) = events.try_recv() {

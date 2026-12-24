@@ -2099,6 +2099,25 @@ fn spawn_permission_manager_with_pin(
                         continue;
                     }
 
+                    // The runtime has pinned the bytes of this session's own tool result.
+                    if desktop
+                        && !policy_forced_prompt
+                        && !yolo_mode
+                        && prompt_policy != PromptPolicy::Deny
+                        && let (AccessKind::Read(Some(path)), Some(session), Some(context)) =
+                            (&access, request_session_id.as_deref(), path_context.as_ref())
+                        && context.tool_result.as_ref().is_some_and(|record| {
+                            record.matches(session, &resolve_model_path(
+                                request_cwd, context.display_cwd.as_deref(), path,
+                            ))
+                        })
+                    {
+                        let decision = Decision::Allow;
+                        let event = emit_event(&decision, true, false, None, Some(reasons::SAFE_COMMAND));
+                        let _ = respond_to.send(resolve(decision, event));
+                        continue;
+                    }
+
                     if let Some(op) = office
                         && client_type == ClientType::Desktop
                         && !policy_forced_prompt
@@ -3268,6 +3287,100 @@ mod tests {
             ));
         }
     }
+
+    #[tokio::test]
+    async fn desktop_verifies_tool_result_owner_before_allowing_read() {
+        use crate::permission::types::{PermissionConfig, PermissionRule, RuleAction, ToolFilter};
+        use echo_agent_tools::implementations::read_file::ToolResultSnapshot;
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let workspace = tempfile::tempdir().unwrap();
+                let cwd = AbsPathBuf::new(workspace.path().to_path_buf()).unwrap();
+                let stored = tempfile::NamedTempFile::new().unwrap();
+                let ordinary = tempfile::NamedTempFile::new().unwrap();
+                let snapshot = ToolResultSnapshot::new(
+                    "test-session".into(),
+                    stored.path().into(),
+                    stored.path().canonicalize().unwrap(),
+                    b"result".to_vec(),
+                );
+                for mode in [PromptPolicy::Ask, PromptPolicy::Auto] {
+                    for (path, session, verified, rule, prompted) in [
+                        (stored.path(), "test-session", true, None, false),
+                        (stored.path(), "test-session", false, None, true),
+                        (stored.path(), "other-session", true, None, true),
+                        (ordinary.path(), "test-session", true, None, true),
+                        (ordinary.path(), "test-session", false, None, true),
+                        (
+                            stored.path(),
+                            "test-session",
+                            true,
+                            Some(RuleAction::Ask),
+                            true,
+                        ),
+                        (
+                            stored.path(),
+                            "test-session",
+                            true,
+                            Some(RuleAction::Deny),
+                            false,
+                        ),
+                    ] {
+                        let deny = rule == Some(RuleAction::Deny);
+                        let mut config = PermissionConfig::new(
+                            rule.into_iter()
+                                .map(|action| PermissionRule {
+                                    action,
+                                    tool: ToolFilter::Read,
+                                    pattern: None,
+                                    pattern_mode: Default::default(),
+                                })
+                                .collect(),
+                        );
+                        config.prompt_policy = mode;
+                        let client = RecordingClient::default();
+                        let prompts = client.prompts.clone();
+                        let (manager, _) = manager_with_recording_client(
+                            &cwd,
+                            Some(config),
+                            client,
+                            ClientType::Desktop,
+                        );
+                        let decision = manager
+                            .request_with_path_context_resolved(
+                                AccessKind::Read(Some(path.to_string_lossy().into_owned())),
+                                tool_call(),
+                                Some(RequestPathContext {
+                                    real_cwd: workspace.path().into(),
+                                    display_cwd: None,
+                                    edit: None,
+                                    office: None,
+                                    tool_result: verified.then(|| snapshot.clone()),
+                                }),
+                                Some(session.into()),
+                                None,
+                                None,
+                            )
+                            .await;
+                        assert_eq!(prompts.borrow().len(), usize::from(prompted));
+                        if deny {
+                            assert!(matches!(decision.decision, Decision::PolicyDeny(_)));
+                        } else if prompted {
+                            assert!(matches!(decision.decision, Decision::Reject(_)));
+                        } else {
+                            assert_eq!(decision.decision, Decision::Allow);
+                            assert_eq!(
+                                decision.event.unwrap().decision_reason.as_deref(),
+                                Some(reasons::SAFE_COMMAND)
+                            );
+                        }
+                    }
+                }
+            })
+            .await;
+    }
+
     use crate::permission::bash_command_splitting::primary_command_from_script;
     use crate::permission::state::persist_state;
 
@@ -3539,6 +3652,7 @@ mod tests {
                     display_cwd: Some(display.path().to_path_buf()),
                     edit: None,
                     office: None,
+                    tool_result: None,
                 };
 
                 for displayed in [
@@ -3600,6 +3714,7 @@ mod tests {
                     display_cwd: None,
                     edit: None,
                     office: None,
+                    tool_result: None,
                 };
 
                 // Absolute parent-workspace file: the rule keys on identity

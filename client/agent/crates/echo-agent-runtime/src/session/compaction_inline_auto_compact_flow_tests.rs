@@ -95,6 +95,7 @@ async fn create_test_actor(
             disk_full: crate::session::notifications::idle_disk_full_rx(),
         },
         permissions: PermissionHandle::allow_all(),
+        tool_result_files: Default::default(),
         tool_context,
         deny_read_globs: Vec::new(),
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),
@@ -350,6 +351,282 @@ async fn incident_budget_overflow_is_distinct_from_output_storage_failure() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn input_budget_preserves_the_original_tool_result_reference() {
+    use echo_agent_tools::types::resources::SessionFolder;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gtx, _grx) = mpsc::unbounded_channel();
+            let (ptx, _prx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(1_000, 8_192, 85, gtx, ptx).await;
+            let folder = tempfile::tempdir().unwrap();
+            actor
+                .tool_bridge_handle()
+                .update_resource(SessionFolder(folder.path().to_owned()))
+                .await;
+            let output = "original tool output\n".repeat(2_000);
+            let mut preview = ConversationItem::tool_result("live-call", output.clone());
+            let ConversationItem::ToolResult(result) = &mut preview else {
+                unreachable!();
+            };
+            actor
+                .bound_tool_text(result, 24 * 1024, true, None)
+                .await
+                .unwrap();
+            let legacy_preview = result.content.to_string();
+            let legacy_footer = result.full_output.as_ref().unwrap().preview_footer();
+            let directory = folder.path().join("tool-results");
+            let original_path = std::fs::read_dir(&directory)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let mut request = ConversationRequest {
+                items: vec![preview],
+                max_output_tokens: Some(6_900),
+                ..Default::default()
+            };
+            actor.bound_request(&mut request).await.unwrap();
+            let ConversationItem::ToolResult(result) = &request.items[0] else {
+                panic!("expected a tool result");
+            };
+            assert!(result.content.len() <= 2_048);
+            assert!(result.content.contains(original_path.to_str().unwrap()));
+            assert_eq!(
+                result.full_output.as_ref().unwrap().path,
+                original_path.to_str().unwrap()
+            );
+            assert!(result.content.contains(&format!("{} bytes", output.len())));
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+            assert!(
+                actor
+                    .tool_result_files
+                    .snapshot(actor.session_info.id.0.as_ref(), &original_path)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+
+            // History that has never been projected gets one file even when
+            // several budget passes run in the same request.
+            request.items = vec![ConversationItem::tool_result(
+                "history-call",
+                output.clone(),
+            )];
+            actor.bound_request(&mut request).await.unwrap();
+            let files = std::fs::read_dir(&directory)
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(files.len(), 2);
+            let history_path = files
+                .iter()
+                .map(|file| file.path())
+                .find(|path| path != &original_path)
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&history_path).unwrap(), output);
+            let ConversationItem::ToolResult(result) = &request.items[0] else {
+                panic!("expected a historical tool result");
+            };
+            assert!(result.content.len() <= 2_048);
+            assert!(result.content.contains(history_path.to_str().unwrap()));
+            assert!(
+                !actor
+                    .tool_result_files
+                    .snapshot(actor.session_info.id.0.as_ref(), &history_path)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .executed_here
+            );
+
+            // Legacy history also preserves the reference if the original
+            // file proves its binding to the same tool call.
+            let legacy_after_soft_trim = format!(
+                "{}{}{legacy_footer}",
+                &legacy_preview[..2_500],
+                echo_agent_sampling_types::TOOL_RESULT_SOFT_TRIM_SEPARATOR,
+            );
+            request.items = vec![ConversationItem::tool_result(
+                "live-call",
+                legacy_after_soft_trim,
+            )];
+            actor.bound_request(&mut request).await.unwrap();
+            let ConversationItem::ToolResult(result) = &request.items[0] else {
+                unreachable!();
+            };
+            assert_eq!(
+                result.full_output.as_ref().unwrap().path,
+                original_path.to_str().unwrap()
+            );
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+
+            // The same text owned by a different call is its own output.
+            request.items = vec![ConversationItem::tool_result(
+                "other-call",
+                legacy_preview.clone(),
+            )];
+            actor.bound_request(&mut request).await.unwrap();
+            let ConversationItem::ToolResult(result) = &request.items[0] else {
+                unreachable!();
+            };
+            let new_reference = result.full_output.as_ref().unwrap();
+            assert_ne!(new_reference.path, original_path.to_str().unwrap());
+            assert_eq!(
+                std::fs::read_to_string(&new_reference.path).unwrap(),
+                legacy_preview
+            );
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 3);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn input_budget_restores_damaged_cache_from_original_history() {
+    use echo_agent_tools::types::resources::SessionFolder;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gtx, _grx) = mpsc::unbounded_channel();
+            let (ptx, _prx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(1_000, 8_192, 85, gtx, ptx).await;
+            let folder = tempfile::tempdir().unwrap();
+            actor
+                .tool_bridge_handle()
+                .update_resource(SessionFolder(folder.path().to_owned()))
+                .await;
+            let original = "tool output before projection\n".repeat(2_000);
+            let item = ConversationItem::tool_result("history-call", original.clone());
+            let mut request = ConversationRequest {
+                items: vec![item.clone()],
+                max_output_tokens: Some(6_900),
+                ..Default::default()
+            };
+            actor.bound_request(&mut request).await.unwrap();
+            let ConversationItem::ToolResult(result) = &request.items[0] else {
+                unreachable!();
+            };
+            let path = result.full_output.as_ref().unwrap().path.clone();
+            std::fs::write(&path, "damaged cache").unwrap();
+
+            request.items = vec![item];
+            actor.bound_request(&mut request).await.unwrap();
+            let ConversationItem::ToolResult(result) = &request.items[0] else {
+                unreachable!();
+            };
+            assert_eq!(result.full_output.as_ref().unwrap().path, path);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            assert!(result.content.len() <= 2_048);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn request_soft_trim_restores_the_original_history_cache() {
+    use echo_agent_sampling_types::{TOOL_RESULT_SOFT_TRIM_SEPARATOR, ToolCall};
+    use echo_agent_tools::types::resources::SessionFolder;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gtx, _grx) = mpsc::unbounded_channel();
+            let (ptx, _prx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 8_192, 85, gtx, ptx).await;
+            let folder = tempfile::tempdir().unwrap();
+            actor
+                .tool_bridge_handle()
+                .update_resource(SessionFolder(folder.path().to_owned()))
+                .await;
+            let call_id = "old-search";
+            let original = format!("header\n{}tail", "original history\n".repeat(2_000));
+            actor.chat_state_handle.replace_conversation(vec![
+                ConversationItem::user("Run a search"),
+                ConversationItem::assistant_tool_calls(vec![ToolCall {
+                    id: call_id.into(),
+                    name: "search".into(),
+                    arguments: "{}".into(),
+                }]),
+                ConversationItem::tool_result(call_id, original.clone()),
+                ConversationItem::user("First follow-up"),
+                ConversationItem::assistant_tool_calls(vec![ToolCall {
+                    id: "recent-check".into(),
+                    name: "search".into(),
+                    arguments: "{}".into(),
+                }]),
+                ConversationItem::tool_result("recent-check", "Short result"),
+                ConversationItem::user("Second follow-up"),
+                ConversationItem::user("Read the search result"),
+            ]);
+            actor.chat_state_handle.record_token_usage(5_000);
+
+            let build_request = || {
+                actor.chat_state_handle.build_request(
+                    vec![],
+                    None,
+                    false,
+                    None,
+                    "session".into(),
+                    "request".into(),
+                )
+            };
+            let mut request = build_request().await.unwrap();
+            let ConversationItem::ToolResult(result) = &request.items[2] else {
+                panic!("expected an older tool result");
+            };
+            assert!(result.content.contains(TOOL_RESULT_SOFT_TRIM_SEPARATOR));
+            assert!(result.full_output.is_none());
+
+            // A tight budget first creates the cache from the unclipped history.
+            request.max_output_tokens = Some(6_900);
+            actor.bound_request(&mut request).await.unwrap();
+            let ConversationItem::ToolResult(result) = &request.items[2] else {
+                unreachable!();
+            };
+            let reference = result.full_output.as_ref().unwrap();
+            assert!(result.content.len() <= 2_048);
+            assert_eq!(reference.bytes, original.len() as u64);
+            let path = std::path::PathBuf::from(&reference.path);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            std::fs::write(&path, "damaged cache").unwrap();
+
+            // On the next real request, soft trimming alone leaves room for
+            // sampling. The existing reference must still be repaired in place.
+            let mut request = build_request().await.unwrap();
+            assert!(crate::sampling::estimate_request_tokens(&request) < 3_000);
+            actor.bound_request(&mut request).await.unwrap();
+            let ConversationItem::ToolResult(result) = &request.items[2] else {
+                unreachable!();
+            };
+            let reference = result.full_output.as_ref().unwrap();
+            assert_eq!(std::path::Path::new(&reference.path), path);
+            assert!(result.content.contains(TOOL_RESULT_SOFT_TRIM_SEPARATOR));
+            assert!(result.content.ends_with(&reference.preview_footer()));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            assert_eq!(
+                std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+                1
+            );
+            assert!(request.soft_trimmed_tool_results.is_empty());
+            let verified = actor
+                .tool_result_files
+                .snapshot(actor.session_info.id.0.as_ref(), &path)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!verified.executed_here);
+
+            let history = actor.chat_state_handle.get_conversation().await;
+            let ConversationItem::ToolResult(result) = &history[2] else {
+                unreachable!();
+            };
+            assert_eq!(result.content.as_ref(), original);
+            assert!(result.full_output.is_none());
+        })
+        .await;
+}
+
 /// Test that overriding context_window on the sampling config changes
 /// auto-compact behavior. Forked sessions must use the new model's
 /// context window, not the source session's. Without this, auto-compact
@@ -887,6 +1164,7 @@ async fn family_switch_compacts_lossy_with_new_model() {
                 ConversationItem::ToolResult(echo_agent_sampling_types::ToolResultItem {
                     tool_call_id: "call_echo_agent_minted_id".to_string(),
                     content: std::sync::Arc::<str>::from("file listing"),
+                    full_output: None,
                     images: Vec::new(),
                 }),
                 ConversationItem::assistant("done"),

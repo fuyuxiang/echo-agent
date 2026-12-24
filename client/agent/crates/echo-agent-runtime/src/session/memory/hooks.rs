@@ -370,6 +370,7 @@ mod tests {
             ConversationItem::ToolResult(ToolResultItem {
                 tool_call_id: "tc_1".to_string(),
                 content: "file written".into(),
+                full_output: None,
                 images: Vec::new(),
             }),
         ];

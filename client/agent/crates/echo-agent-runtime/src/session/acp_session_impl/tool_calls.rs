@@ -1777,6 +1777,47 @@ impl SessionActor {
                     .raw_input(perm_raw_input),
             )
             .meta(self.stamp_tool_meta(None, &call.function.name, Some(&tool_input)));
+            let real_cwd = std::path::PathBuf::from(self.session_info.cwd.as_str());
+            let display_cwd = self
+                .display_cwd
+                .get()
+                .map(|cwd| std::path::PathBuf::from(cwd.as_str()));
+            let (verified_result, cache_read_only) = if desktop_permission
+                && !self.workspace_ops.is_proxy()
+                && let ToolInput::ReadFile(input) = &tool_input
+            {
+                let cache_read_only = input.document.as_ref().is_none_or(|options| {
+                    use echo_agent_tools::implementations::read_file::document::DocumentMode;
+                    !matches!(options.mode, DocumentMode::Checkpoint)
+                        && options.checkpoint.is_none()
+                        && !options.consolidate_checkpoints
+                });
+                let path = echo_agent_tools::types::resources::resolve_model_path(
+                    &real_cwd,
+                    display_cwd.as_deref(),
+                    &input.path,
+                );
+                match self
+                    .tool_result_files
+                    .snapshot(self.session_info.id.0.as_ref(), &path)
+                    .await
+                {
+                    Ok(snapshot) => (snapshot, cache_read_only),
+                    Err(error) => {
+                        tracing::warn!(%error, "tool result cache is unavailable");
+                        self.report_unexecuted_tool(
+                            &call.id,
+                            &tool_call_id,
+                            "工具结果缓存已变更或无法读取，无法回取已保存的原始输出。请根据已经保留的结果和进度继续。".into(),
+                            Some("tool_result_cache_unavailable"),
+                        )
+                        .await?;
+                        return Ok(Err(ToolLoop::Continue));
+                    }
+                }
+            } else {
+                (None, false)
+            };
             let (telemetry_access_kind, _access_detail) = match &access_kind {
                 echo_agent_workspace::permission::AccessKind::Read(p) => (
                     echo_agent_telemetry::events::AccessKind::Read,
@@ -1828,11 +1869,6 @@ impl SessionActor {
                 !self.session_info.id.0.is_empty(),
                 "permission reverse-request must carry a non-empty sessionId (design §5.4)"
             );
-            let real_cwd = std::path::PathBuf::from(self.session_info.cwd.as_str());
-            let display_cwd = self
-                .display_cwd
-                .get()
-                .map(|cwd| std::path::PathBuf::from(cwd.as_str()));
             let (edit, edit_guard) = self
                 .workspace_edit_request(&tool_input, &real_cwd, display_cwd.as_deref())
                 .await;
@@ -1846,6 +1882,10 @@ impl SessionActor {
                 display_cwd,
                 edit,
                 office: office.clone(),
+                tool_result: verified_result
+                    .as_ref()
+                    .filter(|result| cache_read_only && result.executed_here)
+                    .map(|result| result.snapshot.clone()),
             };
             let approval = action.as_ref().map(|action| {
                 super::desktop_approval::DesktopApproval::capture(
@@ -1857,6 +1897,7 @@ impl SessionActor {
                     &call.function.name,
                     &raw_input,
                     edit_guard.map(Arc::new),
+                    verified_result.map(|result| result.snapshot),
                 )
             });
             let resolution = {
@@ -2112,6 +2153,7 @@ impl SessionActor {
             desktop_terminal_root: guards.terminal_root,
             desktop_approval,
             desktop_read_root: guards.read_root,
+            tool_result_snapshot: guards.tool_result,
         };
         Ok(Ok(prepared))
     }
@@ -3190,8 +3232,13 @@ impl SessionActor {
                 pdf.total_pages,
             );
         }
-        let prompt_text = self
-            .bound_tool_text(prompt_text, call_id, self.tool_text_cap().await)
+        let mut tool_chat = echo_agent_sampling_types::ToolResultItem {
+            tool_call_id: call_id.to_owned(),
+            content: prompt_text.into(),
+            full_output: None,
+            images: inline_images,
+        };
+        self.bound_tool_text(&mut tool_chat, self.tool_text_cap().await, true, None)
             .await
             .inspect_err(|_| {
                 self.chat_state_handle.push_tool_result(ConversationItem::tool_result(
@@ -3199,16 +3246,8 @@ impl SessionActor {
                     "The tool returned, but its full output could not be saved. Verify the outcome and any side effects before retrying.",
                 ));
             })?;
-        let tool_chat = if inline_images.is_empty() {
-            ConversationItem::tool_result(call_id.to_string(), prompt_text)
-        } else {
-            ConversationItem::tool_result_with_images(
-                call_id.to_string(),
-                prompt_text,
-                inline_images,
-            )
-        };
-        self.chat_state_handle.push_tool_result(tool_chat);
+        self.chat_state_handle
+            .push_tool_result(ConversationItem::ToolResult(tool_chat));
         let mut deferred_followups = Vec::new();
         if !extracted_images.is_empty() {
             let count = extracted_images.len();

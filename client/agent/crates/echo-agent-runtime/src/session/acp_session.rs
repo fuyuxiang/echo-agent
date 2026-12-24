@@ -212,6 +212,8 @@ mod desktop_delivery;
 mod session_activity;
 #[path = "acp_session_impl/document_tasks.rs"]
 mod document_tasks;
+#[path = "acp_session_impl/tool_result_files.rs"]
+mod tool_result_files;
 #[path = "acp_session_impl/stop_gate.rs"]
 mod stop_gate;
 pub use stop_gate::MAX_STOP_HOOK_CONTINUATIONS_PER_TURN;
@@ -674,6 +676,7 @@ pub(crate) struct PreparedToolCall {
     desktop_terminal_root: Option<std::path::PathBuf>,
     desktop_approval: Option<desktop_approval::DesktopAuthorization>,
     desktop_read_root: Option<std::path::PathBuf>,
+    tool_result_snapshot: Option<echo_agent_tools::implementations::read_file::ToolResultSnapshot>,
 }
 impl PreparedToolCall {
     /// The tool name hooks see: the resolved dispatch target, else the wire name.
@@ -751,6 +754,7 @@ pub(crate) struct SessionActor {
     /// Notification transport: gateway, persistence channel, replay buffer.
     pub(crate) notifications: NotificationSender,
     pub(crate) permissions: PermissionHandle,
+    pub(super) tool_result_files: tool_result_files::ToolResultFiles,
     pub(crate) tool_context: ToolContext,
     /// Managed Read-deny glob patterns, resolved once at construction and
     /// (re-)injected into the ToolBridge so the Grep tool excludes policy-forbidden

@@ -57,6 +57,7 @@ impl From<ChatRequestMessage> for ConversationItem {
                 ConversationItem::ToolResult(ToolResultItem {
                     tool_call_id: msg.tool_call_id.unwrap_or_default(),
                     content: Arc::<str>::from(content),
+                    full_output: None,
                     images: Vec::new(),
                 })
             }

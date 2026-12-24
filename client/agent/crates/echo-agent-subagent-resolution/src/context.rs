@@ -409,6 +409,7 @@ mod tests {
         ConversationItem::ToolResult(ToolResultItem {
             tool_call_id: "tc-1".to_string(),
             content: content.into(),
+            full_output: None,
             images: Vec::new(),
         })
     }

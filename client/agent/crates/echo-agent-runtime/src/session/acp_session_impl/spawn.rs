@@ -1689,6 +1689,7 @@ pub(crate) async fn spawn_session_actor(
             disk_full: persistence.subscribe_disk_full(),
         },
         permissions,
+        tool_result_files: Default::default(),
         tool_context,
         deny_read_globs,
         mcp_state: mcp_state.clone(),

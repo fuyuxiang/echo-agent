@@ -94,6 +94,7 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
             disk_full: crate::session::notifications::idle_disk_full_rx(),
         },
         permissions: PermissionHandle::allow_all(),
+        tool_result_files: Default::default(),
         tool_context,
         deny_read_globs: Vec::new(),
         mcp_state: Arc::new(TokioMutex::new(McpState::new(vec![]))),

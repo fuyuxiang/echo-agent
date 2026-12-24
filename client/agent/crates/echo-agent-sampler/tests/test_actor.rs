@@ -343,6 +343,7 @@ async fn ambiguous_tool_recovery(second_arguments: &str, second_id: &str) -> Vec
         ConversationItem::ToolResult(ToolResultItem {
             tool_call_id: "call-prior".into(),
             content: "already completed".into(),
+            full_output: None,
             images: Vec::new(),
         }),
     ]);

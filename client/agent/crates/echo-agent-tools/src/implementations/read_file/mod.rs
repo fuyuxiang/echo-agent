@@ -6,6 +6,10 @@ pub mod metadata;
 pub(crate) mod office;
 pub mod pdf;
 pub mod pptx;
+mod tool_result;
+
+pub use tool_result::ToolResultSnapshot;
+pub(crate) use tool_result::tool_result_contents;
 
 pub use metadata::{FileMetadata, bytes_to_metadata};
 pub use pdf::{PDF_MAX_PAGES_PER_READ, parse_page_range};

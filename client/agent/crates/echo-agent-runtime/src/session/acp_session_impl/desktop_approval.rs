@@ -194,6 +194,7 @@ pub(super) struct ExecutionGuards {
     pub terminal_root: Option<PathBuf>,
     pub read_root: Option<PathBuf>,
     pub edit: Option<Arc<WorkspaceEdit>>,
+    pub tool_result: Option<echo_agent_tools::implementations::read_file::ToolResultSnapshot>,
 }
 
 /// Keep the latest verdict on this invocation only. An authentication retry
@@ -213,6 +214,7 @@ pub(super) struct DesktopApproval {
     access: AccessKind,
     update: acp::ToolCallUpdate,
     paths: RequestPathContext,
+    tool_result: Option<echo_agent_tools::implementations::read_file::ToolResultSnapshot>,
     operation: Operation,
     edit_guard: Option<Arc<WorkspaceEdit>>,
     pending: PendingInteractions,
@@ -244,6 +246,7 @@ impl DesktopApproval {
         name: &str,
         args: &serde_json::Value,
         edit_guard: Option<Arc<WorkspaceEdit>>,
+        tool_result: Option<echo_agent_tools::implementations::read_file::ToolResultSnapshot>,
     ) -> Self {
         Self {
             workspace: actor.tool_context.cwd.as_path().to_owned(),
@@ -253,6 +256,7 @@ impl DesktopApproval {
             access: access.clone(),
             update: update.clone(),
             paths: paths.clone(),
+            tool_result,
             operation: Operation::capture(
                 actor,
                 &update.tool_call_id,
@@ -269,10 +273,16 @@ impl DesktopApproval {
 
     /// Never carry forward a full-access exemption across a switch.
     pub(super) fn guards(&self, event: Option<&PermissionEvent>) -> ExecutionGuards {
-        let mut guards = ExecutionGuards::default();
+        // Any allowed read of an admitted result uses the same verified bytes,
+        // even if an explicit permission rule required user confirmation.
+        let mut guards = ExecutionGuards {
+            tool_result: self.tool_result.clone(),
+            ..Default::default()
+        };
         if !self.manager.is_yolo_mode() && event.is_none_or(|e| !e.user_prompted) {
             match self.access {
                 AccessKind::Bash(_) => guards.terminal_root = Some(self.workspace.clone()),
+                AccessKind::Read(Some(_)) if guards.tool_result.is_some() => {}
                 AccessKind::Read(Some(_)) | AccessKind::Grep { .. } => {
                     guards.read_root = Some(self.workspace.clone());
                 }
@@ -322,6 +332,7 @@ impl DesktopApproval {
                     updated.desktop_terminal_root = guards.terminal_root;
                     updated.desktop_read_root = guards.read_root;
                     updated.workspace_edit = guards.edit;
+                    updated.tool_result_snapshot = guards.tool_result;
                     updated
                 });
                 return Ok((checked, lease));

@@ -14,6 +14,7 @@ pub use responses::{
     extra_tool_entries, patch_reasoning_text_types, response_to_conversation_items,
 };
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const STRUCTURED_OUTPUT_SCHEMA_NAME: &str = "structured_output";
@@ -326,12 +327,57 @@ pub struct ToolResultItem {
     pub tool_call_id: String,
     /// The result content
     pub content: Arc<str>,
+    /// Host-generated reference to the original bytes of this result. Used to
+    /// preserve the reference during request projection, never for authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_output: Option<ToolResultReference>,
     /// Inline images associated with this tool result (e.g. from `read_file`
     /// on an image/PDF). When non-empty, the API conversion layers embed
     /// these directly in the tool result message instead of requiring a
     /// separate follow-up user message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ContentPart>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolResultReference {
+    /// Absolute path as displayed in the model-facing preview.
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// Separator used when older tool results are shortened to a head and tail.
+pub const TOOL_RESULT_SOFT_TRIM_SEPARATOR: &str = "\n\n[…trimmed…]\n\n";
+
+impl ToolResultReference {
+    const START: &str = "\n\n[Bounded tool preview; full output (";
+    const PATH: &str = " bytes) saved at ";
+    const END: &str = ". Use read_file with document.mode=read/search and offset/limit to retrieve additional content. Do not infer unread content. Save intermediate findings before continuing.]";
+
+    pub fn preview_footer(&self) -> String {
+        format!(
+            "{}{}{}{}{}",
+            Self::START,
+            self.bytes,
+            Self::PATH,
+            self.path,
+            Self::END
+        )
+    }
+
+    /// Parse the display format only. The host must verify legacy references
+    /// against the saved result before using this as projection metadata.
+    pub fn parse_preview(text: &str) -> Option<(&str, Self)> {
+        let (prefix, footer) = text.rsplit_once(Self::START)?;
+        let (bytes, path) = footer.strip_suffix(Self::END)?.split_once(Self::PATH)?;
+        Some((
+            prefix,
+            Self {
+                path: path.to_owned(),
+                bytes: bytes.parse().ok()?,
+            },
+        ))
+    }
 }
 
 /// A server-side tool call from the backend agentic sampler.
@@ -609,6 +655,8 @@ pub struct ConversationRequest {
     pub preflight: Option<Arc<dyn ConversationRequestPreflight>>,
     /// The conversation items (messages)
     pub items: Vec<ConversationItem>,
+    /// Host-only source text for raw tool results soft-trimmed in this request.
+    pub soft_trimmed_tool_results: HashMap<String, Arc<str>>,
     /// Available tools (client-side, sent as Function definitions)
     pub tools: Vec<ToolSpec>,
     /// Backend-hosted tools (sent as native Responses API tool types).
@@ -1365,6 +1413,7 @@ impl ConversationItem {
         Self::ToolResult(ToolResultItem {
             tool_call_id: tool_call_id.into(),
             content: Arc::<str>::from(content.into()),
+            full_output: None,
             images: Vec::new(),
         })
     }
@@ -1381,6 +1430,7 @@ impl ConversationItem {
         Self::ToolResult(ToolResultItem {
             tool_call_id: tool_call_id.into(),
             content: Arc::<str>::from(content.into()),
+            full_output: None,
             images,
         })
     }

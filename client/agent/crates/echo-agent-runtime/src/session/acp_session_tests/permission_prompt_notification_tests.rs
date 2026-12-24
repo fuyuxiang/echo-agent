@@ -574,6 +574,156 @@ async fn pre_tool_use_updated_input_reflected_in_permission_prompt() {
         .await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn desktop_tool_result_read_skips_approval_only_for_verified_contents() {
+    use echo_agent_sampling_types::ToolResultItem;
+    use echo_agent_tools::types::resources::SessionFolder;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(dir.path()).unwrap();
+            let cwd = root.join("workspace");
+            std::fs::create_dir(&cwd).unwrap();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let gateway = AcpAgentGatewaySender::new(tx.clone());
+            let (persist, _messages) = tokio::sync::mpsc::unbounded_channel();
+            let mut actor = create_test_actor(0, 256_000, 85, tx, persist).await;
+            actor.session_info.cwd = cwd.to_str().unwrap().into();
+            actor.client_identifier = Some("echo-agent-desktop".into());
+            *actor.agent.borrow_mut() =
+                test_agent_with_tools(vec![ToolConfig::from_id("EchoAgentBuild:read_file")]).await;
+            let session = actor.session_info.id.clone();
+            actor
+                .workspace_ops
+                .bind_local_session(
+                    session.0.as_ref(),
+                    cwd.clone(),
+                    actor.tool_context.hunk_tracker_handle.clone(),
+                    actor.tool_bridge_handle().toolset(),
+                    None,
+                )
+                .unwrap();
+            let (manager, mut events) = spawn_permission_manager(
+                session.clone(),
+                gateway,
+                AbsPathBuf::new(cwd).unwrap(),
+                ClientType::Desktop,
+                None,
+                vec![],
+                vec![],
+                false,
+                None,
+            );
+            actor.permissions = manager;
+            spawn_gateway_loop(rx, Arc::new(AtomicUsize::new(0)), false);
+            let folder = root.join("session");
+            actor
+                .tool_bridge_handle()
+                .update_resource(SessionFolder(folder.clone()))
+                .await;
+            let mut live = ToolResultItem {
+                tool_call_id: "large-search".into(),
+                content: format!("header\nverified result\n{}", "output\n".repeat(500)).into(),
+                full_output: None,
+                images: Vec::new(),
+            };
+            actor.bound_tool_text(&mut live, 2048, true, None).await.unwrap();
+            let path = std::fs::read_dir(folder.join("tool-results"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let read = |id: &str, path: &std::path::Path| ToolCallResponse {
+                id: id.into(),
+                kind: "function".into(),
+                function: crate::sampling::types::ToolCallFunction::new(
+                    "read_file",
+                    serde_json::json!({
+                        "target_file": path,
+                        "document": { "mode": "read" },
+                        "offset": 2,
+                        "limit": 1
+                    })
+                    .to_string(),
+                ),
+            };
+            let prepared = prepare(&actor, read("verified-read", &path)).await.unwrap();
+            assert!(!events.try_recv().unwrap().user_prompted);
+            assert!(prepared.tool_result_snapshot.is_some());
+            std::fs::write(&path, "header\nchanged result").unwrap();
+            let result = super::tool_dispatch::dispatch_tool(
+                &actor.workspace_ops,
+                &prepared,
+                session.0.as_ref(),
+                None,
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+            assert!(result.prompt_text.contains("verified result"), "{result:?}");
+            assert!(!result.prompt_text.contains("changed result"));
+
+            assert!(matches!(
+                prepare(&actor, read("changed-read", &path)).await,
+                Err(ToolLoop::Continue)
+            ));
+            assert!(events.try_recv().is_err(), "damaged cache must not prompt");
+            let conversation = actor.chat_state_handle.get_conversation().await;
+            assert!(conversation.iter().any(|item| {
+                matches!(item, ConversationItem::ToolResult(result)
+                    if result.tool_call_id == "changed-read" && result.content.contains("工具结果缓存已变更或无法读取"))
+            }));
+            let equivalent = folder
+                .join("tool-results/../tool-results")
+                .join(path.file_name().unwrap());
+            assert!(matches!(
+                prepare(&actor, read("changed-alias", &equivalent)).await,
+                Err(ToolLoop::Continue)
+            ));
+            assert!(
+                events.try_recv().is_err(),
+                "damaged cache alias must not prompt"
+            );
+
+            let mut historical = ToolResultItem {
+                tool_call_id: "history-call".into(),
+                content: format!("header\nhistorical result\n{}", "output\n".repeat(500)).into(),
+                full_output: None,
+                images: Vec::new(),
+            };
+            actor
+                .bound_tool_text(&mut historical, 2048, false, None)
+                .await
+                .unwrap();
+            let history_path = std::fs::read_dir(folder.join("tool-results"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|candidate| candidate != &path)
+                .unwrap();
+            let prepared = prepare(&actor, read("history-read", &history_path))
+                .await
+                .unwrap();
+            assert!(events.try_recv().unwrap().user_prompted);
+            std::fs::write(&history_path, "header\nchanged history").unwrap();
+            let result = super::tool_dispatch::dispatch_tool(
+                &actor.workspace_ops,
+                &prepared,
+                session.0.as_ref(),
+                None,
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                result.prompt_text.contains("historical result"),
+                "{result:?}"
+            );
+        })
+        .await;
+}
+
 /// Exercise a real desktop permission actor, ACP prompt and tool dispatch. No
 /// model, external service or changes to the user's workspace are required.
 #[tokio::test(flavor = "current_thread")]

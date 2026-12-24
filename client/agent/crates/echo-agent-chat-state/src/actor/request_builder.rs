@@ -1,7 +1,8 @@
 //! ConversationRequest assembly — image compaction, pruning, repair, memory injection.
 
 use echo_agent_sampling_types::{
-    ConversationItem, ConversationRequest, ToolResultItem, ToolSpec, TraceContext,
+    ConversationItem, ConversationRequest, TOOL_RESULT_SOFT_TRIM_SEPARATOR as SOFT_TRIM_SEPARATOR,
+    ToolResultItem, ToolResultReference, ToolSpec, TraceContext,
 };
 
 use super::ChatStateActor;
@@ -11,9 +12,6 @@ use crate::types::PruningConfig;
 
 /// Placeholder inserted when a tool result is hard-cleared.
 const HARD_CLEAR_PLACEHOLDER: &str = "[Tool result omitted — too old]";
-
-/// Separator inserted between head and tail in soft-trimmed results.
-const SOFT_TRIM_SEPARATOR: &str = "\n\n[…trimmed…]\n\n";
 
 impl ChatStateActor {
     /// Build a `ConversationRequest` from the current actor state.
@@ -84,12 +82,28 @@ impl ChatStateActor {
                 body_bytes_after,
             });
         }
-        self.state.pruning_savings.request = if needs_prune {
-            let stats = prune_conversation(&mut items, &self.pruning_config, PruneTarget::Request);
-            stats.bytes_freed as u64 / echo_agent_token_estimation::BYTES_PER_TOKEN
+        let pruning = if needs_prune {
+            prune_conversation(&mut items, &self.pruning_config, PruneTarget::Request)
         } else {
-            0
+            PruneStats::default()
         };
+        self.state.pruning_savings.request =
+            pruning.bytes_freed as u64 / echo_agent_token_estimation::BYTES_PER_TOKEN;
+        // Only the request copy was edited. Take the source from retained history,
+        // before either image eviction or soft trimming could change its text.
+        let soft_trimmed_tool_results = pruning
+            .soft_trimmed
+            .into_iter()
+            .filter_map(|index| match &self.state.conversation[index] {
+                ConversationItem::ToolResult(result)
+                    if result.full_output.is_none()
+                        && ToolResultReference::parse_preview(&result.content).is_none() =>
+                {
+                    Some((result.tool_call_id.clone(), result.content.clone()))
+                }
+                _ => None,
+            })
+            .collect();
         if !persist_memory_reminder {
             if let Some(ConversationItem::System(system)) = items.first_mut() {
                 if let Some(start) = system.content.find(MEMORY_CONTEXT_OPEN_TAG) {
@@ -111,6 +125,7 @@ impl ChatStateActor {
         ConversationRequest {
             preflight: None,
             items,
+            soft_trimmed_tool_results,
             tools: tool_definitions,
             hosted_tools: vec![],
             tool_choice: None,
@@ -163,12 +178,12 @@ fn is_tool_round_boundary(item: &ConversationItem) -> bool {
 /// interjections belong to their admitting turn and do not advance age.
 fn visit_tool_results_with_age(
     conversation: &mut [ConversationItem],
-    mut visit: impl FnMut(&mut ToolResultItem, usize),
+    mut visit: impl FnMut(&mut ToolResultItem, usize, usize),
 ) {
     let mut age = 0usize;
     let mut saw_tool_round = false;
 
-    for item in conversation.iter_mut().rev() {
+    for (index, item) in conversation.iter_mut().enumerate().rev() {
         if is_tool_round_boundary(item) {
             age += 1;
             saw_tool_round = true;
@@ -178,7 +193,7 @@ fn visit_tool_results_with_age(
             }
             saw_tool_round = false;
         } else if let ConversationItem::ToolResult(tool_result) = item {
-            visit(tool_result, age);
+            visit(tool_result, age, index);
         }
     }
 }
@@ -192,6 +207,7 @@ pub(super) enum PruneTarget {
 pub(super) struct PruneStats {
     pub changed: usize,
     pub bytes_freed: usize,
+    soft_trimmed: Vec<usize>,
 }
 
 /// Both histories protect the most recent activity rounds, even if the
@@ -206,7 +222,7 @@ pub(super) fn prune_conversation(
         return stats;
     }
 
-    visit_tool_results_with_age(conversation, |tool_result, age| {
+    visit_tool_results_with_age(conversation, |tool_result, age, index| {
         if age < config.keep_last_n_turns {
             return;
         }
@@ -214,6 +230,7 @@ pub(super) fn prune_conversation(
         let content = &mut tool_result.content;
         let before = content.len();
         if age >= config.hard_clear_age_turns {
+            tool_result.full_output = None;
             if content.as_ref() == HARD_CLEAR_PLACEHOLDER {
                 return;
             }
@@ -221,9 +238,30 @@ pub(super) fn prune_conversation(
         } else if matches!(target, PruneTarget::Request)
             && content.chars().count() > config.soft_trim_threshold
         {
-            let head = safe_char_slice(content, 0, config.soft_trim_head);
-            let tail = safe_char_slice_tail(content, config.soft_trim_tail);
-            *content = format!("{head}{SOFT_TRIM_SEPARATOR}{tail}").into();
+            let footer = tool_result
+                .full_output
+                .as_ref()
+                .map(|reference| reference.preview_footer());
+            let original_body = footer
+                .as_deref()
+                .and_then(|footer| content.strip_suffix(footer));
+            let body = original_body.unwrap_or(content.as_ref());
+            if original_body.is_some()
+                && body.chars().count()
+                    <= config.soft_trim_head.saturating_add(config.soft_trim_tail)
+            {
+                return;
+            }
+            let head = safe_char_slice(body, 0, config.soft_trim_head);
+            let tail = safe_char_slice_tail(body, config.soft_trim_tail);
+            *content = format!(
+                "{head}{SOFT_TRIM_SEPARATOR}{tail}{}",
+                footer.as_deref().unwrap_or_default(),
+            )
+            .into();
+            if tool_result.full_output.is_none() {
+                stats.soft_trimmed.push(index);
+            }
         } else {
             return;
         }
@@ -328,6 +366,44 @@ mod tests {
         if let ConversationItem::ToolResult(ref tr) = conv[0] {
             assert_eq!(tr.content.len(), 10_000);
         }
+    }
+
+    #[test]
+    fn pruning_preserves_the_bound_reference_until_the_result_is_discarded() {
+        let reference = echo_agent_sampling_types::ToolResultReference {
+            path: "/session/tool-results/output.txt".into(),
+            bytes: 10_000,
+        };
+        let footer = reference.preview_footer();
+        let mut conversation = [ConversationItem::ToolResult(ToolResultItem {
+            tool_call_id: "call".into(),
+            content: format!("{}{footer}", "x".repeat(1_000)).into(),
+            full_output: Some(reference),
+            images: Vec::new(),
+        })];
+        let mut config = PruningConfig {
+            enabled: true,
+            keep_last_n_turns: 0,
+            hard_clear_age_turns: 1,
+            soft_trim_threshold: 300,
+            soft_trim_head: 24,
+            soft_trim_tail: 4,
+        };
+        prune_conversation(&mut conversation, &config, PruneTarget::Request);
+        let ConversationItem::ToolResult(result) = &conversation[0] else {
+            unreachable!();
+        };
+        assert_eq!(
+            result.content.as_ref(),
+            format!("{}{SOFT_TRIM_SEPARATOR}xxxx{footer}", "x".repeat(24)),
+        );
+        config.hard_clear_age_turns = 0;
+        prune_conversation(&mut conversation, &config, PruneTarget::Retained);
+        let ConversationItem::ToolResult(result) = &conversation[0] else {
+            unreachable!();
+        };
+        assert_eq!(result.content.as_ref(), HARD_CLEAR_PLACEHOLDER);
+        assert!(result.full_output.is_none());
     }
 
     #[test]

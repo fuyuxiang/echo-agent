@@ -284,6 +284,8 @@ pub struct RequestPathContext {
     pub edit: Option<WorkspaceEditRequest>,
     /// Host-pinned call, never derived from MCP annotations or request metadata.
     pub office: Option<echo_agent_tools::desktop_office::OfficeCall>,
+    /// Verified by the session runtime for this specific read invocation.
+    pub tool_result: Option<echo_agent_tools::implementations::read_file::ToolResultSnapshot>,
 }
 
 /// Actual destinations from a typed desktop file tool. A guarded request

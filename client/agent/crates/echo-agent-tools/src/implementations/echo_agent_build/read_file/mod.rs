@@ -6,7 +6,7 @@
 //! - Notifications emitted via `NotificationHandle` from Resources.
 //!
 //! Reminders are NOT implemented here (Phase 5).
-use crate::implementations::read_file::{handle_pdf, is_pdf_file};
+use crate::implementations::read_file::{handle_pdf, is_pdf_file, tool_result_contents};
 use crate::types::context::TruncationConfig;
 use crate::types::output::{FileContent, ReadFileOutput};
 use crate::types::requirements::{Expr, ToolRequirement};
@@ -433,15 +433,21 @@ pub(crate) async fn run_read_file_with_snapshot(
     }
     let joined_path = resolve_model_path(&cwd, display_cwd.as_deref(), &input.path);
     let is_skill_markdown = is_skill_markdown(&joined_path);
-    let (path, _unicode_note) = match crate::util::fs::try_canonicalize(&joined_path).await {
-        Ok(p) => (p, None),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            match crate::util::try_resolve_unicode_filename(&joined_path).await {
-                Some(m) => (m.resolved_path, Some(m.note)),
-                None => (joined_path, None),
+    let tool_result = tool_result_contents(&joined_path)?;
+    let pinned_text = tool_result.is_some();
+    let path = if let Some((path, _)) = &tool_result {
+        path.clone()
+    } else {
+        match crate::util::fs::try_canonicalize(&joined_path).await {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match crate::util::try_resolve_unicode_filename(&joined_path).await {
+                    Some(resolved) => resolved.resolved_path,
+                    None => joined_path,
+                }
             }
+            Err(_) => joined_path,
         }
-        Err(_) => (joined_path, None),
     };
     if is_skill_markdown
         && resources
@@ -472,7 +478,11 @@ pub(crate) async fn run_read_file_with_snapshot(
             )));
         }
     }
-    let file_bytes = match fs.read_file(&path).await {
+    let read = match tool_result {
+        Some((_, bytes)) => Ok(bytes),
+        None => fs.read_file(&path).await,
+    };
+    let file_bytes = match read {
         Ok(bytes) => bytes,
         Err(e) => {
             tracing::debug!(?e, "Failed to read file");
@@ -526,7 +536,8 @@ pub(crate) async fn run_read_file_with_snapshot(
             });
         }
     };
-    if let Ok(metadata) = bytes_to_metadata(&file_bytes)
+    if !pinned_text
+        && let Ok(metadata) = bytes_to_metadata(&file_bytes)
         && metadata.is_image()
     {
         return Ok(crate::implementations::read_file::image::image_read_output(
@@ -540,7 +551,7 @@ pub(crate) async fn run_read_file_with_snapshot(
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
-    if is_pdf_file(&file_bytes, &extension) {
+    if !pinned_text && is_pdf_file(&file_bytes, &extension) {
         use crate::implementations::read_file::document;
         let task = document::task_snapshot(&resources).await;
         let tracked = task
@@ -671,7 +682,7 @@ pub(crate) async fn run_read_file_with_snapshot(
         }
         _ => {}
     }
-    if crate::util::binary::is_binary(&extension, &file_bytes) {
+    if !pinned_text && crate::util::binary::is_binary(&extension, &file_bytes) {
         tracing::info!(
             path = %path.display(),
             extension = %extension,
@@ -1059,6 +1070,48 @@ mod tests {
             }
             other => panic!("Expected FileContent, got {:?}", other),
         }
+    }
+
+    #[tokio::test]
+    async fn read_file_pages_the_admitted_tool_result_snapshot() {
+        use crate::implementations::read_file::ToolResultSnapshot;
+
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("result.txt");
+        std::fs::write(&path, "changed since approval").unwrap();
+        let snapshot = ToolResultSnapshot::new(
+            "session".into(),
+            path.clone(),
+            path.clone(),
+            b"first line\nsecond line\nthird line".to_vec(),
+        );
+        let resources = test_resources(tmp.path()).into_shared();
+        let mut input = ReadFileInput {
+            document: None,
+            path: path.to_string_lossy().into_owned(),
+            offset: Some(2),
+            limit: Some(1),
+            pages: None,
+            format: None,
+        };
+        let result = snapshot
+            .scope(echo_agent_tool_runtime::Tool::run(
+                &ReadFileTool,
+                test_ctx(resources.clone()),
+                input.clone(),
+            ))
+            .await
+            .unwrap();
+        let ReadFileOutput::FileContent(content) = result else {
+            panic!("expected tool result text");
+        };
+        assert!(content.content.contains("second line"));
+        assert!(!content.content.contains("changed since approval"));
+        input.path = tmp.path().join("other.txt").to_string_lossy().into_owned();
+        assert!(snapshot
+            .scope(echo_agent_tool_runtime::Tool::run(&ReadFileTool, test_ctx(resources), input))
+            .await
+            .is_err());
     }
     #[tokio::test]
     async fn legacy_read_file_not_found_returns_exact_historical_message() {
