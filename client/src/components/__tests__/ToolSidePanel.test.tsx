@@ -207,6 +207,7 @@ describe("ToolSidePanel navigation collapse", () => {
     await screen.findByText("Standalone content", undefined, { timeout: 4_000 });
     expect(screen.getByRole("tab", { name: "note.md" })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(screen.getByRole("button",{name:"关闭标签 note.md"}));
+    expect(props.onClose).toHaveBeenCalledOnce();
     expect(screen.queryByText("Standalone content")).toBeNull();
     expect(screen.queryByRole("button",{name:"关闭标签 note.md"})).toBeNull();
     view.rerender(<ToolSidePanel {...props} previewRequestId={2} />);

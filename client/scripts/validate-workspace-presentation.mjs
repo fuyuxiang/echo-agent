@@ -69,8 +69,9 @@ export async function validateWorkspacePresentation(browser, base) {
     assert.equal(await mainTabs.getByRole("tab").count(), 1);
     assert.equal(await tab("新标签页").getAttribute("aria-selected"), "true");
     await panel.getByRole("button", { name: "关闭标签 新标签页", exact: true }).click();
-    await tab("成果").waitFor();
-    assert.ok(await panel.isVisible());
+    await panel.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement?.matches(".chatview__main .echo-composer__input"));
+    await expand.click();
     await chooseLauncher();
     await tab("新标签页").waitFor();
     const launcherSearch = panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" });
@@ -129,7 +130,8 @@ export async function validateWorkspacePresentation(browser, base) {
     await openChanges();
     await panel.getByRole("region", { name: "文件变更" }).waitFor();
     assert.equal(await panel.getByRole("button", { name: "Git 工作区", exact: true }).count(), 0);
-    await panel.getByRole("button", { name: "收起工作区", exact: true }).click();
+    await panel.getByRole("button", { name: "关闭标签 变更", exact: true }).click();
+    await panel.waitFor({ state: "hidden" });
 
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await middle.waitFor();
@@ -149,12 +151,21 @@ export async function validateWorkspacePresentation(browser, base) {
     assert.ok(await panel.evaluate(node => !node.classList.contains("tool-side-panel--maximized")));
     await tab("使用 说明.md").waitFor();
     await chooseLauncher();
-    const adjacentTabLabel = await mainTabs.getByRole("tab").nth(1).getAttribute("aria-label");
     await panel.getByRole("button", { name: "关闭标签 新标签页", exact: true }).click();
     await tab("新标签页").waitFor({ state: "detached" });
-    await mainTabs.getByRole("tab", { name: adjacentTabLabel, exact: true, selected: true }).waitFor();
+    await mainTabs.getByRole("tab", { name: "使用 说明.md", exact: true, selected: true }).waitFor();
     assert.ok(await panel.isVisible());
+    assert.deepEqual(await mainTabs.getByRole("tab").allTextContents(), ["使用 说明.md"]);
     await panel.getByRole("button", { name: "关闭标签 使用 说明.md", exact: true }).click();
+    await panel.waitFor({ state: "hidden" });
+    await middle.click();
+    assert.ok(await panel.isHidden());
+    await results.getByRole("menuitem", { name: "index.html", exact: true }).click();
+    await tab("交付网页").press("Delete");
+    await panel.waitFor({ state: "hidden" });
+    await expand.click();
+    await tab("新标签页").waitFor();
+    assert.equal(await tab("成果").count(), 0);
     await composer.fill("右侧开启时可以输入");
     await composer.press("Enter");
     await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "review_send" && call.args.text === "右侧开启时可以输入"));
@@ -475,7 +486,10 @@ export async function validateWorkspacePresentation(browser, base) {
     assert.ok(crowded.overflow <= 1, `Crowded terminal header must not overflow: ${JSON.stringify(crowded)}`);
     assert.ok(crowded.close.right <= crowded.header.right + 1 && crowded.close.left >= crowded.header.left,
       `Crowded terminal header must keep the collapse control reachable: ${JSON.stringify(crowded)}`);
-    await narrowPanel.getByRole("button", { name: "收起工作区", exact: true }).click();
+    await narrowPanel.getByRole("button", { name: "关闭标签 desktop-client", exact: true }).click();
+    const closeTerminalTab = narrow.getByRole("alertdialog", { name: "关闭终端标签？" });
+    await closeTerminalTab.getByRole("button", { name: "关闭", exact: true }).click();
+    await narrowPanel.waitFor({ state: "hidden" });
     await narrow.getByRole("button", { name: "展开工作区", exact: true }).waitFor();
   } finally {
     await narrowContext.close();

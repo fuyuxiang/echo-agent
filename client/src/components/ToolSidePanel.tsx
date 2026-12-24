@@ -332,7 +332,7 @@ export function ToolSidePanel({
     if (sessionId) useSessionsStore.getState().setActiveSideChatThread(sessionId, threadId);
     handleViewChange("sideChat");
   };
-  const afterSideChatClose = useRef<((id: string, afterClose?: () => void) => void) | undefined>(undefined);
+  const closedTabs = useRef(new Map<string, (() => void) | undefined>());
 
   const handleArtifactSelect = useCallback(
     (id?: string) => {
@@ -379,12 +379,6 @@ export function ToolSidePanel({
     onViewChange: handleViewChange,
     onArtifactSelect: handleArtifactSelect,
     onFileSelect: handleFileSelect,
-    onAllTabsClosed: onModeChange && view !== "sideChat" && view !== "fileTree" && (view !== "artifacts" || artifactPreviewOnly) && (view !== "changes" || details)
-      ? () => {
-        const threadId = sideChatTabs[0]?.sideChatThreadId;
-        if (threadId && view !== "start") selectSideChat(threadId);
-        else handleViewChange("start");
-      } : undefined,
   });
   const [browserState, setBrowserState] = useState<BrowserTabState | undefined>(() => owner ? browserTabsBySession.get(owner) : undefined);
   const publishedPageKeys = useRef(new Set<string>());
@@ -516,8 +510,8 @@ export function ToolSidePanel({
     if (!sessionId) return;
     const close = async () => {
       await closeWorkspaceTerminal(sessionId);
+      closedTabs.current.set(id, afterClose);
       tabsApi.closeTab(id);
-      afterClose?.();
     };
     const confirmClose = () => requestConfirmation({
       title: "关闭终端标签？", description: "终端会话将结束，正在运行的命令可能中断。", confirmLabel: "关闭", danger: true,
@@ -528,8 +522,8 @@ export function ToolSidePanel({
         confirmClose();
         return;
       }
+      closedTabs.current.set(id, afterClose);
       tabsApi.closeTab(id);
-      afterClose?.();
     }).catch(confirmClose);
   };
 
@@ -537,18 +531,20 @@ export function ToolSidePanel({
     const sideChat = sideChatTabs.find(tab => tab.id === id);
     if (sessionId && sideChat?.sideChatThreadId) {
       void closeWorkspaceSideChat(sessionId, sideChat.sideChatThreadId, cwd, onDeleteSideChat,
-        () => afterSideChatClose.current?.(id, afterClose))
+        () => closedTabs.current.set(id, afterClose))
         .catch(error => onToast?.(`关闭侧边聊天失败：${friendlyError(error)}`));
       return false;
     }
     if (id.startsWith("saved-page:")) {
       const key = id.slice(11);
+      closedTabs.current.set(id, afterClose);
       setSavedPages(pages => pages.filter(page => savedPageKey(page) !== key));
       if (selectedPageKey === key) setSelectedPageKey(undefined);
-      return;
+      return false;
     }
     if (id.startsWith("browser:")) {
-      const action: BrowserTabAction = { kind: "close", id: Number(id.slice(8)), sequence: ++browserActionSequence.current, onClosed: afterClose };
+      const action: BrowserTabAction = { kind: "close", id: Number(id.slice(8)), sequence: ++browserActionSequence.current,
+        onClosed: () => closedTabs.current.set(id, afterClose) };
       browserVisited.current = true;
       setBrowserTabActions(actions => actions.some(pending => pending.kind === action.kind && pending.id === action.id) ? actions : [...actions, action]);
       return false;
@@ -557,7 +553,9 @@ export function ToolSidePanel({
       closeTerminalTab(id, afterClose);
       return false;
     }
+    closedTabs.current.set(id, afterClose);
     tabsApi.closeTab(id);
+    return false;
   };
   const openWorkspaceFile = (path: string) => {
     if (!cwd || !workspaceAvailable) return;
@@ -740,7 +738,8 @@ export function ToolSidePanel({
     ? browserState?.activeId != null ? `browser:${browserState.activeId}` : dormantSelection ? `saved-page:${savedPageKey(dormantSelection)}` : undefined
     : view === "sideChat" ? sideChatTabs.find(tab => tab.sideChatThreadId === sideChatThreadId)?.id : tabsApi.activeTabId;
   const activeContentTab = showingContent || changesView ? contentTabs.find(tab => tab.id === activeId) : undefined;
-  const currentSurface: UnifiedTab | undefined = activeContentTab ? undefined : {
+  const previewOnly = !showToolDetail && view === "artifacts" && artifactPreviewOnly;
+  const currentSurface: UnifiedTab | undefined = activeContentTab || previewOnly ? undefined : {
     id: showToolDetail ? "surface:detail" : `surface:${view}`, kind: "tool",
     label: showToolDetail ? "操作详情" : surfaceLabels[view], viewWhenActive: view,
   };
@@ -749,6 +748,7 @@ export function ToolSidePanel({
   const visibleTabs = tabBarTabs.map(tab =>
     tab.viewWhenActive === "terminal" && cwd
       ? { ...tab, label: basename(cwd.replace(/[\\/]+$/, "")) || cwd, subtitle: cwd } : tab);
+  const activeTabId = activeContentTab?.id ?? currentSurface?.id;
   const returnToChat = () => {
     onClose();
     requestAnimationFrame(() => {
@@ -758,26 +758,33 @@ export function ToolSidePanel({
       if (document.activeElement !== input) document.querySelector<HTMLElement>(".session-header__workspace-toggle")?.focus();
     });
   };
+  const closeEmptyWorkspace = () => {
+    saveWorkspacePresentation(owner, "view", "start");
+    if (open) returnToChat();
+  };
+  const previousTabs = useRef<{ tabs: UnifiedTab[]; activeId?: string }>();
   useLayoutEffect(() => {
-    afterSideChatClose.current = (id, afterClose) => {
-      const state = useSessionsStore.getState();
-      const chat = sessionId ? state.sideChats[sessionId] : undefined;
-      const openThreads = new Set(chat?.threads.filter(thread => thread.open !== false).map(thread => thread.id));
-      const visible = contentTabs.filter(tab => !tab.sideChatThreadId || openThreads.has(tab.sideChatThreadId));
-      const index = visible.findIndex(tab => tab.id === id);
-      if (index === -1) return;
-      const next = visible[index + 1] ?? visible[index - 1];
-      if (!next && getWorkspacePresentation(owner, "view") === "sideChat") {
-        saveWorkspacePresentation(owner, "view", "start");
-      }
-      if (open && view === "sideChat" && !showToolDetail
-        && getOpenSideChatThread(chat)?.id === visible[index].sideChatThreadId) {
-        if (next) pickTab(next.id);
-        else returnToChat();
-      }
-      afterClose?.();
-    };
-    return () => { afterSideChatClose.current = undefined; };
+    const previous = previousTabs.current;
+    previousTabs.current = { tabs: visibleTabs, activeId: activeTabId };
+    if (!closedTabs.current.size) return;
+    // Native close operations finish asynchronously. Wait for the merged tab list to reflect them.
+    const remaining = new Set(contentTabs.map(tab => tab.id));
+    const completed = [...closedTabs.current].filter(([id]) => !remaining.has(id));
+    for (const [id] of completed) closedTabs.current.delete(id);
+    if (!completed.length) return;
+    const closedActive = completed.some(([id]) => id === previous?.activeId);
+    if (!remaining.size && (closedActive || !open)) {
+      closeEmptyWorkspace();
+      return;
+    }
+    if (open && closedActive && previous) {
+      const index = previous.tabs.findIndex(tab => tab.id === previous.activeId);
+      const next = previous.tabs.slice(index + 1).find(tab => remaining.has(tab.id))
+        ?? previous.tabs.slice(0, index).reverse().find(tab => remaining.has(tab.id))
+        ?? contentTabs[0];
+      if (next && next.id !== activeContentTab?.id) pickTab(next.id);
+    }
+    completed.forEach(([, afterClose]) => afterClose?.());
   });
   const revealChat = () => {
     if (!fullView) return;
@@ -820,8 +827,8 @@ export function ToolSidePanel({
     <div className="task-details__shell">
       <header className="tool-side-panel__header" data-tauri-drag-region={fullView ? "" : undefined}>
         {(onBack || listView && !showList && !split) && <button type="button" className="tool-side-panel__icon-btn" onClick={navigateBack} aria-label={backLabel} title={backLabel}><ArrowLeft size={16} /></button>}
-        <ArtifactTabsBar tabs={visibleTabs} activeTabId={activeContentTab?.id ?? currentSurface?.id} fixedTabId={currentSurface?.id}
-          onCloseFixedTab={currentSurface?.id === "surface:start" ? () => handleViewChange("artifacts") : undefined}
+        <ArtifactTabsBar tabs={visibleTabs} activeTabId={activeTabId} fixedTabId={currentSurface?.id}
+          onCloseFixedTab={currentSurface ? closeEmptyWorkspace : undefined}
           onSelect={pickTab} onClose={closeTab} onReorder={contentTabs.length > 1 ? reorderTabs : undefined} />
         <button type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={openNewTab}><Plus size={17} /></button>
         <div className="tool-side-panel__actions">
@@ -901,7 +908,7 @@ export function ToolSidePanel({
           {showToolDetail && (toolCall ? <ToolCallDetailBody tc={toolCall} executionEnded={toolMessage ? !toolMessageActive : false} executionState={toolState}
             onOpenPath={path => onSelectArtifact({ id: path, path, kind: toolCall.kind, title: toolCall.title, toolCallId: toolCall.toolCallId, status: toolCall.status })} />
             : <p className="tool-side-panel__empty">选择操作查看详情</p>)}
-          {!showToolDetail && !runtimeView && (view === "fileTree" || view === "artifacts" || view === "changes")
+          {!showToolDetail && !runtimeView && (!previewOnly || selectedArtifactId) && (view === "fileTree" || view === "artifacts" || view === "changes")
             && (!listView || split || !showList) && <MainContent key={sessionId}
               workspaceAvailable={workspaceAvailable}
               onEditDocument={onEditDocument && (context => { revealChat(); onEditDocument(context); })}

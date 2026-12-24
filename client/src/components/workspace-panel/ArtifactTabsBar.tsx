@@ -147,7 +147,6 @@ export function ArtifactTabsBar({
     () => orderTabs(tabs, visualOrder),
     [tabs, visualOrder],
   );
-  const canCloseLauncher = fixedTabId === START_TAB_ID && Boolean(onCloseFixedTab);
   const draggedTab = dragSnapshot ? tabsById.get(dragSnapshot.id) : undefined;
   const activeTabIdForRender = visualOrder
     ? (dragStateRef.current?.id ?? activeTabId)
@@ -232,23 +231,23 @@ export function ArtifactTabsBar({
     [onSelect],
   );
 
-  const closeLauncher = useCallback((index: number) => {
-    if (!canCloseLauncher) return;
+  const closeFixedTab = useCallback((index: number) => {
+    if (!onCloseFixedTab) return;
     const adjacent = renderedTabs[index + 1] ?? renderedTabs[index - 1];
     if (!adjacent) {
-      onCloseFixedTab?.();
+      onCloseFixedTab();
       return;
     }
     onSelect(adjacent.id);
     tabRefs.current.get(adjacent.id)?.focus();
-  }, [canCloseLauncher, onCloseFixedTab, onSelect, renderedTabs]);
+  }, [onCloseFixedTab, onSelect, renderedTabs]);
 
   const handleClose = useCallback(
     (e: React.MouseEvent, id: string) => {
       e.stopPropagation();
       const index = renderedTabs.findIndex((tab) => tab.id === id);
       if (id === fixedTabId) {
-        closeLauncher(index);
+        closeFixedTab(index);
         return;
       }
       const restoreKeyboardFocus = e.detail === 0 && document.activeElement === e.currentTarget;
@@ -266,7 +265,7 @@ export function ArtifactTabsBar({
       };
       if (onClose(id, restoreFocus) !== false) restoreFocus();
     },
-    [onClose, closeLauncher, fixedTabId, onSelect, renderedTabs, activeTabIdForRender],
+    [onClose, closeFixedTab, fixedTabId, onSelect, renderedTabs, activeTabIdForRender],
   );
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>, id: string) => {
@@ -285,7 +284,7 @@ export function ArtifactTabsBar({
     } else if (event.key === "Delete") {
       event.preventDefault();
       if (id === fixedTabId) {
-        closeLauncher(index);
+        closeFixedTab(index);
         return;
       }
       const adjacent = renderedTabs[index + 1] ?? renderedTabs[index - 1];
@@ -471,7 +470,7 @@ export function ArtifactTabsBar({
           >
             <span className="artifact-tab__icon">{pickTabIcon(tab)}</span>
             <span className="artifact-tab__name">{tab.label}</span>
-            {(tab.id !== fixedTabId || canCloseLauncher) && <button
+            {(tab.id !== fixedTabId || onCloseFixedTab) && <button
               type="button"
               className="artifact-tab__close"
               onClick={(e) => handleClose(e, tab.id)}

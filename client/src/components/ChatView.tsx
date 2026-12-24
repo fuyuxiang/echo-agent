@@ -1068,13 +1068,13 @@ export function ChatView({
     transitionWorkspace("browser");
   }, [automation.status, sessionId, transitionWorkspace]);
 
-  type WorkspaceFrame = { view: WorkspaceView; tool: ToolCallView | null; path?: string; artifact?: SessionArtifact };
+  type WorkspaceFrame = { view: WorkspaceView | null; tool: ToolCallView | null; path?: string; artifact?: SessionArtifact };
   const workspaceTrail = useRef<WorkspaceFrame[]>([]);
   const [workspaceTrailDepth, setWorkspaceTrailDepth] = useState(0);
   useLayoutEffect(() => { workspaceTrail.current = []; setWorkspaceTrailDepth(0); }, [sessionId]);
   const pushWorkspaceFrame = useCallback(() => {
     const selection = workspaceSelectionRef.current;
-    workspaceTrail.current.push({ view: workspaceViewRef.current ?? "artifacts", tool: selection.tool,
+    workspaceTrail.current.push({ view: workspaceViewRef.current, tool: selection.tool,
       path: selection.preview?.sessionId === sessionId ? selection.preview.path : undefined,
       artifact: selection.preview?.sessionId === sessionId ? selection.preview.artifact : undefined });
     if (workspaceTrail.current.length > 20) workspaceTrail.current.shift();
@@ -1141,7 +1141,7 @@ export function ChatView({
       setActiveTool(null);
       workspaceTrail.current = [];
       setWorkspaceTrailDepth(0);
-      if (workspaceViewRef.current === "tool") transitionWorkspace("artifacts");
+      if (workspaceViewRef.current === "tool") transitionWorkspace("start");
     }
   }, [messages, activeTool, transitionWorkspace]);
   const jumpToQuestion = useCallback((messageId: string) => {
