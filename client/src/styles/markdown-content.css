@@ -464,49 +464,48 @@
   background: transparent;
   color: var(--echo-text-strong, #1d1d1f);
 }
-.markdown-body .hljs-comment,
-.markdown-body .hljs-quote {
+:is(.markdown-body, .file-preview__code) :is(.hljs-comment, .hljs-quote) {
   color: var(--md-hljs-comment);
   font-style: italic;
 }
-.markdown-body .hljs-keyword,
-.markdown-body .hljs-selector-tag,
-.markdown-body .hljs-type {
+:is(.markdown-body, .file-preview__code) :is(.hljs-keyword, .hljs-selector-tag, .hljs-type) {
   color: var(--md-hljs-keyword);
 }
-.markdown-body .hljs-string,
-.markdown-body .hljs-attr {
+:is(.markdown-body, .file-preview__code) :is(.hljs-string, .hljs-attr) {
   color: var(--md-hljs-string);
 }
-.markdown-body .hljs-number,
-.markdown-body .hljs-literal {
+:is(.markdown-body, .file-preview__code) :is(.hljs-number, .hljs-literal) {
   color: var(--md-hljs-number);
 }
-.markdown-body .hljs-function,
-.markdown-body .hljs-title {
+:is(.markdown-body, .file-preview__code) :is(.hljs-function, .hljs-title) {
   color: var(--md-hljs-function);
 }
-.markdown-body .hljs-variable,
-.markdown-body .hljs-params {
+:is(.markdown-body, .file-preview__code) :is(.hljs-variable, .hljs-params) {
   color: var(--md-hljs-variable);
 }
-.markdown-body .hljs-built_in {
+:is(.markdown-body, .file-preview__code) .hljs-built_in {
   color: var(--md-hljs-built-in);
 }
-.markdown-body .hljs-meta {
+:is(.markdown-body, .file-preview__code) .hljs-meta {
   color: var(--md-hljs-meta);
 }
-.markdown-body .hljs-deletion {
+:is(.markdown-body, .file-preview__code) .hljs-deletion {
   color: var(--md-hljs-deletion);
   background-color: var(--md-hljs-deletion-bg);
 }
-.markdown-body .hljs-addition {
+:is(.markdown-body, .file-preview__code) .hljs-addition {
   color: var(--md-hljs-addition);
   background-color: var(--md-hljs-addition-bg);
 }
-.markdown-body .hljs-section {
+:is(.markdown-body, .file-preview__code) .hljs-section {
   color: var(--md-hljs-section);
   font-weight: 600;
+}
+.file-preview__code :is(.hljs-name, .hljs-selector-class, .hljs-selector-id, .hljs-selector-pseudo) {
+  color: var(--md-hljs-keyword);
+}
+.file-preview__code :is(.hljs-attribute, .hljs-property) {
+  color: var(--md-hljs-variable);
 }
 
 /* ---------- tables ---------- */

@@ -114,16 +114,27 @@ export function previewKindLabel(kind: PreviewKind): string {
   }
 }
 
-/** 估算语言(用于代码高亮提示);无则返回 "text"。 */
+const CODE_LANGUAGES: Readonly<Record<string, string>> = {
+  ".ts": "typescript", ".tsx": "tsx", ".js": "javascript", ".jsx": "jsx",
+  ".mjs": "javascript", ".cjs": "javascript",
+  ".json": "json", ".jsonc": "json", ".py": "python", ".pyi": "python", ".pyx": "python",
+  ".rs": "rust", ".go": "go", ".java": "java", ".kt": "kotlin", ".kts": "kotlin",
+  ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".hh": "cpp", ".hpp": "cpp",
+  ".cs": "csharp", ".rb": "ruby", ".php": "php", ".swift": "swift",
+  ".sh": "bash", ".bash": "bash", ".zsh": "bash", ".ps1": "powershell",
+  ".html": "html", ".xml": "xml", ".vue": "vue", ".svelte": "svelte", ".astro": "astro",
+  ".css": "css", ".scss": "scss", ".less": "less", ".sql": "sql", ".proto": "protobuf",
+  ".yml": "yaml", ".yaml": "yaml", ".toml": "toml", ".ini": "ini",
+  ".lua": "lua", ".dart": "dart", ".r": "r", ".scala": "scala", ".sc": "scala",
+  ".clj": "clojure", ".cljs": "clojure", ".cljc": "clojure", ".hs": "haskell",
+  ".ex": "elixir", ".exs": "elixir", ".erl": "erlang", ".ml": "ocaml", ".mli": "ocaml",
+  ".groovy": "groovy", ".gradle": "gradle", ".dockerfile": "dockerfile",
+  ".makefile": "makefile", ".mk": "makefile",
+};
+
+/** 按文件名选择预览语法，无匹配时使用纯文本。 */
 export function codeLanguage(filename: string): string {
-  const ext = extOf(filename).slice(1); // 去点
-  const map: Record<string, string> = {
-    ts: "typescript", tsx: "tsx", js: "javascript", jsx: "jsx", mjs: "javascript",
-    json: "json", py: "python", rs: "rust", go: "go", java: "java", kt: "kotlin",
-    c: "c", h: "c", cpp: "cpp", hpp: "cpp", cs: "csharp", rb: "ruby", php: "php",
-    swift: "swift", sh: "bash", bash: "bash", ps1: "powershell",
-    html: "html", css: "css", scss: "scss", less: "less",
-    sql: "sql", proto: "protobuf", yml: "yaml", yaml: "yaml", toml: "toml", xml: "xml",
-  };
-  return map[ext] ?? "text";
+  const basename = basenameOf(filename).toLowerCase();
+  if (basename === "dockerfile" || basename === "makefile") return basename;
+  return CODE_LANGUAGES[extOf(filename)] ?? "text";
 }

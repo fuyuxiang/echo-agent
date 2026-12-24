@@ -7,7 +7,7 @@
  *
  * 通过 `filename` + `content`(文本或 data: URL)渲染;`onCopyText` 提供复制回调。
  */
-import { useEffect, useRef, useState, useSyncExternalStore, lazy, Suspense } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense } from "react";
 const OfficeWorkbench = lazy(() => import("./office/OfficeWorkbench"));
 
 import { FileText, Image as ImageIcon } from "lucide-react";
@@ -20,6 +20,7 @@ import {
   codeLanguage,
 } from "@/lib/file-kind";
 import { DocumentCanvas } from "./DocumentCanvas";
+import { highlightPreviewCode } from "./code-preview-highlight";
 import type { FilePreviewAction } from "./FilePreviewMenu";
 import { importDocxDocument, type ImportedDocument } from "@/lib/docx-document";
 import type { ZipReader } from "@/lib/doc-preview";
@@ -309,12 +310,13 @@ function CodePreview({
   onCopyText?: FilePreviewCopyHandler;
 }) {
   const { status, copy } = usePreviewCopy(content, filename, onCopyText);
-  const lang = kind === "code" ? codeLanguage(filename) : "text";
+  const lang = codeLanguage(filename);
+  const highlighted = useMemo(() => highlightPreviewCode(lang, content), [lang, content]);
   return (
     <div className="file-preview file-preview--code" data-preview-kind={kind}>
       <div className="file-preview__head">
         <span className="file-preview__name">{filename}</span>
-        <span className="file-preview__lang">{kind === "text" ? "纯文本" : lang}</span>
+        <span className="file-preview__lang">{lang === "text" ? "纯文本" : lang}</span>
         <button
           type="button"
           className="file-preview__copy"
@@ -328,7 +330,7 @@ function CodePreview({
       </div>
       <CopyFeedback status={status} />
       {content ? <pre className="file-preview__code">
-        <code>{content}</code>
+        <code>{highlighted}</code>
       </pre> : <div className="file-preview__placeholder"><FileText size={28} aria-hidden="true" /><span>文件内容为空</span></div>}
     </div>
   );

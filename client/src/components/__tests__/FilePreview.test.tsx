@@ -30,11 +30,31 @@ describe("FilePreview", () => {
     expect(img.src).toContain("data:image/png;base64,xxx");
   });
 
-  it("code 渲染语言标签 + 复制按钮", () => {
-    render(<FilePreview filename="app.tsx" content="const x = 1;" />);
-    expect(screen.getByText("tsx")).toBeInTheDocument();
-    expect(screen.getByText("const x = 1;")).toBeInTheDocument();
+  it.each([
+    ["app.tsx", "tsx", "const x = <div />;", ".hljs-keyword", "const"],
+    ["landscape.py", "python", "# Preview\ndef draw():\n    return 1\n", ".hljs-comment", "# Preview"],
+    ["site.html", "html", '<img src="preview.png">', ".hljs-name", "img"],
+    ["style.css", "css", ".preview { color: red; }", ".hljs-attribute", "color"],
+    ["settings.json", "json", '{"count": 42}', ".hljs-number", "42"],
+    ["script.cjs", "javascript", 'const label = "Preview";', ".hljs-string", '"Preview"'],
+    ["schema.proto", "protobuf", "message Preview { string label = 1; }", ".hljs-title", "Preview"],
+  ])("%s 保留原文并按语言高亮", (filename, language, content, selector, token) => {
+    const { container } = render(<FilePreview filename={filename} content={content} />);
+    expect(screen.getByText(language)).toBeInTheDocument();
+    const code = container.querySelector("pre code");
+    expect(code?.textContent).toBe(content);
+    expect(code?.querySelector(selector)?.textContent).toBe(token);
+    expect(code?.querySelector("img")).toBeNull();
     expect(screen.getByRole("button", { name: "复制内容" })).toBeInTheDocument();
+  });
+
+  it("复制高亮代码时保留缩进和换行", async () => {
+    const content = 'def draw():\r\n\treturn "<img>"\r\n';
+    const onCopyText = vi.fn();
+    render(<FilePreview filename="landscape.py" content={content} onCopyText={onCopyText} />);
+    fireEvent.click(screen.getByRole("button", { name: "复制内容" }));
+    expect(await screen.findByText("已复制")).toBeInTheDocument();
+    expect(onCopyText).toHaveBeenCalledWith(content);
   });
 
   it("复制按钮回调 onCopyText 并切换文案", async () => {
@@ -49,9 +69,11 @@ describe("FilePreview", () => {
   });
 
   it("普通文本显示可读类型名称", () => {
-    render(<FilePreview filename="notes.txt" content="一行文本" />);
+    const content = "const x = 1;";
+    const { container } = render(<FilePreview filename="notes.txt" content={content} />);
     expect(screen.getByText("纯文本")).toBeInTheDocument();
-    expect(screen.getByText("一行文本")).toBeInTheDocument();
+    expect(screen.getByText(content)).toBeInTheDocument();
+    expect(container.querySelector("pre code span")).toBeNull();
   });
 
   it("audio 渲染 HTML5 <audio>", () => {
