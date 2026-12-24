@@ -1,4 +1,3 @@
-pub mod codex;
 pub mod cursor_rules_on_read;
 pub mod echo_agent_build;
 pub mod echo_agent_build_concise;

@@ -322,7 +322,6 @@ mod tests {
         covered(crate::implementations::opencode::OpenCodeEditTool);
         covered(crate::implementations::opencode::OpenCodeBashTool);
         covered(crate::implementations::opencode::OpenCodeTodoWriteTool);
-        covered(crate::implementations::codex::ApplyPatchTool);
         covered(crate::implementations::echo_agent_build_hashline::HashlineEditTool);
     }
     /// Spellings with no instantiable definition site in this crate
@@ -360,7 +359,6 @@ mod tests {
                 ToolNamespace::EchoAgentBuildHashline => {
                     ("echo_agent_build_hashline", "EchoAgentBuildHashline")
                 }
-                ToolNamespace::Codex => ("codex", "Codex"),
                 ToolNamespace::OpenCode => ("opencode", "OpenCode"),
                 ToolNamespace::MCP => ("mcp", "MCP"),
             }

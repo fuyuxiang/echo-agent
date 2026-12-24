@@ -365,7 +365,7 @@ pub struct ApplyPatchFileResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_to: Option<PathBuf>,
 }
-/// Output of the `apply_patch` tool.
+/// Legacy `apply_patch` output retained for serialized tool receipts.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ApplyPatchOutput {
     /// Patch applied successfully.

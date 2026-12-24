@@ -108,6 +108,7 @@ pub(crate) struct AgentRebuildSpec {
     pub app_builder_deployer_config: AppBuilderDeployerConfig,
     pub media_gen_batch_limits: echo_agent_tools::media_gen_limits::MediaGenBatchLimits,
     pub write_file_enabled: bool,
+    pub desktop_toolset: bool,
     pub subagents_enabled: bool,
     pub subagent_toggle: HashMap<String, bool>,
     pub background_workflows_enabled: bool,
@@ -221,6 +222,7 @@ impl AgentRebuildSpec {
             app_builder_deployer_config,
             media_gen_batch_limits: _,
             write_file_enabled,
+            desktop_toolset,
             subagents_enabled,
             subagent_toggle,
             background_workflows_enabled,
@@ -277,6 +279,7 @@ impl AgentRebuildSpec {
             tools_notification_handle.clone(),
         )
         .from_definition(definition)
+        .with_desktop_toolset(*desktop_toolset)
         .with_compaction_policy(compaction_policy.clone())
         .with_reminder_policy(reminder_policy.clone())
         .with_memory_enabled(*memory_enabled)
@@ -461,6 +464,7 @@ pub(crate) fn test_rebuild_spec_default() -> Arc<AgentRebuildSpec> {
         app_builder_deployer_config: AppBuilderDeployerConfig::default(),
         media_gen_batch_limits: echo_agent_tools::media_gen_limits::MediaGenBatchLimits::default(),
         write_file_enabled: true,
+        desktop_toolset: false,
         subagents_enabled: false,
         subagent_toggle: HashMap::new(),
         background_workflows_enabled: false,

@@ -37,8 +37,6 @@ pub enum ToolNamespace {
     EchoAgentBuildConcise,
     #[serde(alias = "EchoAgentBuildHashline")]
     EchoAgentBuildHashline,
-    #[serde(alias = "Codex")]
-    Codex,
     #[serde(rename = "opencode", alias = "OpenCode", alias = "open_code")]
     OpenCode,
     #[serde(rename = "mcp", alias = "MCP")]

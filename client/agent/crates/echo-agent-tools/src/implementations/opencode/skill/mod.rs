@@ -74,7 +74,10 @@ impl From<SkillInput> for crate::types::tool_io::ToolInput {
 
 /// OpenCode skill tool — loads specialized skill instructions into the conversation.
 #[derive(Debug, Default)]
-pub struct SkillTool;
+pub struct SkillTool<const ECHO_AGENT: bool = false> {}
+
+#[allow(non_upper_case_globals)]
+pub const SkillTool: SkillTool = SkillTool {};
 
 /// Result of looking up a skill by name.
 #[derive(Debug)]
@@ -188,13 +191,17 @@ fn format_output(skill: &SkillInfo, content: &str, files: &[String]) -> String {
 
 // ─── Tests ───────────────────────────────────────────────────────────
 
-impl crate::types::tool_metadata::ToolMetadata for SkillTool {
+impl<const ECHO_AGENT: bool> crate::types::tool_metadata::ToolMetadata for SkillTool<ECHO_AGENT> {
     fn kind(&self) -> ToolKind {
         ToolKind::Skill
     }
 
     fn tool_namespace(&self) -> ToolNamespace {
-        ToolNamespace::OpenCode
+        if ECHO_AGENT {
+            ToolNamespace::EchoAgentBuild
+        } else {
+            ToolNamespace::OpenCode
+        }
     }
 
     fn description_template(&self) -> &str {
@@ -206,7 +213,7 @@ impl crate::types::tool_metadata::ToolMetadata for SkillTool {
     }
 }
 
-impl echo_agent_tool_runtime::Tool for SkillTool {
+impl<const ECHO_AGENT: bool> echo_agent_tool_runtime::Tool for SkillTool<ECHO_AGENT> {
     type Args = SkillInput;
     type Output = SkillOutput;
 

@@ -10,7 +10,7 @@ use crate::system_reminder::ReminderPolicy;
 use echo_agent_tools::bridge::ToolBridge;
 use echo_agent_tools::computer::types::{AsyncFileSystem, TerminalBackend};
 use echo_agent_tools::notification::ToolNotificationHandle;
-use echo_agent_tools::registry::types::SessionContext;
+use echo_agent_tools::registry::types::{SessionContext, ToolServerConfig};
 use echo_agent_tools::types::tool::ToolKind;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -60,6 +60,7 @@ pub struct AgentBuilder {
     /// The agent definition — set via from_definition() or built up
     /// via individual with_*() calls.
     definition: Option<AgentDefinition>,
+    desktop_toolset: bool,
     /// Pre-rendered persona IO summaries for the task tool description.
     persona_summaries: Vec<String>,
     /// Whether this builder produces a primary or subagent session prompt.
@@ -181,6 +182,121 @@ fn merge_tool_params(
         }
     }
 }
+
+// Keep these aliases at the build boundary so saved profiles can keep their
+// original representation and every rebuild goes through the same policy.
+const CODEX_TOOL_ALIASES: &[(&str, &str, ToolKind)] = &[
+    ("Codex:read_file", "EchoAgentBuild:read_file", ToolKind::Read),
+    ("Codex:list_dir", "EchoAgentBuild:list_dir", ToolKind::List),
+    ("Codex:grep_files", "EchoAgentBuild:grep", ToolKind::Search),
+];
+const RETIRED_PATCH_TOOL: &str = "Codex:apply_patch";
+const OPENCODE_TOOL_ALIASES: &[(&str, &str, ToolKind)] = &[
+    (
+        "OpenCode:bash",
+        "EchoAgentBuild:run_terminal_cmd",
+        ToolKind::Execute,
+    ),
+    ("OpenCode:read", "EchoAgentBuild:read_file", ToolKind::Read),
+    (
+        "OpenCode:edit",
+        "EchoAgentBuild:search_replace",
+        ToolKind::Edit,
+    ),
+    ("OpenCode:write", "EchoAgentBuild:write", ToolKind::Write),
+    ("OpenCode:grep", "EchoAgentBuild:grep", ToolKind::Search),
+    ("OpenCode:glob", "EchoAgentBuild:list_dir", ToolKind::List),
+    ("OpenCode:todowrite", "EchoAgentBuild:todo_write", ToolKind::Plan),
+    ("OpenCode:skill", "EchoAgentBuild:skill", ToolKind::Skill),
+];
+
+fn migrate_toolset(
+    definition: &mut AgentDefinition,
+    config: &mut ToolServerConfig,
+    desktop: bool,
+) -> bool {
+    let opencode_aliases = OPENCODE_TOOL_ALIASES
+        .iter()
+        .filter(|(old, _, _)| desktop && config.tools.iter().any(|tool| tool.id == *old));
+    let aliases: Vec<_> = CODEX_TOOL_ALIASES
+        .iter()
+        .chain(opencode_aliases)
+        .copied()
+        .collect();
+    for rules in [
+        Some(&mut definition.tools),
+        Some(&mut definition.disallowed_tools),
+        definition.session_tools_allowlist.as_mut(),
+        definition.session_tools_denylist.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let migrated: Vec<_> = aliases
+            .iter()
+            .filter(|(old, new, _)| tool_id_matches(rules, old) && !tool_id_matches(rules, new))
+            .map(|(_, new, _)| (*new).to_owned())
+            .collect();
+        rules.extend(migrated);
+    }
+
+    // Prefer a tool already explicitly configured under its native ID.
+    let mut ids: std::collections::HashSet<_> =
+        config.tools.iter().map(|tool| tool.id.clone()).collect();
+    let patch_was_configured = ids.contains(RETIRED_PATCH_TOOL);
+    let mut foreground_only_bash = false;
+    config.tools.retain_mut(|tool| {
+        if tool.id == RETIRED_PATCH_TOOL {
+            // The patch DSL has no equivalent. Keep the profile usable without
+            // granting another editing tool in its place.
+            return false;
+        }
+        let Some(&(old, new, kind)) = aliases.iter().find(|(old, _, _)| tool.id == *old) else {
+            return !desktop || !tool.id.starts_with("OpenCode:");
+        };
+        if !ids.insert(new.to_owned()) {
+            return false;
+        }
+
+        tool.id = new.to_owned();
+        tool.kind = Some(kind);
+        if !matches!(old, "OpenCode:write" | "OpenCode:skill") {
+            // The old schema's parameter and description overrides cannot
+            // describe or configure the replacement tool.
+            tool.params = None;
+            tool.params_name_overrides = None;
+            tool.description_override = None;
+            tool.behavior_version = None;
+        }
+        if old == "OpenCode:bash" {
+            foreground_only_bash = true;
+            tool.params = Some(serde_json::Map::from_iter([
+                ("enabled_background".into(), false.into()),
+                ("auto_background_on_timeout".into(), false.into()),
+            ]));
+        }
+        if old == "OpenCode:edit" {
+            // The original edit tool can be exposed in an edit-only profile.
+            tool.params = Some(serde_json::Map::from_iter([
+                ("skip_read_before_edit".into(), true.into()),
+            ]));
+        }
+        true
+    });
+    if let Some(requirement) = &mut definition.completion_requirement {
+        if requirement.tool == RETIRED_PATCH_TOOL
+            || (patch_was_configured && tool_id_eq(&requirement.tool, RETIRED_PATCH_TOOL))
+        {
+            definition.completion_requirement = None;
+        } else if let Some((_, id, _)) = aliases.iter().find(|(old, _, _)| {
+            requirement.tool == *old || (ids.contains(*old) && tool_id_eq(&requirement.tool, old))
+        }) && let Some(tool) = config.tools.iter().find(|tool| tool.id == *id)
+        {
+            requirement.tool = tool.resolve_client_name(short_tool_name(id));
+        }
+    }
+    foreground_only_bash
+}
 fn apply_workflow_tool_gates(
     tool_config: &mut echo_agent_tools::registry::types::ToolServerConfig,
     background_workflows_enabled: bool,
@@ -217,6 +333,7 @@ impl AgentBuilder {
             owner_session_id: None,
             parent_scheduler_handle: None,
             definition: None,
+            desktop_toolset: false,
             persona_summaries: Vec::new(),
             prompt_audience: crate::prompt::context::PromptAudience::Primary,
             role_instructions: None,
@@ -293,6 +410,10 @@ impl AgentBuilder {
     /// Load from a pre-parsed AgentDefinition.
     pub fn from_definition(mut self, def: AgentDefinition) -> Self {
         self.definition = Some(def);
+        self
+    }
+    pub fn with_desktop_toolset(mut self, desktop: bool) -> Self {
+        self.desktop_toolset = desktop;
         self
     }
     /// Set pre-rendered persona IO summaries for the task tool description.
@@ -769,6 +890,8 @@ impl AgentBuilder {
             }
             ensure_plan_mode_tools(&mut tool_config);
         }
+        let foreground_only_bash =
+            migrate_toolset(&mut definition, &mut tool_config, self.desktop_toolset);
         if self.memory_backend.is_none() {
             let echo_agent_build_ns =
                 echo_agent_tools::types::tool::ToolNamespace::EchoAgentBuild.to_string();
@@ -835,7 +958,9 @@ impl AgentBuilder {
                     Some(build_task_description(&subagents, &self.task_model_slugs));
             }
         }
-        if task_stripped {
+        if task_stripped
+            || (foreground_only_bash && !tool_config.tools.iter().any(|tc| tc.id == task_tool_id))
+        {
             use echo_agent_tools::types::tool::ToolNamespace;
             let has_satisfier = |ns: ToolNamespace, id: &str, needs_bg: bool| {
                 let fq = format!("{ns}:{id}");
@@ -873,14 +998,15 @@ impl AgentBuilder {
             merge_tool_params(&mut tool_config, &["EchoAgentBuild:web_fetch"], obj);
         }
         if let Some(ref bash_params) = self.bash_params_json {
-            merge_tool_params(
-                &mut tool_config,
+            let bash_ids: &[_] = if foreground_only_bash {
+                &["EchoAgentBuildConcise:run_terminal_cmd"]
+            } else {
                 &[
                     "EchoAgentBuild:run_terminal_cmd",
                     "EchoAgentBuildConcise:run_terminal_cmd",
-                ],
-                bash_params,
-            );
+                ]
+            };
+            merge_tool_params(&mut tool_config, bash_ids, bash_params);
         }
         if let Some(ref ask_params) = self.ask_user_question_params_json {
             merge_tool_params(
@@ -936,6 +1062,19 @@ impl AgentBuilder {
                 if tool_config.tools.iter().any(|tc| tool_id_eq(t, &tc.id)) {
                     continue;
                 }
+                let configured_alias = |(old, _, _): &(&str, &str, ToolKind)| {
+                    tool_id_eq(t, old)
+                        && definition.tool_config.tools.iter().any(|tool| tool.id == *old)
+                };
+                if tool_id_eq(t, RETIRED_PATCH_TOOL)
+                    || CODEX_TOOL_ALIASES.iter().any(configured_alias)
+                    || (self.desktop_toolset
+                        && (t.starts_with("OpenCode:")
+                            || OPENCODE_TOOL_ALIASES.iter().any(configured_alias)))
+                {
+                    recognized_but_unavailable.push(t);
+                    continue;
+                }
                 match claude_tool_kind(t) {
                     Some(kind) => {
                         if present_kinds.contains(&kind) {
@@ -945,6 +1084,9 @@ impl AgentBuilder {
                         }
                     }
                     None if registered_tool_ids.iter().any(|id| tool_id_eq(t, id)) => {
+                        recognized_but_unavailable.push(t);
+                    }
+                    None if CODEX_TOOL_ALIASES.iter().any(|(old, _, _)| tool_id_eq(t, old)) => {
                         recognized_but_unavailable.push(t);
                     }
                     #[cfg(feature = "desktop")]

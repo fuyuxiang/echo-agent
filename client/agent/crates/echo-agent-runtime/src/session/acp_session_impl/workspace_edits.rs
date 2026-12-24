@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 
 use echo_agent_tools::{
     computer::local::workspace_edit::WorkspaceEdit,
-    implementations::codex::apply_patch::{Hunk, parse_patch},
     implementations::echo_agent_build_hashline::edit::types::HashlineOp,
     types::resources::resolve_model_path,
 };
@@ -12,10 +11,8 @@ use super::{SessionActor, ToolInput};
 
 #[derive(Clone, Copy)]
 enum EditKind {
-    Create,
     Replace,
     Modify,
-    Manual,
 }
 
 fn edit_targets(input: &ToolInput, cwd: &Path, display: Option<&Path>) -> Vec<(PathBuf, EditKind)> {
@@ -42,35 +39,6 @@ fn edit_targets(input: &ToolInput, cwd: &Path, display: Option<&Path>) -> Vec<(P
                 EditKind::Modify
             },
         )],
-        ToolInput::ApplyPatch(input) => {
-            let Ok(parsed) = parse_patch(&input.patch) else {
-                return Vec::new();
-            };
-            let mut targets = Vec::new();
-            // The patch tool joins operands to its execution cwd directly.
-            for hunk in parsed.hunks {
-                match hunk {
-                    Hunk::AddFile { path, .. } => targets.push((cwd.join(path), EditKind::Create)),
-                    Hunk::DeleteFile { path } => targets.push((cwd.join(path), EditKind::Manual)),
-                    Hunk::UpdateFile {
-                        path,
-                        move_path: Some(destination),
-                        ..
-                    } => {
-                        targets.push((cwd.join(path), EditKind::Manual));
-                        targets.push((cwd.join(destination), EditKind::Manual));
-                    }
-                    Hunk::UpdateFile {
-                        path,
-                        move_path: None,
-                        ..
-                    } => {
-                        targets.push((cwd.join(path), EditKind::Modify));
-                    }
-                }
-            }
-            targets
-        }
         _ => Vec::new(),
     }
 }
@@ -119,12 +87,9 @@ impl SessionActor {
     ) -> Option<WorkspaceEdit> {
         let mut guard = WorkspaceEdit::new(cwd).ok()?;
         for (path, kind) in targets {
-            if matches!(kind, EditKind::Manual) {
-                return None;
-            }
             let before = guard.add_file(path).ok()?;
             match (kind, before) {
-                (EditKind::Create | EditKind::Replace, None) | (EditKind::Modify, Some(_)) => {}
+                (EditKind::Replace, None) | (EditKind::Modify, Some(_)) => {}
                 (EditKind::Replace, Some(bytes))
                     if self
                         .file_state_tracker

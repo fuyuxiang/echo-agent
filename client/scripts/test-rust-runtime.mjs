@@ -130,7 +130,7 @@ const templateFilter = 'prompt::template::tests::';
 const coreOptions = { cwd: coreWorkspace, env: groupEnvironment('prompt-templates') };
 const templates = listTests(coreProgram, [templateFilter], coreOptions);
 for (const name of ['test_encrypted_templates_not_stale', 'test_base_template_renders',
-    'test_apply_patch_template_renders', 'test_subagent_template_deterministic_across_renders']) {
+    'test_subagent_template_deterministic_across_renders']) {
   assert(templates.active.has(`${templateFilter}${name}`), `Missing active prompt template test: ${name}`);
 }
 const coreStatus = await runNativeTestProcess(coreProgram, [templateFilter, '--test-threads=2'], coreOptions);

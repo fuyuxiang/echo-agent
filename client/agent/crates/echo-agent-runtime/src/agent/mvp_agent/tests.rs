@@ -777,11 +777,10 @@ fn resolve_agent_definition_defaults_to_echo_agent_build() {
         unsafe { std::env::set_var("ECHO_AGENT_AGENT", v) }
     }
 }
-/// When model_agent_type = Some("codex"), the codex agent is selected even
-/// though the default chain would return echo-agent-build.
+/// Old model catalogs may still carry the retired agent type.
 #[test]
 #[serial_test::serial]
-fn resolve_agent_definition_model_agent_type_overrides_default() {
+fn retired_codex_model_agent_type_uses_echo_agent_default() {
     let prev = std::env::var("ECHO_AGENT_AGENT").ok();
     unsafe {
         std::env::remove_var("ECHO_AGENT_AGENT");
@@ -794,10 +793,151 @@ fn resolve_agent_definition_model_agent_type_overrides_default() {
         None,
         Some("codex"),
     );
-    assert_eq!(def.name, "codex");
+    assert_eq!(def.name, config::DEFAULT_AGENT_TYPE);
     if let Some(v) = prev {
         unsafe { std::env::set_var("ECHO_AGENT_AGENT", v) }
     }
+}
+
+#[tokio::test]
+async fn desktop_session_toolset_ignores_model_and_restored_agent_type() {
+    let agent = build_minimal_agent_for_tests();
+    *agent.client_type.borrow_mut() = ClientType::Desktop;
+    let cwd = tempfile::tempdir().unwrap();
+    for hint in ["codex", "opencode", "computer-use"] {
+        let profile = echo_agent_core::AgentDefinition::echo_agent_build_plan();
+        let def = agent.resolve_session_agent_definition(cwd.path(), Some(profile), Some(hint));
+        assert_eq!(def.name, config::DEFAULT_AGENT_TYPE);
+        assert!(
+            def.tool_config
+                .tools
+                .iter()
+                .any(|tool| tool.id == "EchoAgentBuild:read_file")
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn desktop_rebuild_migrates_the_toolset_without_granting_other_tools() {
+    use echo_agent_core::AgentDefinition;
+    use echo_agent_core::config::PermissionMode;
+    use echo_agent_tools::types::tool::ToolNamespace;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let cwd = tempfile::tempdir().unwrap();
+            let mut spec = crate::session::agent_rebuild::test_rebuild_spec_default();
+            let settings = Arc::get_mut(&mut spec).unwrap();
+            settings.desktop_toolset = true;
+            settings.subagents_enabled = true;
+            settings.working_directory = cwd.path().to_path_buf();
+            settings.bridge_state_path = cwd.path().join("resources.json");
+
+            let agent = build_minimal_agent_for_tests();
+            *agent.client_type.borrow_mut() = ClientType::Desktop;
+            agent.cfg.borrow_mut().agent.name = Some("opencode".into());
+            for saved_hint in [None, Some("opencode")] {
+                let definition =
+                    agent.resolve_session_agent_definition(cwd.path(), None, saved_hint);
+                let built = spec.build_agent(definition).await.unwrap();
+                let bridge = built.tool_bridge();
+                let toolset = bridge.toolset();
+                let definitions = built.tool_definitions().await;
+                let names: Vec<_> = definitions
+                    .iter()
+                    .map(|tool| tool.function.name.as_str())
+                    .collect();
+                for required in ["read_file", "list_dir", "grep", "search_replace", "write", "skill"] {
+                    assert!(names.contains(&required), "{names:?}");
+                }
+                assert!(names.iter().all(|name| {
+                    toolset.tool_identity(name).unwrap().namespace != ToolNamespace::OpenCode
+                }));
+                let bash = definitions
+                    .iter()
+                    .find(|tool| tool.function.name == "run_terminal_cmd")
+                    .unwrap()
+                    .function.parameters["properties"].as_object().unwrap();
+                assert!(!bash.contains_key("is_background"));
+            }
+
+            let mut restricted = AgentDefinition::opencode();
+            restricted.tools = vec!["OpenCode:read".into(), "OpenCode:glob".into()];
+            restricted.session_tools_allowlist = Some(vec!["read".into()]);
+            let built = spec.build_agent(restricted).await.unwrap();
+            let names: Vec<_> = built
+                .tool_definitions()
+                .await
+                .into_iter()
+                .map(|tool| tool.function.name)
+                .collect();
+            assert_eq!(names, ["read_file"]);
+
+            let legacy = AgentDefinition::parse(
+                r#"---
+name: legacy-expert
+description: Old expert
+permissionMode: plan
+injectDefaultTools: false
+strictTools: true
+tools: ['Codex:read_file', 'Codex:list_dir', 'Codex:grep_files', 'Codex:apply_patch']
+disallowedTools: ['Codex:list_dir']
+completionRequirement:
+  tool: Codex:read_file
+  reminder: Read the source before finishing.
+toolConfig:
+  tools:
+    - id: Codex:read_file
+    - id: Codex:list_dir
+    - id: Codex:grep_files
+    - id: Codex:apply_patch
+---
+Keep the original expert role.
+"#,
+            )
+            .unwrap();
+            let saved = legacy.to_json_value();
+            let meta = serde_json::json!({ "agentProfile": saved })
+                .as_object()
+                .cloned()
+                .unwrap();
+            let mut restored =
+                crate::upload::turn::parse_agent_profile_from_meta(Some(&meta)).unwrap();
+            restored.session_tools_denylist = Some(vec!["grep_files".into()]);
+            let definition =
+                agent.resolve_session_agent_definition(cwd.path(), Some(restored), Some("codex"));
+            let built = spec.build_agent(definition).await.unwrap();
+            assert_eq!(built.definition().name, "legacy-expert");
+            assert_eq!(built.permission_mode(), &PermissionMode::Plan);
+            assert_eq!(built.completion_requirement().unwrap().tool, "read_file");
+            assert_eq!(
+                built.definition().prompt_body.as_deref(),
+                Some("Keep the original expert role.")
+            );
+            let names: Vec<_> = built
+                .tool_definitions()
+                .await
+                .into_iter()
+                .map(|tool| tool.function.name)
+                .collect();
+            assert_eq!(names, ["read_file"]);
+
+            let mut patch_only = legacy;
+            patch_only
+                .tool_config
+                .tools
+                .retain(|tool| tool.id == "Codex:apply_patch");
+            patch_only.tools = vec!["Codex:apply_patch".into()];
+            patch_only.completion_requirement.as_mut().unwrap().tool = "apply_patch".into();
+            patch_only.strict_tools = false;
+            for inject_defaults in [false, true] {
+                patch_only.inject_default_tools = inject_defaults;
+                let built = spec.build_agent(patch_only.clone()).await.unwrap();
+                assert!(built.tool_definitions().await.is_empty());
+                assert!(built.completion_requirement().is_none());
+            }
+        })
+        .await;
 }
 /// When model_agent_type is None, the chain-resolved default agent is
 /// NOT overridden. This is the crux of the leader-mode fix: a session whose
@@ -1129,8 +1269,8 @@ fn harnesses_are_compatible_for_stock_family_pairs() {
 }
 #[test]
 fn harnesses_are_compatible_rejects_strict_mismatches() {
-    assert!(harnesses_are_compatible("codex", "codex"));
-    assert!(!harnesses_are_compatible("echo-agent-build-plan", "codex"));
+    assert!(harnesses_are_compatible("computer-use", "computer-use"));
+    assert!(!harnesses_are_compatible("echo-agent-build-plan", "computer-use"));
 }
 #[test]
 fn explicit_agent_type_wins_over_session_default() {
@@ -1656,9 +1796,16 @@ async fn load_effort_precedence_prefers_meta_hint_over_persisted() {
 }
 /// Reapplying the current model after loading an automation profile must
 /// preserve that profile, while changing to an incompatible model is gated.
-async fn automation_profile_model_request(active: &'static str, requested: &str, required_agent: &str) -> Result<bool, acp::Error> {
+async fn profile_model_request(
+    active: &'static str,
+    requested: &str,
+    required_agent: &str,
+    client_type: ClientType,
+    turn_count: u32,
+) -> Result<bool, acp::Error> {
     use crate::agent::config::{EndpointsConfig, ModelEntry};
     let agent = build_minimal_agent_for_tests();
+    *agent.client_type.borrow_mut() = client_type;
     for id in ["automation-model", "different-model"] {
         let mut entry = ModelEntry::fallback(id, &EndpointsConfig::default());
         entry.info.agent_type = required_agent.to_owned();
@@ -1670,7 +1817,7 @@ async fn automation_profile_model_request(active: &'static str, requested: &str,
     handle.agent_name = active.to_owned();
     handle.session_default_agent_profile = Some("echo-agent-build-plan".to_owned());
     handle.signals_handle.restore_signals(crate::session::signals::SessionSignals {
-        turn_count: 1,
+        turn_count,
         ..Default::default()
     });
     let (observed_tx, mut observed_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1678,6 +1825,7 @@ async fn automation_profile_model_request(active: &'static str, requested: &str,
         while let Some(cmd) = cmd_rx.recv().await {
             match cmd {
                 TestSessionCommand::GetActiveAgent { responds_to } => {
+                    assert_ne!(client_type, ClientType::Desktop, "model switch must preserve the desktop toolset");
                     let _ = responds_to.send(Some(active.to_owned()));
                 }
                 TestSessionCommand::SetSessionModel { sampling_config, skip_prompt_rewrite, responds_to, .. } => {
@@ -1712,7 +1860,7 @@ async fn automation_profile_model_request(active: &'static str, requested: &str,
 #[tokio::test]
 async fn automation_profile_model_restore_preserves_same_model_and_prompt() {
     for profile in ["browser-use", "computer-use"] {
-        assert!(automation_profile_model_request(profile, "automation-model", "echo-agent-build-plan").await
+        assert!(profile_model_request(profile, "automation-model", "echo-agent-build-plan", ClientType::Generic, 1).await
             .expect("Reapplying the current model must not reject the automation profile"));
     }
 }
@@ -1720,7 +1868,7 @@ async fn automation_profile_model_restore_preserves_same_model_and_prompt() {
 #[tokio::test]
 async fn automation_profile_model_change_still_rejects_incompatible_harness() {
     for profile in ["browser-use", "computer-use"] {
-        let error = automation_profile_model_request(profile, "different-model", "echo-agent-build-plan").await.unwrap_err();
+        let error = profile_model_request(profile, "different-model", "echo-agent-build-plan", ClientType::Generic, 1).await.unwrap_err();
         assert!(error.message.contains("requires agent"));
     }
 }
@@ -1728,8 +1876,25 @@ async fn automation_profile_model_change_still_rejects_incompatible_harness() {
 #[tokio::test]
 async fn automation_profile_model_restore_still_rejects_new_strict_harness_requirement() {
     for profile in ["browser-use", "computer-use"] {
-        let error = automation_profile_model_request(profile, "automation-model", "codex").await.unwrap_err();
+        let error = profile_model_request(profile, "automation-model", "echo-agent-build-orchestrator", ClientType::Generic, 1).await.unwrap_err();
         assert!(error.message.contains("requires agent"));
+    }
+}
+
+#[tokio::test]
+async fn desktop_model_switch_keeps_the_session_toolset() {
+    for turn_count in [0, 1] {
+        for required_agent in ["codex", "opencode", "computer-use"] {
+            assert!(!profile_model_request(
+                config::DEFAULT_AGENT_TYPE,
+                "different-model",
+                required_agent,
+                ClientType::Desktop,
+                turn_count,
+            )
+            .await
+            .unwrap());
+        }
     }
 }
 /// A session persisted under a routing *slug* (not the catalog map key) must
@@ -7480,7 +7645,7 @@ fn strict_model_harness_keeps_primary_expert_instructions_and_capability_restric
         None,
         &config::AgentSelectionConfig::default(),
         None,
-        Some("codex"),
+        Some("computer-use"),
     );
     let profile = echo_agent_core::AgentDefinition::parse("---\nname: Reviewer\ndescription: Review contracts\nskills: [contracts]\ndiscoverSkills: false\ntools: [Read]\ndisallowedTools: [Bash]\nmcpServers: [repository]\nmcpInheritance: none\n---\nUse acceptance criteria and cite evidence.").unwrap();
     let resolved = MvpAgent::resolve_agent_definition(
@@ -7488,7 +7653,7 @@ fn strict_model_harness_keeps_primary_expert_instructions_and_capability_restric
         None,
         &config::AgentSelectionConfig::default(),
         Some(profile),
-        Some("codex"),
+        Some("computer-use"),
     );
     assert_eq!(resolved.name, harness.name);
     assert!(
@@ -7541,7 +7706,7 @@ fn strict_model_harness_preserves_expert_strict_tools() {
         None,
         &config::AgentSelectionConfig::default(),
         Some(profile),
-        Some("codex"),
+        Some("computer-use"),
     );
     assert!(resolved.strict_tools);
     assert_eq!(resolved.tools, ["Read", "UnavailablePlugin"]);

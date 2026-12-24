@@ -16638,11 +16638,9 @@ Copyright notice:
 License text: see Part II — Apache-2.0
 
 Additional requirements / notices:
-  Tool implementations under:
-    crates/codegen/echo-agent-tools/src/implementations/codex/
-  Modules: apply_patch, grep_files, list_dir, read_file.
-  These are derived/portions of openai/codex tool handlers, adapted to this
-  crate's Tool trait and runtime. Apache-2.0 §4 requires retention of
+  Earlier releases included apply_patch, grep_files, list_dir, and read_file
+  ported from openai/codex tool handlers and adapted to the Tool trait and
+  runtime. Apache-2.0 §4 requires retention of
   copyright, patent, trademark, and attribution notices, a copy of the
   license, and a notice of changes (this entry).
 

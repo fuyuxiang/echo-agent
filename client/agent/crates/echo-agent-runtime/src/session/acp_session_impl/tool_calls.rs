@@ -50,11 +50,8 @@ fn desktop_action(
     }
     match input {
         ToolInput::ReadFile(r) => read(&r.path),
-        ToolInput::CodexReadFile(r) => read(&r.file_path),
         ToolInput::ListDir(r) => read(&r.target_directory),
-        ToolInput::CodexListDir(r) => read(&r.dir_path),
         ToolInput::Grep(r) => read(r.path.as_deref().unwrap_or(".")),
-        ToolInput::CodexGrepFiles(r) => read(r.path.as_deref().unwrap_or(".")),
         ToolInput::WebSearch(_) | ToolInput::WebFetch(_) => Refusal::Web,
         ToolInput::TodoWrite(_) => Refusal::Local("todo_write".into()),
         ToolInput::AskUserQuestion(_) => Refusal::Local("ask_user_question".into()),
@@ -66,8 +63,7 @@ fn desktop_action(
         ToolInput::SearchTool(_) => Refusal::Local("search_tool".into()),
         ToolInput::Write(_)
         | ToolInput::SearchReplace(_)
-        | ToolInput::HashlineEdit(_)
-        | ToolInput::ApplyPatch(_) => {
+        | ToolInput::HashlineEdit(_) => {
             let paths = super::workspace_edits::write_paths(input, cwd, display);
             if paths.is_empty() {
                 Refusal::Unknown
@@ -376,9 +372,6 @@ pub(super) enum PlanEditGate {
 ///   ([`PlanModeTracker::should_auto_approve_edit`]) so the gate and the
 ///   permission bypass can never disagree.
 ///
-/// `apply_patch` maps to a placeholder `AccessKind::Edit("apply_patch")` and
-/// therefore never matches the plan file: it is always rejected in plan mode
-/// (conservative — per-file targets are only known after patch parsing).
 /// Non-edit tools (bash, read, grep, MCP, web) are never gated here; they
 /// flow to the normal permission path, where yolo may still auto-approve
 /// them. `enter_plan_mode` / `exit_plan_mode` map to `AccessKind::Read` and
@@ -2563,12 +2556,6 @@ impl SessionActor {
                     vec![],
                 )
             }
-            ToolInput::ApplyPatch(_) => (
-                "Apply patch".to_string(),
-                acp::ToolKind::Edit,
-                vec![],
-                vec![],
-            ),
             ToolInput::Dynamic(_) => (
                 "Dynamic tool call".to_string(),
                 acp::ToolKind::Other,
@@ -4027,22 +4014,6 @@ mod plan_mode_edit_gate_tests {
         assert_eq!(
             gate(&t, &write("/tmp/gate-session/plan.md")),
             PlanEditGate::Allow
-        );
-    }
-    /// `apply_patch` carries a placeholder access path, never the plan file:
-    /// always rejected in plan mode (conservative).
-    #[test]
-    fn apply_patch_rejected_in_plan_mode() {
-        use echo_agent_tools::implementations::codex::apply_patch::ApplyPatchInput;
-        let t = active_tracker();
-        assert_eq!(
-            gate(
-                &t,
-                &ToolInput::ApplyPatch(ApplyPatchInput {
-                    patch: String::new()
-                })
-            ),
-            PlanEditGate::RejectNonPlanFile
         );
     }
     #[test]

@@ -36,19 +36,26 @@ pub struct WriteInput {
 
 // ─── Tool ────────────────────────────────────────────────────────────
 
-/// OpenCode write tool — writes entire file contents to disk.
+/// Writes entire file contents to disk for both toolsets.
 #[derive(Debug, Default)]
-pub struct WriteTool;
+pub struct WriteTool<const ECHO_AGENT: bool = false> {}
+
+#[allow(non_upper_case_globals)]
+pub const WriteTool: WriteTool = WriteTool {};
 
 type WriteOutput = SearchReplaceOutput;
 
-impl crate::types::tool_metadata::ToolMetadata for WriteTool {
+impl<const ECHO_AGENT: bool> crate::types::tool_metadata::ToolMetadata for WriteTool<ECHO_AGENT> {
     fn kind(&self) -> ToolKind {
         ToolKind::Write
     }
 
     fn tool_namespace(&self) -> ToolNamespace {
-        ToolNamespace::OpenCode
+        if ECHO_AGENT {
+            ToolNamespace::EchoAgentBuild
+        } else {
+            ToolNamespace::OpenCode
+        }
     }
 
     fn description_template(&self) -> &str {
@@ -64,7 +71,7 @@ impl crate::types::tool_metadata::ToolMetadata for WriteTool {
     }
 }
 
-impl echo_agent_tool_runtime::Tool for WriteTool {
+impl<const ECHO_AGENT: bool> echo_agent_tool_runtime::Tool for WriteTool<ECHO_AGENT> {
     type Args = WriteInput;
     type Output = WriteOutput;
 

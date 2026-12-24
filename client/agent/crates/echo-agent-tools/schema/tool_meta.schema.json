@@ -46,7 +46,6 @@
         "echo_agent_build",
         "echo_agent_build_concise",
         "echo_agent_build_hashline",
-        "codex",
         "opencode",
         "mcp"
       ]

@@ -3934,10 +3934,30 @@ impl MvpAgent {
             auth_manager: self.auth_manager.clone(),
         })
     }
+    pub(super) fn resolve_session_agent_definition(
+        &self,
+        cwd: &std::path::Path,
+        acp_agent_profile: Option<echo_agent_core::AgentDefinition>,
+        model_agent_type: Option<&str>,
+    ) -> echo_agent_core::AgentDefinition {
+        let cfg = self.cfg.borrow();
+        let model_agent_type = if self.client_type() == ClientType::Desktop {
+            None
+        } else {
+            model_agent_type
+        };
+        Self::resolve_agent_definition(
+            cwd,
+            cfg.agent_profile_path.as_deref(),
+            &cfg.agent,
+            acp_agent_profile,
+            model_agent_type,
+        )
+    }
     /// Resolve the agent definition for a session.
     ///
     /// Priority (highest to lowest):
-    /// 1. Model `agent_type` if it names a strict harness (codex, …).
+    /// 1. Model `agent_type` if it names a strict harness.
     /// 2. `acp_agent_profile` from ACP `_meta.agentProfile` (remote clients).
     /// 3. `agent_profile_path` from CLI `--agent-profile`.
     /// 4. `agent_config` from config.toml `[agent]`.
@@ -4478,16 +4498,26 @@ impl MvpAgent {
         let session_default_agent_profile = acp_agent_profile
             .as_ref()
             .map(|d| d.name.clone());
-        let mut agent_definition = {
-            let cfg = self.cfg.borrow();
-            Self::resolve_agent_definition(
-                cwd.as_path(),
-                cfg.agent_profile_path.as_deref(),
-                &cfg.agent,
-                acp_agent_profile,
-                model_agent_type,
+        let mut agent_definition = self.resolve_session_agent_definition(
+            cwd.as_path(),
+            acp_agent_profile,
+            model_agent_type,
+        );
+        let desktop = client_type == ClientType::Desktop;
+        let migrated_tool_schema = model_agent_type == Some("codex")
+            || (desktop && model_agent_type == Some("opencode"))
+            || agent_definition.tool_config.tools.iter().any(|tool| {
+                tool.id.starts_with("Codex:") || (desktop && tool.id.starts_with("OpenCode:"))
+            });
+        if migrated_tool_schema
+            && matches!(
+                chat_history.first(),
+                Some(crate::sampling::ConversationItem::System(_))
             )
-        };
+        {
+            // Render the selected profile against the migrated tools on spawn.
+            chat_history.remove(0);
+        }
         {
             let cfg = self.cfg.borrow();
             let overrides = &cfg.cli_agent_overrides;
@@ -4598,11 +4628,13 @@ impl MvpAgent {
             }
             echo_agent_core::config::ModelOverride::Inherit => None,
         };
-        if let Some(template) = inherited_harness_template(
-            &agent_definition.user_message_template,
-            pinned_model.as_ref().map(|(_, _, e)| e.info().agent_type.as_str()),
-            cwd.as_path(),
-        ) {
+        if client_type != ClientType::Desktop
+            && let Some(template) = inherited_harness_template(
+                &agent_definition.user_message_template,
+                pinned_model.as_ref().map(|(_, _, e)| e.info().agent_type.as_str()),
+                cwd.as_path(),
+            )
+        {
             tracing::info!(
                 agent = %agent_definition.name,
                 "Inheriting harness wire-format from the profile model's agent_type"

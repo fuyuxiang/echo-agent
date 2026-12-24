@@ -9,6 +9,7 @@ use crate::agent::mvp_agent::{
 use crate::session::SessionCommand;
 use agent_client_protocol::{self as acp};
 use echo_agent_sampling_types::ReasoningEffort;
+use echo_agent_workspace::permission::ClientType;
 use tokio::sync::oneshot;
 /// Apply a model switch to a session (no gate — `set_session_model` gates first).
 pub(crate) async fn apply(
@@ -38,8 +39,12 @@ pub(crate) async fn apply(
         .session_default_agent_profile
         .as_deref()
         .unwrap_or(&handle.agent_name);
-    let required_agent_type =
-        resolve_required_agent_type(Some(model.info().agent_type.as_str()), session_default);
+    let desktop = agent.client_type() == ClientType::Desktop;
+    let required_agent_type = if desktop {
+        handle.agent_name.clone()
+    } else {
+        resolve_required_agent_type(Some(model.info().agent_type.as_str()), session_default)
+    };
     let previous_model_id = handle.model_id.0.clone();
     let model_unchanged = previous_model_id == model_id.0;
     let is_family_switch = {
@@ -52,7 +57,7 @@ pub(crate) async fn apply(
         )
     };
     let mut pending_rebuild_definition: Option<echo_agent_core::AgentDefinition> = None;
-    {
+    if !desktop {
         let required = &required_agent_type;
         let turn_count = handle
             .signals_handle

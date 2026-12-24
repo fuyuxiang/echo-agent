@@ -165,7 +165,6 @@ fn edit_toolset() -> Vec<ToolConfig> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn desktop_ask_runs_normal_workspace_writes_and_prompts_for_exceptions() {
-    use echo_agent_tools::implementations::codex::apply_patch::ApplyPatchTool;
     use echo_agent_tools::implementations::opencode::write::WriteTool;
     use echo_agent_tools::notification::{ToolNotification, ToolNotificationHandle};
     use echo_agent_tools::types::resources::NotificationHandle;
@@ -188,7 +187,6 @@ async fn desktop_ask_runs_normal_workspace_writes_and_prompts_for_exceptions() {
         actor.client_identifier = Some("echo-agent-desktop".into());
         let mut tools = edit_toolset();
         tools.push(ToolConfig::for_tool::<WriteTool>());
-        tools.push(ToolConfig::for_tool::<ApplyPatchTool>());
         *actor.agent.borrow_mut() = test_agent_with_tools(tools).await;
         let (file_tx, mut file_rx) = tokio::sync::mpsc::unbounded_channel();
         actor.tool_bridge_handle().update_resource(
@@ -294,23 +292,13 @@ async fn desktop_ask_runs_normal_workspace_writes_and_prompts_for_exceptions() {
             }))).await.is_err());
             assert!(events.recv().await.unwrap().user_prompted);
         }
-        let inside = cwd.join("safe.txt");
-        let patch = format!(
-            "*** Begin Patch\n*** Add File: {}\n+safe\n*** Add File: {}\n+external\n*** End Patch",
-            inside.display(), outside_file.display(),
-        );
-        assert!(prepare(&actor, call("mixed", "apply_patch", serde_json::json!({"patch": patch}))).await.is_err());
-        assert!(events.recv().await.unwrap().user_prompted);
         let denied = cwd.join("denied.txt");
-        let patch = format!(
-            "*** Begin Patch\n*** Add File: {}\n+safe\n*** Add File: {}\n+denied\n*** End Patch",
-            inside.display(), denied.display(),
-        );
-        assert!(prepare(&actor, call("denied", "apply_patch", serde_json::json!({"patch": patch}))).await.is_err());
+        assert!(prepare(&actor, call("denied", "write", serde_json::json!({
+            "file_path": denied, "content": "denied",
+        }))).await.is_err());
         assert_eq!(events.recv().await.unwrap().decision_reason.as_deref(), Some("policy_deny"));
-        assert_eq!(prompts.load(Ordering::SeqCst), 5);
+        assert_eq!(prompts.load(Ordering::SeqCst), 4);
         assert!(!outside_file.exists());
-        assert!(!inside.exists());
         assert!(!denied.exists());
         assert_eq!(std::fs::read_to_string(user_file).unwrap(), "user");
         assert_eq!(std::fs::read_to_string(report).unwrap(), "final");

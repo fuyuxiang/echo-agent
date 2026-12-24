@@ -339,16 +339,10 @@ impl From<&echo_agent_tools::types::ToolInput> for AccessKind {
         use echo_agent_tools::types::ToolInput;
         match input {
             ToolInput::ReadFile(r) => AccessKind::Read(Some(r.path.clone())),
-            ToolInput::CodexReadFile(r) => AccessKind::Read(Some(r.file_path.clone())),
             ToolInput::ListDir(l) => AccessKind::Read(Some(l.target_directory.clone())),
-            ToolInput::CodexListDir(l) => AccessKind::Read(Some(l.dir_path.clone())),
             ToolInput::Grep(g) => AccessKind::Grep {
                 path: g.path.clone(),
                 glob: g.glob.clone(),
-            },
-            ToolInput::CodexGrepFiles(g) => AccessKind::Grep {
-                path: g.path.clone(),
-                glob: g.include.clone(),
             },
             ToolInput::TodoWrite(_)
             | ToolInput::TaskOutput(_)
@@ -360,7 +354,6 @@ impl From<&echo_agent_tools::types::ToolInput> for AccessKind {
             ToolInput::SearchReplace(search_replace) => {
                 AccessKind::Edit(search_replace.file_path.to_string())
             }
-            ToolInput::ApplyPatch(_) => AccessKind::Edit("apply_patch".to_string()),
             ToolInput::HashlineEdit(he) => AccessKind::Edit(he.file_path.to_string()),
             ToolInput::Write(w) => AccessKind::Edit(w.file_path.clone()),
             ToolInput::Bash(bash) => AccessKind::Bash(bash.command.to_string()),
@@ -797,19 +790,6 @@ mod tests {
         assert!(
             matches!(access, AccessKind::WebSearch(ref q) if q == "rust lang"),
             "WebSearch should produce AccessKind::WebSearch with the query, got {access:?}"
-        );
-    }
-    #[test]
-    fn apply_patch_maps_to_edit_access() {
-        use echo_agent_tools::implementations::codex::apply_patch::ApplyPatchInput;
-        use echo_agent_tools::types::ToolInput;
-        let input = ToolInput::ApplyPatch(ApplyPatchInput {
-            patch: String::new(),
-        });
-        let access = AccessKind::from(&input);
-        assert!(
-            matches!(access, AccessKind::Edit(_)),
-            "ApplyPatch should produce AccessKind::Edit, got {access:?}"
         );
     }
     #[test]

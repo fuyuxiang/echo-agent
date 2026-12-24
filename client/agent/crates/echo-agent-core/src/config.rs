@@ -2,7 +2,6 @@
 use crate::error::AgentBuildError;
 use crate::prompt::context::TemplateOverride;
 use crate::prompt::user_message::UserMessageTemplate;
-use echo_agent_tools::implementations::codex;
 use echo_agent_tools::implementations::echo_agent_build;
 use echo_agent_tools::implementations::echo_agent_build_concise;
 use echo_agent_tools::implementations::memory;
@@ -228,7 +227,6 @@ fn native_toolset_presets() -> Vec<(&'static str, ToolServerConfig)> {
             echo_agent_build_concise_toolset(),
         ),
         ("echo-agent-build-plan", echo_agent_build_plan_toolset()),
-        ("codex", codex_toolset()),
         ("explore", explore_toolset()),
         ("plan", plan_toolset()),
         ("echo-agent-computer", echo_agent_computer_toolset()),
@@ -261,6 +259,10 @@ pub fn preset_names() -> Vec<String> {
 /// Resolve a named toolset preset to its [`ToolServerConfig`], or `None` if unknown.
 pub fn toolset_for_preset(preset: &str) -> Option<ToolServerConfig> {
     let normalized = preset.trim().to_ascii_lowercase().replace([' ', '_'], "-");
+    // Existing configurations can still name the retired preset.
+    if normalized == "codex" {
+        return Some(echo_agent_build_plan_toolset());
+    }
     native_toolset_presets()
         .into_iter()
         .find(|(name, _)| *name == normalized)
@@ -342,23 +344,6 @@ pub fn echo_agent_build_hashline_toolset(
     ]);
     ToolServerConfig {
         tools,
-        behavior_preset: None,
-    }
-}
-fn codex_toolset() -> ToolServerConfig {
-    ToolServerConfig {
-        tools: vec![
-            bash_tool_config(),
-            (&codex::CodexReadFileTool).into(),
-            (&codex::ApplyPatchTool).into(),
-            (&codex::CodexListDirTool).into(),
-            (&codex::CodexGrepFilesTool).into(),
-            kill_task_tool_config(),
-            (&echo_agent_build::TodoWriteTool).into(),
-            task_output_tool_config(),
-            (&search_tool::SearchTool).into(),
-            (&use_tool::UseTool).into(),
-        ],
         behavior_preset: None,
     }
 }
@@ -693,7 +678,6 @@ pub enum BuiltinAgentName {
     EchoAgentBuildPlan,
     EchoAgentBuildPlanNoSubagents,
     EchoAgentBuildAskUser,
-    Codex,
     Opencode,
     GeneralPurpose,
     Explore,
@@ -725,7 +709,6 @@ impl BuiltinAgentName {
                 AgentDefinition::echo_agent_build_plan_no_subagents()
             }
             Self::EchoAgentBuildAskUser => AgentDefinition::echo_agent_build_ask_user(),
-            Self::Codex => AgentDefinition::codex(),
             Self::Opencode => AgentDefinition::opencode(),
             Self::GeneralPurpose => AgentDefinition::general_purpose(),
             Self::Explore => AgentDefinition::explore(),
@@ -1617,13 +1600,6 @@ impl AgentDefinition {
             )
         }
     }
-    pub fn codex() -> Self {
-        Self {
-            tool_config: codex_toolset(),
-            system_prompt: TemplateOverride::Codex,
-            ..Self::base(BuiltinAgentName::Codex, "Codex toolset and prompt")
-        }
-    }
     pub fn opencode() -> Self {
         Self {
             tool_config: opencode_toolset(),
@@ -1817,7 +1793,6 @@ mod tests {
             "echo_agent_build",
             "echo-agent-build-concise",
             "echo-agent-build-plan",
-            "codex",
             "explore",
             "plan",
             "echo-agent-computer",
@@ -1829,6 +1804,16 @@ mod tests {
             );
         }
         assert!(toolset_for_preset("does-not-exist").is_none());
+    }
+    #[test]
+    fn retired_codex_toolset_uses_echo_agent_plan_tools() {
+        let legacy = toolset_for_preset("codex").unwrap();
+        let current = toolset_for_preset("echo-agent-build-plan").unwrap();
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            serde_json::to_value(current).unwrap()
+        );
+        assert!(!preset_names().contains(&"codex".to_owned()));
     }
     #[test]
     fn presets_select_distinct_toolsets_by_size() {
@@ -1959,8 +1944,7 @@ mod tests {
     /// until classified.
     fn expected_strict_harness(name: BuiltinAgentName) -> bool {
         match name {
-            BuiltinAgentName::Codex
-            | BuiltinAgentName::EchoAgentBuildOrchestrator
+            BuiltinAgentName::EchoAgentBuildOrchestrator
             | BuiltinAgentName::BrowserUse
             | BuiltinAgentName::ComputerUse => true,
             BuiltinAgentName::EchoAgentBuild
@@ -1993,7 +1977,6 @@ mod tests {
     #[test]
     fn is_strict_harness_agent_type_classifies_by_name() {
         for strict in [
-            "codex",
             "echo-agent-build-orchestrator",
             "browser-use",
             "computer-use",
@@ -2684,7 +2667,6 @@ description: Test default tool config
                 "echo-agent-build-ask-user",
                 BuiltinAgentName::EchoAgentBuildAskUser,
             ),
-            ("codex", BuiltinAgentName::Codex),
             ("opencode", BuiltinAgentName::Opencode),
             ("general-purpose", BuiltinAgentName::GeneralPurpose),
             ("explore", BuiltinAgentName::Explore),
@@ -2800,7 +2782,6 @@ description: Test default tool config
     fn carries_discipline_false_for_every_template_and_audience() {
         for tpl in [
             crate::prompt::context::TemplateOverride::None,
-            crate::prompt::context::TemplateOverride::Codex,
             crate::prompt::context::TemplateOverride::Custom("fake".to_string()),
         ] {
             let def = def_with_template(tpl.clone());

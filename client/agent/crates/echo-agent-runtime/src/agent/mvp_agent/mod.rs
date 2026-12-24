@@ -1118,7 +1118,7 @@ pub(crate) fn agent_name_after_model_switch(
 /// `echo-agent-build-plan` doesn't require rebuilding the harness and would
 /// destroy a client-supplied `_meta.agentProfile` if it did.
 ///
-/// Strict harnesses (`codex`, …) are only compatible with
+/// Strict harnesses are only compatible with
 /// themselves. Strict↔stock transitions are never compatible.
 pub(crate) fn harnesses_are_compatible(active: &str, required: &str) -> bool {
     use echo_agent_core::config::is_strict_harness_agent_type;

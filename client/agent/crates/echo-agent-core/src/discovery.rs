@@ -311,6 +311,9 @@ fn by_name_with_home(
     home: Option<&Path>,
     echo_agent_home: Option<&Path>,
 ) -> Option<AgentDefinition> {
+    if name == "codex" {
+        return Some(BuiltinAgentName::EchoAgentBuildPlan.definition());
+    }
     // Check built-ins first — type-safe via BuiltinAgentName strum enum
     if let Ok(builtin) = BuiltinAgentName::from_str(name) {
         return Some(builtin.definition());
@@ -943,10 +946,9 @@ mod tests {
     }
 
     #[test]
-    fn test_by_name_builtin_codex() {
-        let def = by_name("codex");
-        assert!(def.is_some());
-        assert_eq!(def.unwrap().name, "codex");
+    fn test_retired_codex_agent_name_uses_echo_agent_tools() {
+        let def = by_name("codex").unwrap();
+        assert_eq!(def.name, "echo-agent-build-plan");
     }
 
     #[test]

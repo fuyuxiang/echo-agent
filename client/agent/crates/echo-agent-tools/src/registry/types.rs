@@ -1,7 +1,7 @@
 use crate::{
     computer::types::{AsyncFileSystem, TerminalBackend},
     implementations::{
-        codex, echo_agent_build, echo_agent_build_concise, echo_agent_build_hashline, opencode,
+        echo_agent_build, echo_agent_build_concise, echo_agent_build_hashline, opencode,
         skills::types::SkillInfo,
     },
     notification::ToolNotificationHandle,
@@ -738,10 +738,6 @@ impl ToolRegistryBuilder {
         b.register::<echo_agent_build::SchedulerCreateTool>();
         b.register::<echo_agent_build::SchedulerDeleteTool>();
         b.register::<echo_agent_build::SchedulerListTool>();
-        b.register::<codex::apply_patch::ApplyPatchTool>();
-        b.register::<codex::list_dir::CodexListDirTool>();
-        b.register::<codex::grep_files::CodexGrepFilesTool>();
-        b.register::<codex::read_file::CodexReadFileTool>();
         b.register::<opencode::OpenCodeBashTool>();
         b.register::<opencode::OpenCodeReadTool>();
         b.register::<opencode::OpenCodeEditTool>();
@@ -750,6 +746,9 @@ impl ToolRegistryBuilder {
         b.register::<opencode::OpenCodeGlobTool>();
         b.register::<opencode::OpenCodeTodoWriteTool>();
         b.register::<opencode::OpenCodeSkillTool>();
+        // These operations have the same contract and permission checks in both toolsets.
+        b.register::<opencode::write::WriteTool<true>>();
+        b.register::<opencode::skill::SkillTool<true>>();
         b.register::<crate::implementations::memory::search_tool::MemorySearchImpl>();
         b.register::<crate::implementations::memory::get_tool::MemoryGetImpl>();
         b.register::<crate::implementations::search_tool::SearchTool>();
@@ -2290,10 +2289,10 @@ mod tests {
     ///
     /// Before the fix, the `kind_params` builder used `if map.is_empty()` to
     /// seed identity param-name mappings only from the **first** tool of each
-    /// kind. When `codex:apply_patch` (`ToolKind::Edit`, input: `{ patch }`)
-    /// appeared before `echo_agent_build:search_replace` (`ToolKind::Edit`, input:
+    /// kind. When `OpenCode:edit` (camelCase inputs) appeared before
+    /// `echo_agent_build:search_replace` (`ToolKind::Edit`, input:
     /// `{ file_path, old_string, new_string, replace_all }`), the renderer's
-    /// context had `params.edit = { "patch": "patch" }` — missing
+    /// context had only the write parameters — missing
     /// `replace_all`. At runtime, the template `${{ params.edit.replace_all }}`
     /// failed with "undefined value".
     #[tokio::test]
@@ -2304,7 +2303,7 @@ mod tests {
         let config = ToolServerConfig {
             tools: vec![
                 ToolConfig {
-                    id: "Codex:apply_patch".to_string(),
+                    id: "OpenCode:edit".to_string(),
                     params: None,
                     name_override: None,
                     params_name_overrides: None,
@@ -2350,7 +2349,7 @@ mod tests {
             .await;
         let result = result.expect(
             "search_replace must not fail with template rendering error \
-             when codex:apply_patch appears before it in the config",
+             when OpenCode:edit appears before it in the config",
         );
         assert!(
             result.prompt_text.contains("replace_all"),
@@ -3046,6 +3045,18 @@ mod tests {
             "lookup is by fully-qualified id, not the bare tool id"
         );
     }
+    #[test]
+    fn retired_codex_tools_are_not_registered() {
+        let builder = ToolRegistryBuilder::new();
+        for id in [
+            "Codex:apply_patch",
+            "Codex:grep_files",
+            "Codex:list_dir",
+            "Codex:read_file",
+        ] {
+            assert!(!builder.has_tool_id(id));
+        }
+    }
     /// Consumers backfill kinds onto kind-less pinned toolsets (hub
     /// `session.bind` wire entries) from this map before capability
     /// filtering; a wrong or missing kind here silently changes which
@@ -3076,7 +3087,7 @@ mod tests {
     ///
     /// Without `name_override`, the client_name defaults to `entry.id`
     /// (e.g. `"read_file"`). If both `EchoAgentBuild:read_file` and
-    /// `Codex:read_file` are in the config, both would get
+    /// `EchoAgentBuildConcise:read_file` are in the config, both would get
     /// `client_name = "read_file"`, making the second unreachable at
     /// dispatch time.
     #[test]
@@ -3094,7 +3105,7 @@ mod tests {
                     kind: None,
                 },
                 ToolConfig {
-                    id: "Codex:read_file".to_string(),
+                    id: "EchoAgentBuildConcise:read_file".to_string(),
                     params: None,
                     name_override: None, // both resolve to "read_file"
                     params_name_overrides: None,
@@ -3190,9 +3201,9 @@ mod tests {
                     kind: None,
                 },
                 ToolConfig {
-                    id: "Codex:read_file".to_string(),
+                    id: "EchoAgentBuildConcise:read_file".to_string(),
                     params: None,
-                    name_override: Some("codex_read_file".to_string()), // disambiguated
+                    name_override: Some("concise_read_file".to_string()), // disambiguated
                     params_name_overrides: None,
                     description_override: None,
                     behavior_version: None,
@@ -3227,9 +3238,9 @@ mod tests {
                 .lr_handle
         };
         let first = resolve("read_file");
-        let alias = resolve("codex_read_file");
+        let alias = resolve("concise_read_file");
         assert!(!Arc::ptr_eq(&first, &alias));
-        assert!(toolset.unregister_tool_by_name("codex_read_file"));
+        assert!(toolset.unregister_tool_by_name("concise_read_file"));
         assert!(Arc::ptr_eq(&first, &resolve("read_file")));
     }
     /// Verify that `finalize()` propagates the duplicate `client_name` error
@@ -3250,7 +3261,7 @@ mod tests {
                     kind: None,
                 },
                 ToolConfig {
-                    id: "Codex:read_file".to_string(),
+                    id: "EchoAgentBuildConcise:read_file".to_string(),
                     params: None,
                     name_override: None,
                     params_name_overrides: None,
