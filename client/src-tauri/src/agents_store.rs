@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use echo_agent_tools::util::desktop_capabilities as catalog;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -266,7 +267,6 @@ fn scan_dir(dir: &Path, scope: &str) -> Result<Vec<AgentEntry>, String> {
 }
 
 pub(crate) fn desktop_expert_catalog() -> Result<Vec<AgentEntry>, String> {
-    use echo_agent_tools::util::desktop_capabilities as catalog;
     let Some(root) = catalog::root() else {
         return Ok(Vec::new());
     };
@@ -377,7 +377,6 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
         // Use exactly the runtime resolver, including project ancestors,
         // compatibility directories and built-in shadowing rules.
         let root = Path::new(cwd);
-        use echo_agent_tools::util::desktop_capabilities as catalog;
         let desktop_root = catalog::root().map(|root| root.join("agents"));
         for directory in echo_agent_core::discovery::agent_scan_directories(root) {
             if desktop_root.as_ref() != Some(&directory) {
@@ -420,21 +419,16 @@ fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
     let mut out = scan_dir(&user_agents_dir(), "user")?;
     let bundled = desktop_expert_catalog()?;
     if !bundled.is_empty() {
-        let effective: std::collections::HashMap<_, _> =
-            echo_agent_core::discovery::discover_global_agents()
-                .into_iter()
-                .filter(|definition| {
-                    definition.scope == echo_agent_core::config::AgentScope::Bundled
-                })
-                .filter_map(|definition| {
-                    let path = dunce::canonicalize(definition.source_path?).ok()?;
-                    Some((definition.name, path))
-                })
-                .collect();
+        let effective_ids: HashSet<_> = echo_agent_core::discovery::discover_global_agents()
+            .into_iter()
+            .filter(|definition| definition.scope == echo_agent_core::config::AgentScope::Bundled)
+            .filter_map(|definition| catalog::expert_id(definition.source_path.as_deref()?))
+            .collect();
         out.extend(bundled.into_iter().filter(|agent| {
-            effective
-                .get(&agent.name)
-                .is_some_and(|path| path == Path::new(&agent.path))
+            agent
+                .builtin_id
+                .as_deref()
+                .is_some_and(|id| effective_ids.contains(id))
         }));
     }
     // Global management shows definitions independent of workspace overrides.
@@ -471,7 +465,6 @@ pub(crate) fn require_runtime_identity(
     expected: &Path,
     cwd: &Path,
 ) -> Result<(), String> {
-    use echo_agent_tools::util::desktop_capabilities as catalog;
     if !catalog::is_available(expected) {
         if catalog::catalog_path(expected).is_none() {
             return Err(format!("所选内置专家“{name}”已不可用，请重新选择"));
@@ -560,21 +553,34 @@ pub fn agents_list(
         ),
         None => None,
     };
-    let mut agents = collect_agents(cwd.as_deref())?;
+    list_agents(cwd.as_deref(), include_builtin_catalog.unwrap_or(false))
+}
+
+fn list_agents(
+    cwd: Option<&str>,
+    include_builtin_catalog: bool,
+) -> Result<Vec<AgentEntry>, String> {
+    let mut agents = collect_agents(cwd)?;
     remember_local_agents(&agents)?;
-    if include_builtin_catalog == Some(true) {
+    if include_builtin_catalog {
         let installations = desktop_capabilities::installations()?;
-        let mut active_paths = HashSet::new();
-        for agent in agents.iter_mut().filter(|agent| agent.desktop_builtin) {
-            agent.builtin_status = Some(BuiltinStatus::Installed);
-            if let Ok(path) = Path::new(&agent.path).canonicalize() {
-                active_paths.insert(path);
-            }
-        }
+        let active_ids: HashSet<_> = agents
+            .iter_mut()
+            .filter_map(|agent| {
+                let id = agent.builtin_id.clone()?;
+                agent.builtin_status = Some(BuiltinStatus::Installed);
+                Some(id)
+            })
+            .collect();
         agents.extend(
             desktop_expert_catalog()?
                 .into_iter()
-                .filter(|agent| !active_paths.contains(Path::new(&agent.path)))
+                .filter(|agent| {
+                    !agent
+                        .builtin_id
+                        .as_ref()
+                        .is_some_and(|id| active_ids.contains(id))
+                })
                 .map(|mut agent| {
                     agent.builtin_status = Some(desktop_capabilities::catalog_only_status(
                         &installations,
@@ -1256,6 +1262,132 @@ fn parse_scalar(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_expert_list_tracks_installation_and_workspace_overrides() {
+        const TEST: &str =
+            "agents_store::tests::builtin_expert_list_tracks_installation_and_workspace_overrides";
+        const CHILD: &str = "ECHO_EXPERT_CATALOG_LIST_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(CHILD, "1")
+                .env("ECHO_AGENT_HOME", home.path())
+                .env("ECHO_AGENT_REVIEW_ISOLATED", "1")
+                .args(["--exact", TEST, "--nocapture"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        const NAME: &str = "汇报 PPT 制作";
+        const ID: &str = "presentation-production";
+        let resources =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/desktop-capabilities");
+        desktop_capabilities::register(resources, None).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = Some(workspace.path().to_str().unwrap());
+        let builtin = |cwd| {
+            let rows: Vec<_> = list_agents(cwd, true)
+                .unwrap()
+                .into_iter()
+                .filter(|agent| agent.builtin_id.as_deref() == Some(ID))
+                .collect();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            rows.into_iter().next().unwrap()
+        };
+
+        for cwd in [None, cwd] {
+            assert!(matches!(
+                builtin(cwd).builtin_status,
+                Some(BuiltinStatus::NotInstalled)
+            ));
+            assert!(list_agents(cwd, false)
+                .unwrap()
+                .iter()
+                .all(|agent| agent.name != NAME));
+        }
+
+        use desktop_capabilities::BuiltinKind;
+        desktop_capabilities::update(BuiltinKind::Expert, NAME, true).unwrap();
+        for cwd in [None, cwd] {
+            let installed = builtin(cwd);
+            assert!(matches!(
+                installed.builtin_status,
+                Some(BuiltinStatus::Installed)
+            ));
+            require_runtime_identity(NAME, Path::new(&installed.path), workspace.path()).unwrap();
+        }
+
+        let project_agents = workspace.path().join(".echo-agent/agents");
+        std::fs::create_dir_all(&project_agents).unwrap();
+        let override_path = project_agents.join(format!("{NAME}.md"));
+        std::fs::write(
+            &override_path,
+            format!("---\nname: {NAME}\ndescription: 项目定义\n---\n项目指令"),
+        )
+        .unwrap();
+        let blocked = builtin(cwd);
+        assert!(matches!(
+            blocked.builtin_status,
+            Some(BuiltinStatus::Unavailable)
+        ));
+        assert!(matches!(
+            builtin(None).builtin_status,
+            Some(BuiltinStatus::Installed)
+        ));
+        let rows = list_agents(cwd, true).unwrap();
+        let project = rows
+            .iter()
+            .find(|agent| agent.name == NAME && agent.scope == "project")
+            .unwrap();
+        assert!(project.builtin_id.is_none() && project.builtin_status.is_none());
+        require_runtime_identity(NAME, Path::new(&project.path), workspace.path()).unwrap();
+        assert!(
+            require_runtime_identity(NAME, Path::new(&blocked.path), workspace.path()).is_err()
+        );
+
+        std::fs::remove_file(override_path).unwrap();
+        assert!(matches!(
+            builtin(cwd).builtin_status,
+            Some(BuiltinStatus::Installed)
+        ));
+
+        let user_path = user_agents_dir().join(format!("{NAME}.md"));
+        std::fs::create_dir_all(user_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &user_path,
+            format!("---\nname: {NAME}\ndescription: 用户定义\n---\n用户指令"),
+        )
+        .unwrap();
+        let blocked = builtin(None);
+        assert!(matches!(
+            blocked.builtin_status,
+            Some(BuiltinStatus::Unavailable)
+        ));
+        let rows = list_agents(None, true).unwrap();
+        let user = rows
+            .iter()
+            .find(|agent| agent.name == NAME && agent.scope == "user")
+            .unwrap();
+        require_runtime_identity(NAME, Path::new(&user.path), workspace.path()).unwrap();
+        assert!(
+            require_runtime_identity(NAME, Path::new(&blocked.path), workspace.path()).is_err()
+        );
+        std::fs::remove_file(user_path).unwrap();
+
+        desktop_capabilities::update(BuiltinKind::Expert, NAME, false).unwrap();
+        assert!(matches!(
+            builtin(cwd).builtin_status,
+            Some(BuiltinStatus::NotInstalled)
+        ));
+    }
 
     #[test]
     fn markdown_body_uses_first_complete_frontmatter_delimiter() {

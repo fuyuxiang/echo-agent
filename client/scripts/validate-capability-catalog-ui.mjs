@@ -13,7 +13,8 @@ const payload = {
   experts: Object.entries(index.experts).map(([name, item]) => {
     const path = join(resources, "agents", item.file ?? `${name}.md`);
     const raw = readFileSync(path, "utf8");
-    return { name, path, raw, description: description(raw), scope: "bundled", skills: /^skills: \[([^\]]+)\]/m.exec(raw)?.[1].split(", ") ?? [] };
+    return { name, path, raw, description: description(raw), scope: "bundled", builtinId: item.id,
+      skills: /^skills: \[([^\]]+)\]/m.exec(raw)?.[1].split(", ") ?? [] };
   }),
   skills: Object.entries(index.skills).map(([name, item]) => {
     const path = join(resources, "skills", name, "SKILL.md");
