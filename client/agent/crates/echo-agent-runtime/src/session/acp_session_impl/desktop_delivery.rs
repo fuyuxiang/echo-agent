@@ -772,7 +772,7 @@ mod tests {
 
     #[test]
     fn observed_script_output_is_displayable_but_never_journaled() {
-        use echo_agent_tools::desktop_outputs::{Observation, list, list_for_display};
+        use echo_agent_tools::desktop_outputs::{list, list_for_display, Observation};
         let temp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(temp.path()).unwrap();
         let folder = temp.path().join("session");

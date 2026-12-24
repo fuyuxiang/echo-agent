@@ -505,7 +505,10 @@ pub(crate) fn word_verification_text(parts: &HashMap<String, String>) -> Result<
     loop {
         match reader.read_event().map_err(|error| error.to_string())? {
             Event::Start(element) | Event::Empty(element)
-                if matches!(element.local_name().as_ref(), b"headerReference" | b"footerReference") =>
+                if matches!(
+                    element.local_name().as_ref(),
+                    b"headerReference" | b"footerReference"
+                ) =>
             {
                 let id = relationship_id(&element, &reader).ok_or("Word 页眉或页脚关系缺失")?;
                 let target = targets.get(&id).ok_or("Word 页眉或页脚关系无法解析")?;
@@ -521,7 +524,11 @@ pub(crate) fn word_verification_text(parts: &HashMap<String, String>) -> Result<
     }
     for kind in ["footnotes", "endnotes"] {
         if let Some(target) = targets.values().find(|target| {
-            target.kind.as_deref().and_then(|kind| kind.rsplit('/').next()) == Some(kind)
+            target
+                .kind
+                .as_deref()
+                .and_then(|kind| kind.rsplit('/').next())
+                == Some(kind)
         }) {
             let notes = parts.get(&target.path).ok_or("Word 脚注或尾注内容缺失")?;
             text.push_str("\n\n");

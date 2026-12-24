@@ -46,7 +46,11 @@ pub(crate) fn read_word(path: &Path) -> Result<Value, String> {
     {
         return Err("只支持 DOCX".into());
     }
-    inspect(&json!({"path":path}), &|_, _| Err("只支持 DOCX".into()), true)
+    inspect(
+        &json!({"path":path}),
+        &|_, _| Err("只支持 DOCX".into()),
+        true,
+    )
 }
 
 fn inspect(
@@ -87,8 +91,14 @@ fn inspect(
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_lowercase();
-    let contains = args["containsText"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let excludes = args["excludesText"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let contains = args["containsText"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let excludes = args["excludesText"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let check_text = !contains.is_empty() || !excludes.is_empty();
     if contains.len() > 64 || excludes.len() > 64 {
         return Err("verification_limit: too many text requirements".into());
@@ -97,7 +107,8 @@ fn inspect(
     let mut visual_pages = Vec::new();
     let mut office_visual_content = false;
     let (text, pdf_pages) = if extension == "pdf" {
-        let (text, count, pages) = extract_pdf(bytes, check_text).map_err(|e| format!("pdf_inspection_unavailable: {e}"))?;
+        let (text, count, pages) = extract_pdf(bytes, check_text)
+            .map_err(|e| format!("pdf_inspection_unavailable: {e}"))?;
         visual_pages = pages;
         (text, Some(count))
     } else if ["docx", "xlsx", "pptx"].contains(&extension.as_str()) {
@@ -110,10 +121,15 @@ fn inspect(
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-            let area = match extension.as_str() { "docx" => "word/", "pptx" => "ppt/", _ => "xl/" };
+            let area = match extension.as_str() {
+                "docx" => "word/",
+                "pptx" => "ppt/",
+                _ => "xl/",
+            };
             office_visual_content |= name.strip_prefix(area).is_some_and(|name| {
                 ["media/", "embeddings/", "charts/", "diagrams/", "drawings/"]
-                    .iter().any(|prefix| name.starts_with(prefix))
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
             });
             if !(name.ends_with(".xml") || name.ends_with(".rels"))
                 || !(name.starts_with("word/")
@@ -153,7 +169,10 @@ fn inspect(
         return Ok(json!({"path":path,"format":"docx","readOnly":true,
             "truncated":preview.len()<text.len(),"text":preview}));
     }
-    let expected_cells = args["cells"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let expected_cells = args["cells"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let expected_pages = args
         .get("expectedPageCount")
         .map(|count| {
@@ -476,8 +495,11 @@ mod tests {
             let path = workspace_path(&workspace.0, requested).unwrap();
             let args = json!({"path":path,"containsText":["春日迟迟", "万物生长"],
                 "excludesText":["冬日"],"expectedPageCount":1});
-            let receipt =
-                verify(&args, &|_, _| Err("PDF parser must not run for PPTX".into())).unwrap();
+            let receipt = verify(
+                &args,
+                &|_, _| Err("PDF parser must not run for PPTX".into()),
+            )
+            .unwrap();
             assert_eq!(receipt["verified"], true);
             assert_eq!(receipt["status"], "verified_document_content");
             let mismatch = verify(
@@ -565,10 +587,14 @@ mod tests {
         let workspace = Workspace::new();
         let path = workspace.0.join("scan.pdf");
         std::fs::write(&path, b"PDF extraction fixture").unwrap();
-        let result = verify(&json!({"path":path,"expectedPageCount":2}), &|_, check_text| {
-            assert!(!check_text);
-            Ok((String::new(), 2, vec![]))
-        }).unwrap();
+        let result = verify(
+            &json!({"path":path,"expectedPageCount":2}),
+            &|_, check_text| {
+                assert!(!check_text);
+                Ok((String::new(), 2, vec![]))
+            },
+        )
+        .unwrap();
         assert_eq!(result["verified"], true);
         let result = verify(
             &json!({"path":path,"expectedPageCount":2,"containsText":["正文"],"excludesText":["无法确认"]}),

@@ -824,34 +824,45 @@ fn capped_json_for_frontend(value: Option<&Value>) -> Option<Value> {
         if let Some(sources) = input["pdfPages"].as_array() {
             fields["pdfSourceCount"] = sources.len().into();
             if sources.len() <= 12 {
-                let visible = sources.iter().map(|source| {
-                    let path = source["path"].as_str().filter(|path| {
-                        !path.is_empty() && path.len() <= 1024 && !path.chars().any(char::is_control)
-                    })?;
-                    let pages = if source["pages"].is_null() {
-                        None
-                    } else {
-                        let ranges = source["pages"].as_array().filter(|ranges| ranges.len() <= 30)?;
-                        Some(ranges.iter().map(|range| {
-                            let [start, end] = range.as_array()?.as_slice() else { return None };
-                            Some([u32::try_from(start.as_u64()?).ok()?, u32::try_from(end.as_u64()?).ok()?])
-                        }).collect::<Option<Vec<_>>>()?)
-                    };
-                    Some(serde_json::json!({"path": path, "pages": pages}))
-                }).collect::<Option<Vec<_>>>();
+                let visible = sources
+                    .iter()
+                    .map(|source| {
+                        let path = source["path"].as_str().filter(|path| {
+                            !path.is_empty()
+                                && path.len() <= 1024
+                                && !path.chars().any(char::is_control)
+                        })?;
+                        let pages = if source["pages"].is_null() {
+                            None
+                        } else {
+                            let ranges = source["pages"]
+                                .as_array()
+                                .filter(|ranges| ranges.len() <= 30)?;
+                            Some(
+                                ranges
+                                    .iter()
+                                    .map(|range| {
+                                        let [start, end] = range.as_array()?.as_slice() else {
+                                            return None;
+                                        };
+                                        Some([
+                                            u32::try_from(start.as_u64()?).ok()?,
+                                            u32::try_from(end.as_u64()?).ok()?,
+                                        ])
+                                    })
+                                    .collect::<Option<Vec<_>>>()?,
+                            )
+                        };
+                        Some(serde_json::json!({"path": path, "pages": pages}))
+                    })
+                    .collect::<Option<Vec<_>>>();
                 if let Some(visible) = visible {
                     fields["pdfSources"] = serde_json::json!(visible);
                 }
             }
         }
     }
-    for key in [
-        "replacements",
-        "values",
-        "batch",
-        "rows",
-        "cells",
-    ] {
+    for key in ["replacements", "values", "batch", "rows", "cells"] {
         if let Some(items) = input[key].as_array() {
             fields[format!("{key}Count")] = items.len().into();
         }
@@ -2212,7 +2223,8 @@ pub(crate) fn parse_complete_event(params: &Value) -> CompleteEvent {
         cancel_trigger: string_field("cancelTrigger", "cancel_trigger"),
         cancellation_category: string_field("cancellationCategory", "cancellation_category"),
         agent_result: string_field("agentResult", "agent_result"),
-        model_status_code: params.get("modelStatusCode")
+        model_status_code: params
+            .get("modelStatusCode")
             .or_else(|| meta.and_then(|fields| fields.get("modelStatusCode")))
             .and_then(Value::as_u64)
             .filter(|status| (100..=599).contains(status))

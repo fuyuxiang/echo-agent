@@ -2390,13 +2390,10 @@ async fn agent_send_impl(
                 .insert("echoDesktopExpectedGoal".into(), id.into());
         }
         if let Some(quotes) = reply_quotes.filter(|quotes| !quotes.is_empty()) {
-            block
-                .meta
-                .get_or_insert_with(Default::default)
-                .insert(
-                    echo_agent_runtime::session::helpers::host_prompt_context::REPLY_QUOTES_KEY.into(),
-                    serde_json::json!(quotes),
-                );
+            block.meta.get_or_insert_with(Default::default).insert(
+                echo_agent_runtime::session::helpers::host_prompt_context::REPLY_QUOTES_KEY.into(),
+                serde_json::json!(quotes),
+            );
         }
     }
     if let (Some(previous), Some(agent_client_protocol::ContentBlock::Text(block))) =
