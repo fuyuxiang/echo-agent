@@ -62,13 +62,27 @@ pub async fn group_member_change(
                     .members
                     .iter()
                     .find(|m| Some(&m.id) == member_id.as_ref())
-                    .and_then(|m| m.expert.clone())
+                    .and_then(|m| m.expert_path.clone().or_else(|| m.expert.clone()))
             })
             .ok_or("请选择本地专家")?;
-        let entry = crate::agents_store::team_agents()?
-            .into_iter()
-            .find(|m| m.name == expert)
-            .ok_or("本地专家已不存在，请先恢复专家配置")?;
+        let definitions = crate::agents_store::team_agents()?;
+        let entry = definitions
+            .iter()
+            .find(|definition| definition.identity == expert || definition.path == expert)
+            .or_else(|| {
+                let mut matches = definitions
+                    .iter()
+                    .filter(|definition| definition.name == expert);
+                let first = matches.next()?;
+                matches.next().is_none().then_some(first)
+            })
+            .cloned()
+            .ok_or("本地专家已不存在或名称重复，请从专家列表重新选择")?;
+        let legacy_name_is_unique = definitions
+            .iter()
+            .filter(|item| item.name == entry.name)
+            .count()
+            == 1;
         let member = snapshot
             .members
             .iter()
@@ -94,10 +108,13 @@ pub async fn group_member_change(
         match action.as_str() {
             "add" => {
                 let (entry, profile, model) = definition.ok_or("专家配置缺失")?;
-                if g.members
-                    .iter()
-                    .any(|m| !m.removed && m.expert.as_deref() == Some(&entry.name))
-                {
+                if g.members.iter().any(|m| {
+                    !m.removed
+                        && (m.expert_path.as_deref() == Some(&entry.path)
+                            || (legacy_name_is_unique
+                                && m.expert_path.is_none()
+                                && m.expert.as_deref() == Some(&entry.name)))
+                }) {
                     return Err("专家已在本群中".into());
                 }
                 if g.members
@@ -111,8 +128,9 @@ pub async fn group_member_change(
                 g.members.push(Member {
                     id: id(),
                     name: entry.name.clone(),
-                    expert: Some(entry.name),
-                    role: entry.description.unwrap_or_default(),
+                    expert: Some(entry.name.clone()),
+                    expert_path: Some(entry.path.clone()),
+                    role: entry.description.clone().unwrap_or_default(),
                     profile,
                     model_id: model,
                     model_inherited: true,
@@ -137,7 +155,7 @@ pub async fn group_member_change(
                 member.removed = true;
             }
             "refresh" => {
-                let (_, profile, model) = definition.ok_or("专家配置缺失")?;
+                let (entry, profile, model) = definition.ok_or("专家配置缺失")?;
                 let member = g
                     .members
                     .iter_mut()
@@ -145,6 +163,8 @@ pub async fn group_member_change(
                     .ok_or("成员不存在")?;
                 member.profile = profile;
                 member.model_id = model;
+                member.expert = Some(entry.name.clone());
+                member.expert_path = Some(entry.path.clone());
                 member.reset_context(false);
                 // A definition refresh retires the context, not its memory.
             }
@@ -228,6 +248,8 @@ pub struct TeamTemplate {
     #[serde(default)]
     pub coordinator_name: Option<String>,
     #[serde(default)]
+    pub coordinator_path: Option<String>,
+    #[serde(default)]
     pub coordinator_role: Option<String>,
     #[serde(default)]
     pub default_model_id: Option<String>,
@@ -238,6 +260,8 @@ pub struct TemplateMember {
     pub name: String,
     pub role: String,
     pub model_id: Option<String>,
+    #[serde(default)]
+    pub expert_path: Option<String>,
 }
 
 #[tauri::command]
@@ -265,10 +289,12 @@ pub fn group_team_save(group_id: String, name: String) -> Result<TeamTemplate, S
                 } else {
                     Some(m.model_id)
                 },
+                expert_path: m.expert_path,
             })
             .collect(),
         source: "常用团队".into(),
         coordinator_name: coordinator.expert,
+        coordinator_path: coordinator.expert_path,
         coordinator_role: Some(coordinator.role),
         default_model_id: Some(coordinator.model_id),
     };

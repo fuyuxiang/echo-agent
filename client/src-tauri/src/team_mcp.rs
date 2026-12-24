@@ -1031,20 +1031,23 @@ fn create_team_from_catalog(
     let mut team_members = Vec::new();
     for member in &input.members {
         let name = normalized_member_name(&member.name)?;
-        let definition = definitions
-            .iter()
-            .find(|agent| agent.name == name)
-            .ok_or_else(|| {
-                format!(
-                    "本地专家“{name}”不存在。可用专家：{}。请使用专家的完整名称（区分大小写）。",
-                    definitions
-                        .iter()
-                        .take(MAX_AVAILABLE_AGENT_NAMES)
-                        .map(|agent| agent.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join("、")
-                )
-            })?;
+        let mut matching_definitions = definitions.iter().filter(|agent| agent.name == name);
+        let definition = matching_definitions.next().ok_or_else(|| {
+            format!(
+                "本地专家“{name}”不存在。可用专家：{}。请使用专家的完整名称（区分大小写）。",
+                definitions
+                    .iter()
+                    .take(MAX_AVAILABLE_AGENT_NAMES)
+                    .map(|agent| agent.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )
+        })?;
+        if matching_definitions.next().is_some() {
+            return Err(format!(
+                "专家“{name}”存在多个定义，团队工具无法仅凭名称区分。请从专家团入口选择具体定义后重试。"
+            ));
+        }
         let root = match definition.scope.as_str() {
             "user" => agents_dir.clone(),
             "bundled" => echo_agent_core::discovery::desktop_capabilities_root()

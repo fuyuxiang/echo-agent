@@ -262,7 +262,7 @@ describe("expert task persistent binding admission", () => {
     let resolve!: (value:boolean)=>void;
     vi.mocked(client.agentSetSessionExpert).mockImplementationOnce(()=>new Promise<boolean>(accept=>{resolve=accept;}));
     await start(); fireEvent.click(screen.getByRole("button",{name:"输入菜单选择专家"})); fireEvent.click(screen.getByRole("button",{name:"发送专家任务"}));
-    await waitFor(()=>expect(client.agentSetSessionExpert).toHaveBeenCalledWith("new-session","Review","Review","local",undefined,"/fixture/agents/review.md","---\nname: Review\n---\nVerify the task"));
+    await waitFor(()=>expect(client.agentSetSessionExpert).toHaveBeenCalledWith("new-session","/fixture/agents/review.md","Review","local",undefined,"/fixture/agents/review.md","---\nname: Review\n---\nVerify the task"));
     expect(client.agentSend).not.toHaveBeenCalled(); expect(useSessionsStore.getState().currentSessionId).not.toBe("new-session");
     expect(usePendingExpertStore.getState().expert?.name).toBe("Review");
     await act(async()=>{resolve(true);});

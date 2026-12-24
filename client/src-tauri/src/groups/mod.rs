@@ -122,6 +122,8 @@ pub struct CreateInput {
     pub roles: Option<std::collections::HashMap<String, String>>,
     pub models: Option<std::collections::HashMap<String, String>>,
     pub coordinator_name: Option<String>,
+    /// Stable definition selector. Older callers may still send a unique name.
+    pub coordinator_id: Option<String>,
     pub coordinator_role: Option<String>,
 }
 
@@ -209,13 +211,14 @@ async fn prepare_group(
     if input.members.is_empty() || input.members.len() > 8 {
         return Err("请选择 1–8 名本地专家".into());
     }
-    let mut names = std::collections::HashSet::new();
+    let mut selectors = std::collections::HashSet::new();
     let coordinator = id();
     let profile = json!({"name":"group-coordinator","description":"团队协调员","promptMode":"extend","promptBody":"你是团队协调员。围绕用户目标与群内专家协作。需要专业工作时使用 group_call_member；查看其返回的工作 ID，等待真实结果后汇总。普通问候和简单问题直接回答。不要编造已完成的工作或文件。不要创建额外团队，不要用原生 task 代替群内成员调用。"});
     let mut members = vec![Member {
         id: coordinator.clone(),
         name: "协调员".into(),
         expert: None,
+        expert_path: None,
         role: "理解目标、组织协作、检查交付".into(),
         profile,
         model_id: input.model_id.clone(),
@@ -228,30 +231,40 @@ async fn prepare_group(
         history_start_seq: 0,
         removed: false,
     }];
-    for expert in input.members {
-        if !names.insert(expert.clone()) {
+    for selector in input.members {
+        if !selectors.insert(selector.clone()) {
             return Err("不能重复添加同一专家".into());
         }
-        let def = definitions.iter().find(|d| d.name == expert);
+        let def = find_expert_definition(&definitions, &selector)?;
         let raw = project_experts
-            .and_then(|profiles| profiles.get(&expert))
+            .and_then(|profiles| profiles.get(&selector))
+            .or_else(|| {
+                def.and_then(|agent| project_experts.and_then(|profiles| profiles.get(&agent.name)))
+            })
             .or_else(|| def.map(|agent| &agent.raw))
-            .ok_or_else(|| format!("本地专家“{expert}”不存在"))?;
+            .ok_or_else(|| format!("本地专家“{selector}”不存在"))?;
+        let project_name = if def.is_none() && project_experts.is_some() {
+            echo_agent_core::AgentDefinition::parse(raw)
+                .ok()
+                .map(|definition| definition.name)
+        } else {
+            None
+        };
+        let display_name = def
+            .map(|agent| agent.name.as_str())
+            .or(project_name.as_deref())
+            .unwrap_or(selector.as_str());
         let (profile, effective_model) = crate::agents_store::resolve_profile(
             raw,
             &input.model_id,
-            input
-                .models
-                .as_ref()
-                .and_then(|models| models.get(&expert))
-                .map(String::as_str),
+            option_for_expert(&input.models, &selector, display_name),
         )?;
         crate::harness::commands::ensure_runtime_ready(app, state, Some(&effective_model)).await?;
         crate::harness::policy::require_model(&effective_model)?;
         let role = input
             .roles
             .as_ref()
-            .and_then(|roles| roles.get(&expert))
+            .and_then(|roles| roles.get(&selector).or_else(|| roles.get(display_name)))
             .cloned()
             .or_else(|| def.and_then(|agent| agent.description.clone()))
             .unwrap_or_default();
@@ -260,15 +273,15 @@ async fn prepare_group(
         }
         members.push(Member {
             id: id(),
-            name: expert.clone(),
-            expert: Some(expert.clone()),
+            name: display_name.to_string(),
+            expert: Some(display_name.to_string()),
+            expert_path: def.map(|agent| agent.path.clone()),
             role,
             profile,
             model_id: effective_model,
-            model_inherited: !input
-                .models
-                .as_ref()
-                .is_some_and(|models| models.contains_key(&expert)),
+            model_inherited: !input.models.as_ref().is_some_and(|models| {
+                models.contains_key(&selector) || models.contains_key(display_name)
+            }),
             session_id: None,
             discussion_session_id: None,
             seen_seq: 0,
@@ -278,12 +291,20 @@ async fn prepare_group(
             removed: false,
         });
     }
-    let coordinator = if let Some(name) = input.coordinator_name {
+    let coordinator_selector = input.coordinator_id.or(input.coordinator_name);
+    let coordinator = if let Some(selector) = coordinator_selector {
         members
             .iter()
-            .find(|m| m.expert.as_deref() == Some(&name))
+            .find(|member| member.expert_path.as_deref() == Some(&selector))
+            .or_else(|| {
+                let mut matches = members
+                    .iter()
+                    .filter(|member| member.expert.as_deref() == Some(&selector));
+                let first = matches.next()?;
+                matches.next().is_none().then_some(first)
+            })
             .map(|m| m.id.clone())
-            .ok_or("编组协调员不在所选专家中")?
+            .ok_or("编组协调员不在所选专家中或名称重复")?
     } else {
         coordinator
     };
@@ -321,6 +342,39 @@ async fn prepare_group(
         updated_at: now(),
     };
     Ok((g, true))
+}
+
+fn find_expert_definition<'a>(
+    definitions: &'a [crate::agents_store::AgentEntry],
+    selector: &str,
+) -> Result<Option<&'a crate::agents_store::AgentEntry>, String> {
+    if let Some(definition) = definitions
+        .iter()
+        .find(|definition| definition.identity == selector || definition.path == selector)
+    {
+        return Ok(Some(definition));
+    }
+    let mut matches = definitions
+        .iter()
+        .filter(|definition| definition.name == selector);
+    let Some(first) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err(format!("专家“{selector}”名称重复，请重新选择具体定义"));
+    }
+    Ok(Some(first))
+}
+
+fn option_for_expert<'a>(
+    values: &'a Option<std::collections::HashMap<String, String>>,
+    selector: &str,
+    name: &str,
+) -> Option<&'a str> {
+    values
+        .as_ref()
+        .and_then(|values| values.get(selector).or_else(|| values.get(name)))
+        .map(String::as_str)
 }
 
 pub(crate) async fn prepare_project_group(

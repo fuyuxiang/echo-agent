@@ -76,15 +76,15 @@ pub(super) async fn launch(
     };
     let profiles = members
         .iter()
-        .map(|(expert, raw)| (expert.profile.name.clone(), raw.clone()))
+        .map(|(expert, raw)| (expert.id.clone(), raw.clone()))
         .collect::<HashMap<_, _>>();
     let roles = members
         .iter()
-        .filter_map(|(expert, _)| Some((expert.profile.name.clone(), expert.profile.role.clone()?)))
+        .filter_map(|(expert, _)| Some((expert.id.clone(), expert.profile.role.clone()?)))
         .collect();
     let names = members
         .iter()
-        .map(|(expert, _)| expert.profile.name.clone())
+        .map(|(expert, _)| expert.id.clone())
         .collect();
     let (group, is_new) = groups::prepare_project_group(app, project_id, CreateInput {
         expected_organization_generation: None,
@@ -99,6 +99,7 @@ pub(super) async fn launch(
         roles: Some(roles),
         models: None,
         coordinator_name: None,
+        coordinator_id: None,
         coordinator_role: Some("按用户明确的分工调用专家执行。等待真实结果再汇总；有前置依赖时，先完成前置工作再派发后续工作。".into()),
     }, &profiles).await?;
 

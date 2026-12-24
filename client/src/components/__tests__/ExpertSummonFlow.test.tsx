@@ -23,7 +23,7 @@ describe("本地专家直接使用与失败恢复", () => {
     fireEvent.click(screen.getByRole("button", { name: "开始对话" }));
     expect(onGoHome).toHaveBeenCalledOnce();
     expect(usePendingExpertStore.getState().expert).toMatchObject({
-      name: "评审专家", prompt: "检查正确性和风险。", expertId: "评审专家", source: "local",
+      name: "评审专家", prompt: "检查正确性和风险。", expertId: "/agents/review.md", source: "local",
     });
     expect(screen.queryByRole("tab", { name: "专家团" })).toBeNull();
   });

@@ -16,12 +16,14 @@ fn retired_models_migrate_in_groups_previews_and_templates_without_losing_contex
         description: "chat-qwen 作为普通文字保留".into(),
         source: "常用团队".into(),
         coordinator_name: None,
+        coordinator_path: None,
         coordinator_role: None,
         default_model_id: Some("echoagent-ojlab/chat-glm".into()),
         members: vec![management::TemplateMember {
             name: "专家".into(),
             role: "核对资料".into(),
             model_id: Some("echoagent-ojlab/chat-xc".into()),
+            expert_path: None,
         }],
     };
     store.save_template(&template).unwrap();
@@ -41,6 +43,7 @@ pub(super) fn group() -> Group {
             id: id(),
             name: name.into(),
             expert: Some(name.into()),
+            expert_path: None,
             role: name.into(),
             profile: json!({"name":name,"description":name}),
             model_inherited: false,
@@ -1581,6 +1584,7 @@ fn group_delete_cascades_records_and_ownership_but_keeps_templates_and_other_gro
         source: "常用团队".into(),
         members: vec![],
         coordinator_name: None,
+        coordinator_path: None,
         coordinator_role: None,
         default_model_id: None,
     };

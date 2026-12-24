@@ -4976,24 +4976,10 @@ fn resolve_selected_expert_prompt(
     };
     crate::agents_store::require_runtime_identity(name, path, cwd)
         .map_err(|error| error.replace("请在团队中", "请在自动化编辑器中"))?;
-    // Capture the effective definition and verify its identity again. The
-    // prompt below comes from this checked snapshot, never a later name-only lookup.
-    let definition = echo_agent_core::discovery::by_name_in_cwd(name, cwd)
-        .ok_or_else(|| format!("所选专家已不可用：{name}，请重新选择"))?;
-    let expected = path
-        .canonicalize()
-        .map_err(|_| "专家定义已不存在，请重新选择".to_string())?;
-    if definition
-        .source_path
-        .as_ref()
-        .and_then(|source| source.canonicalize().ok())
-        .as_deref()
-        != Some(expected.as_path())
-    {
-        return Err(format!(
-            "专家“{name}”的生效定义已变化，请重新选择；未派发任务"
-        ));
-    }
+    // Capture the selected file directly. A same-named definition in another
+    // scope must not replace the definition the user selected in automation.
+    let definition = echo_agent_core::AgentDefinition::from_file(path)
+        .map_err(|_| format!("所选专家已不可用：{name}，请重新选择"))?;
     definition
         .prompt_body
         .filter(|body| !body.trim().is_empty())

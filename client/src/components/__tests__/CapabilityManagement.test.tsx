@@ -23,6 +23,7 @@ vi.mock("@/lib/org-client", async (original) => ({
 const expert = { name: "测试专家", path: "/agents/review.md", scope: "user", raw: "检查需求", description: "评审需求" };
 const softwareExpert: AgentEntry = {
   name: "软件开发专家", scope: "bundled", desktopBuiltin: true, builtinId: "software-development",
+  identity: "builtin:software-development",
   path: "C:\\EchoPilot\\desktop-capabilities\\agents\\软件开发专家.md", raw: "内置项目指令", builtinStatus: "notInstalled",
 };
 const skill = { name: "review", displayName: "测试技能", scope: "user", enabled: true, description: "评审需求" };
@@ -102,14 +103,17 @@ describe("统一扩展管理的真实页面交互", () => {
     expect(api.agentsSave).not.toHaveBeenCalled();
   });
 
-  it("同一内置专家只显示一次，安装、切换领域、对话和卸载使用同一条目", async () => {
+  it("同名专家分别可用，安装状态和领域筛选按稳定身份处理", async () => {
     const presentation: AgentEntry = {
-      ...softwareExpert, name: "汇报 PPT 制作", builtinId: "presentation-production", path: "/catalog/slides.md",
+      ...softwareExpert, name: "汇报 PPT 制作", builtinId: "presentation-production", identity: "builtin:presentation-production", path: "/catalog/slides.md",
     };
-    const installed: AgentEntry = { ...softwareExpert, builtinStatus: "installed", path: `\\?\${softwareExpert.path}` };
-    api.agentsList.mockResolvedValueOnce([presentation, softwareExpert])
-      .mockResolvedValueOnce([presentation, { ...softwareExpert, builtinStatus: "unavailable" }, installed])
-      .mockResolvedValueOnce([presentation, softwareExpert]);
+    const project: AgentEntry = {
+      ...softwareExpert, scope: "project", builtinId: undefined, identity: "local:project-software", description: "项目专家说明",
+      path: "/workspace/.echo-agent/agents/软件开发专家.md", raw: "项目专家指令", builtinStatus: undefined,
+    };
+    api.agentsList.mockResolvedValueOnce([presentation, softwareExpert, project])
+      .mockResolvedValueOnce([presentation, { ...softwareExpert, builtinStatus: "installed" }, project])
+      .mockResolvedValueOnce([presentation, softwareExpert, project]);
     api.setBuiltinInstalled.mockResolvedValue(undefined);
     const onUse = vi.fn();
     render(<AssistantsPanel onUseAssistant={onUse} />);
@@ -123,55 +127,20 @@ describe("统一扩展管理的真实页面交互", () => {
     fireEvent.click(within(details).getByRole("button", { name: "安装" }));
     expect(await within(details).findByText("已安装")).toBeVisible();
     expect(api.setBuiltinInstalled).toHaveBeenCalledWith("expert", softwareExpert.name, true);
-    expect(within(list).getByRole("button", { name: detailsName })).toBe(opener);
-    expect(within(list).queryByText("当前工作区不可用")).toBeNull();
     fireEvent.click(within(details).getByRole("button", { name: "开始对话" }));
-    expect(onUse).toHaveBeenCalledWith(installed);
+    expect(onUse).toHaveBeenCalledWith(expect.objectContaining({ name: softwareExpert.name, builtinStatus: "installed" }));
 
     fireEvent.click(screen.getByRole("button", { name: "研发与体验" }));
     expect(within(list).getAllByRole("listitem")).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "我的专家（1）" }));
+    fireEvent.click(screen.getByRole("button", { name: "我的专家（2）" }));
     const personal = screen.getByRole("list", { name: "我的专家" });
-    expect(within(personal).getByText("已安装")).toBeVisible();
-    fireEvent.click(within(personal).getByRole("button", { name: "专家 软件开发专家更多操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "卸载专家 软件开发专家" }));
-    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "卸载" }));
-    expect(await screen.findByRole("button", { name: "我的专家（0）" })).toBeVisible();
-    expect(api.setBuiltinInstalled).toHaveBeenLastCalledWith("expert", softwareExpert.name, false);
-    fireEvent.click(screen.getByRole("button", { name: "研发与体验" }));
-    expect(screen.getByRole("button", { name: "安装专家 软件开发专家" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "与软件开发专家对话" })).toBeNull();
-  });
-
-  it.each([
-    { scope: "project", label: "项目专家" },
-    { scope: "user", label: "用户专家" },
-  ])("内置定义被同名$label覆盖时，详情解释状态且对话使用生效定义", async ({ scope, label }) => {
-    const override: AgentEntry = {
-      name: softwareExpert.name, path: "/workspace/agents/software.md", scope, raw: "生效指令", description: "生效定义的说明",
-    };
-    const blocked: AgentEntry = { ...softwareExpert, builtinStatus: "unavailable" };
-    api.agentsList.mockResolvedValue([override, blocked]);
-    const onUse = vi.fn();
-    render(<AssistantsPanel onUseAssistant={onUse} />);
-    fireEvent.click(await screen.findByRole("button", { name: "我的专家（2）" }));
-    const personal = screen.getByRole("list", { name: "我的专家" });
-    const rows = within(personal).getAllByRole("listitem");
-    const unavailableRow = rows.find(row => within(row).queryByText("当前工作区不可用"))!;
-    const availableRow = rows.find(row => row !== unavailableRow)!;
-    expect(within(availableRow).getByText(label)).toBeVisible();
-    expect(within(unavailableRow).getByText("内置专家")).toBeVisible();
-    fireEvent.click(within(unavailableRow).getByRole("button", { name: "查看专家 软件开发专家 详情（内置专家）" }));
-    const details = screen.getByRole("dialog", { name: softwareExpert.name });
-    expect(within(details).getByText(`当前工作区使用同名的${label}，可在「我的专家」中找到。`)).toBeVisible();
-    expect(within(details).queryByRole("button", { name: "开始对话" })).toBeNull();
-    expect(within(details).getByRole("button", { name: "卸载" })).toBeVisible();
-    fireEvent.click(within(details).getByRole("button", { name: "关闭专家详情" }));
-    fireEvent.click(within(availableRow).getByRole("button", { name: `查看专家 软件开发专家 详情（${label}）` }));
-    const activeDetails = screen.getByRole("dialog", { name: softwareExpert.name });
-    expect(within(activeDetails).getByText(override.description!)).toBeVisible();
-    fireEvent.click(within(activeDetails).getByRole("button", { name: "开始对话" }));
-    expect(onUse).toHaveBeenCalledExactlyOnceWith(override);
+    expect(within(personal).getAllByRole("listitem")).toHaveLength(2);
+    const projectRow = within(personal).getAllByRole("listitem").find(row => row.textContent?.includes("项目专家说明"));
+    expect(projectRow).toBeDefined();
+    fireEvent.click(within(projectRow!).getByRole("button", { name: detailsName }));
+    const projectDetails = screen.getByRole("dialog", { name: softwareExpert.name });
+    fireEvent.click(within(projectDetails).getByRole("button", { name: "开始对话" }));
+    expect(onUse).toHaveBeenLastCalledWith(project);
   });
 
   it("专家卡片可对话，通过更多菜单编辑，删除仍需确认", async () => {

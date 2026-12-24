@@ -33,7 +33,7 @@ export function ExpertsTab({ cwd, pills, onGoHome, onToast, createExpertRequeste
       name: a.name,
       prompt: body,
       description: a.description || a.name,
-      expertId: a.name,
+      expertId: a.identity || a.builtinId || a.path,
       definitionPath: a.path,
       definitionRaw: a.raw,
       source: "local",

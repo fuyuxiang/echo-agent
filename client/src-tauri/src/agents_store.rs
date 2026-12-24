@@ -48,12 +48,16 @@ fn trusted_local_agents() -> &'static Mutex<HashSet<String>> {
     TRUSTED_LOCAL_AGENTS.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+fn trusted_agent_key(agent: &AgentEntry) -> String {
+    format!("{}\0{}", agent.name, agent.identity)
+}
+
 fn remember_local_agents(agents: &[AgentEntry]) -> Result<(), String> {
     let mut trusted = trusted_local_agents()
         .lock()
         .map_err(|_| "本地专家授权状态已损坏".to_string())?;
     for agent in agents {
-        if trusted.contains(&agent.name) {
+        if trusted.contains(&trusted_agent_key(agent)) {
             continue;
         }
         if trusted.len() >= MAX_TRUSTED_LOCAL_AGENTS {
@@ -61,7 +65,7 @@ fn remember_local_agents(agents: &[AgentEntry]) -> Result<(), String> {
                 "本次运行最多加载 {MAX_TRUSTED_LOCAL_AGENTS} 个本地专家"
             ));
         }
-        trusted.insert(agent.name.clone());
+        trusted.insert(trusted_agent_key(agent));
     }
     Ok(())
 }
@@ -71,13 +75,22 @@ pub(crate) fn require_listed_local_expert(
     expert_name: &str,
     avatar_local: Option<&str>,
 ) -> Result<crate::meta::ExpertBinding, String> {
-    if avatar_local.is_some() || expert_id != expert_name {
+    if avatar_local.is_some() {
         return Err("本地专家元数据与后端列表不一致".into());
     }
     let trusted = trusted_local_agents()
         .lock()
         .map_err(|_| "本地专家授权状态已损坏".to_string())?;
-    if !trusted.contains(expert_id) {
+    let exact = format!("{}\0{}", expert_name, expert_id);
+    let legacy = format!("{}\0", expert_name);
+    if !trusted.contains(&exact)
+        && !(expert_id == expert_name
+            && trusted
+                .iter()
+                .filter(|key| key.starts_with(&legacy))
+                .count()
+                == 1)
+    {
         return Err("本地专家尚未由后端列表加载".into());
     }
     Ok(crate::meta::ExpertBinding {
@@ -105,6 +118,8 @@ pub struct AgentEntry {
     pub(crate) builtin_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) builtin_status: Option<BuiltinStatus>,
+    #[serde(default)]
+    pub identity: String,
     /// Absolute path to the `.md` file.
     pub path: String,
     /// Full file contents (frontmatter + body), for the editor view.
@@ -245,6 +260,7 @@ fn read_agent_entry(
                 .map(String::from)
         })
         .unwrap_or_else(|| "unnamed".into());
+    let identity = agent_identity(path, builtin_id.as_deref());
     Ok(AgentEntry {
         name,
         description: fm.description,
@@ -252,12 +268,23 @@ fn read_agent_entry(
         desktop_builtin: builtin_id.is_some(),
         builtin_id,
         builtin_status: None,
+        identity,
         path: path.to_string_lossy().into_owned(),
         avatar: fm.avatar,
         model_tags: fm.model_tags,
         skills: fm.skills,
         raw,
     })
+}
+
+fn agent_identity(path: &Path, builtin_id: Option<&str>) -> String {
+    if let Some(builtin_id) = builtin_id {
+        return format!("builtin:{builtin_id}");
+    }
+    use sha2::{Digest, Sha256};
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
+    format!("local:{digest:x}")
 }
 
 fn scan_dir(dir: &Path, scope: &str) -> Result<Vec<AgentEntry>, String> {
@@ -370,70 +397,47 @@ fn parse_frontmatter(raw: &str) -> AgentFrontmatter {
     fm
 }
 
-/// List all agent definitions visible to EchoAgent. Combines user-scope and
-/// project-scope (for the given cwd), using the Runtime's effective identity.
+/// List every agent definition visible to the desktop catalog.
+///
+/// Runtime discovery still has a name-based effective definition for legacy
+/// task dispatch. The desktop expert picker must expose each file separately so
+/// an explicitly selected project, user, or bundled definition can be used even
+/// when another definition has the same display name.
 fn collect_agents(cwd: Option<&str>) -> Result<Vec<AgentEntry>, String> {
     if let Some(cwd) = cwd {
-        // Use exactly the runtime resolver, including project ancestors,
-        // compatibility directories and built-in shadowing rules.
         let root = Path::new(cwd);
         let desktop_root = catalog::root().map(|root| root.join("agents"));
-        for directory in echo_agent_core::discovery::agent_scan_directories(root) {
-            if desktop_root.as_ref() != Some(&directory) {
-                scan_dir_all(&directory, "project")?;
-            }
+        let project_dirs = echo_agent_core::discovery::project_agent_dirs(Some(root)).0;
+        let mut agents = Vec::new();
+        for directory in &project_dirs {
+            agents.extend(scan_dir_all(directory, "project")?);
         }
-        return echo_agent_core::discovery::all_subagents(root, &Default::default())
-            .into_iter()
-            .filter_map(|entry| {
-                let definition = echo_agent_core::discovery::by_name_in_cwd(&entry.name, root)?;
-                let path = definition.source_path?;
-                let raw = match read_agent_file(&path) {
-                    Ok(raw) => raw,
-                    Err(error) => return Some(Err(error)),
-                };
-                let fm = parse_frontmatter(&raw);
-                let builtin_id = catalog::expert_id(&path).map(str::to_owned);
-                Some(Ok(AgentEntry {
-                    name: entry.name,
-                    description: Some(definition.description),
-                    scope: match definition.scope {
-                        echo_agent_core::config::AgentScope::Project => "project",
-                        echo_agent_core::config::AgentScope::User => "user",
-                        _ => "bundled",
-                    }
-                    .into(),
-                    desktop_builtin: builtin_id.is_some(),
-                    builtin_id,
-                    builtin_status: None,
-                    path: path.to_string_lossy().into_owned(),
-                    raw,
-                    avatar: fm.avatar,
-                    model_tags: fm.model_tags,
-                    skills: definition.skills,
-                }))
-            })
-            .take(MAX_AGENT_FILES + catalog::experts().len())
-            .collect();
+        for directory in echo_agent_core::discovery::agent_scan_directories(root) {
+            if project_dirs.iter().any(|project| project == &directory)
+                || desktop_root.as_ref() == Some(&directory)
+            {
+                continue;
+            }
+            let scope = if directory
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                == Some("bundled")
+            {
+                "bundled"
+            } else {
+                "user"
+            };
+            agents.extend(scan_dir_all(&directory, scope)?);
+        }
+        agents.extend(desktop_expert_catalog()?);
+        let mut seen_paths = HashSet::new();
+        agents.retain(|agent| seen_paths.insert(agent.path.clone()));
+        agents.truncate(MAX_AGENT_FILES + catalog::experts().len());
+        return Ok(agents);
     }
     let mut out = scan_dir(&user_agents_dir(), "user")?;
-    let bundled = desktop_expert_catalog()?;
-    if !bundled.is_empty() {
-        let effective_ids: HashSet<_> = echo_agent_core::discovery::discover_global_agents()
-            .into_iter()
-            .filter(|definition| definition.scope == echo_agent_core::config::AgentScope::Bundled)
-            .filter_map(|definition| catalog::expert_id(definition.source_path.as_deref()?))
-            .collect();
-        out.extend(bundled.into_iter().filter(|agent| {
-            agent
-                .builtin_id
-                .as_deref()
-                .is_some_and(|id| effective_ids.contains(id))
-        }));
-    }
-    // Global management shows definitions independent of workspace overrides.
-    let mut seen = HashSet::new();
-    out.retain(|a| seen.insert(a.name.clone()));
+    out.extend(desktop_expert_catalog()?);
     Ok(out)
 }
 
@@ -471,14 +475,21 @@ pub(crate) fn require_runtime_identity(
         }
         return Err(format!("内置专家“{name}”尚未安装，请从专家目录安装后重试"));
     }
-    let actual = echo_agent_core::discovery::by_name_in_cwd(name, cwd)
-        .and_then(|definition| definition.source_path)
-        .and_then(|path| path.canonicalize().ok());
     let expected = expected
         .canonicalize()
         .map_err(|_| format!("专家“{name}”定义已不存在，请重新选择"))?;
-    if actual.as_deref() != Some(expected.as_path()) {
-        return Err(format!("专家“{name}”在当前工作区由另一份定义生效。请在团队中重新选择当前可用的专家，或更改冲突名称；未派发工作"));
+    let definition = echo_agent_core::AgentDefinition::from_file(&expected)
+        .map_err(|_| format!("专家“{name}”定义已损坏，请重新选择"))?;
+    if definition.name != name {
+        return Err(format!("专家“{name}”定义已变更，请重新选择"));
+    }
+    if catalog::catalog_path(&expected).is_none()
+        && !echo_agent_core::discovery::agent_scan_directories(cwd)
+            .into_iter()
+            .filter_map(|directory| directory.canonicalize().ok())
+            .any(|directory| expected.parent() == Some(directory.as_path()))
+    {
+        return Err(format!("专家“{name}”不属于当前可用的专家目录"));
     }
     Ok(())
 }
@@ -562,33 +573,23 @@ fn list_agents(
 ) -> Result<Vec<AgentEntry>, String> {
     let mut agents = collect_agents(cwd)?;
     remember_local_agents(&agents)?;
-    if include_builtin_catalog {
-        let installations = desktop_capabilities::installations()?;
-        let active_ids: HashSet<_> = agents
-            .iter_mut()
-            .filter_map(|agent| {
-                let id = agent.builtin_id.clone()?;
-                agent.builtin_status = Some(BuiltinStatus::Installed);
-                Some(id)
-            })
-            .collect();
-        agents.extend(
-            desktop_expert_catalog()?
-                .into_iter()
-                .filter(|agent| {
-                    !agent
-                        .builtin_id
-                        .as_ref()
-                        .is_some_and(|id| active_ids.contains(id))
-                })
-                .map(|mut agent| {
-                    agent.builtin_status = Some(desktop_capabilities::catalog_only_status(
-                        &installations,
-                        &agent.path,
-                    ));
-                    agent
-                }),
-        );
+    let installations = desktop_capabilities::installations()?;
+    for agent in agents.iter_mut().filter(|agent| agent.builtin_id.is_some()) {
+        let installed = catalog::catalog_path(Path::new(&agent.path))
+            .is_some_and(|path| installations.contains(&path));
+        agent.builtin_status = Some(if installed {
+            BuiltinStatus::Installed
+        } else {
+            BuiltinStatus::NotInstalled
+        });
+    }
+    if !include_builtin_catalog {
+        agents.retain(|agent| {
+            agent.builtin_id.is_none()
+                || agent
+                    .builtin_status
+                    .is_some_and(|status| matches!(status, BuiltinStatus::Installed))
+        });
     }
     Ok(agents)
 }
@@ -1000,19 +1001,8 @@ fn save_agent_with_registry_at(
         }
     }
     let existing_agents = scan_dir_all(&root, "user")?;
-    for existing in &existing_agents {
-        if previous.is_some_and(|(original, _)| Path::new(&existing.path) == original) {
-            continue;
-        }
-        if existing.name.trim().to_lowercase() == name.trim().to_lowercase()
-            || slug_for_agent(&existing.name).to_lowercase() == safe_name.to_lowercase()
-        {
-            return Err(format!(
-                "专家“{}”已存在，请使用其他名称；已有配置未修改",
-                existing.name
-            ));
-        }
-    }
+    // Display names are intentionally not unique. The file path and the
+    // resulting stable identity distinguish definitions with the same name.
     if previous.is_none() && existing_agents.len() >= MAX_AGENT_FILES {
         return Err(format!(
             "最多保存 {MAX_AGENT_FILES} 个本地专家，请整理后重试；已有配置未修改"
@@ -1022,7 +1012,7 @@ fn save_agent_with_registry_at(
     // capacity check happens before disk commit; a saved file must not be
     // reported as failed only because its UI binding cannot be remembered.
     let mut trusted = registry.lock().map_err(|_| "本地专家授权状态已损坏")?;
-    if !trusted.contains(name.trim()) && trusted.len() >= registry_limit {
+    if previous.is_none() && trusted.len() >= registry_limit {
         return Err(format!(
             "本次运行最多加载 {registry_limit} 个本地专家；已有配置未修改"
         ));
@@ -1055,13 +1045,14 @@ fn save_agent_with_registry_at(
         desktop_builtin: false,
         builtin_id: None,
         builtin_status: None,
+        identity: agent_identity(&path, None),
         path: path.to_string_lossy().into_owned(),
         avatar: fm.avatar,
         model_tags: fm.model_tags.clone(),
         skills: fm.skills,
         raw,
     };
-    trusted.insert(entry.name.clone());
+    trusted.insert(trusted_agent_key(&entry));
     Ok(entry)
 }
 
@@ -1333,10 +1324,10 @@ mod tests {
             format!("---\nname: {NAME}\ndescription: 项目定义\n---\n项目指令"),
         )
         .unwrap();
-        let blocked = builtin(cwd);
+        let bundled = builtin(cwd);
         assert!(matches!(
-            blocked.builtin_status,
-            Some(BuiltinStatus::Unavailable)
+            bundled.builtin_status,
+            Some(BuiltinStatus::Installed)
         ));
         assert!(matches!(
             builtin(None).builtin_status,
@@ -1349,9 +1340,7 @@ mod tests {
             .unwrap();
         assert!(project.builtin_id.is_none() && project.builtin_status.is_none());
         require_runtime_identity(NAME, Path::new(&project.path), workspace.path()).unwrap();
-        assert!(
-            require_runtime_identity(NAME, Path::new(&blocked.path), workspace.path()).is_err()
-        );
+        require_runtime_identity(NAME, Path::new(&bundled.path), workspace.path()).unwrap();
 
         std::fs::remove_file(override_path).unwrap();
         assert!(matches!(
@@ -1366,10 +1355,10 @@ mod tests {
             format!("---\nname: {NAME}\ndescription: 用户定义\n---\n用户指令"),
         )
         .unwrap();
-        let blocked = builtin(None);
+        let bundled = builtin(None);
         assert!(matches!(
-            blocked.builtin_status,
-            Some(BuiltinStatus::Unavailable)
+            bundled.builtin_status,
+            Some(BuiltinStatus::Installed)
         ));
         let rows = list_agents(None, true).unwrap();
         let user = rows
@@ -1377,9 +1366,7 @@ mod tests {
             .find(|agent| agent.name == NAME && agent.scope == "user")
             .unwrap();
         require_runtime_identity(NAME, Path::new(&user.path), workspace.path()).unwrap();
-        assert!(
-            require_runtime_identity(NAME, Path::new(&blocked.path), workspace.path()).is_err()
-        );
+        require_runtime_identity(NAME, Path::new(&bundled.path), workspace.path()).unwrap();
         std::fs::remove_file(user_path).unwrap();
 
         desktop_capabilities::update(BuiltinKind::Expert, NAME, false).unwrap();
@@ -1531,7 +1518,8 @@ mod tests {
         )
         .unwrap();
         let first = save_agent_at(home.path(), "Alpha", raw.clone(), None).unwrap();
-        assert!(save_agent_at(home.path(), "Alpha", raw.clone(), None).is_err());
+        let duplicate = save_agent_at(home.path(), "Alpha", raw.clone(), None).unwrap();
+        assert_ne!(duplicate.path, first.path);
         let beta_raw = agents_template(
             "Beta".into(),
             "other".into(),
@@ -1541,14 +1529,15 @@ mod tests {
         )
         .unwrap();
         let beta = save_agent_at(home.path(), "Beta", beta_raw.clone(), None).unwrap();
-        assert!(save_agent_at(
+        let renamed_beta = save_agent_at(
             home.path(),
             "Beta",
-            beta_raw,
-            Some((Path::new(&first.path), &raw))
+            beta_raw.clone(),
+            Some((Path::new(&first.path), &raw)),
         )
-        .is_err());
-        assert_eq!(std::fs::read_to_string(&first.path).unwrap(), raw);
+        .unwrap();
+        assert_eq!(renamed_beta.path, first.path);
+        assert_eq!(std::fs::read_to_string(&first.path).unwrap(), beta_raw);
         assert_eq!(std::fs::read_to_string(&beta.path).unwrap(), beta.raw);
         let renamed = agents_template(
             "Renamed".into(),
@@ -1569,7 +1558,7 @@ mod tests {
             home.path(),
             "Renamed",
             renamed.clone(),
-            Some((Path::new(&first.path), &raw)),
+            Some((Path::new(&first.path), &beta_raw)),
         )
         .unwrap();
         assert_eq!(saved.path, first.path);
@@ -1580,7 +1569,7 @@ mod tests {
     }
 
     #[test]
-    fn expert_creation_rejects_normalized_filename_collisions() {
+    fn expert_creation_allows_normalized_filename_collisions() {
         let home = tempfile::tempdir().unwrap();
         let raw = agents_template(
             "A B".into(),
@@ -1593,7 +1582,8 @@ mod tests {
         save_agent_at(home.path(), "A B", raw.clone(), None).unwrap();
         let conflicting =
             agents_template("A-B".into(), "new".into(), "New".into(), None, None).unwrap();
-        assert!(save_agent_at(home.path(), "A-B", conflicting, None).is_err());
+        let saved = save_agent_at(home.path(), "A-B", conflicting, None).unwrap();
+        assert_ne!(saved.path, home.path().join("a-b.md").to_string_lossy());
         assert_eq!(
             std::fs::read_to_string(home.path().join("a-b.md")).unwrap(),
             raw
@@ -1795,6 +1785,7 @@ mod tests {
             desktop_builtin: false,
             builtin_id: None,
             builtin_status: None,
+            identity: "local:test".into(),
             path: "/managed/agent.md".into(),
             raw: "prompt".into(),
             avatar: None,
@@ -1805,5 +1796,32 @@ mod tests {
         assert!(require_listed_local_expert(name, name, None).is_ok());
         assert!(require_listed_local_expert(name, name, Some("/etc/passwd")).is_err());
         assert!(require_listed_local_expert(name, "forged name", None).is_err());
+    }
+
+    #[test]
+    fn local_expert_bindings_distinguish_same_named_definitions() {
+        let name = "security-test-duplicate-expert";
+        let make = |identity: &str, path: &str| AgentEntry {
+            name: name.into(),
+            description: None,
+            scope: "user".into(),
+            desktop_builtin: false,
+            builtin_id: None,
+            builtin_status: None,
+            identity: identity.into(),
+            path: path.into(),
+            raw: "prompt".into(),
+            avatar: None,
+            model_tags: Vec::new(),
+            skills: Vec::new(),
+        };
+        remember_local_agents(&[
+            make("local:first", "/project/agent.md"),
+            make("local:second", "/user/agent.md"),
+        ])
+        .unwrap();
+        assert!(require_listed_local_expert("local:first", name, None).is_ok());
+        assert!(require_listed_local_expert("local:second", name, None).is_ok());
+        assert!(require_listed_local_expert(name, name, None).is_err());
     }
 }

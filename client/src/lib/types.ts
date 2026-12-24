@@ -739,6 +739,8 @@ export interface AgentEntry {
   desktopBuiltin?: boolean;
   builtinId?: string;
   builtinStatus?: BuiltinStatus;
+  /** Stable identity for one selected definition, independent of its display name. */
+  identity?: string;
   /** Absolute path to the `.md` file. */
   path: string;
   /** Full file contents (frontmatter + body), for the editor view. */

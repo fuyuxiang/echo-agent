@@ -3561,7 +3561,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       name: agent.name,
       prompt: promptBody,
       description: agent.description ?? agent.name,
-      expertId: _meta?.expertId ?? agent.name,
+      expertId: _meta?.expertId ?? (agent.identity || agent.builtinId || agent.path),
       definitionPath: agent.path,
       definitionRaw: agent.raw,
       source: "local",
@@ -3851,8 +3851,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         const template = capability.team;
         const group = await groupCreate({ requestId: crypto.randomUUID(), name: `${project.name} · ${task.title}`.slice(0, 80), goal: task.description.slice(0, 8000), cwd, modelId: capability.modelOverride ?? template.defaultModelId ?? model,
           expectedOrganizationGeneration: identity.expectedGeneration, projectId: project.id, projectTaskId: task.id,
-          members: template.members.map(m => m.name), roles: Object.fromEntries(template.members.map(m => [m.name, m.role])),
-          models: Object.fromEntries(template.members.filter(m => m.modelId).map(m => [m.name, m.modelId!])), coordinatorName: template.coordinatorName ?? undefined, coordinatorRole: template.coordinatorRole ?? undefined });
+          members: template.members.map(member => member.expertPath ?? member.name),
+          roles: Object.fromEntries(template.members.map(member => [member.expertPath ?? member.name, member.role])),
+          models: Object.fromEntries(template.members.filter(member => member.modelId).map(member => [member.expertPath ?? member.name, member.modelId!])),
+          coordinatorId: template.coordinatorPath ?? undefined, coordinatorName: template.coordinatorPath ? undefined : template.coordinatorName ?? undefined,
+          coordinatorRole: template.coordinatorRole ?? undefined });
         groupId = group.id;
         const prompt = await claim();
         identity.assertCurrent();
@@ -3877,7 +3880,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       sessionId = await agentNewSession(cwd, model, capability?.options ? capability.options.requestedPermissionMode : "ask", capability?.options?.expectedPermissionMode, expert?.path && expert.raw ? { name: expert.name, path: expert.path, raw: expert.raw, ...(capability?.modelOverride ? { modelOverride: capability.modelOverride } : {}) } : undefined);
       identity.assertCurrent();
       await bindTeamProjectSession(sessionId, project.id, task.id, identity);
-      if (expert) await agentSetSessionExpert(sessionId, expert.name, expert.name, "local", undefined, expert.path, expert.raw);
+      if (expert) await agentSetSessionExpert(sessionId, expert.identity || expert.path, expert.name, "local", undefined, expert.path, expert.raw);
       const actualModel = (await agentSessionInfo(sessionId))?.model || model;
       const prompt = await claim();
       identity.assertCurrent();

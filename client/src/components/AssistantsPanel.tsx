@@ -36,17 +36,12 @@ import { ManagementAction } from "./PageToolbar";
 
 const expertGroup = (agent: AgentEntry): CapabilityGroup => builtinExpert(agent.name)?.group ?? "other";
 const canUseExpert = (agent: AgentEntry) => !agent.builtinStatus || agent.builtinStatus === "installed";
-const expertKey = (agent: AgentEntry) => agent.builtinId ? `builtin:${agent.builtinId}` : `file:${agent.path}`;
+const expertKey = (agent: AgentEntry) => agent.identity || (agent.builtinId ? `builtin:${agent.builtinId}` : `file:${agent.path}`);
 const isDesktopExpert = (agent: AgentEntry) => Boolean(agent.builtinId || agent.desktopBuiltin || agent.builtinStatus);
-const expertSourceLabel = (agent: AgentEntry) => {
-  if (agent.scope === "project") return "项目专家";
-  if (agent.scope === "user") return "用户专家";
-  return isDesktopExpert(agent) ? "内置专家" : "本机专家";
-};
-const expertStatusLabels = {
+const expertStatusLabels: Record<NonNullable<AgentEntry["builtinStatus"]>, string> = {
   notInstalled: "未安装",
   installed: "已安装",
-  unavailable: "当前工作区不可用",
+  unavailable: "不可用",
 };
 
 const MODEL_TAGS: { key: string; label: string; desc: string }[] = [
@@ -78,9 +73,6 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   const [editing, setEditing] = useState<EditorDraft | null>(null);
   const [profile, setProfile] = useState<{ key: string; invoker: HTMLButtonElement } | null>(null);
   const profileAgent = profile && userAssistants.find(agent => expertKey(agent) === profile.key);
-  const overridingExpert = profileAgent?.builtinStatus === "unavailable"
-    ? userAssistants.find(agent => agent.name === profileAgent.name && canUseExpert(agent))
-    : undefined;
   const [installing, setInstalling] = useState<string | null>(null);
   const [installError, setInstallError] = useState<{ key: string; message: string }>();
   const [showBuiltin, setShowBuiltin] = useState<boolean | null>(null);
@@ -164,10 +156,6 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   const handleSave = useCallback(async (draft: EditorDraft) => {
     if (!draft.name.trim()) { onToast?.("名称不能为空"); return; }
     try {
-      if (userAssistants.some(agent => agent.scope !== "bundled" && agent.path !== draft.path
-        && agent.name.trim().toLocaleLowerCase() === draft.name.trim().toLocaleLowerCase())) {
-        throw new Error("已有同名专家，请使用其他名称；原配置不会被覆盖");
-      }
       const generated = await agentsTemplate(draft.name, draft.description, draft.systemPrompt, draft.avatar, draft.modelTags.length > 0 ? draft.modelTags : undefined);
       let raw = draft.originalRaw ? await mergeExpertDefinition(draft.originalRaw, generated) : generated;
       if (draft.capabilities) raw = await configureExpertDefinition(raw, draft.capabilities);
@@ -230,9 +218,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   const builtinExperts = userAssistants.filter(agent => agent.scope === "bundled").sort((left, right) =>
     (builtinExpert(left.name)?.icon ?? Number.MAX_SAFE_INTEGER) - (builtinExpert(right.name)?.icon ?? Number.MAX_SAFE_INTEGER));
   const personalExperts = userAssistants.filter(agent => agent.scope !== "bundled"
-    || Boolean(agent.builtinStatus && agent.builtinStatus !== "notInstalled"));
-  const nameCounts = new Map<string, number>();
-  for (const agent of userAssistants) nameCounts.set(agent.name, (nameCounts.get(agent.name) ?? 0) + 1);
+    || agent.builtinStatus === "installed");
   const showingBuiltin = showBuiltin ?? builtinExperts.length > 0;
   const showPersonalEmptyState = !showingBuiltin && !query && !loading && !loadError && personalExperts.length === 0;
   const groups = (Object.keys(capabilityGroups) as CapabilityGroup[]).filter(key =>
@@ -287,19 +273,16 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
               {filteredAssistants.map((agent) => {
                 const key = expertKey(agent);
                 const bundled = agent.scope === "bundled";
-                const sourceLabel = expertSourceLabel(agent);
-                const hasSameName = (nameCounts.get(agent.name) ?? 0) > 1;
                 return <ResourceRow key={key}>
                   <button type="button" className="colleague-card-profile-main resource-row__main"
                     onClick={event => { setInstallError(undefined); setProfile({ key, invoker: event.currentTarget }); }}
-                    aria-haspopup="dialog" aria-label={`查看专家 ${agent.name} 详情${hasSameName ? `（${sourceLabel}）` : ""}`}>
+                    aria-haspopup="dialog" aria-label={`查看专家 ${agent.name} 详情`}>
                     <ExpertAvatar index={agent.avatar} name={agent.name} size={48}
                       image={isDesktopExpert(agent) ? builtinExpertAvatar(agent.name) : undefined} />
                     <span className="resource-row__body">
                       <span className="resource-row__title">{agent.name}</span>
                       <span className="resource-row__description resource-clamp">{agent.description || "（无描述）"}</span>
                       <span className="resource-row__meta">
-                        {(query || hasSameName) && <span className="resource-tag">{sourceLabel}</span>}
                         {bundled ? capabilityGroups[expertGroup(agent)]
                           : agent.modelTags?.map((t) => MODEL_TAGS.find(m => m.key === t)?.label ?? t).join(" · ") || "通用专家"}
                       </span>
@@ -309,12 +292,12 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
                     {agent.builtinStatus === "notInstalled" && <Button size="compact" aria-label={`安装专家 ${agent.name}`}
                       title={agent.skills?.length ? "同时安装关联的内置技能" : undefined}
                       disabled={installing !== null} loading={installing === key} onClick={() => void installExpert(agent)}>安装</Button>}
-                    {agent.builtinStatus && agent.builtinStatus !== "notInstalled" &&
+                    {agent.builtinStatus &&
                       <span className="resource-switch-status">{expertStatusLabels[agent.builtinStatus]}</span>}
                     {canUseExpert(agent) && <IconButton className="capability-expert-chat" label={`与${agent.name}对话`} title="开始对话" onClick={() => onUseAssistant?.(agent)}>
                       <MessageCircle size={20} aria-hidden="true" />
                     </IconButton>}
-                    {agent.builtinStatus !== "notInstalled" && <ResourceMenu label={`专家 ${agent.name}${hasSameName ? `（${sourceLabel}）` : ""}`} actions={bundled ? [
+                    {agent.builtinStatus !== "notInstalled" && <ResourceMenu label={`专家 ${agent.name}`} actions={bundled ? [
                       ...(canUseExpert(agent) ? [{ label: `复制专家 ${agent.name}`, text: "创建副本", onSelect: () => openFromHireExpert(agent) }] : []),
                       ...(agent.builtinStatus ? [{ label: `卸载专家 ${agent.name}`, text: "卸载", danger: true, onSelect: () => uninstallExpert(agent) }] : []),
                     ] : [
@@ -342,7 +325,6 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
           installing={installing === profile.key}
           installBusy={installing !== null}
           installError={installError?.key === profile.key ? installError.message : undefined}
-          overridingSource={overridingExpert && expertSourceLabel(overridingExpert)}
           onInstall={profileAgent.builtinStatus === "notInstalled" ? () => void installExpert(profileAgent) : undefined}
           onChat={onUseAssistant && canUseExpert(profileAgent) ? (quickPrompt => {
             if (quickPrompt) onUseAssistant(profileAgent, quickPrompt);
@@ -378,7 +360,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
 
 function ExpertDetailsDialog({
   agent, cwd, invoker, fallbackFocus, onClose, onChat, onEdit, onDelete, onInstall, onUninstall,
-  installing, installBusy, installError, overridingSource,
+  installing, installBusy, installError,
 }: {
   agent: AgentEntry;
   cwd?: string;
@@ -393,7 +375,6 @@ function ExpertDetailsDialog({
   installing: boolean;
   installBusy: boolean;
   installError?: string;
-  overridingSource?: string;
 }) {
   const bundled = agent.scope === "bundled";
   const desktopExpert = isDesktopExpert(agent);
@@ -443,14 +424,10 @@ function ExpertDetailsDialog({
             <div className="capability-expert-identity">
               <h2 id={headingId}>{agent.name}</h2>
               <div className="capability-detail-tags">
-                <span className="resource-tag">{bundled ? expertSourceLabel(agent) : agent.scope === "user" ? "用户级" : "项目级"}</span>
                 {agent.builtinStatus && <span className="resource-tag">{expertStatusLabels[agent.builtinStatus]}</span>}
                 {guide && <span className="resource-tag">{capabilityGroups[guide.group]}</span>}
                 {agent.modelTags?.map(tag => <span className="resource-tag" key={tag}>{MODEL_TAGS.find(item => item.key === tag)?.label ?? tag}</span>)}
               </div>
-              {agent.builtinStatus === "unavailable" && <p>{overridingSource
-                ? `当前工作区使用同名的${overridingSource}，可在「我的专家」中找到。`
-                : "该专家已安装，当前工作区未加载这份定义。"}</p>}
               {description && <p>{description}</p>}
             </div>
             <IconButton className="capability-expert-close" label="关闭专家详情" title="关闭专家详情"

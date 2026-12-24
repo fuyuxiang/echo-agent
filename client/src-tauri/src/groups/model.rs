@@ -16,6 +16,8 @@ pub struct Member {
     pub id: String,
     pub name: String,
     pub expert: Option<String>,
+    #[serde(default)]
+    pub expert_path: Option<String>,
     pub role: String,
     pub profile: serde_json::Value,
     pub model_id: String,

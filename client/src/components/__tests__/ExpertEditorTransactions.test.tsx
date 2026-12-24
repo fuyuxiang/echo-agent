@@ -40,15 +40,17 @@ describe("expert editor transactions", () => {
     expect(api.agentsUpdate).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox", {name: "专家指令"})).toHaveValue("keep draft");
   });
-  it("keeps a conflicting create draft and does not invoke a destructive save", async () => {
+  it("允许创建同名专家并保留独立定义", async () => {
+    api.agentsSave.mockResolvedValue({...alpha, path:"/agents/alpha--copy.md"});
     const toast=vi.fn(); render(<AssistantsPanel onToast={toast} />);
     await screen.findByRole("button",{name:"查看专家 Alpha 详情"});
     fireEvent.click(screen.getByRole("button",{name:"创建专家"}));
     fireEvent.change(screen.getByRole("textbox",{name:"专家名称"}),{target:{value:"Alpha"}});
     fireEvent.change(screen.getByRole("textbox",{name:"专家指令"}),{target:{value:"my unsaved instructions"}});
     fireEvent.click(screen.getByRole("button",{name:"创建"}));
-    await waitFor(()=>expect(toast).toHaveBeenCalledWith(expect.stringContaining("已有同名专家")));
-    expect(api.agentsSave).not.toHaveBeenCalled(); expect(screen.getByRole("textbox",{name:"专家指令"})).toHaveValue("my unsaved instructions");
+    await waitFor(()=>expect(api.agentsSave).toHaveBeenCalledOnce());
+    expect(api.agentsSave).toHaveBeenCalledWith("Alpha", expect.stringContaining("my unsaved instructions"));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
   it("retains an edited draft on native stale-write rejection", async () => {
     api.agentsUpdate.mockRejectedValue(new Error("配置已被其他操作修改"));

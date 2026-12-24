@@ -1392,7 +1392,7 @@ export async function projectAssetsUse(projectId: string, paths: string[], purpo
   return invoke<string[]>("project_assets_use", { projectId, paths, ...(purpose ? { purpose } : {}), ...(expectedRevisions ? { expectedRevisions } : {}) });
 }
 
-/** Update one existing file; rejects stale contents and name collisions. */
+/** Update one existing file; rejects stale contents while preserving file identity. */
 export async function agentsUpdate(path: string, expectedRaw: string, raw: string): Promise<AgentEntry> {
   return invoke<AgentEntry>("agents_update", { path, expectedRaw, raw });
 }
