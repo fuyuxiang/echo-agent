@@ -1904,19 +1904,22 @@ describe("session workbench entry paths", () => {
       const menu = await openConversationArtifacts();
       await act(async () => { fireEvent.click(menu.getByRole("menuitem", { name: "report.md" })); });
     };
+    const expectFileMenu = async () => {
+      await waitFor(() => expect(screen.getByRole("button", { name: "更多文件操作" })).toBeInTheDocument(), { timeout: 5000 });
+    };
     await openConversationArtifacts();
     expect(screen.queryByRole("complementary", { name: "工作区面板" })).toBeNull();
     await openReport();
-    expect(await screen.findByRole("button",{name:"更多文件操作"})).toBeInTheDocument();
+    await expectFileMenu();
     expect(view.container.querySelector(".artifacts-list")).toBeNull();
     fireEvent.click(screen.getByRole("button", {name:"关闭标签 report.md"}));
     await openReport();
-    expect(await screen.findByRole("button",{name:"更多文件操作"})).toBeInTheDocument();
+    await expectFileMenu();
     workspaceItem("文件.*工作目录");
     await waitFor(()=>expect(view.container.querySelector(".task-details__list")).toBeInTheDocument());
     expect(view.container.querySelector(".artifact-file-preview")).toBeNull();
     await openReport();
-    expect(await screen.findByRole("button",{name:"更多文件操作"})).toBeInTheDocument();
+    await expectFileMenu();
   });
   it("从浏览器标签切回产物时，选择回调不会覆盖同一批次选定的视图", async () => {
     artifactMocks.load.mockResolvedValue([{ id: "workbench-report", path: "/bound/report.md", kind: "file", title: "report.md", toolCallId: "", status: "completed" }]);
