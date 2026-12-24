@@ -55,6 +55,7 @@ pub async fn group_member_change(
         changed(&group_id);
         return result;
     }
+    let mut legacy_name_is_unique = false;
     let definition = if matches!(action.as_str(), "add" | "refresh") {
         let expert = expert
             .or_else(|| {
@@ -78,7 +79,7 @@ pub async fn group_member_change(
             })
             .cloned()
             .ok_or("本地专家已不存在或名称重复，请从专家列表重新选择")?;
-        let legacy_name_is_unique = definitions
+        legacy_name_is_unique = definitions
             .iter()
             .filter(|item| item.name == entry.name)
             .count()
