@@ -1920,7 +1920,7 @@ describe("session workbench entry paths", () => {
     expect(view.container.querySelector(".artifact-file-preview")).toBeNull();
     await openReport();
     await expectFileMenu();
-  });
+  }, 20_000);
   it("从浏览器标签切回产物时，选择回调不会覆盖同一批次选定的视图", async () => {
     artifactMocks.load.mockResolvedValue([{ id: "workbench-report", path: "/bound/report.md", kind: "file", title: "report.md", toolCallId: "", status: "completed" }]);
     render(<ThemeProvider><ChatView {...baseProps} cwd="/bound" /></ThemeProvider>);

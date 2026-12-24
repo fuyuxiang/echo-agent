@@ -405,6 +405,11 @@ export function useUnifiedTabs(
   const prevResetKeyRef = useRef(options.resetKey);
   const skipNextAutoOpenRef = useRef(false);
   const recentlyClosedTabSignaturesRef = useRef(new Map<string, number>());
+  const previousSelectionRef = useRef({
+    artifact: options.selectedArtifactId,
+    file: options.selectedFilePath,
+    browser: options.browserUrl,
+  });
   const pendingRestoreArtifactIdsRef = useRef(
     collectArtifactTabIds(initialOpenTabsRef.current ?? []),
   );
@@ -436,6 +441,25 @@ export function useUnifiedTabs(
     recentlyClosedTabSignaturesRef.current.clear();
     pendingRestoreArtifactIdsRef.current = collectArtifactTabIds(restored);
   }, [options.resetKey]);
+
+  // A deliberate selection from the artifact or file list must be able to
+  // reopen a tab immediately after it was closed. The close guard only
+  // suppresses the stale selection that briefly remains during cleanup.
+  useEffect(() => {
+    const previous = previousSelectionRef.current;
+    if (
+      previous.artifact !== options.selectedArtifactId
+      || previous.file !== options.selectedFilePath
+      || previous.browser !== options.browserUrl
+    ) {
+      recentlyClosedTabSignaturesRef.current.clear();
+    }
+    previousSelectionRef.current = {
+      artifact: options.selectedArtifactId,
+      file: options.selectedFilePath,
+      browser: options.browserUrl,
+    };
+  }, [options.selectedArtifactId, options.selectedFilePath, options.browserUrl]);
 
   // 派生当前应激活的标签。
   const activeTabCandidate = useMemo(
