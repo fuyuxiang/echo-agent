@@ -11,10 +11,14 @@ const evidence = [];
 let browser;
 
 async function validateReplySelection(browser) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, permissions: ["clipboard-read", "clipboard-write"] });
   const actions = page.getByRole("group", { name: "选中文字操作" });
+  const copy = actions.getByRole("button", { name: "复制", exact: true });
+  const toasts = page.locator(".toast-stack").getByRole("status");
+  const copied = toasts.getByText("已复制到剪贴板", { exact: true });
+  const copyFailed = toasts.getByText("复制失败，请重试", { exact: true });
   const addToChat = actions.getByRole("button", { name: "添加到对话" });
-  const askInSideChat = actions.getByRole("button", { name: "在侧边聊天中提问" });
+  const askInSideChat = actions.getByRole("button", { name: "侧边提问" });
   const main = page.locator(".chatview__main");
   const mainInput = main.locator(".echo-composer__input");
   const side = page.getByRole("region", { name: "侧边聊天", exact: true });
@@ -34,6 +38,8 @@ async function validateReplySelection(browser) {
     return selection.toString().trim();
   });
   const isFocused = locator => locator.evaluate(node => node === document.activeElement);
+  const selectedText = () => page.evaluate(() => document.getSelection().toString());
+  const clipboardText = () => page.evaluate(() => navigator.clipboard.readText());
   page.setDefaultTimeout(10000);
   page.setDefaultNavigationTimeout(60000);
   try {
@@ -61,6 +67,27 @@ async function validateReplySelection(browser) {
     const excerpt = await selectParagraphs();
     assert.deepEqual(excerpt.split(/\n+/), ["选中的第一段正文", "补充说明"]);
     await actions.waitFor();
+    const exactSelection = await selectedText();
+    const buttonBoxes = await Promise.all([copy, addToChat, askInSideChat].map(button => button.boundingBox()));
+    assert(buttonBoxes.every(box => box.y === buttonBoxes[0].y));
+    assert.deepEqual(await actions.getByRole("button").allTextContents(), ["复制", "添加到对话", "侧边提问"]);
+    await page.keyboard.press("Tab");
+    assert.equal(await isFocused(copy), true);
+    await page.keyboard.press("Enter");
+    await copied.waitFor();
+    await actions.waitFor({ state: "hidden" });
+    assert.equal(await isFocused(reply), true);
+    assert.equal(await clipboardText(), exactSelection);
+    assert.equal(await selectedText(), "");
+    assert.equal(await mainInput.inputValue(), "已有主会话草稿");
+    assert.equal(await quoteChip(main).count(), 0);
+    assert.equal(await side.isVisible(), false);
+    await page.screenshot({ path: join(output, "reply-selection-copied.png") });
+    await copied.waitFor({ state: "hidden", timeout: 4000 });
+
+    await selectParagraphs();
+    await actions.waitFor();
+    await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     assert.equal(await isFocused(addToChat), true);
     await page.keyboard.press("Escape");
@@ -111,6 +138,24 @@ async function validateReplySelection(browser) {
     await page.mouse.up();
     await actions.waitFor();
     await page.screenshot({ path: join(output, "reply-selection.png") });
+    const draggedText = await selectedText();
+    await page.evaluate(() => {
+      Object.defineProperty(navigator.clipboard, "writeText", { configurable: true, value: async () => { throw new Error("denied"); } });
+      Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+    });
+    await copy.click();
+    await copyFailed.waitFor();
+    assert(await copy.isVisible());
+    assert.equal(await copied.count(), 0);
+    assert.equal(await selectedText(), draggedText);
+    await page.evaluate(() => { delete document.execCommand; });
+    await copy.click();
+    await copied.waitFor();
+    await actions.waitFor({ state: "hidden" });
+    assert.equal(await clipboardText(), draggedText);
+    assert.equal(await selectedText(), "");
+    await page.evaluate(() => { delete navigator.clipboard.writeText; });
+    await firstLine.evaluate(node => document.getSelection().selectAllChildren(node));
     await askInSideChat.click();
     await quoteChip(side).waitFor();
     assert.equal(await sideInput.inputValue(), "已有侧边草稿");
@@ -150,8 +195,7 @@ async function validateReplySelection(browser) {
     await page.waitForFunction(value => document.activeElement?.value === value, originalDraft);
     assert.equal(await mainInput.evaluate(node => node.selectionStart), 2);
     await reference.click();
-    await page.getByText("这段内容已在引用中", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "关闭提示" }).click();
+    await toasts.filter({ hasText: "这段内容已在引用中" }).getByRole("button", { name: "关闭提示" }).click();
     assert.equal(await mainInput.inputValue(), originalDraft);
     assert.equal(await sideInput.inputValue(), "下一条侧边草稿");
     assert.equal(await page.evaluate(() => window.workbenchCalls.some(call => call.command === "review_send")), false);
@@ -244,11 +288,32 @@ async function validateReplySelection(browser) {
         parts: [{ kind: "text", text: `后续消息 ${index + 1}` }],
       }))]);
     });
+    await page.setViewportSize({ width: 1024, height: 680 });
+    const originalTheme = await page.evaluate(() => {
+      const root = document.documentElement;
+      const original = root.getAttribute("data-theme");
+      root.dataset.theme = "dark";
+      return original;
+    });
     await firstLine.scrollIntoViewIfNeeded();
+    await firstLine.evaluate(node => {
+      const scroller = node.closest(".chatview__scroll");
+      scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+    });
     await selectParagraphs();
     await actions.waitFor();
+    const [menuBox, scrollBox, paragraphBox] = await Promise.all([actions, viewport, lastLine].map(locator => locator.boundingBox()));
+    assert(menuBox.y >= paragraphBox.y + paragraphBox.height, "Selection menu opens below text near the top edge");
+    assert(menuBox.x >= scrollBox.x && menuBox.x + menuBox.width <= scrollBox.x + scrollBox.width);
+    assert(menuBox.y + menuBox.height <= scrollBox.y + scrollBox.height);
+    await page.screenshot({ path: join(output, "reply-selection-dark.png") });
     await viewport.evaluate(node => { node.scrollTop = node.scrollHeight; });
     await actions.waitFor({ state: "hidden" });
+    await page.evaluate(theme => {
+      if (theme === null) delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = theme;
+    }, originalTheme);
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     await firstLine.scrollIntoViewIfNeeded();
     await lastLine.evaluate(node => document.getSelection().selectAllChildren(node));

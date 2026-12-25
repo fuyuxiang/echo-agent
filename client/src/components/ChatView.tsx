@@ -218,7 +218,7 @@ export function ChatView({
   onOpenContinuationSession?: (sessionId:string, target?:ContinuationTarget) => void;
   conversationNavigation?: ConversationNavigationRequest | null;
   /** Surface transient feedback from the rewind/fork toolbar. */
-  onToast?: (msg: string) => void;
+  onToast?: (message: string, durationMs?: number) => void;
   onSelectExpert?: (agent: AgentEntry) => void;
   /** Open the child ACP session behind a subagent record. */
   onOpenSubagentSession?: (sessionId: string, cwd: string | undefined, source: SubagentOpenContext) => void | Promise<void>;
@@ -1825,7 +1825,8 @@ export function ChatView({
           </div>
           {sessionId && <AnswerSelectionActions key={`answer-selection:${sessionId}`} scrollRef={scrollRef} contentRef={contentRef}
             onAddToChat={addReplyQuote}
-            onAskInSideChat={askAboutAnswer} />}
+            onAskInSideChat={askAboutAnswer}
+            onToast={onToast} />}
           {(!following || mainPage.hasLater) && (displayMessages.length > 0 || !!assistantUpdates?.length) && (
             <button
               type="button"

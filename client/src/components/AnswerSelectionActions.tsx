@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { Copy, MessageSquarePlus, PanelRight } from "lucide-react";
+import { copyShareText } from "@/lib/share";
 import { Button } from "./Button";
 
 const answerSelector = ".msg--assistant .msg__body > .markdown-body[data-md-theme='loose']";
@@ -17,20 +19,28 @@ function readAnswerSelection(viewport: HTMLElement) {
   // A reply can contain multiple Markdown parts. Their common parent bounds the selection.
   const reply = start?.parentElement;
   if (!reply || end?.parentElement !== reply || !viewport.contains(reply)) return null;
-  const text = selection.toString().trim();
-  return text ? { reply, text, range: range.cloneRange() } : null;
+  const text = selection.toString();
+  return text.trim() ? { reply, text, range: range.cloneRange() } : null;
 }
 
 type AnswerSelection = NonNullable<ReturnType<typeof readAnswerSelection>>;
 
-export function AnswerSelectionActions({ scrollRef, contentRef, onAddToChat, onAskInSideChat }: {
+function sameSelection(current: AnswerSelection | null, next: AnswerSelection) {
+  return current?.reply === next.reply && current.text === next.text
+    && current.range.compareBoundaryPoints(Range.START_TO_START, next.range) === 0
+    && current.range.compareBoundaryPoints(Range.END_TO_END, next.range) === 0;
+}
+
+export function AnswerSelectionActions({ scrollRef, contentRef, onAddToChat, onAskInSideChat, onToast }: {
   scrollRef: RefObject<HTMLDivElement>;
   contentRef: RefObject<HTMLDivElement>;
   onAddToChat: (text: string) => void;
   onAskInSideChat: (text: string) => void;
+  onToast?: (message: string, durationMs?: number) => void;
 }) {
   const [selected, setSelected] = useState<AnswerSelection | null>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
+  const copying = useRef(false);
 
   useEffect(() => {
     const viewport = scrollRef.current;
@@ -52,7 +62,11 @@ export function AnswerSelectionActions({ scrollRef, contentRef, onAddToChat, onA
       frame = win.requestAnimationFrame(() => {
         const selection = readAnswerSelection(viewport);
         // Tab can move focus to the actions in WebKit and collapse the native selection.
-        if (selection || !actionsRef.current?.contains(doc.activeElement)) setSelected(selection);
+        if (selection) {
+          setSelected(current => sameSelection(current, selection) ? current : selection);
+        } else if (!actionsRef.current?.contains(doc.activeElement)) {
+          setSelected(null);
+        }
       });
     };
     const pointerDown = (event: PointerEvent) => {
@@ -107,12 +121,15 @@ export function AnswerSelectionActions({ scrollRef, contentRef, onAddToChat, onA
         return;
       }
 
-      const gap = 6;
+      const gap = 8;
       const origin = shell.getBoundingClientRect();
-      const above = first.top - actions.offsetHeight - gap;
-      const below = last.bottom + gap;
-      const top = above >= viewportRect.top + gap ? above : below;
-      actions.style.left = `${Math.max(viewportRect.left + gap, Math.min(first.left, right - actions.offsetWidth - gap)) - origin.left}px`;
+      const spaceAbove = first.top - viewportRect.top;
+      const spaceBelow = bottom - last.bottom;
+      const requiredSpace = actions.offsetHeight + 2 * gap;
+      const placeAbove = spaceAbove >= requiredSpace || (spaceBelow < requiredSpace && spaceAbove >= spaceBelow);
+      const anchor = placeAbove ? first : last;
+      const top = placeAbove ? anchor.top - actions.offsetHeight - gap : anchor.bottom + gap;
+      actions.style.left = `${Math.max(viewportRect.left + gap, Math.min(anchor.left, right - actions.offsetWidth - gap)) - origin.left}px`;
       actions.style.top = `${Math.max(viewportRect.top + gap, Math.min(top, bottom - actions.offsetHeight - gap)) - origin.top}px`;
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -148,15 +165,50 @@ export function AnswerSelectionActions({ scrollRef, contentRef, onAddToChat, onA
   const apply = (action: (text: string) => void) => {
     actionsRef.current?.ownerDocument.getSelection()?.removeAllRanges();
     setSelected(null);
-    action(selected.text);
+    action(selected.text.trim());
+  };
+  const copy = async () => {
+    const actions = actionsRef.current;
+    const viewport = scrollRef.current;
+    if (!actions || !viewport || copying.current) return;
+    const doc = actions.ownerDocument;
+    copying.current = true;
+    const success = await copyShareText(selected.text, { document: doc, fallbackContainer: actions }).catch(() => false);
+    copying.current = false;
+    if (!success) {
+      onToast?.("复制失败，请重试");
+      return;
+    }
+
+    const nativeSelection = doc.getSelection();
+    const current = readAnswerSelection(viewport);
+    // Clipboard writes can finish after the user selects something else.
+    if (actionsRef.current === actions && (!nativeSelection || nativeSelection.isCollapsed || (current && sameSelection(selected, current)))) {
+      nativeSelection?.removeAllRanges();
+      if (actions.contains(doc.activeElement)) selected.reply.closest<HTMLElement>("[data-msg-id]")?.focus({ preventScroll: true });
+      setSelected(value => value === selected ? null : value);
+    }
+    onToast?.("已复制到剪贴板", 2000);
   };
 
   return <div ref={actionsRef} className="answer-selection-actions" role="group" aria-label="选中文字操作"
     onMouseDown={event => event.preventDefault()}
     onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setSelected(null);
+      if (event.target instanceof HTMLButtonElement && !event.currentTarget.contains(event.relatedTarget)) {
+        setSelected(null);
+      }
     }}>
-    <Button variant="ghost" size="compact" onClick={() => apply(onAddToChat)}>添加到对话</Button>
-    <Button variant="ghost" size="compact" onClick={() => apply(onAskInSideChat)}>在侧边聊天中提问</Button>
+    <Button variant="ghost" size="compact" onClick={() => void copy()}>
+      <Copy aria-hidden="true" />
+      复制
+    </Button>
+    <Button variant="ghost" size="compact" onClick={() => apply(onAddToChat)}>
+      <MessageSquarePlus aria-hidden="true" />
+      添加到对话
+    </Button>
+    <Button variant="ghost" size="compact" title="在侧边聊天中提问" onClick={() => apply(onAskInSideChat)}>
+      <PanelRight aria-hidden="true" />
+      侧边提问
+    </Button>
   </div>;
 }

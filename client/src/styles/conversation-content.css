@@ -9,14 +9,20 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 2px;
-  width: max-content;
-  max-width: calc(100% - 24px);
+  inline-size: max-content;
+  max-inline-size: calc(100% - 16px);
   padding: 3px;
   border: 1px solid var(--echo-border-default);
-  border-radius: var(--echo-radius-control);
+  border-radius: calc(var(--echo-radius-control) + 3px);
   background: var(--echo-surface-content);
   box-shadow: var(--echo-shadow-md);
   user-select: none;
+}
+
+.answer-selection-actions .echo-button {
+  --button-fg: var(--echo-text-strong);
+  padding: 3px 8px;
+  border-radius: calc(var(--echo-radius-control) - 1px);
 }
 
 .reply-quotes {

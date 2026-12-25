@@ -183,11 +183,19 @@ describe("复制与系统分享", () => {
     await expect(systemShare(payload, "会话", share)).resolves.toBe(true);
     expect(share).toHaveBeenCalledWith(expect.objectContaining({ title: "会话", text: payload.content }));
   });
-  it("Clipboard API 被拒绝时回退，结束后移除临时控件并恢复焦点", async () => {
+  it("Clipboard API 被拒绝时回退，结束后恢复焦点与反向选区", async () => {
     const button = document.createElement("button");
-    document.body.append(button);
+    const paragraph = document.createElement("p");
+    const text = document.createTextNode("请保留选区");
+    paragraph.append(text);
+    document.body.append(button, paragraph);
     button.focus();
-    const execCommand = vi.fn().mockReturnValue(true);
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 5, text, 1);
+    const execCommand = vi.fn(() => {
+      selection.removeAllRanges();
+      return true;
+    });
     const original = document.execCommand;
     Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
     try {
@@ -195,6 +203,10 @@ describe("复制与系统分享", () => {
       expect(execCommand).toHaveBeenCalledWith("copy");
       expect(document.querySelector("textarea")).toBeNull();
       expect(document.activeElement).toBe(button);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.anchorOffset).toBe(5);
+      expect(selection.focusNode).toBe(text);
+      expect(selection.focusOffset).toBe(1);
       execCommand.mockImplementation(() => { throw new Error("denied"); });
       await expect(copyShareText("fallback", { clipboard: null, document })).resolves.toBe(false);
       expect(document.querySelector("textarea")).toBeNull();
@@ -202,6 +214,7 @@ describe("复制与系统分享", () => {
     } finally {
       Object.defineProperty(document, "execCommand", { configurable: true, value: original });
       button.remove();
+      paragraph.remove();
     }
   });
 });

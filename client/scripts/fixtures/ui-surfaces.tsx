@@ -1077,9 +1077,9 @@ function ReviewWindowChrome() {
 
 function ConversationLayoutFixture() {
   const { toasts, enqueueToast, dismissToast, pauseToast } = useToastQueue();
-  const onToast = useCallback((message: string) => {
+  const onToast = useCallback((message: string, durationMs?: number) => {
     workbenchCalls.push({ command: "review_toast", args: { message } });
-    enqueueToast(message);
+    enqueueToast(message, [], durationMs);
   }, [enqueueToast]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [conversationNavigation, setConversationNavigation] = useState<import("../../src/lib/types").ConversationNavigationRequest | null>(null);

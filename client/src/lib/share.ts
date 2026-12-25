@@ -100,6 +100,7 @@ export async function copyShareText(
   deps: {
     clipboard?: Pick<Clipboard, "writeText"> | null;
     document?: Document | null;
+    fallbackContainer?: HTMLElement;
   } = {},
 ): Promise<boolean> {
   const clipboard = "clipboard" in deps ? deps.clipboard : globalThis.navigator?.clipboard;
@@ -116,18 +117,38 @@ export async function copyShareText(
   if (!doc?.body || typeof doc.execCommand !== "function") return false;
   const textarea = doc.createElement("textarea");
   const previousFocus = doc.activeElement as HTMLElement | null;
+  const selection = doc.getSelection();
+  const previousSelection = selection && {
+    anchorNode: selection.anchorNode, anchorOffset: selection.anchorOffset,
+    focusNode: selection.focusNode, focusOffset: selection.focusOffset,
+  };
   textarea.value = text;
+  textarea.tabIndex = -1;
+  textarea.setAttribute("aria-hidden", "true");
   textarea.style.position = "fixed";
+  textarea.style.inset = "0 auto auto 0";
   textarea.style.opacity = "0";
-  doc.body.appendChild(textarea);
+  textarea.style.pointerEvents = "none";
+  textarea.style.userSelect = "text";
+  const container = deps.fallbackContainer?.isConnected ? deps.fallbackContainer : doc.body;
+  container.appendChild(textarea);
   try {
     textarea.select();
     return doc.execCommand("copy");
   } catch {
     return false;
   } finally {
+    if (previousFocus?.isConnected && previousFocus !== doc.activeElement && typeof previousFocus.focus === "function") {
+      previousFocus.focus({ preventScroll: true });
+    }
     textarea.remove();
-    if (previousFocus?.isConnected && typeof previousFocus.focus === "function") previousFocus.focus({ preventScroll: true });
+    if (selection && previousSelection) {
+      const { anchorNode, anchorOffset, focusNode, focusOffset } = previousSelection;
+      if (anchorNode?.isConnected && focusNode?.isConnected && (selection.anchorNode !== anchorNode
+        || selection.anchorOffset !== anchorOffset || selection.focusNode !== focusNode || selection.focusOffset !== focusOffset)) {
+        selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+      }
+    }
   }
 }
 
