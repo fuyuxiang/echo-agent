@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use echo_agent_tool_runtime::ToolError;
 
-/// The host supplies verified bytes for a single read of a cached tool result.
+/// The host supplies verified bytes for a single read of a known document.
 /// Construction takes place in the trusted session runtime.
 #[derive(Clone)]
-pub struct ToolResultSnapshot {
+pub struct ReadSnapshot {
     session: String,
     requested_path: PathBuf,
     canonical_path: PathBuf,
@@ -16,10 +16,10 @@ pub struct ToolResultSnapshot {
 }
 
 tokio::task_local! {
-    static TOOL_RESULT: ToolResultSnapshot;
+    static VERIFIED_READ: ReadSnapshot;
 }
 
-impl ToolResultSnapshot {
+impl ReadSnapshot {
     pub fn new(
         session: String,
         requested_path: PathBuf,
@@ -39,26 +39,24 @@ impl ToolResultSnapshot {
     }
 
     pub async fn scope<F: Future>(&self, read: F) -> F::Output {
-        TOOL_RESULT.scope(self.clone(), read).await
+        VERIFIED_READ.scope(self.clone(), read).await
     }
 }
 
-impl fmt::Debug for ToolResultSnapshot {
+impl fmt::Debug for ReadSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ToolResultSnapshot")
+        f.debug_struct("ReadSnapshot")
             .field("session", &self.session)
             .field("requested_path", &self.requested_path)
             .finish_non_exhaustive()
     }
 }
 
-pub(crate) fn tool_result_contents(path: &Path) -> Result<Option<(PathBuf, Vec<u8>)>, ToolError> {
-    TOOL_RESULT
+pub(crate) fn verified_read_contents(path: &Path) -> Result<Option<(PathBuf, Vec<u8>)>, ToolError> {
+    VERIFIED_READ
         .try_with(|snapshot| {
             if snapshot.requested_path != path {
-                return Err(ToolError::permission_denied(
-                    "读取目标与已核验的工具结果不一致",
-                ));
+                return Err(ToolError::permission_denied("读取目标与已核验的文件不一致"));
             }
             Ok(Some((
                 snapshot.canonical_path.clone(),

@@ -6,7 +6,7 @@
 //! - Notifications emitted via `NotificationHandle` from Resources.
 //!
 //! Reminders are NOT implemented here (Phase 5).
-use crate::implementations::read_file::{handle_pdf, is_pdf_file, tool_result_contents};
+use crate::implementations::read_file::{handle_pdf, is_pdf_file, verified_read_contents};
 use crate::types::context::TruncationConfig;
 use crate::types::output::{FileContent, ReadFileOutput};
 use crate::types::requirements::{Expr, ToolRequirement};
@@ -433,9 +433,9 @@ pub(crate) async fn run_read_file_with_snapshot(
     }
     let joined_path = resolve_model_path(&cwd, display_cwd.as_deref(), &input.path);
     let is_skill_markdown = is_skill_markdown(&joined_path);
-    let tool_result = tool_result_contents(&joined_path)?;
-    let pinned_text = tool_result.is_some();
-    let path = if let Some((path, _)) = &tool_result {
+    let verified_read = verified_read_contents(&joined_path)?;
+    let pinned_text = verified_read.is_some();
+    let path = if let Some((path, _)) = &verified_read {
         path.clone()
     } else {
         match crate::util::fs::try_canonicalize(&joined_path).await {
@@ -478,7 +478,7 @@ pub(crate) async fn run_read_file_with_snapshot(
             )));
         }
     }
-    let read = match tool_result {
+    let read = match verified_read {
         Some((_, bytes)) => Ok(bytes),
         None => fs.read_file(&path).await,
     };

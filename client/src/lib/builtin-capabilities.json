@@ -1,4 +1,7 @@
 {
+  "skillReferences": {
+    "factory-requirements/references/factory-handoff.md": ["factory-requirements", "factory-architecture", "factory-development", "factory-testing", "factory-acceptance"]
+  },
   "experts": {
     "软件开发专家": {"id": "software-development", "group": "engineering", "icon": 5, "overview": "把开发需求落实为可运行的软件，提供实现、启动命令、测试证据和交付验收结果。", "specialties": ["需求与架构", "软件实现", "测试与交付验收"], "examples": ["做一个本地命令行工具，合并多份 CSV 并记录重复行。交付源码、运行命令和测试结果。", "根据已有需求和设计完成这个小工具，在新数据上试跑并给出验收结论。"]},
     "文档审校": {"id": "document-review", "group": "office", "icon": 43, "overview": "核对报告、制度和通知里的数字、术语与前后矛盾，交付标注问题位置的清单和可编辑的修订稿。", "specialties": ["数字与术语核对", "冲突定位", "Word 修订稿"], "examples": ["检查这份部门报告的数字和前后矛盾，列出原文位置并给出修订稿。", "把这份制度稿校对成 Word 副本，列出仍需确认的条款。"]},

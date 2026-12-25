@@ -1,7 +1,10 @@
 use std::collections::BTreeSet;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
+
+use crate::implementations::read_file::ReadSnapshot;
+use crate::implementations::skills::types::{SkillInfo, SkillScope};
 
 #[derive(serde::Deserialize)]
 pub struct Expert {
@@ -21,6 +24,15 @@ struct Skill {
 struct Manifest {
     experts: Vec<Expert>,
     skills: Vec<Skill>,
+    #[serde(default)]
+    references: Vec<SkillReference>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct SkillReference {
+    path: PathBuf,
+    skills: Vec<String>,
+    contents: String,
 }
 
 struct DesktopCatalog {
@@ -71,6 +83,108 @@ pub fn register(root: PathBuf, installation_file: PathBuf, manifest: &[u8]) -> i
 fn entry_exists(root: &Path, relative: &Path) -> bool {
     let path = root.join(relative);
     path.is_file() && dunce::canonicalize(&path).is_ok_and(|actual| actual == path)
+}
+
+impl DesktopCatalog {
+    fn reference_for_read(&self, requested: &Path) -> Option<&SkillReference> {
+        let requested = dunce::simplified(requested);
+        let mut relative = PathBuf::new();
+        for component in requested.strip_prefix(&self.root).ok()?.components() {
+            match component {
+                Component::Normal(part) => relative.push(part),
+                Component::CurDir => {}
+                Component::ParentDir if relative.pop() => {}
+                _ => return None,
+            }
+        }
+        let reference = self
+            .manifest
+            .references
+            .iter()
+            .find(|entry| entry.path == relative)?;
+        let canonical = self.root.join(&reference.path);
+        (entry_exists(&self.root, &reference.path)
+            && dunce::canonicalize(requested).ok().as_deref() == Some(canonical.as_path()))
+        .then_some(reference)
+    }
+}
+
+pub fn reference_for_read(path: &Path) -> Option<&'static SkillReference> {
+    CATALOG.get()?.reference_for_read(path)
+}
+
+impl SkillReference {
+    /// A package must be installed and available to this session. Expert skills
+    /// preloaded into the prompt may be absent from the slash-command inventory.
+    pub fn snapshot(
+        &self,
+        session: &str,
+        path: &Path,
+        workspace: &Path,
+        preloaded: &[String],
+        available: &[SkillInfo],
+    ) -> Option<ReadSnapshot> {
+        let catalog = CATALOG.get()?;
+        let installations = Installations::read().ok()?;
+        self.snapshot_in(
+            catalog,
+            &installations,
+            session,
+            path,
+            workspace,
+            preloaded,
+            available,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn snapshot_in(
+        &self,
+        catalog: &DesktopCatalog,
+        installations: &Installations,
+        session: &str,
+        path: &Path,
+        workspace: &Path,
+        preloaded: &[String],
+        available: &[SkillInfo],
+    ) -> Option<ReadSnapshot> {
+        let canonical = catalog.root.join(&self.path);
+        if canonical.starts_with(dunce::canonicalize(workspace).ok()?) {
+            return None;
+        }
+        let active = catalog.manifest.skills.iter().any(|skill| {
+            if !self.skills.contains(&skill.name)
+                || !installations.contains(&skill.path)
+                || !entry_exists(&catalog.root, &skill.path)
+            {
+                return false;
+            }
+            let entry = catalog.root.join(&skill.path);
+            preloaded.iter().any(|name| {
+                name.strip_prefix("bundled:")
+                    .unwrap_or(name)
+                    .eq_ignore_ascii_case(&skill.name)
+                    || Path::new(name) == entry.as_path()
+            }) || available.iter().any(|listed| {
+                listed.enabled
+                    && listed.scope == SkillScope::Bundled
+                    && Path::new(&listed.path) == entry.as_path()
+            })
+        });
+        if !active
+            || !catalog
+                .reference_for_read(path)
+                .is_some_and(|entry| std::ptr::eq(entry, self))
+        {
+            return None;
+        }
+        Some(ReadSnapshot::new(
+            session.to_owned(),
+            path.to_owned(),
+            canonical,
+            self.contents.as_bytes().to_vec(),
+        ))
+    }
 }
 
 pub fn experts() -> &'static [Expert] {
@@ -175,4 +289,111 @@ pub fn is_available_in(path: &Path, installations: &Installations) -> bool {
 fn under_catalog(path: &Path, root: &Path) -> bool {
     dunce::simplified(path).starts_with(root)
         || dunce::canonicalize(path).is_ok_and(|path| path.starts_with(root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn builtin_reference_pins_only_a_declared_document_for_an_installed_skill() {
+        use crate::implementations::read_file::verified_read_contents;
+        use std::fs;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let entry = Path::new("skills/caller/SKILL.md");
+        let reference = Path::new("skills/shared/references/contract.md");
+        let path = root.join(reference);
+        let workspace = root.join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir_all(root.join(entry).parent().unwrap()).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(root.join(entry), "Skill entry").unwrap();
+        fs::write(&path, "packaged document").unwrap();
+        let sibling = path.with_file_name("unlisted.md");
+        fs::write(&sibling, "unlisted document").unwrap();
+        let catalog = DesktopCatalog {
+            installation_file: root.join("installed.json"),
+            root: root.clone(),
+            manifest: serde_json::from_value(serde_json::json!({
+                "experts": [],
+                "skills": [{"name": "caller", "path": entry}],
+                "references": [{"path": reference, "skills": ["caller"], "contents": "packaged document"}]
+            })).unwrap(),
+        };
+        let requested = root.join("skills/caller/../shared/references/contract.md");
+        let entry_for_read = catalog.reference_for_read(&requested).unwrap();
+        let names = ["bundled:caller".to_owned()];
+        let mut installed = Installations::default();
+        assert!(
+            entry_for_read
+                .snapshot_in(
+                    &catalog,
+                    &installed,
+                    "session",
+                    &requested,
+                    &workspace,
+                    &names,
+                    &[]
+                )
+                .is_none()
+        );
+        installed.set(entry.to_owned(), true);
+        assert!(
+            entry_for_read
+                .snapshot_in(
+                    &catalog,
+                    &installed,
+                    "session",
+                    &requested,
+                    &workspace,
+                    &[],
+                    &[]
+                )
+                .is_none()
+        );
+        assert!(
+            entry_for_read
+                .snapshot_in(
+                    &catalog,
+                    &installed,
+                    "session",
+                    &requested,
+                    &root,
+                    &names,
+                    &[]
+                )
+                .is_none()
+        );
+        assert!(catalog.reference_for_read(&sibling).is_none());
+        let snapshot = entry_for_read
+            .snapshot_in(
+                &catalog,
+                &installed,
+                "session",
+                &requested,
+                &workspace,
+                &names,
+                &[],
+            )
+            .unwrap();
+        fs::write(&path, "changed on disk").unwrap();
+        assert!(!snapshot.matches("another-session", &requested));
+        snapshot
+            .scope(async {
+                assert_eq!(
+                    verified_read_contents(&requested).unwrap(),
+                    Some((path.clone(), b"packaged document".to_vec()))
+                );
+                assert!(verified_read_contents(&sibling).is_err());
+            })
+            .await;
+        #[cfg(unix)]
+        {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&sibling, &path).unwrap();
+            assert!(catalog.reference_for_read(&requested).is_none());
+        }
+    }
 }

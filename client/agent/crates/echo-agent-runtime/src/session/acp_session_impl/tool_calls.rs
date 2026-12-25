@@ -1818,6 +1818,19 @@ impl SessionActor {
             } else {
                 (None, false)
             };
+            let builtin_skill_read = if cache_read_only
+                && verified_result.is_none()
+                && let ToolInput::ReadFile(input) = &tool_input
+            {
+                let path = echo_agent_tools::types::resources::resolve_model_path(
+                    &real_cwd,
+                    display_cwd.as_deref(),
+                    &input.path,
+                );
+                self.builtin_skill_read(&path, &real_cwd).await
+            } else {
+                None
+            };
             let (telemetry_access_kind, _access_detail) = match &access_kind {
                 echo_agent_workspace::permission::AccessKind::Read(p) => (
                     echo_agent_telemetry::events::AccessKind::Read,
@@ -1886,6 +1899,7 @@ impl SessionActor {
                     .as_ref()
                     .filter(|result| cache_read_only && result.executed_here)
                     .map(|result| result.snapshot.clone()),
+                builtin_skill_read,
             };
             let approval = action.as_ref().map(|action| {
                 super::desktop_approval::DesktopApproval::capture(
@@ -2153,7 +2167,7 @@ impl SessionActor {
             desktop_terminal_root: guards.terminal_root,
             desktop_approval,
             desktop_read_root: guards.read_root,
-            tool_result_snapshot: guards.tool_result,
+            read_snapshot: guards.read_snapshot,
         };
         Ok(Ok(prepared))
     }
@@ -2777,6 +2791,26 @@ impl SessionActor {
             .await;
         Ok((title, kind, raw_input))
     }
+    async fn builtin_skill_read(
+        &self,
+        path: &Path,
+        workspace: &Path,
+    ) -> Option<echo_agent_tools::implementations::read_file::ReadSnapshot> {
+        if self.is_chat_kind {
+            return None;
+        }
+        let reference = echo_agent_tools::util::desktop_capabilities::reference_for_read(path)?;
+        let preloaded = self.agent.borrow().definition().skills.clone();
+        let available = self.slash_skills_for_resolve().await;
+        reference.snapshot(
+            self.session_info.id.0.as_ref(),
+            path,
+            workspace,
+            &preloaded,
+            &available,
+        )
+    }
+
     /// Resolves the path the way the read tool does, so `~` paths and forked sessions still match.
     async fn skill_for_read_path(
         &self,

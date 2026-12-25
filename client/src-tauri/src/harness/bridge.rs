@@ -200,6 +200,12 @@ pub struct QuestionAnnotation {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionPromptReason {
+    OutsideWorkspaceRead,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionFrontend {
     pub request_id: String,
@@ -208,6 +214,8 @@ pub struct PermissionFrontend {
     pub tool_kind: String,
     pub title: String,
     pub raw_input: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_reason: Option<PermissionPromptReason>,
     pub options: Vec<PermissionOptionFrontend>,
 }
 
@@ -795,6 +803,7 @@ fn capped_json_for_frontend(value: Option<&Value>) -> Option<Value> {
         "path",
         "source",
         "outputPath",
+        "target_file",
         "file_path",
         "filePath",
         "cwd",
@@ -1605,6 +1614,14 @@ async fn handle_client_message(
                 .or_else(|| options.first().map(|o| o.title.clone()))
                 .unwrap_or_else(|| "permission".into());
             let raw_input = capped_json_for_frontend(req.tool_call.fields.raw_input.as_ref());
+            let prompt_reason = req
+                .tool_call
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("echo.agent/permissionPromptReason"))
+                .and_then(Value::as_str)
+                .filter(|reason| *reason == "outside_workspace_read")
+                .map(|_| PermissionPromptReason::OutsideWorkspaceRead);
 
             let frontend = PermissionFrontend {
                 request_id: new_interaction_id(),
@@ -1613,6 +1630,7 @@ async fn handle_client_message(
                 tool_kind: bounded_display_text(&tool_kind, MAX_INTERACTION_TITLE_CHARS),
                 title: bounded_display_text(&title, MAX_INTERACTION_TITLE_CHARS),
                 raw_input,
+                prompt_reason,
                 options,
             };
             let request_id = frontend.request_id.clone();
@@ -3110,6 +3128,7 @@ mod tests {
             tool_kind: "edit".into(),
             title: "Edit file".into(),
             raw_input: None,
+            prompt_reason: None,
             options,
         }
     }

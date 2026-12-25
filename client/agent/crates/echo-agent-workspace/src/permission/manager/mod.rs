@@ -2029,16 +2029,22 @@ fn spawn_permission_manager_with_pin(
                     }
                     let policy_forced_prompt = matches!(policy_decision, Some(Decision::Ask));
                     let desktop_manual_edit = desktop_edit.is_some_and(|edit| !edit.guarded);
+                    let desktop_external_read = desktop
+                        && !yolo_mode
+                        && desktop_reads_outside_workspace(
+                            &access,
+                            request_cwd,
+                            path_context
+                                .as_ref()
+                                .and_then(|ctx| ctx.display_cwd.as_deref()),
+                        );
                     let desktop_unscoped_file = desktop
                         && !yolo_mode
                         && (desktop_manual_edit
                             || matches!(&access, AccessKind::Edit(_)) && desktop_edit.is_none()
-                            || desktop_reads_outside_workspace(
-                                &access,
-                                request_cwd,
-                                path_context.as_ref().and_then(|ctx| ctx.display_cwd.as_deref()),
-                            ));
-                    let desktop_connected_tool = desktop && matches!(&access, AccessKind::MCPTool { .. });
+                            || desktop_external_read);
+                    let desktop_connected_tool =
+                        desktop && matches!(&access, AccessKind::MCPTool { .. });
                     let desktop_shell_supported = !desktop
                         || !matches!(&access, AccessKind::Bash(_))
                         || echo_agent_tools::computer::local::desktop_terminal_scope::available();
@@ -2099,23 +2105,41 @@ fn spawn_permission_manager_with_pin(
                         continue;
                     }
 
-                    // The runtime has pinned the bytes of this session's own tool result.
+                    // The runtime has pinned bytes for this session and this exact read.
                     if desktop
                         && !policy_forced_prompt
                         && !yolo_mode
                         && prompt_policy != PromptPolicy::Deny
-                        && let (AccessKind::Read(Some(path)), Some(session), Some(context)) =
-                            (&access, request_session_id.as_deref(), path_context.as_ref())
-                        && context.tool_result.as_ref().is_some_and(|record| {
-                            record.matches(session, &resolve_model_path(
-                                request_cwd, context.display_cwd.as_deref(), path,
-                            ))
-                        })
+                        && let (AccessKind::Read(Some(path)), Some(session), Some(context)) = (
+                            &access,
+                            request_session_id.as_deref(),
+                            path_context.as_ref(),
+                        )
                     {
-                        let decision = Decision::Allow;
-                        let event = emit_event(&decision, true, false, None, Some(reasons::SAFE_COMMAND));
-                        let _ = respond_to.send(resolve(decision, event));
-                        continue;
+                        let target =
+                            resolve_model_path(request_cwd, context.display_cwd.as_deref(), path);
+                        let cached = context
+                            .tool_result
+                            .as_ref()
+                            .is_some_and(|record| record.matches(session, &target));
+                        let builtin = auto_mode
+                            && desktop_external_read
+                            && context
+                                .builtin_skill_read
+                                .as_ref()
+                                .is_some_and(|record| record.matches(session, &target));
+                        if cached || builtin {
+                            let reason = if builtin {
+                                *classification.borrow_mut() = RequestClassification::FastPath;
+                                reasons::AUTO_FAST_PATH
+                            } else {
+                                reasons::SAFE_COMMAND
+                            };
+                            let decision = Decision::Allow;
+                            let event = emit_event(&decision, true, false, None, Some(reason));
+                            let _ = respond_to.send(resolve(decision, event));
+                            continue;
+                        }
                     }
 
                     if let Some(op) = office
@@ -2826,6 +2850,16 @@ fn spawn_permission_manager_with_pin(
                     });
                     let prompter = mandatory.as_ref().unwrap_or(&prompter);
                     let mut displayed = std::borrow::Cow::Borrowed(&tool_call_update);
+                    if desktop_external_read {
+                        displayed
+                            .to_mut()
+                            .meta
+                            .get_or_insert_with(Default::default)
+                            .insert(
+                                "echo.agent/permissionPromptReason".into(),
+                                serde_json::Value::String("outside_workspace_read".into()),
+                            );
+                    }
                     if managed_ask
                         || (!matches!(&access, AccessKind::Bash(_))
                             && (policy_forced_prompt || auto_forced_prompt))
@@ -3289,7 +3323,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_verifies_tool_result_owner_before_allowing_read() {
+    async fn desktop_verifies_a_scoped_read_before_allowing_it() {
         use crate::permission::types::{PermissionConfig, PermissionRule, RuleAction, ToolFilter};
         use echo_agent_tools::implementations::read_file::ToolResultSnapshot;
 
@@ -3305,7 +3339,12 @@ mod tests {
                     stored.path().canonicalize().unwrap(),
                     b"result".to_vec(),
                 );
-                for mode in [PromptPolicy::Ask, PromptPolicy::Auto] {
+                for (mode, builtin) in [
+                    (PromptPolicy::Ask, false),
+                    (PromptPolicy::Auto, false),
+                    (PromptPolicy::Ask, true),
+                    (PromptPolicy::Auto, true),
+                ] {
                     for (path, session, verified, rule, prompted) in [
                         (stored.path(), "test-session", true, None, false),
                         (stored.path(), "test-session", false, None, true),
@@ -3328,6 +3367,7 @@ mod tests {
                         ),
                     ] {
                         let deny = rule == Some(RuleAction::Deny);
+                        let prompted = prompted || (builtin && mode == PromptPolicy::Ask && !deny);
                         let mut config = PermissionConfig::new(
                             rule.into_iter()
                                 .map(|action| PermissionRule {
@@ -3356,7 +3396,9 @@ mod tests {
                                     display_cwd: None,
                                     edit: None,
                                     office: None,
-                                    tool_result: verified.then(|| snapshot.clone()),
+                                    tool_result: (verified && !builtin).then(|| snapshot.clone()),
+                                    builtin_skill_read: (verified && builtin)
+                                        .then(|| snapshot.clone()),
                                 }),
                                 Some(session.into()),
                                 None,
@@ -3368,11 +3410,21 @@ mod tests {
                             assert!(matches!(decision.decision, Decision::PolicyDeny(_)));
                         } else if prompted {
                             assert!(matches!(decision.decision, Decision::Reject(_)));
+                            let prompts = prompts.borrow();
+                            let meta = prompts[0].tool_call.meta.as_ref().unwrap();
+                            assert_eq!(
+                                meta["echo.agent/permissionPromptReason"],
+                                "outside_workspace_read"
+                            );
                         } else {
                             assert_eq!(decision.decision, Decision::Allow);
                             assert_eq!(
                                 decision.event.unwrap().decision_reason.as_deref(),
-                                Some(reasons::SAFE_COMMAND)
+                                Some(if builtin {
+                                    reasons::AUTO_FAST_PATH
+                                } else {
+                                    reasons::SAFE_COMMAND
+                                })
                             );
                         }
                     }
@@ -3653,6 +3705,7 @@ mod tests {
                     edit: None,
                     office: None,
                     tool_result: None,
+                    builtin_skill_read: None,
                 };
 
                 for displayed in [
@@ -3715,6 +3768,7 @@ mod tests {
                     edit: None,
                     office: None,
                     tool_result: None,
+                    builtin_skill_read: None,
                 };
 
                 // Absolute parent-workspace file: the rule keys on identity

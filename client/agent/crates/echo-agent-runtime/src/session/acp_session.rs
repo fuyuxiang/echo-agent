@@ -676,7 +676,7 @@ pub(crate) struct PreparedToolCall {
     desktop_terminal_root: Option<std::path::PathBuf>,
     desktop_approval: Option<desktop_approval::DesktopAuthorization>,
     desktop_read_root: Option<std::path::PathBuf>,
-    tool_result_snapshot: Option<echo_agent_tools::implementations::read_file::ToolResultSnapshot>,
+    read_snapshot: Option<echo_agent_tools::implementations::read_file::ReadSnapshot>,
 }
 impl PreparedToolCall {
     /// The tool name hooks see: the resolved dispatch target, else the wire name.

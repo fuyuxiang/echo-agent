@@ -286,6 +286,8 @@ pub struct RequestPathContext {
     pub office: Option<echo_agent_tools::desktop_office::OfficeCall>,
     /// Verified by the session runtime for this specific read invocation.
     pub tool_result: Option<echo_agent_tools::implementations::read_file::ToolResultSnapshot>,
+    /// Packaged bytes for an installed built-in skill used by this session.
+    pub builtin_skill_read: Option<echo_agent_tools::implementations::read_file::ReadSnapshot>,
 }
 
 /// Actual destinations from a typed desktop file tool. A guarded request

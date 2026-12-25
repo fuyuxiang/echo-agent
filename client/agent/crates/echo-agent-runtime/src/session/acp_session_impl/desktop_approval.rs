@@ -194,7 +194,7 @@ pub(super) struct ExecutionGuards {
     pub terminal_root: Option<PathBuf>,
     pub read_root: Option<PathBuf>,
     pub edit: Option<Arc<WorkspaceEdit>>,
-    pub tool_result: Option<echo_agent_tools::implementations::read_file::ToolResultSnapshot>,
+    pub read_snapshot: Option<echo_agent_tools::implementations::read_file::ReadSnapshot>,
 }
 
 /// Keep the latest verdict on this invocation only. An authentication retry
@@ -273,16 +273,23 @@ impl DesktopApproval {
 
     /// Never carry forward a full-access exemption across a switch.
     pub(super) fn guards(&self, event: Option<&PermissionEvent>) -> ExecutionGuards {
-        // Any allowed read of an admitted result uses the same verified bytes,
-        // even if an explicit permission rule required user confirmation.
+        // Cached tool results keep their verified bytes even after a prompt.
         let mut guards = ExecutionGuards {
-            tool_result: self.tool_result.clone(),
+            read_snapshot: self.tool_result.clone(),
             ..Default::default()
         };
+        if event.is_some_and(|event| {
+            !event.user_prompted
+                && event.decision_reason.as_deref() == Some(reasons::AUTO_FAST_PATH)
+        }) {
+            guards.read_snapshot = guards
+                .read_snapshot
+                .or_else(|| self.paths.builtin_skill_read.clone());
+        }
         if !self.manager.is_yolo_mode() && event.is_none_or(|e| !e.user_prompted) {
             match self.access {
                 AccessKind::Bash(_) => guards.terminal_root = Some(self.workspace.clone()),
-                AccessKind::Read(Some(_)) if guards.tool_result.is_some() => {}
+                AccessKind::Read(Some(_)) if guards.read_snapshot.is_some() => {}
                 AccessKind::Read(Some(_)) | AccessKind::Grep { .. } => {
                     guards.read_root = Some(self.workspace.clone());
                 }
@@ -332,7 +339,7 @@ impl DesktopApproval {
                     updated.desktop_terminal_root = guards.terminal_root;
                     updated.desktop_read_root = guards.read_root;
                     updated.workspace_edit = guards.edit;
-                    updated.tool_result_snapshot = guards.tool_result;
+                    updated.read_snapshot = guards.read_snapshot;
                     updated
                 });
                 return Ok((checked, lease));

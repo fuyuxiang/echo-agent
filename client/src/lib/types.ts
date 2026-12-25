@@ -325,6 +325,7 @@ export interface PermissionRequest {
   title: string;
   /** Optional partial raw input to show the user what they're approving. */
   rawInput?: unknown;
+  promptReason?: "outside_workspace_read";
   options: PermissionOption[];
 }
 

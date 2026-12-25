@@ -651,7 +651,7 @@ async fn desktop_tool_result_read_skips_approval_only_for_verified_contents() {
             };
             let prepared = prepare(&actor, read("verified-read", &path)).await.unwrap();
             assert!(!events.try_recv().unwrap().user_prompted);
-            assert!(prepared.tool_result_snapshot.is_some());
+            assert!(prepared.read_snapshot.is_some());
             std::fs::write(&path, "header\nchanged result").unwrap();
             let result = super::tool_dispatch::dispatch_tool(
                 &actor.workspace_ops,

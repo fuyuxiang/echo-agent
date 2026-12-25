@@ -61,6 +61,21 @@ describe("permission presentation", () => {
     expect(JSON.stringify(request)).toBe(snapshot);
   });
 
+  it("直接显示工作区外的 ReadFile 目标和审批原因", () => {
+    const path = "/Users/me/Documents/reference.md";
+    const read: PermissionRequest = { ...request, toolKind: "read", title: `Read \`${path}\``,
+      rawInput: { variant: "ReadFile", target_file: path }, promptReason: "outside_workspace_read" };
+    expect(permissionPresentation(read)).toMatchObject({
+      category: "file", title: "是否允许读取此文件？", preview: path,
+      purpose: "读取目标超出当前任务工作区的授权范围，需要你确认。", details: undefined,
+    });
+    const bounded = permissionPresentation({ ...read, rawInput: {
+      _truncated: true, variant: "ReadFile", summary: { target_file: path },
+    } });
+    expect(bounded.preview).toContain(path);
+    expect(bounded.purpose).toContain("工作区的授权范围");
+  });
+
   it("优先显示真实命令和已有操作说明，其他参数保留而不重复内容", () => {
     const result = permissionPresentation({ ...request, rawInput: {
       path: "/important/data", cwd: "/workspace", command: "python3 check.py", cmd: "python3 check.py",

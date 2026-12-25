@@ -54,6 +54,48 @@ pub(crate) fn write_desktop_catalog(
             skills.push(json!({ "name": name, "path": path }));
         }
     }
+    // Embed the exact packaged text so a read authorized for a reference never
+    // opens a different file if the filesystem path changes before dispatch.
+    let mut references = Vec::new();
+    if let Some(entries) = index.get("skillReferences") {
+        let entries = entries.as_object().ok_or("invalid skill reference index")?;
+        for (path, names) in entries {
+            let parts = path.split('/').collect::<Vec<_>>();
+            let [package, "references", filename] = parts.as_slice() else {
+                return Err(format!("invalid built-in skill reference: {path}").into());
+            };
+            if !skill_index.contains_key(*package)
+                || filename.contains(['\\', ':'])
+                || Path::new(filename)
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    != Some("md")
+            {
+                return Err(format!("invalid built-in skill reference: {path}").into());
+            }
+            let names: Vec<String> = serde_json::from_value(names.clone())?;
+            if names.is_empty() || names.iter().any(|name| !skill_index.contains_key(name)) {
+                return Err(
+                    format!("unknown declaring skill for built-in reference: {path}").into(),
+                );
+            }
+            let path = format!("skills/{path}");
+            let file = root.join(&path);
+            let metadata = match fs::symlink_metadata(&file) {
+                Ok(metadata) => metadata,
+                Err(error) if dev && error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("{}: {error}", file.display()).into()),
+            };
+            if !metadata.is_file()
+                || metadata.len() > 256 * 1024
+                || file.canonicalize()? != root.canonicalize()?.join(&path)
+            {
+                return Err(format!("invalid desktop skill reference file: {path}").into());
+            }
+            let contents = fs::read_to_string(file)?;
+            references.push(json!({ "path": path, "skills": names, "contents": contents }));
+        }
+    }
     let mut ids = HashSet::new();
     let mut paths = HashSet::new();
     let mut experts = Vec::new();
@@ -87,7 +129,7 @@ pub(crate) fn write_desktop_catalog(
     fs::write(
         output.join("desktop-capabilities.json"),
         serde_json::to_vec(&json!({
-            "experts": experts, "skills": skills
+            "experts": experts, "skills": skills, "references": references
         }))?,
     )?;
     Ok(())
@@ -105,11 +147,13 @@ mod tests {
         let resources = manifest_dir.join("resources/desktop-capabilities");
         let expert = resources.join("agents/original.md");
         let skill = resources.join("skills/sample/SKILL.md");
+        let reference = resources.join("skills/sample/references/contract.md");
         let frontend = fixture.path().join("src/lib");
         let output = fixture.path().join("out");
         for directory in [
             expert.parent().unwrap(),
             skill.parent().unwrap(),
+            reference.parent().unwrap(),
             &frontend,
             &output,
         ] {
@@ -119,7 +163,8 @@ mod tests {
             frontend.join("builtin-capabilities.json"),
             r#"{
             "experts": {"New name": {"id": "stable-expert", "file": "original.md"}},
-            "skills": {"sample": {}}
+            "skills": {"sample": {}},
+            "skillReferences": {"sample/references/contract.md": ["sample"]}
         }"#,
         )
         .unwrap();
@@ -129,12 +174,16 @@ mod tests {
         )
         .unwrap();
         fs::write(&skill, "---\nname: sample\n---\nSkill").unwrap();
+        fs::write(&reference, "# Packaged reference").unwrap();
         write_desktop_catalog(&manifest_dir, &output, false).unwrap();
         let read = || -> serde_json::Value {
             serde_json::from_slice(&fs::read(output.join("desktop-capabilities.json")).unwrap())
                 .unwrap()
         };
         assert_eq!(read()["experts"][0]["id"], "stable-expert");
+        assert_eq!(read()["references"][0]["contents"], "# Packaged reference");
+        fs::remove_file(reference).unwrap();
+        assert!(write_desktop_catalog(&manifest_dir, &output, false).is_err());
         let copied = fixture.path().join("copied.md");
         fs::copy(&expert, &copied).unwrap();
         fs::remove_file(expert).unwrap();
@@ -142,6 +191,7 @@ mod tests {
         write_desktop_catalog(&manifest_dir, &output, true).unwrap();
         assert!(read()["experts"].as_array().unwrap().is_empty());
         assert_eq!(read()["skills"][0]["name"], "sample");
+        assert!(read()["references"].as_array().unwrap().is_empty());
         assert!(copied.is_file());
     }
 }
