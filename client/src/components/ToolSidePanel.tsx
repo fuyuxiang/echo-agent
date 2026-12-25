@@ -8,7 +8,8 @@ import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, us
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import type { ToolCallView } from "@/stores/session-store";
 import type { SessionArtifact } from "@/lib/session-artifacts";
-import { authorizeDocumentArtifact } from "@/lib/artifact-catalog";
+import { authorizeDocumentArtifact, isTaskArtifact } from "@/lib/artifact-catalog";
+import type { SaveProjectArtifact } from "./DeliveryCards";
 import type { FileChange } from "@/lib/file-changes";
 import { aggregateFileChanges } from "@/lib/file-changes";
 import type { ChatMessage } from "@/stores/session-store";
@@ -38,7 +39,7 @@ import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { ArtifactTabsBar } from "./workspace-panel/ArtifactTabsBar";
 import { FileTreeView } from "./workspace-panel/FileTreeView";
 import { ActionMenu } from "./ActionMenu";
-import { ArrowLeft, Settings2, FolderOpen, ExternalLink, Copy, RotateCw, Plus, MessageSquarePlus, PanelRightClose, Send, Square, Wrench } from "lucide-react";
+import { ArrowLeft, Settings2, FolderOpen, ExternalLink, Copy, RotateCw, Plus, MessageSquarePlus, MessagesSquare, PanelRightClose, Save, Send, Square, Wrench } from "lucide-react";
 import { BrowserPreview, type BrowserArtifactEditContext, type BrowserOpenRequest, type BrowserTabAction, type BrowserTabState } from "./BrowserPreview";
 import { WorkspaceStart } from "./workspace-panel/WorkspaceStart";
 import { WorkspaceGit } from "./workspace-panel/WorkspaceGit";
@@ -118,6 +119,8 @@ interface ToolSidePanelProps {
   mode: ToolSidePanelMode;
   toolCall?: ToolCallView | null;
   artifacts: SessionArtifact[];
+  onSaveProjectArtifact?: SaveProjectArtifact;
+  shareInProjectGroup?: boolean;
   previewPath?: string | null;
   previewRequestId?: number;
   browserRequest?: BrowserOpenRequest;
@@ -196,6 +199,8 @@ export function ToolSidePanel({
   onSelectTool,
   onSelectArtifact,
   artifactPreviewOnly = false,
+  onSaveProjectArtifact,
+  shareInProjectGroup,
   findToolCall,
   details,
   detailsRef,
@@ -925,6 +930,7 @@ export function ToolSidePanel({
             : <p className="tool-side-panel__empty">选择操作查看详情</p>)}
           {!showToolDetail && !runtimeView && (!previewOnly || selectedArtifactId) && (view === "fileTree" || view === "artifacts" || view === "changes")
             && (!listView || split || !showList) && <MainContent key={sessionId}
+              onSaveProjectArtifact={onSaveProjectArtifact} shareInProjectGroup={shareInProjectGroup}
               workspaceAvailable={workspaceAvailable}
               onEditDocument={onEditDocument && (context => { revealChat(); onEditDocument(context); })}
               onUseContext={useContextInChat}
@@ -1067,6 +1073,7 @@ function ChangesNavList({
 
 function MainContent({
   workspaceAvailable,
+  onSaveProjectArtifact, shareInProjectGroup,
   active, onEditDocument, documentAgentDisabled, onEditModeChange, onOpenArtifact, onUseContext,
   view,
   artifacts,
@@ -1080,6 +1087,8 @@ function MainContent({
   onToast,
 }: {
   workspaceAvailable: boolean;
+  onSaveProjectArtifact?: SaveProjectArtifact;
+  shareInProjectGroup?: boolean;
   onEditDocument?: (context: DocumentEditContext) => void;
   documentAgentDisabled?: boolean;
   onEditModeChange?: (editing: boolean) => void;
@@ -1130,6 +1139,7 @@ function MainContent({
     if (!path) return <p className="tool-side-panel__empty">无文件路径</p>;
     return (
       <ArtifactFilePreview active={active} key={`${sessionId}:${path}`} workspaceAvailable={workspaceAvailable} onEditDocument={onEditDocument} documentAgentDisabled={documentAgentDisabled}
+        onSaveProjectArtifact={onSaveProjectArtifact} shareInProjectGroup={shareInProjectGroup}
         onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} path={path} cwd={cwd} sessionId={sessionId} artifact={a}
         onUseContext={onUseContext} onInspectTool={a ? () => onArtifactSelect(a) : undefined} onToast={onToast} onOpenOs={() => onOpenOs(path)} />
     );
@@ -1150,6 +1160,7 @@ class ArtifactPathUnavailableError extends Error {}
 
 function ArtifactFilePreview({
   workspaceAvailable,
+  onSaveProjectArtifact, shareInProjectGroup,
   active, onEditDocument, documentAgentDisabled, onEditModeChange, onOpenArtifact, onUseContext, onInspectTool,
   path,
   cwd,
@@ -1160,6 +1171,8 @@ function ArtifactFilePreview({
 }: {
   path: string;
   workspaceAvailable: boolean;
+  onSaveProjectArtifact?: SaveProjectArtifact;
+  shareInProjectGroup?: boolean;
   onEditDocument?: (context: DocumentEditContext) => void;
   documentAgentDisabled?: boolean;
   onEditModeChange?: (editing: boolean) => void;
@@ -1269,6 +1282,12 @@ function ArtifactFilePreview({
       void copyShareText(path).then(ok => onToast?.(ok ? "已复制文件路径" : "复制失败，请检查剪贴板权限"));
     } },
   ];
+  if (artifact && onSaveProjectArtifact && !artifact.removed && isTaskArtifact(artifact, cwd)) {
+    originalActions.unshift({ label: "保存到项目", icon: Save, onSelect: () => onSaveProjectArtifact(artifact) });
+    if (shareInProjectGroup) originalActions.splice(1, 0, {
+      label: "分享到项目群", icon: MessagesSquare, onSelect: () => onSaveProjectArtifact(artifact, true),
+    });
+  }
   if (canOpenOriginal) originalActions.push(
     { label: "在文件夹中显示", icon: FolderOpen, disabled: opening,
       onSelect: () => void openLocalPath(path, { cwd, type: "file", onToast, revealFile: true, revealOnly: true }) },

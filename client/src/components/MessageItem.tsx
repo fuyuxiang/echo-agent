@@ -23,7 +23,7 @@ import {
 import { Markdown, type MarkdownConfig } from "./markdown/index";
 import { LoadingRow } from "./LoadingRow";
 import { ExecutionProcess } from "./ExecutionProcess";
-import { DeliveryCards } from "./DeliveryCards";
+import { DeliveryCards, type SaveProjectArtifact } from "./DeliveryCards";
 import { ActionMenu } from "./ActionMenu";
 import { Button } from "./Button";
 import { AttachmentList } from "./AttachmentList";
@@ -249,6 +249,8 @@ export const MessageItem = memo(function MessageItem({
   onOpenTool,
   onOpenArtifact,
   deliveryFiles,
+  onSaveProjectArtifact,
+  shareInProjectGroup,
   compactIdentity = false,
   hideIdentity = false,
   compactActions = false,
@@ -291,6 +293,8 @@ export const MessageItem = memo(function MessageItem({
   onReferenceReply?: (text: string) => void;
   onOpenArtifact?: (artifact: SessionArtifact) => void;
   deliveryFiles?: SessionArtifact[];
+  onSaveProjectArtifact?: SaveProjectArtifact;
+  shareInProjectGroup?: boolean;
   streaming: boolean;
   /** Suppress model-wait copy while a decision, cancellation or error takes priority. */
   waitingForModel?: boolean;
@@ -651,7 +655,8 @@ export const MessageItem = memo(function MessageItem({
             )}
           {assistantChat && response?.length ? <div className="assistant-chat__bubble">{response}</div> : response}
           {deliveryFiles && onOpenArtifact &&
-            <DeliveryCards files={deliveryFiles} cwd={cwd} onOpen={onOpenArtifact} onToast={onToast} />}
+            <DeliveryCards files={deliveryFiles} cwd={cwd} onOpen={onOpenArtifact} onToast={onToast}
+              onSaveProject={onSaveProjectArtifact} shareInProjectGroup={shareInProjectGroup} />}
           {generatingAnswer && !generatingInProcess && (
             <LoadingRow startedAt={message.startedAt} writing showElapsed={!assistantChat} modelRetry={message.modelRetry} />
           )}

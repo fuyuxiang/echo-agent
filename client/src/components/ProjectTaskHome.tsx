@@ -1,7 +1,6 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { AssetItem } from "@/stores/projects-store";
-import { TaskHome } from "./TaskHome";
-import "@/styles/project-task-home.css";
+import { Composer } from "./Composer";
 
 type ProjectAssets = {
   ids: string[];
@@ -37,19 +36,29 @@ function ProjectDraftAssets({ ids, selected, invalid, onChange }: ProjectAssets)
   );
 }
 
-type ProjectTaskHomeProps = Omit<ComponentProps<typeof TaskHome>, "selectedFileCount"> & {
+type ProjectTaskHomeProps = Omit<ComponentProps<typeof Composer>, "compact" | "homeLayout" | "showMeta" | "showDisclaimer" | "placeholder"> & {
   draftKey: string;
   projectAssets?: ProjectAssets;
+  beforeComposer?: ReactNode;
 };
 
-export function ProjectTaskHome({ projectAssets, ...props }: ProjectTaskHomeProps) {
+export function ProjectTaskHome({ projectAssets, beforeComposer, ...props }: ProjectTaskHomeProps) {
+  const projectFileCount = projectAssets?.selected.length ?? 0;
   // Discard transient controls on project/account changes while keeping each stored draft.
-  return (
-    <TaskHome
+  return <>
+    {beforeComposer}
+    <Composer
       key={props.draftKey}
       {...props}
-      selectedFileCount={projectAssets?.selected.length}
+      compact
+      showMeta
+      showDisclaimer
+      placeholder={count => {
+        const total = count + projectFileCount;
+        if (total === 0) return "让 Echo 在这个项目里做什么？";
+        return total === 1 ? "如何处理此文件？" : "这些文件用来做什么？";
+      }}
       draftAttachmentControls={projectAssets?.ids.length ? <ProjectDraftAssets {...projectAssets} /> : props.draftAttachmentControls}
     />
-  );
+  </>;
 }

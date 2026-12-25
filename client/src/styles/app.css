@@ -5670,13 +5670,6 @@ button.diff__path {
   font-size: var(--echo-ui-text-size);
 }
 .echo-composer-meta__value > svg { flex: none; }
-.echo-composer-meta__workspace-error {
-  flex-basis: 100%;
-  margin: 2px 8px 4px;
-  color: var(--echo-status-error);
-  font-size: var(--echo-caption-size);
-  overflow-wrap: anywhere;
-}
 .echo-composer-meta .permission-picker__trigger { min-height: 32px; }
 .echo-composer-meta__btn {
   display: flex;

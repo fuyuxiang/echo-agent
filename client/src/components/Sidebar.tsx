@@ -1,6 +1,6 @@
 import { MessageCircle as AssistantNavIcon } from "lucide-react";
 import type { SessionHistoryControls } from "@/lib/types";
-import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayoutEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayoutEffect, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { Check, Download, FolderClosed, FolderOpen, Minus, Pencil, Settings2, SquarePen } from "lucide-react";
 import { openWorkBackup } from "@/lib/work-backup";
@@ -64,6 +64,7 @@ const PROJECT_SCOPES = [
   { id: "local", label: "本地项目" },
   { id: "shared", label: "共享项目" },
 ] as const;
+const PROJECT_DOUBLE_CLICK_MS = 500;
 
 /** Compact, locale-friendly relative time for the session hover card. */
 function relativeTime(date: Date, now: number): string {
@@ -748,6 +749,51 @@ export function Sidebar({
     if (collapsedProjects[id]) setSectionExpanded("projects", true);
     setCollapsedProjects(current => ({ ...current, [id]: !current[id] }));
   };
+  const pendingProjectOpen = useRef<{ button: HTMLButtonElement; timer: number }>();
+  const openProject = useRef(onOpenProject);
+  openProject.current = onOpenProject;
+  const cancelProjectOpen = useCallback(() => {
+    window.clearTimeout(pendingProjectOpen.current?.timer);
+    pendingProjectOpen.current = undefined;
+  }, []);
+  useEffect(() => {
+    const cancelOutside = (event: PointerEvent) => {
+      const pending = pendingProjectOpen.current;
+      if (pending && (event.button !== 0 || !pending.button.contains(event.target as Node))) cancelProjectOpen();
+    };
+    window.addEventListener("pointerdown", cancelOutside, true);
+    window.addEventListener("blur", cancelProjectOpen);
+    return () => {
+      window.removeEventListener("pointerdown", cancelOutside, true);
+      window.removeEventListener("blur", cancelProjectOpen);
+    };
+  }, [cancelProjectOpen]);
+  useLayoutEffect(() => cancelProjectOpen, [
+    activeNav, currentSessionId, projectView?.projectId, projectView?.tab, sharedCatalog.boundary,
+    sidebarLayout?.collapsed, cancelProjectOpen,
+  ]);
+
+  const activateProjectName = (event: ReactMouseEvent<HTMLButtonElement>, projectId: string, hasTasks: boolean) => {
+    const { currentTarget: button, detail, nativeEvent } = event;
+    const sameButton = pendingProjectOpen.current?.button === button;
+    cancelProjectOpen();
+    if (detail > 1) {
+      if (detail === 2 && sameButton && hasTasks) toggleProject(projectId);
+      return;
+    }
+    // The first mouse click also starts a double-click. Keyboard and touch activations can open immediately.
+    if (!hasTasks || detail === 0 || ("pointerType" in nativeEvent && nativeEvent.pointerType === "touch")) {
+      openProject.current?.(projectId);
+      return;
+    }
+    pendingProjectOpen.current = {
+      button,
+      timer: window.setTimeout(() => {
+        pendingProjectOpen.current = undefined;
+        if (button.isConnected) openProject.current?.(projectId);
+      }, PROJECT_DOUBLE_CLICK_MS),
+    };
+  };
 
   useEffect(() => {
     if (activeNav !== "项目" || !projectView?.projectId) return;
@@ -816,9 +862,6 @@ export function Sidebar({
     setFilterOpen(true);
   };
 
-  const [discussionMenu, setDiscussionMenu] = useState<{
-    projectId: string; x: number; y: number; openedFromKeyboard: boolean; returnFocus: HTMLElement;
-  } | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -879,12 +922,6 @@ export function Sidebar({
     [independent, blocked],
   );
 
-  const openDiscussionMenu = (event: SessionMenuEvent, projectId: string) => {
-    event.preventDefault();
-    const { pointer, rect, openedFromKeyboard } = getSessionMenuAnchor(event);
-    setDiscussionMenu({ projectId, x: pointer?.x ?? rect.left, y: pointer?.y ?? rect.bottom,
-      openedFromKeyboard, returnFocus: event.currentTarget });
-  };
   const openProjectMenu = (event: SessionMenuEvent) => {
     const trigger = event.currentTarget.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
     if (!trigger) return;
@@ -1505,13 +1542,15 @@ export function Sidebar({
         {projectsOpen && (
           <SidebarCatalogList section="projects" catalog={catalog} label="项目列表">
             {visibleProjects.map((proj) => {
-              const open = !collapsedProjects[proj.id];
-              const ProjectIcon = open ? FolderOpen : FolderClosed;
               const projectConversations = proj.conversations.filter((conversation) => (
                 !(sessionSummaryById.get(conversation.sessionId)?.archived ?? conversation.archived)
                 && !hiddenSessionIds.has(conversation.sessionId)
                 && !blocked.has(conversation.sessionId)
               ));
+              const hasTasks = projectConversations.length > 0;
+              const open = hasTasks && !collapsedProjects[proj.id];
+              const ProjectIcon = open ? FolderOpen : FolderClosed;
+              const tasksId = `sidebar-project-conversations-${proj.id}`;
               const selected = activeNav === "项目" && projectView?.projectId === proj.id;
               const sharedId = sharedCatalog.enabled ? sharedProjectId(proj, sharedCatalog.account) : undefined;
               const sharedProject = sharedId ? sharedCatalog.projects.find(project => project.id === sharedId) : undefined;
@@ -1521,20 +1560,27 @@ export function Sidebar({
               return (
                 <div key={proj.id} className="sidebar__node-wrap" data-catalog-project={proj.id} data-project-expanded={open || undefined}>
                   <div
-                    className="sidebar__node sidebar__node--project"
+                    className={"sidebar__node sidebar__node--project" + (selected ? " sidebar__node--active" : "")}
                     data-catalog-project-heading
                     title={proj.name}
                     onContextMenu={openProjectMenu}
                     onKeyDown={event => { if (isSessionMenuShortcut(event)) openProjectMenu(event); }}
                   >
+                    {hasTasks && <button type="button" className="sidebar__node-disclosure"
+                      aria-expanded={open} aria-controls={open ? tasksId : undefined}
+                      aria-label={`${open ? "收起" : "展开"}${proj.name}的任务列表`}
+                      data-tip={open ? "收起任务列表" : "展开任务列表"}
+                      onClick={() => { cancelProjectOpen(); toggleProject(proj.id); }}>
+                      <ProjectIcon size={18} strokeWidth={1.75} aria-hidden="true" />
+                    </button>}
                     <button
                       type="button"
                       className="sidebar__node-open"
-                      aria-expanded={open}
-                      aria-controls={open ? `sidebar-project-conversations-${proj.id}` : undefined}
-                      onClick={() => toggleProject(proj.id)}
+                      aria-current={selected ? "page" : undefined}
+                      onBlur={cancelProjectOpen}
+                      onClick={event => activateProjectName(event, proj.id, hasTasks)}
                     >
-                      <ProjectIcon size={18} strokeWidth={1.75} aria-hidden="true" />
+                      {!hasTasks && <FolderClosed size={18} strokeWidth={1.75} aria-hidden="true" />}
                       <span className="sidebar__node-name">{proj.name}</span>
                     </button>
                     {!!sharedProject?.unreadCount && <span className="project-unread-badge" aria-label={`${sharedProject.unreadCount} 条未读消息`}>
@@ -1553,6 +1599,10 @@ export function Sidebar({
                           close(true);
                           openWorkBackup({ mode: "export", projectId: proj.id });
                         }}><Download size={16} />备份项目…</button>
+                        <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+                          close(true);
+                          openWorkBackup({ mode: "export", discussionId: proj.id });
+                        }}><Download size={16} />备份本机讨论…</button>
                         {canRename && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onProjectAction({ kind: "rename", projectId: proj.id }); }}>
                           <Pencil size={16} />重命名
                         </button>}
@@ -1581,22 +1631,7 @@ export function Sidebar({
                     </button>
                   </div>
                   {open && (
-                    <div id={`sidebar-project-conversations-${proj.id}`} className="sidebar__children">
-                      <button
-                        type="button"
-                        className={"sidebar__project-discussion" + (selected && projectView.tab === "conversation" ? " sidebar__project-discussion--active" : "")}
-                        aria-current={selected && projectView.tab === "conversation" ? "page" : undefined}
-                        onContextMenu={event => openDiscussionMenu(event, proj.id)}
-                        onKeyDown={event => { if (isSessionMenuShortcut(event)) openDiscussionMenu(event, proj.id); }}
-                        onClick={() => onOpenProject?.(proj.id)}
-                      >
-                        讨论会话
-                      </button>
-                      {projectConversations.length === 0 && (
-                        <div className="sidebar__empty">
-                          暂无项目对话
-                        </div>
-                      )}
+                    <div id={tasksId} className="sidebar__children">
                       {projectConversations.map((conversation) => {
                         const summary = sessionSummaryById.get(conversation.sessionId);
                         return renderConv({
@@ -1616,15 +1651,15 @@ export function Sidebar({
             })}
             {visibleRemoteProjects.map(project => {
               const id = `shared:${project.id}`;
-              const open = !collapsedProjects[id];
-              const ProjectIcon = open ? FolderOpen : FolderClosed;
-              return <div key={id} className="sidebar__node-wrap" data-catalog-project={id} data-project-expanded={open || undefined}>
-                <div className="sidebar__node sidebar__node--project" data-catalog-project-heading title={project.name}
+              const selected = activeNav === "项目" && projectView?.projectId === id;
+              return <div key={id} className="sidebar__node-wrap" data-catalog-project={id}>
+                <div className={"sidebar__node sidebar__node--project" + (selected ? " sidebar__node--active" : "")}
+                  data-catalog-project-heading title={project.name}
                   onContextMenu={openProjectMenu}
                   onKeyDown={event => { if (isSessionMenuShortcut(event)) openProjectMenu(event); }}>
-                  <button type="button" className="sidebar__node-open" aria-expanded={open}
-                    aria-controls={open ? `sidebar-project-conversations-${id}` : undefined} onClick={() => toggleProject(id)}>
-                    <ProjectIcon size={18} strokeWidth={1.75} aria-hidden="true" />
+                  <button type="button" className="sidebar__node-open" aria-current={selected ? "page" : undefined}
+                    onClick={() => onOpenProject?.(id)}>
+                    <FolderClosed size={18} strokeWidth={1.75} aria-hidden="true" />
                     <span className="sidebar__node-name">{project.name}</span>
                   </button>
                   {!!project.unreadCount && <span className="project-unread-badge" aria-label={`${project.unreadCount} 条未读消息`}>
@@ -1638,9 +1673,6 @@ export function Sidebar({
                     {menu => renderSharedProjectDeleteItem(project.id, menu)}
                   </ActionMenu>}
                 </div>
-                {open && <div id={`sidebar-project-conversations-${id}`} className="sidebar__children">
-                  <button type="button" className="sidebar__project-discussion" onClick={() => onOpenProject?.(id)}>讨论会话</button>
-                </div>}
               </div>;
             })}
             {projectScope !== "all" && visibleProjectCount === 0 && <div className="sidebar__empty">没有匹配的项目</div>}
@@ -1744,14 +1776,6 @@ export function Sidebar({
         {compact ? [...footerTools, account] : [account, ...footerTools]}
       </div>
 
-      {discussionMenu && (
-        <SessionContextMenu {...discussionMenu} sessionId={discussionMenu.projectId} sessionTitle="讨论会话"
-          onClose={(restore = true) => {
-            if (restore) discussionMenu.returnFocus.focus({ preventScroll: true });
-            setDiscussionMenu(null);
-          }}
-          onBackup={discussionId => openWorkBackup({ mode: "export", discussionId })} />
-      )}
       {contextMenu && (
         <SessionContextMenu
           x={contextMenu.x}

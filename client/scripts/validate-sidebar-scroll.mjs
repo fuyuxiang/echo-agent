@@ -22,7 +22,7 @@ export async function validateSidebarScroll(page, output) {
       const text = label.querySelector("span");
       const textBox = text.getBoundingClientRect();
       const chevronBox = label.querySelector(".sidebar__chevron").getBoundingClientRect();
-      const firstRowContent = section.querySelector(".sidebar__node-open, .sidebar__conv-title").getBoundingClientRect();
+      const firstRowContent = section.querySelector(".sidebar__node-disclosure > svg, .sidebar__node-open > svg, .sidebar__conv-title").getBoundingClientRect();
       return {
         name: label.textContent,
         left: textBox.left,
@@ -214,23 +214,24 @@ export async function validateSidebarScroll(page, output) {
     await openMore("sidebar-task-list");
     const project = page.locator('[data-catalog-project="sidebar-project-0"]');
     const projectName = project.getByRole("button", { name: /^项目 01/ });
-    assert.equal(await projectName.getAttribute("aria-expanded"), "true");
-    await projectName.focus();
+    const projectDisclosure = project.locator(".sidebar__node-disclosure");
+    assert.equal(await projectDisclosure.getAttribute("aria-expanded"), "true");
+    await projectDisclosure.focus();
     await page.keyboard.press("Enter");
-    assert.equal(await projectName.getAttribute("aria-expanded"), "false");
+    assert.equal(await projectDisclosure.getAttribute("aria-expanded"), "false");
     await page.keyboard.press("Enter");
-    assert.equal(await projectName.getAttribute("aria-expanded"), "true");
+    assert.equal(await projectDisclosure.getAttribute("aria-expanded"), "true");
     assert.equal(await page.locator("#sidebar-task-list").getAttribute("data-catalog-preview"), null);
     assert.equal(await page.locator("#sidebar-project-list .sidebar__children .sidebar__conv").count(), 14);
     assert.equal(await project.locator(".sidebar__children").evaluate(element => getComputedStyle(element).overflowY), "visible");
-    assert.ok(await projectName.evaluate(button => {
+    assert.ok(await projectDisclosure.evaluate(button => {
       const box = button.getBoundingClientRect();
       return button === document.activeElement && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-    }), "Opening conversations keeps the focused project name visible");
+    }), "Opening conversations keeps the disclosure visible");
+    await page.keyboard.press("Tab");
+    assert.ok(await projectName.evaluate(button => button === document.activeElement));
     await page.keyboard.press("Tab");
     assert.ok(await project.getByRole("button", { name: /中新建任务$/ }).evaluate(button => button === document.activeElement));
-    await page.keyboard.press("Tab");
-    assert.ok(await project.getByRole("button", { name: "讨论会话", exact: true }).evaluate(button => button === document.activeElement));
     await page.keyboard.press("Tab");
     assert.match(await page.locator(":focus").getAttribute("aria-label"), /^项目会话 1\b/);
     const lastChild = project.locator(".sidebar__children .sidebar__conv-select").last();
@@ -244,8 +245,8 @@ export async function validateSidebarScroll(page, output) {
     }
     assert.equal(await page.getByRole("button", { name: "项目列表", exact: true }).innerText(), "项目 (18)");
     await page.screenshot({path:join(output,`sidebar-project-children-${height}.png`)});
-    await projectName.click();
-    assert.ok(await projectName.evaluate(button => {
+    await projectDisclosure.click();
+    assert.ok(await projectDisclosure.evaluate(button => {
       const box = button.getBoundingClientRect();
       return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
     }), "Collapsing a scrolled project returns to its heading");

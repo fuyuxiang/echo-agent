@@ -76,7 +76,8 @@ describe("项目工作台的任务与资料", () => {
       models={models} defaultModelId="model-a" onStartConversation={start}
       picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "项目进展" }));
+    fireEvent.click(screen.getByRole("button", { name: "项目更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "项目进展" }));
     const progress = screen.getByRole("dialog", { name: "项目进展" });
     fireEvent.click(within(progress).getByRole("button", { name: "全部任务" }));
     fireEvent.click(screen.getByRole("button", { name: /^修复阻断问题/ }));
@@ -102,9 +103,10 @@ describe("项目工作台的任务与资料", () => {
     render(<ProjectDetailView project={project} initialTab="asset" onBack={vi.fn()} onStartConversation={start}
       models={models} defaultModelId="model-a"
       picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />);
-    fireEvent.click(screen.getByRole("button", { name: "项目进展" }));
+    fireEvent.click(screen.getByRole("button", { name: "项目更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "项目进展" }));
     fireEvent.click(screen.getByRole("button", { name: "用 Echo 整理周报" }));
-    expect(screen.getByRole("tab", { name: "任务会话" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("dialog", { name: "项目进展" })).not.toBeInTheDocument();
     const draft = screen.getByRole("textbox", { name: "输入问题或任务" }) as HTMLTextAreaElement;
     expect(draft.value).toContain("修复阻断问题");
     expect(start).not.toHaveBeenCalled();
@@ -135,7 +137,7 @@ describe("项目工作台的任务与资料", () => {
       sizeBytes: 12,
       updatedAt: new Date().toISOString(),
     }]));
-    await waitFor(() => expect(within(screen.getByRole("tabpanel")).getByRole("button", { name: "report.pdf" })).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByRole("complementary", { name: "资料与成果" })).getByRole("button", { name: "report.pdf" })).toBeInTheDocument());
     expect(useProjectsStore.getState().projects[0].assets).toHaveLength(1);
     await waitFor(() => expect(add).toBeEnabled());
   });
@@ -225,7 +227,8 @@ describe("项目工作台的任务与资料", () => {
         picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "项目设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "项目更多操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "项目设置" }));
     const dialog = within(screen.getByRole("dialog", { name: "项目设置" }));
     expect(dialog.queryByRole("textbox", { name: "项目说明" })).not.toBeInTheDocument();
     expect(dialog.queryByRole("button", { name: /选择项目默认模型/ })).not.toBeInTheDocument();

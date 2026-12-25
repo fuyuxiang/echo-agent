@@ -153,8 +153,8 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "备份项目…" }));
     expect(useWorkBackup.getState().request).toEqual({ mode: "export", projectId: "p" });
     useWorkBackup.setState({ request: null });
-    fireEvent.contextMenu(screen.getByText("讨论会话"));
-    fireEvent.click(screen.getByRole("menuitem", { name: "备份此对话…" }));
+    fireEvent.contextMenu(screen.getByText("官网改版"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "备份本机讨论…" }));
     expect(useWorkBackup.getState().request).toEqual({ mode: "export", discussionId: "p" });
     useWorkBackup.setState({ request: null });
     fireEvent.contextMenu(screen.getByText("首页文案"));
@@ -952,7 +952,7 @@ describe("Sidebar", () => {
 
     render(<Sidebar {...base} />);
 
-    expect(screen.getByRole("button", { name: "客户项目" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "收起客户项目的任务列表" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("项目对话")).toBeInTheDocument();
     const session = screen.getByRole("button", { name: /项目对话 · 等待回答/ });
     expect(session.querySelector("time")).toBeNull();
@@ -963,18 +963,15 @@ describe("Sidebar", () => {
     expect(screen.queryByText("项目对话", { exact: true })).toBeNull();
   });
 
-  it("共享项目没有本机记录时仍可从侧栏进入讨论，建立本机关联后不重复显示", () => {
+  it("共享项目没有本机记录时单击名称即可进入，建立本机关联后只显示一行", () => {
     sharedCatalogReview.enabled = true;
     sharedCatalogReview.projects = [{ id: "remote-1", name: "组织协作项目", goal: "协作", scopeId: "scope", ownerId: "owner", revision: 1, updatedAt: 1, role: "viewer", unreadCount: 3 }];
     const onOpenProject = vi.fn();
     render(<Sidebar {...base} onOpenProject={onOpenProject} onProjectAction={vi.fn()} />);
     const sharedProject = screen.getByRole("button", { name: "组织协作项目" });
-    expect(sharedProject).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("button", { name: /组织协作项目的任务列表/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "组织协作项目 项目操作" })).not.toBeInTheDocument();
     fireEvent.click(sharedProject);
-    expect(screen.queryByRole("button", { name: "讨论会话" })).toBeNull();
-    fireEvent.click(sharedProject);
-    fireEvent.click(screen.getByRole("button", { name: "讨论会话" }));
     expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("shared:remote-1");
     const heading = screen.getByRole("button", { name: "项目列表" });
     expect(within(heading).getByText("项目 (1)", { exact: true })).toBeVisible();
@@ -993,20 +990,22 @@ describe("Sidebar", () => {
     expect(within(menu).queryByRole("menuitem", { name: "删除共享项目" })).not.toBeInTheDocument();
   });
 
-  it("进入新项目讨论时自动展开对应项目，标记项目栏目和当前讨论", () => {
+  it("进入新项目时打开项目栏目并高亮项目名称", () => {
     useSessionsStore.setState({ projectsOpen: false });
     useProjectsStore.setState({ projects: [{
       id: "new-project", name: "新建项目", createdAt: "2026-12-04T00:00:00.000Z",
       connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [], conversations: [],
     }] });
     render(<Sidebar {...base} activeNav="项目" projectView={{ projectId: "new-project", tab: "conversation" }} />);
-    expect(screen.getByRole("button", { name: "新建项目" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "讨论会话" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "新建项目" }).closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
+    const project = screen.getByRole("button", { name: "新建项目" });
+    expect(project).toHaveAttribute("aria-current", "page");
+    expect(project.closest(".sidebar__node")).toHaveClass("sidebar__node--active");
+    expect(screen.queryByRole("button", { name: "项目主页" })).toBeNull();
     expect(screen.getByRole("button", { name: "项目列表" })).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("项目名称展开列表，讨论会话沿用项目入口并按实际页面显示选中", () => {
+  it("项目名单击进入，双击和文件夹按钮独立控制任务列表", async () => {
+    const user = userEvent.setup();
     const onOpenProject = vi.fn();
     const onOpenProjectDraft = vi.fn();
     const onSelect = vi.fn();
@@ -1024,50 +1023,86 @@ describe("Sidebar", () => {
     const props = { ...base, activeNav: "项目", onOpenProject, onOpenProjectDraft, onSelect };
     const { rerender } = render(<Sidebar {...props} />);
     const project = screen.getByRole("button", { name: "客户项目" });
-    expect(project).toHaveAttribute("aria-expanded", "true");
-    expect(within(project.closest(".sidebar__node")!).queryByRole("button", { name: /(?:收起|展开)客户项目对话/ })).toBeNull();
-    fireEvent.click(project);
-    expect(project).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(project);
-    expect(project).toHaveAttribute("aria-expanded", "true");
+    const disclosure = () => screen.getByRole("button", { name: /客户项目的任务列表/ });
+    expect(disclosure()).toHaveAttribute("aria-expanded", "true");
+    expect(disclosure().querySelector(".lucide-folder-open")).toBeInTheDocument();
+    fireEvent.click(disclosure());
+    expect(disclosure()).toHaveAttribute("aria-expanded", "false");
+    expect(disclosure().querySelector(".lucide-folder-closed")).toBeInTheDocument();
     expect(onOpenProject).not.toHaveBeenCalled();
-    const children = document.getElementById("sidebar-project-conversations-project-1")!;
-    const discussion = within(children).getByRole("button", { name: "讨论会话" });
-    expect(within(children).getAllByRole("button")[0]).toBe(discussion);
-    expect(discussion).not.toHaveAttribute("aria-current");
-    expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
-    fireEvent.click(discussion);
-    expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("project-1");
-
-    rerender(<Sidebar {...props} projectView={{ projectId: "project-1", tab: "conversation" }} />);
-    expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
-    expect(discussion).toHaveAttribute("aria-current", "page");
-    expect(discussion).toHaveClass("sidebar__project-discussion--active");
-    expect(screen.getByRole("button", { name: "其他项目" }).closest(".sidebar__node"))
-      .not.toHaveClass("sidebar__node--active");
-    const conversation = within(children).getByRole("button", { name: /^项目任务(?: ·|$)/ });
-    expect(conversation).not.toHaveAttribute("aria-current");
+    expect(screen.queryByRole("button", { name: /^项目任务(?: ·|$)/ })).toBeNull();
+    await user.dblClick(project);
+    expect(disclosure()).toHaveAttribute("aria-expanded", "true");
+    await user.dblClick(project);
+    expect(disclosure()).toHaveAttribute("aria-expanded", "false");
+    expect(onOpenProject).not.toHaveBeenCalled();
+    await user.click(project);
+    await waitFor(() => expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("project-1"));
+    expect(disclosure()).toHaveAttribute("aria-expanded", "false");
 
     rerender(<Sidebar {...props} projectView={{ projectId: "project-1", tab: "overview" }} />);
-    expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
-    expect(discussion).not.toHaveAttribute("aria-current");
+    expect(project.closest(".sidebar__node")).toHaveClass("sidebar__node--active");
+    expect(project).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "其他项目" })).not.toHaveAttribute("aria-current");
+    expect(screen.queryByRole("button", { name: "项目主页" })).toBeNull();
+    fireEvent.click(disclosure());
+    expect(disclosure()).toHaveAttribute("aria-expanded", "true");
+    const children = document.getElementById("sidebar-project-conversations-project-1")!;
+    const conversation = within(children).getByRole("button", { name: /^项目任务(?: ·|$)/ });
+    expect(within(children).getAllByRole("button")[0]).toBe(conversation);
+    expect(conversation).not.toHaveAttribute("aria-current");
+    expect(project).toHaveAttribute("aria-current", "page");
+
     rerender(<Sidebar {...props} activeNav="" projectView={{ projectId: "project-1", tab: "conversation" }} />);
     expect(project.closest(".sidebar__node")).not.toHaveClass("sidebar__node--active");
-    expect(discussion).not.toHaveAttribute("aria-current");
+    expect(project).not.toHaveAttribute("aria-current");
     expect(conversation).toHaveAttribute("aria-current", "page");
     fireEvent.click(conversation);
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("project-session", "/workspace");
     fireEvent.click(screen.getByRole("button", { name: "在客户项目中新建任务" }));
     expect(onOpenProjectDraft).toHaveBeenCalledExactlyOnceWith("project-1");
-    fireEvent.click(project);
-    expect(project).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(disclosure());
+    expect(disclosure()).toHaveAttribute("aria-expanded", "false");
     expect(document.getElementById("sidebar-project-conversations-project-1")).toBeNull();
-    expect(screen.getByRole("button", { name: "其他项目" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("button", { name: /其他项目的任务列表/ })).toBeNull();
     const projectSection = screen.getByRole("button", { name: "项目列表" });
     fireEvent.click(projectSection);
     fireEvent.click(projectSection);
-    expect(screen.getByRole("button", { name: "客户项目" })).toHaveAttribute("aria-expanded", "false");
+    expect(disclosure()).toHaveAttribute("aria-expanded", "false");
     expect(onOpenProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("等待确认单击时，改点会话或切换页面会取消项目跳转，键盘可直接进入", () => {
+    vi.useFakeTimers();
+    try {
+      useProjectsStore.setState({ projects: [{
+        id: "project-1", name: "客户项目", cwd: "/workspace", createdAt: "2026-09-05T00:00:00.000Z",
+        connectors: [], experts: [], skills: [], plans: [], tasks: [], assets: [], members: [],
+        conversations: [{ sessionId: "project-session", title: "项目任务", createdAt: "2026-09-05T00:00:00.000Z" }],
+      }] });
+      const onOpenProject = vi.fn();
+      const onSelect = vi.fn();
+      const props = { ...base, onOpenProject, onSelect };
+      const { rerender } = render(<Sidebar {...props} />);
+      const name = screen.getByRole("button", { name: "客户项目" });
+      const task = screen.getByRole("button", { name: /^项目任务(?: ·|$)/ });
+
+      fireEvent.click(name, { detail: 1 });
+      fireEvent.pointerDown(task, { button: 0 });
+      fireEvent.click(task);
+      act(() => vi.advanceTimersByTime(500));
+      expect(onOpenProject).not.toHaveBeenCalled();
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith("project-session", "/workspace");
+
+      fireEvent.click(name, { detail: 1 });
+      rerender(<Sidebar {...props} activeNav="Echo" />);
+      act(() => vi.advanceTimersByTime(500));
+      expect(onOpenProject).not.toHaveBeenCalled();
+      fireEvent.click(name, { detail: 0 });
+      expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("project-1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("任务会话可选择项目移入，保留原工作目录和会话记录", async () => {
@@ -1520,7 +1555,8 @@ describe("Sidebar", () => {
 
     render(<Sidebar {...base} />);
     expect(screen.queryByText("已收起项目对话")).toBeNull();
-    expect(screen.getByText("暂无项目对话")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "客户项目" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /客户项目的任务列表/ })).toBeNull();
   });
 
   it("项目归档镜像陈旧时以主会话的恢复状态为准", () => {

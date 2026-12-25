@@ -8,6 +8,35 @@ const output = mkdtempSync(join(tmpdir(), 'echo-project-workspace-ui-'));
 console.log(`Screenshots: ${output}`);
 const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/expert-project-review.tsx' });
 let browser;
+const header = page => page.locator('.project-surface-heading');
+const projectAction = async (page, name) => {
+  await header(page).getByRole('button', { name: /更多操作$/ }).click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
+};
+async function checkProjectComposer(page) {
+  const footer = page.locator('.project-home-composer');
+  const card = footer.locator('.echo-composer--compact');
+  await card.waitFor();
+  assert.equal(await footer.locator('.echo-composer__workspace-header, .workspace-picker').count(), 0);
+  await footer.locator('.echo-composer__disclaimer').waitFor();
+  assert.equal(await card.getByRole('textbox', { name: '输入问题或任务' }).getAttribute('placeholder'), '让 Echo 在这个项目里做什么？');
+  assert.equal(await page.getByRole('region', { name: '最近任务', exact: true }).count(), 0);
+  const main = await page.locator('.project-workspace-main').boundingBox();
+  const bounds = await footer.boundingBox();
+  assert.ok(Math.abs(main.y + main.height - bounds.y - bounds.height) <= 1, 'The composer stays at the bottom of the project column');
+}
+
+async function composerGeometry(page, mainSelector, footerSelector) {
+  const main = await page.locator(mainSelector).boundingBox();
+  return page.locator(`${footerSelector} .echo-composer--compact`).evaluate((card, column) => {
+    const { x, width, height, bottom, right } = card.getBoundingClientRect();
+    const { borderRadius, boxShadow } = getComputedStyle(card);
+    return {
+      bounds: [x - column.x, column.x + column.width - right, column.y + column.height - bottom, width, height],
+      borderRadius, boxShadow,
+    };
+  }, main);
+}
 try {
   browser = await (await reviewChromium()).launch({ headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) });
   for (const [width, height] of [[420, 900], [1440, 900], [1280, 720], [1366, 768], [1920, 1080], [1024, 680]]) for (const theme of ['light', 'dark']) {
@@ -19,10 +48,53 @@ try {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=workspace&theme=${theme}`);
       await page.evaluate(async () => {
         const { useProjectsStore } = await import('/src/stores/projects-store.ts');
-        useProjectsStore.getState().setActiveProjectId('review-local-project', false, 'conversation');
+        useProjectsStore.getState().setActiveProjectId('review-local-project', false, 'overview');
       });
       const conversation = page.getByRole('region', { name: '项目对话', exact: true });
       const projectMessage = conversation.getByRole('textbox', { name: '项目消息', exact: true });
+      const composer = page.getByRole('textbox', { name: '输入问题或任务' });
+      await composer.waitFor();
+      assert.equal(await projectMessage.count(), 0);
+      assert.equal(await page.getByRole('tablist', { name: '项目内容' }).count(), 0);
+      await checkProjectComposer(page);
+      if (width === 1280 && theme === 'light') {
+        const beforePalette = await page.locator('.project-home-composer .echo-composer').boundingBox();
+        await composer.fill('/');
+        const palette = page.locator('.project-home-composer .slash-commands');
+        await palette.waitFor();
+        const menu = await palette.boundingBox();
+        assert.ok(menu.y >= 0 && menu.y + menu.height < beforePalette.y, 'The command palette opens above the docked composer');
+        await composer.fill('');
+      }
+      await page.screenshot({ path: join(output, `${width}-${theme}-project-home.png`), fullPage: true });
+      const materialsTrigger = header(page).getByRole('button', { name: '资料与成果' });
+      assert.ok(await materialsTrigger.locator('svg').isVisible(), 'The materials icon remains visible on narrow windows');
+      await materialsTrigger.click();
+      const materials = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '资料与成果', exact: true });
+      await materials.getByRole('button', { name: '需求说明.md', exact: true }).click();
+      await page.getByRole('dialog', { name: '预览：需求说明.md' }).waitFor();
+      if (width >= 880) {
+        await page.getByRole('button', { name: '展开文件预览' }).click();
+        assert.equal(await composer.isVisible(), false);
+        await page.getByRole('button', { name: '还原文件预览' }).click();
+      }
+      await page.getByRole('button', { name: '返回上一级' }).click();
+      await materials.getByRole('button', { name: '关闭资料与成果' }).click();
+      await projectAction(page, '本机讨论');
+      const group = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '本机讨论' });
+      await group.waitFor();
+      const composerBox = await composer.boundingBox();
+      const groupBox = await group.boundingBox();
+      if (width >= 880) {
+        assert.ok(composerBox.x + composerBox.width <= groupBox.x + 1, 'Docked group sits alongside the composer');
+        await checkProjectComposer(page);
+      }
+      else assert.equal(await group.getAttribute('aria-modal'), 'true');
+      if (width >= 880) {
+        await group.getByRole('button', { name: '展开项目群' }).click();
+        assert.equal(await composer.isVisible(), false);
+        await group.getByRole('button', { name: '还原项目群' }).click();
+      }
       await conversation.getByText('本轮验收使用项目需求说明中的三项关键场景。', { exact: true }).waitFor();
       await page.evaluate(() => document.fonts.ready);
       await projectMessage.fill('@Ec');
@@ -46,40 +118,22 @@ try {
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '查看文档 需求说明.md 版本 1');
       await page.screenshot({ path: join(output, `${width}-${theme}-conversation.png`), fullPage: true });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `conversation overflow at ${width}/${theme}`);
-      const chatBeforeDetails = await conversation.boundingBox();
-      const detailsTrigger = page.getByRole('button', { name: '项目详情', exact: true });
-      await detailsTrigger.click();
+      await group.getByRole('button', { name: '讨论详情' }).click();
       const projectDetails = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '项目详情' });
       await projectDetails.getByRole('heading', { name: '项目文档' }).waitFor();
-      const withDetails = await conversation.boundingBox();
-      if (width < 880) assert.deepEqual(withDetails, chatBeforeDetails, 'Drawer keeps discussion width');
-      else assert.equal(Math.round(withDetails.width + (await projectDetails.boundingBox()).width), Math.round(chatBeforeDetails.width), 'Docked panel and discussion share available space');
-      const panelWidth = (await projectDetails.boundingBox()).width;
-      assert.ok(panelWidth >= 280 && panelWidth <= 320, 'Context panel fits the project width');
-      assert.ok(await projectDetails.getByRole('button', { name: '关闭项目详情' }).evaluate(button => button === document.activeElement), 'Drawer close control receives keyboard focus');
-      await page.screenshot({ path: join(output, `${width}-${theme}-conversation-details.png`), fullPage: true });
+      assert.ok(await projectDetails.getByRole('button', { name: '关闭项目详情' }).evaluate(button => button === document.activeElement));
       await page.keyboard.press('Escape');
       await projectDetails.waitFor({ state: 'hidden' });
-      assert.ok(await detailsTrigger.evaluate(button => button === document.activeElement), 'Escape restores details trigger focus');
-      await detailsTrigger.click();
-      if (width < 880) {
-        const overlay = await page.locator('.project-panel-overlay').boundingBox();
-        await page.mouse.click(overlay.x + 4, overlay.y + overlay.height / 2);
-      } else await detailsTrigger.click();
-      await projectDetails.waitFor({ state: 'hidden' });
-      await detailsTrigger.click();
       if (width === 1440 || width === 420) {
-        await projectDetails.getByRole('button', { name: '查看', exact: true }).click();
+        await projectAction(page, '项目设置');
         const settings = page.getByRole('dialog', { name: '项目设置', exact: true });
+        await settings.getByText('高级选项', { exact: true }).click();
         await settings.getByRole('button', { name: '管理项目决定' }).click();
         const decisions = page.getByRole('dialog', { name: /项目决定与经验/ });
         await decisions.getByText(/需求排序统一采用/).first().waitFor();
-        assert.equal(await settings.count(), 0);
-        await page.screenshot({ path: join(output, `${width}-${theme}-decisions.png`), fullPage: true });
         await page.keyboard.press('Escape');
         await decisions.waitFor({ state: 'hidden' });
       }
-      await projectDetails.getByRole('button', { name: '关闭项目详情' }).click();
       if (width === 1280 && theme === 'light') {
         const origin = conversation.locator('[data-msg-id="review-project-topic"]');
         await origin.getByRole('button', { name: '操作 我 的消息' }).click();
@@ -94,30 +148,8 @@ try {
         await page.waitForFunction(() => document.activeElement?.getAttribute('data-msg-id') === 'review-project-topic');
         await origin.getByRole('button', { name: '任务 · 核对讨论中的验收事项' }).waitFor();
       }
-      assert.equal(await page.getByRole('tab', { name: '对话', exact: true }).getAttribute('aria-selected'), 'true');
-      assert.equal(await page.getByRole('tab').count(), 3);
-      if (width === 420) {
-        for (const narrowWidth of [360, 420]) {
-          await page.setViewportSize({ width: narrowWidth, height });
-          const tabs = await page.locator('.pd-tabs').evaluate(nav => {
-            const root = document.documentElement;
-            const originalFont = root.style.fontSize;
-            root.style.fontSize = `${16 * 18 / 13}px`;
-            const bounds = nav.getBoundingClientRect();
-            const buttons = [...nav.querySelectorAll('[role="tab"]')];
-            const result = {
-              fits: buttons.every(button => button.getBoundingClientRect().right <= bounds.right + 1),
-              singleRow: buttons.every(button => button.getBoundingClientRect().top === bounds.top),
-              iconsHidden: buttons.every(button => getComputedStyle(button.querySelector('svg')).display === 'none'),
-            };
-            root.style.fontSize = originalFont;
-            return result;
-          });
-          assert.deepEqual(tabs, { fits: true, singleRow: true, iconsHidden: true }, `Project tabs at ${narrowWidth}px, font 18`);
-        }
-      }
-      const progressButton = page.getByRole('button', { name: '项目进展', exact: true });
-      await progressButton.click();
+      await group.getByRole('button', { name: '关闭本机讨论' }).click();
+      await projectAction(page, '项目进展');
       const progress = page.getByRole('dialog', { name: '项目进展', exact: true });
       const reviewTask = progress.getByRole('region', { name: '待验收' }).getByRole('button', { name: /^竞品分析与产品机会点/ });
       await reviewTask.waitFor();
@@ -151,9 +183,7 @@ try {
       assert.equal(started.args.cwd, '/review/workspace');
       assert.equal(started.args.attachments.length, 1);
       assert.match(started.args.attachments[0], /^\/review\/project-files\//);
-      await page.getByRole('tab', { name: '任务会话', exact: true }).click();
-      await progressButton.click();
-      await progress.getByRole('button', { name: '全部任务', exact: true }).click();
+      await projectAction(page, '全部任务');
       await page.locator('.project-task-row').filter({ hasText: '形成下一季度产品路线图' }).click();
       if (width === 1440 || width === 420) await page.screenshot({ path: join(output, `${width}-${theme}-running.png`), fullPage: true });
       await page.getByRole('button', { name: '暂停任务', exact: true }).click();
@@ -166,7 +196,7 @@ try {
       await page.getByRole('dialog', { name: '确认验收任务？' }).getByRole('button', { name: '确认验收', exact: true }).click();
       await page.getByRole('button', { name: '返回任务列表' }).click();
       await page.getByRole('button', { name: '返回任务会话' }).click();
-      await progressButton.click();
+      await projectAction(page, '项目进展');
       await progress.getByRole('region', { name: '已验收' }).getByRole('button', { name: /^竞品分析与产品机会点/ }).waitFor();
       assert.equal(await progress.getByRole('progressbar').getAttribute('value'), '1');
       await progress.getByRole('button', { name: '关闭项目进展' }).click();
@@ -176,8 +206,7 @@ try {
       await page.getByRole('button', { name: '发布留言' }).click();
       await page.getByText('下周优先验证成果复用流程。', { exact: false }).waitFor();
       await page.getByRole('button', { name: '关闭活动记录' }).click();
-      await detailsTrigger.click();
-      await page.getByRole('button', { name: '管理项目定时工作' }).click();
+      await projectAction(page, '定时工作');
       const schedules = page.getByRole('dialog', { name: '任务：项目定时工作' });
       await schedules.getByRole('button', { name: '新建定时工作' }).click();
       await schedules.getByRole('combobox', { name: '工作类型' }).selectOption('custom');
@@ -204,7 +233,6 @@ try {
       assert.deepEqual(report.skills, []);
       assert.deepEqual(report.connectorIds, []);
       await schedules.getByRole('button', { name: '关闭任务详情' }).click();
-      await projectDetails.getByRole('button', { name: '关闭项目详情' }).click();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `overflow at ${width}/${theme}`);
       assert.deepEqual(errors, []);
       console.log(`PASS ${width}x${height} ${theme}: @Echo → source → versioned preview; task reference; pause; accept; comment; schedule`);
@@ -223,10 +251,17 @@ try {
       const creation = page.getByRole('dialog', { name: '新建项目', exact: true });
       await creation.getByRole('textbox', { name: '项目名称', exact: true }).fill('EchoPilot 产品迭代');
       await creation.getByRole('button', { name: '创建项目', exact: true }).click();
+      await page.getByRole('textbox', { name: '输入问题或任务' }).waitFor();
+      await checkProjectComposer(page);
+      await projectAction(page, '我的工作目录');
+      const directory = page.getByRole('dialog', { name: '我的工作目录' });
+      await directory.getByRole('heading', { name: '项目默认目录' }).waitFor();
+      assert.ok(await directory.getByRole('button', { name: '选择文件夹' }).isVisible());
+      await directory.getByRole('button', { name: '关闭我的工作目录' }).click();
+      await projectAction(page, '本机讨论');
       const discussion = page.getByRole('region', { name: '项目对话', exact: true });
       await discussion.getByRole('heading', { name: '开始项目讨论', exact: true }).waitFor();
       await page.evaluate(() => document.fonts.ready);
-      assert.equal(await page.getByRole('tab', { name: '对话', exact: true }).getAttribute('aria-selected'), 'true');
       const input = discussion.getByRole('textbox', { name: '项目消息', exact: true });
       await discussion.getByRole('button', { name: '提及成员', exact: true }).click();
       assert.equal(await input.inputValue(), '@');
@@ -261,7 +296,7 @@ try {
       await cdp.detach();
       await discussion.locator('.project-conversation__empty').click();
       await page.screenshot({ path: join(output, `${width}-${theme}-empty-discussion.png`), fullPage: true });
-      await page.getByRole('button', { name: '项目详情', exact: true }).click();
+      await page.getByRole('button', { name: '讨论详情', exact: true }).click();
       const details = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '项目详情', exact: true });
       await details.getByRole('heading', { name: '项目文档', exact: true }).waitFor();
       await page.screenshot({ path: join(output, `${width}-${theme}-empty-details.png`), fullPage: true });
@@ -288,25 +323,77 @@ try {
       const sharedText = '这条消息只在组织讨论中显示。';
       await thread.getByText(sharedText).waitFor();
       await input.fill('组织讨论草稿');
-      const personal = page.getByRole('button', { name: '本机讨论', exact: true });
-      await personal.focus();
-      await page.keyboard.press('Enter');
+      await projectAction(page, '本机讨论');
       await thread.getByText(localText).waitFor();
       assert.equal(await thread.getByText(sharedText).count(), 0);
       assert.equal(await input.inputValue(), '');
       await input.fill('本机讨论草稿');
-      await page.getByRole('button', { name: '组织讨论', exact: true }).click();
+      await page.getByRole('button', { name: '切换到项目群', exact: true }).click();
       await thread.getByText(sharedText).waitFor();
       assert.equal(await thread.getByText(localText).count(), 0);
       assert.equal(await input.inputValue(), '组织讨论草稿');
-      await personal.click();
+      await projectAction(page, '本机讨论');
       assert.equal(await input.inputValue(), '本机讨论草稿');
-      await page.getByRole('tab', { name: '任务会话', exact: true }).click();
-      await page.getByRole('tab', { name: '对话', exact: true }).click();
+      await page.getByRole('button', { name: '关闭本机讨论', exact: true }).click();
+      await projectAction(page, '本机讨论');
       await thread.getByText(localText).waitFor();
       assert.equal(await input.inputValue(), '本机讨论草稿');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
       console.log(`PASS ${width}px ${theme}: independent discussion drafts and scope retained across workbench navigation`);
+    } finally { await page.close(); }
+  }
+  for (const width of [420, 1280]) {
+    const page = await browser.newPage({viewport:{width,height:850}});
+    page.setDefaultTimeout(18000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    try {
+      const review = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review?linked=1&discussionScopes=1`;
+      await page.goto(`${review}&surface=projects`);
+      await page.evaluate(async () => {
+        const { useProjectsStore } = await import('/src/stores/projects-store.ts');
+        useProjectsStore.getState().setActiveProjectId('review-local-project', false, 'overview');
+      });
+      await checkProjectComposer(page);
+      await page.evaluate(() => document.fonts.ready);
+      const projectComposer = await composerGeometry(page, '.project-workspace-main', '.project-home-composer');
+      await page.goto(`${review}&surface=project-task`);
+      await page.locator('.chatview__footer .echo-composer--compact').waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      const taskComposer = await composerGeometry(page, '.chatview__main', '.chatview__footer');
+      assert.equal(projectComposer.borderRadius, taskComposer.borderRadius);
+      assert.equal(projectComposer.boxShadow, taskComposer.boxShadow);
+      for (const [i, value] of projectComposer.bounds.entries()) {
+        assert.ok(Math.abs(value - taskComposer.bounds[i]) <= 1,
+          `Project and task input geometry at ${width}px: ${projectComposer.bounds} vs ${taskComposer.bounds}`);
+      }
+      const toggle = page.locator('.session-header').getByRole('button', {name:'项目群'});
+      await toggle.waitFor();
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+      await toggle.click();
+      const group = page.getByRole(width < 880 ? 'dialog' : 'complementary', {name:'项目群',exact:true});
+      const draft = group.getByRole('textbox', {name:'项目消息'});
+      await draft.fill('暂存项目群草稿');
+      const task = await page.locator('.chatview__main').boundingBox();
+      const groupBounds = await group.boundingBox();
+      if (width >= 880) {
+        assert.ok(task.x + task.width <= groupBounds.x + 1, 'Task and project group fit side by side');
+        await group.getByRole('button', {name:'展开项目群'}).click();
+        assert.equal(await page.locator('.chatview__main').isVisible(), false);
+        await group.getByRole('button', {name:'还原项目群'}).click();
+      }
+      await group.getByRole('button', {name:'查看文档 核对资料.md 版本 1'}).click();
+      await page.getByRole('dialog', {name:'预览：核对资料.md'}).getByText('核对资料原文').waitFor();
+      await page.keyboard.press('Escape');
+      await group.waitFor();
+      assert.equal(await draft.inputValue(), '暂存项目群草稿');
+      await page.screenshot({ path: join(output, `${width}-task-project-group.png`), fullPage: true });
+      await group.getByRole('button', {name:'关闭项目群'}).click();
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+      await toggle.click();
+      assert.equal(await draft.inputValue(), '暂存项目群草稿');
+      assert.deepEqual(errors, []);
+      console.log(`PASS ${width}px task workbench group, file preview and draft restore`);
     } finally { await page.close(); }
   }
   console.log(`Screenshots: ${output}`);

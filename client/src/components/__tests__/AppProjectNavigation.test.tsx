@@ -36,6 +36,7 @@ vi.mock("@/components/Sidebar", () => ({Sidebar: (props: ComponentProps<typeof i
 </aside>}));
 vi.mock("@/components/ChatView", async () => {
   const { SessionHeader } = await import("@/components/SessionHeader");
+  const { DeliveryCards } = await import("@/components/DeliveryCards");
   return { ChatView: (props: ComponentProps<typeof import("@/components/ChatView").ChatView>) => <>
     <SessionHeader sessionId={useSessionsStore.getState().currentSessionId!} title={props.title ?? ""}
       projectBreadcrumb={props.projectBreadcrumb} onRename={props.onRename} leading={props.headerLeading}
@@ -48,6 +49,11 @@ vi.mock("@/components/ChatView", async () => {
     <button onClick={() => void props.onSend("微信连接", [])}>发送微信连接指令</button>
     <button onClick={() => void props.onSend("帮我查查有哪些项目", [])}>查询 Echo 项目</button>
     <output data-testid="composer-state">{props.draftOnly ? "只读" : "可编辑"}</output>
+    {props.cwd === "/workspace/output-test" && <DeliveryCards cwd={props.cwd} onOpen={() => {}}
+      files={[{id:"artifact", path:"/workspace/output-test/report.md", title:"report.md", toolCallId:"write",
+        kind:"file", status:"completed", verifiedOutput:true, producedAt:100}]}
+      onSaveProject={props.onSaveProjectArtifact} shareInProjectGroup={props.projectGroup?.canShare} />}
+    {props.projectGroup?.panel?.(false)}
   </> };
 });
 const sessionCatalog = vi.hoisted(() => vi.fn<() => Promise<import("@/lib/types").SessionSummary[]>>());
@@ -80,7 +86,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { usePermissionModeStore } from "@/stores/permission-mode-store";
-import { resetOrgSessionMirror } from "@/stores/org-session-store";
+import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 
 import { usePendingExpertStore } from "@/stores/pending-expert-store";
 const auth = { ready:true,runtimeReady:true,synchronized:true,providers:["model-a"],runtimeModels:["model-a"],defaultModelId:"model-a" };
@@ -116,6 +122,63 @@ async function sendProjectDraft() {
   await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
 }
+
+it("保存任务成果到项目，明确共享后将版本化资料加入群草稿", async () => {
+  await start();
+  const project = useProjectsStore.getState().projects[0];
+  const snapshot = {id:"shared-project", name:"Project", role:"admin", ownerId:"member",
+    scopeId:"scope", goal:"", revision:1, updatedAt:100, members:[], tasks:[], assets:[], decisions:[], events:[]};
+  const document = {id:"shared-report", familyId:"report-family", title:"report.md", version:1, status:"ready", currentDocumentId:"shared-report"};
+  const draftKey = "project-chat:test-account:shared-project";
+  const oldInvoke = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "org_project_request" && args && "action" in args) {
+      switch (args.action) {
+        case "list": return [snapshot];
+        case "snapshot": return snapshot;
+        case "capabilities": return {version:3, taskIdentity:true, projectConversation:true};
+        case "conversation": return {messages:[], experts:[]};
+      }
+    }
+    if (command === "path_stat") return {absolute:"/workspace/output-test/report.md"};
+    if (command === "project_assets_import") return [{name:"report.md", path:"/private/project/report.md", kind:"file", fileRevision:"valid", updatedAt:"2026-01-01"}];
+    if (command === "project_assets_use") return ["/private/project/report.md"];
+    if (command === "org_project_upload") {
+      Object.assign(snapshot, {assets:[document]});
+      return {docId:document.id, familyId:document.familyId};
+    }
+    return oldInvoke(command, args);
+  });
+  const entry = {sessionId:"work-session", title:"生成项目报价", cwd:"/workspace/output-test", currentModelId:"model-a"};
+  vi.mocked(sessionCatalog).mockResolvedValue([entry]);
+  act(() => {
+    useOrgSessionStore.getState().setSession({loggedIn:true, accountId:"test-account", accountGeneration:1});
+    useProjectsStore.setState({projects:[{...project, sharedProjects:{"test-account":snapshot.id},
+      conversations:[{sessionId:entry.sessionId, title:entry.title, createdAt:project.createdAt}]}]});
+    useSessionsStore.getState().setDraft(draftKey, "请同事核对这份结果");
+  });
+  fireEvent.click(screen.getByRole("button", {name:"从侧栏打开项目会话"}));
+  const card = within(await screen.findByRole("group", {name:"本次交付的文件"}));
+  const select = (name: string) => {
+    fireEvent.click(card.getByRole("button", {name:"更多文件操作"}));
+    fireEvent.click(screen.getByRole("menuitem", {name}));
+  };
+  select("保存到项目");
+  await screen.findByText("已保存到项目资料");
+  expect(useProjectsStore.getState().projects[0].assets).toHaveLength(1);
+  expect(invoke).not.toHaveBeenCalledWith("org_project_upload", expect.anything());
+  select("分享到项目群");
+  const confirm = within(screen.getByRole("dialog", {name:"共享「report.md」到项目？"}));
+  expect(invoke).not.toHaveBeenCalledWith("org_project_upload", expect.anything());
+  fireEvent.click(confirm.getByRole("button", {name:"共享并加入草稿"}));
+  await screen.findByText("已添加到项目群草稿");
+  const message = await screen.findByRole("textbox", {name:"项目消息"});
+  expect(message).toHaveValue("请同事核对这份结果");
+  expect(JSON.parse(useSessionsStore.getState().drafts[draftKey + ":attachments"])).toEqual([{id:document.id, title:document.title, version:1}]);
+  expect(useProjectsStore.getState().projects[0].assets).toHaveLength(1);
+  expect(vi.mocked(invoke).mock.calls.filter(([action]) => action === "org_project_upload")).toHaveLength(1);
+  expect(vi.mocked(invoke).mock.calls.some(([, args]) => args && "action" in args && args.action === "sendConversationMessage")).toBe(false);
+});
 
 it("从旧微信会话跳转到同一条 Echo 对话", async () => {
   const history = { sessionId: "work-session", cwd: "/workspace/Assistant/previous", title: "历史助理", currentModelId: "model-a" };
@@ -361,9 +424,10 @@ it("把项目页面的实际位置传到侧栏，离开页面后清理选中位�
   expect(location).toHaveTextContent("project-no-cwd:overview");
   expect(useProjectsStore.getState().activeProjectId).toBeNull();
 
-  fireEvent.click(screen.getByRole("tab", { name: "资料与成果" }));
+  fireEvent.click(screen.getByRole("button", { name: "资料与成果" }));
   expect(location).toHaveTextContent("project-no-cwd:asset");
-  fireEvent.click(screen.getByRole("tab", { name: "对话" }));
+  fireEvent.click(screen.getByRole("button", { name: "Project 更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "本机讨论" }));
   await screen.findByRole("textbox", { name: "项目消息" });
   expect(location).toHaveTextContent("project-no-cwd:conversation");
 
@@ -435,8 +499,9 @@ it("分配默认任务目录失败后显示真实原因和选取现有目录的�
   vi.mocked(client.agentPrepareTaskWorkspace).mockRejectedValueOnce("无法分配默认任务目录：磁盘空间不足");
   fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
   await sendProjectDraft();
-  const error = await screen.findByText(/请选择一个现有文件夹后重试/);
-  expect(error).toHaveAttribute("role", "alert");
+  const recovery = await screen.findByRole("button", { name: "重新选择工作目录" });
+  const error = recovery.closest('[role="alert"]');
+  expect(error).toHaveTextContent("请选择一个现有文件夹后重试");
   expect(error).toHaveTextContent("磁盘空间不足");
   expect(screen.getByRole("textbox", { name: "输入问题或任务" })).toHaveValue("执行项目任务");
   expect(client.agentNewSession).not.toHaveBeenCalled();
@@ -513,9 +578,8 @@ it("权限变化时刷新预览并保留草稿，用户确认后才按新权限�
 it("创建对话期间返回项目列表，迟到结果只注册原项目", async () => {
   await start();
   fireEvent.click(screen.getByRole("button", { name: "查看项目" }));
-  act(() => useProjectsStore.getState().setActiveProjectId("project-no-cwd", false, "conversation"));
+  act(() => useProjectsStore.getState().setActiveProjectId("project-no-cwd", false, "overview"));
   await screen.findByRole("button", { name: "返回项目列表" });
-  fireEvent.click(screen.getByRole("tab", { name: "任务会话" }));
   let finish!: (id: string) => void;
   vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await sendProjectDraft();
@@ -530,8 +594,8 @@ it("创建对话期间返回项目列表，迟到结果只注册原项目", asyn
 });
 
 async function openProjectTasks() {
-  fireEvent.click(await screen.findByRole("button", { name: "我的会话记录" }));
-  fireEvent.click(await screen.findByRole("button", { name: "全部任务" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Project 更多操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "全部任务" }));
 }
 
 it("项目会话保留返回路径，所有入口返回统一任务", async () => {
@@ -557,7 +621,7 @@ it("项目会话保留返回路径，所有入口返回统一任务", async () =
 
   fireEvent.click(within(path).getByRole("button", { name: "Project" }));
   await openProjectTasks();
-  expect(await screen.findByText("验收工作项")).toBeVisible();
+  expect(await within(screen.getByRole("button", { name: /^验收工作项/ })).findByText("验收工作项")).toBeVisible();
   expect(useSessionsStore.getState().drafts["work-session"]).toBe("未发送的会话草稿");
 
   fireEvent.click(screen.getByRole("button", { name: "从侧栏打开项目会话" }));
@@ -584,7 +648,6 @@ it("未进入全局历史首屏的项目任务可以直接验收", async () => {
     sessionId: "earlier-session", cwd: "/workspace/early", title: "早期交付", status: "completed",
   }]);
   fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
-  fireEvent.click(await screen.findByRole("tab", { name: "任务会话" }));
   await openProjectTasks();
   fireEvent.click(screen.getByRole("button", { name: "待审核" }));
   fireEvent.click(await screen.findByRole("button", { name: /早期交付/ }));

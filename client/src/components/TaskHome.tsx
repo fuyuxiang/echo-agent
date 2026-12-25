@@ -5,8 +5,6 @@ type TaskHomeProps = Omit<ComponentProps<typeof Composer>, "compact" | "homeLayo
   hidden?: boolean;
   beforeComposer?: ReactNode;
   afterComposer?: ReactNode;
-  /** Files supplied by the host in addition to the composer's own attachments. */
-  selectedFileCount?: number;
 };
 
 function homePlaceholder(attachmentCount: number): string {
@@ -14,21 +12,18 @@ function homePlaceholder(attachmentCount: number): string {
   return attachmentCount === 1 ? "如何处理此文件？" : "这些文件用来做什么？";
 }
 
-/** Home and project drafts share the same entry UI. Their owners supply the draft and execution scope. */
-export function TaskHome({ hidden, beforeComposer, afterComposer, selectedFileCount = 0, ...composer }: TaskHomeProps) {
+export function TaskHome({ hidden, beforeComposer, afterComposer, ...composer }: TaskHomeProps) {
   return (
     <div className="home" hidden={hidden}>
       <div className="home__inner">
-        <header className="home__header">
-          <h1 className="home__title">今天想完成什么？</h1>
-        </header>
+        <header className="home__header"><h1 className="home__title">今天想完成什么？</h1></header>
         <section className="home__composer-area">
           {beforeComposer}
           <Composer
             {...composer}
             showMeta
             homeLayout
-            placeholder={count => homePlaceholder(count + selectedFileCount)}
+            placeholder={homePlaceholder}
           />
           {afterComposer}
         </section>

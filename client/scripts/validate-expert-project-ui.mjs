@@ -9,27 +9,31 @@ let browser;
 async function openProject(page, id) {
  await page.evaluate(async id => {
   const { useProjectsStore } = await import('/src/stores/projects-store.ts');
-  useProjectsStore.getState().setActiveProjectId(id, false, 'conversation');
+  useProjectsStore.getState().setActiveProjectId(id, false, 'overview');
  }, id);
  const name = id.startsWith('shared:') ? '客户交付' : '产品需求梳理';
  await page.locator('.project-surface-heading').getByRole('heading', { name, exact: true }).waitFor();
- const tabs = page.getByRole('tablist', {name:'项目内容'});
- await tabs.getByRole('tab', {name:'对话', exact:true, selected:true}).waitFor();
- assert.deepEqual(await tabs.getByRole('tab').evaluateAll(items => items.map(item => item.getAttribute('aria-label'))), ['对话','任务会话','资料与成果']);
+ await page.getByRole('textbox', { name: '输入问题或任务' }).waitFor();
+}
+async function projectAction(page,name) {
+ await page.locator('.project-surface-heading').getByRole('button',{name:/更多操作$/}).click();
+ await page.getByRole('menuitem',{name,exact:true}).click();
 }
 async function openParticipants(page) {
- await page.getByRole('button',{name:'项目详情',exact:true}).click();
+ if (!(await page.getByRole('button',{name:'邀请同事',exact:true}).isVisible())) {
+  await page.getByRole('button',{name:'项目群',exact:true}).click();
+  await page.getByRole('button',{name:'项目成员',exact:true}).click();
+ }
  await page.getByRole('button',{name:'邀请同事',exact:true}).click();
 }
 async function closeParticipants(page) {
  await page.getByRole('button',{name:'关闭参与者'}).click();
- const close=page.getByRole('button',{name:'关闭项目详情',exact:true});
- if(await close.isVisible()) await close.click();
+ for (const name of ['关闭项目详情','关闭项目群']) {
+  const close=page.getByRole('button',{name,exact:true});
+  if(await close.isVisible()) await close.click();
+ }
 }
-async function openTasks(page) {
- await page.getByRole('button',{name:'项目进展',exact:true}).click();
- await page.getByRole('dialog',{name:'项目进展'}).getByRole('button',{name:'全部任务',exact:true}).click();
-}
+const openTasks=page=>projectAction(page,'全部任务');
 try {
  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
  for(const width of [420,1280])for(const theme of ['light','dark']){
@@ -54,8 +58,6 @@ try {
   await page.getByText('从侧边栏打开或新建项目。', {exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'新建团队项目'}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-projects.png`),fullPage:true});
   await openProject(page, 'review-local-project');
-  const details = page.locator('.project-surface-heading').getByRole('button',{name:'项目详情',exact:true});
-  assert.equal(await details.getAttribute('aria-pressed'),'false');
   await openParticipants(page);
   await page.getByRole('button',{name:'开启协作并选择共享内容'}).click();
   await page.getByRole('checkbox',{name:'任务：梳理需求'}).check();await page.getByRole('checkbox',{name:'需求说明.md'}).check();
@@ -66,10 +68,12 @@ try {
   await page.getByRole('combobox',{name:'李明的项目权限'}).waitFor();
   await page.screenshot({path:join(output,`${width}-${theme}-participants.png`),fullPage:true});
   await closeParticipants(page);
-  await page.getByRole('tab',{name:'任务会话',exact:true}).click();
-  await page.getByRole('heading',{name:'今天想完成什么？',exact:true}).waitFor();
-  await page.locator('.echo-composer__workspace-header').getByRole('button',{name:/工作目录：.*workspace/}).waitFor();
-  await page.locator('.echo-composer--home').getByRole('textbox',{name:'输入问题或任务'}).waitFor();
+  await page.getByRole('textbox',{name:'输入问题或任务'}).waitFor();
+  await page.locator('.project-home-composer .echo-composer--compact').getByRole('textbox',{name:'输入问题或任务'}).waitFor();
+  await projectAction(page,'我的工作目录');
+  const directory=page.getByRole('dialog',{name:'我的工作目录'});
+  await directory.getByRole('button',{name:'选择文件夹'}).waitFor();
+  await directory.getByRole('button',{name:'关闭我的工作目录'}).click();
   assert.equal(await page.locator('.project-task-row').count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-task-home.png`),fullPage:true});
   await openTasks(page);
@@ -77,7 +81,7 @@ try {
   assert.equal(await page.locator('.project-task-row').filter({hasText:'梳理需求'}).count(),1);
   assert.equal(await page.getByRole('button',{name:'共享工作区',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'我的工作',exact:true}).count(),0);
-  assert.equal(await page.getByRole('tablist',{name:'项目内容'}).getByRole('tab').count(),3);
+  assert.equal(await page.getByRole('tablist',{name:'项目内容'}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-tasks.png`),fullPage:true});
   await page.locator('.project-task-row').filter({hasText:'梳理需求'}).click();
   await page.getByRole('region',{name:'任务：梳理需求'}).waitFor();
@@ -98,7 +102,7 @@ try {
   await selection.waitFor({state:'hidden'});
   assert.equal(await page.evaluate(()=>window.reviewCalls.filter(c=>c.command==='org_project_request'&&c.args.action==='createTask').length),taskCreatesBefore);
   await closeParticipants(page);
-  await page.getByRole('tab',{name:'资料与成果',exact:true}).click();
+  await page.getByRole('button',{name:'资料与成果',exact:true}).click();
   assert.equal(await page.locator('.project-material-row').filter({hasText:'需求说明.md'}).count(),1);
   await page.locator('.project-material-row').filter({hasText:'需求说明.md'}).getByText(/项目成员可见.*v1.*已就绪/).waitFor();
   await page.screenshot({path:join(output,`${width}-${theme}-materials.png`),fullPage:true});
@@ -107,21 +111,24 @@ try {
   assert.equal(await page.locator('.project-unified-materials').evaluate(el=>el.scrollWidth>el.clientWidth+1),false,`${width} ${theme}: workspace files overflow`);
   await page.locator('.project-surface-heading').getByRole('button',{name:'产品需求梳理 更多操作',exact:true}).click();
   await page.getByRole('menuitem',{name:'项目设置',exact:true}).click();
-  assert.equal(await page.locator('.project-settings-advanced').getAttribute('open'),null);
+  assert.equal(await page.locator('.project-settings-advanced').first().getAttribute('open'),null);
+  await page.getByText('高级选项',{exact:true}).click();
   await page.getByRole('button',{name:'选择技能',exact:true}).waitFor();
   await page.screenshot({path:join(output,`${width}-${theme}-project-settings.png`),fullPage:true});
   await page.getByRole('button',{name:'关闭项目设置'}).click();
   await openProject(page, 'shared:00000000-0000-4000-8000-000000000002');
+  const group=page.getByRole('button',{name:'项目群',exact:true});
+  assert.equal(await group.getAttribute('aria-expanded'),'false');
+  await group.click();
   await page.getByText('这条消息只在组织讨论中显示。',{exact:true}).first().waitFor();
-  assert.equal(await details.getAttribute('aria-pressed'),'false');
-  await details.click();
+  await page.getByRole('button',{name:'项目成员',exact:true}).click();
   const panel=page.getByRole(width < 900 ? 'dialog':'complementary',{name:'项目详情',exact:true});
   await panel.getByRole('heading',{name:/项目成员/}).waitFor();
   await page.screenshot({path:join(output,`${width}-${theme}-viewer-project-details.png`),fullPage:true});
   await panel.getByRole('button',{name:'关闭项目详情',exact:true}).click();
   await openTasks(page);
   assert(await page.getByRole('button',{name:'添加待办',exact:true}).isDisabled());
-  await page.getByRole('button',{name:'问项目',exact:true}).click();
+  await projectAction(page,'问项目');
   const questions=page.getByRole('dialog',{name:'问项目',exact:true});
   await questions.getByRole('button',{name:'新成员快速了解项目',exact:true}).click();
   await questions.getByLabel('项目问答结果').waitFor();
@@ -144,8 +151,7 @@ try {
       });
  await offline.getByRole('textbox',{name:'项目名称',exact:true}).fill('离线个人项目');
  await offline.getByRole('button',{name:'创建项目',exact:true}).click();
- await offline.getByRole('tab',{name:'对话',exact:true,selected:true}).waitFor();
- await offline.getByRole('button',{name:'项目详情',exact:true}).click();
+ await offline.getByRole('textbox',{name:'输入问题或任务'}).waitFor();
  await offline.getByRole('button',{name:'邀请同事',exact:true}).waitFor();
  assert(await offline.evaluate(()=>window.reviewCalls.some(call=>call.command==='projects_save'&&call.args.projects.some(project=>project.name==='离线个人项目'))));
  assert.deepEqual(offlineErrors,[]);await offline.close();

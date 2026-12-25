@@ -2,10 +2,49 @@ import { invoke } from "@tauri-apps/api/core";
 import { flushProjectPersistence, useProjectsStore, type AssetItem } from "@/stores/projects-store";
 import { authorizeDocumentArtifact, type TaskArtifact } from "./artifact-catalog";
 import { authorizeArtifactFile, isUnauthorizedPathError } from "./artifact-access";
-import { projectAssetsImport } from "./agent-client";
+import { projectAssetsImport, projectAssetsUse } from "./agent-client";
+import { withProjectAssetSharing } from "./project-asset-sharing";
+import { isProjectOriginVisible } from "./project-tasks";
+import { teamProjectUpload, type SharedAsset, type TeamProjectOperation } from "./team-project-client";
 
 export function isPersonalProjectDocument(asset: AssetItem) {
   return !asset.originShared && (asset.localDocumentSource === true || !Object.keys(asset.sharedAssets ?? {}).length);
+}
+
+export async function authorizeProjectCopy(projectId: string, path: string, revision?: string) {
+  const [granted] = revision
+    ? await projectAssetsUse(projectId, [path], "share", { [path]: revision })
+    : await projectAssetsUse(projectId, [path], "share");
+  if (!granted) throw new Error("文件副本授权尚未完成");
+  return granted;
+}
+
+export function shareProjectAsset(projectId: string, account: string, sharedId: string, asset: AssetItem,
+  identity: TeamProjectOperation, assertWritable: () => void, previous?: SharedAsset) {
+  if (!asset.path || asset.kind !== "file") throw new Error("文件副本未就绪");
+  const path = asset.path;
+  return withProjectAssetSharing(projectId, account, sharedId, asset.id, async () => {
+    const check = () => {
+      identity.assertCurrent();
+      assertWritable();
+      const live = useProjectsStore.getState().projects.find(p => p.id === projectId)?.assets.find(a => a.id === asset.id);
+      if (!live || live.path !== path || live.fileRevision !== asset.fileRevision || !isProjectOriginVisible(live.originShared, account, sharedId)) {
+        throw new Error("文件副本已变化或不可访问，请重新选择");
+      }
+      return live.sharedAssets?.[account];
+    };
+    const link = check();
+    if (link?.projectId === sharedId && link.documentId) return link;
+    await flushProjectPersistence();
+    check();
+    const granted = await authorizeProjectCopy(projectId, path, asset.fileRevision);
+    check();
+    const result = await teamProjectUpload(sharedId, granted, previous, identity);
+    identity.assertCurrent();
+    const linked = { projectId: sharedId, documentId: result.docId, familyId: result.familyId ?? previous?.familyId };
+    await useProjectsStore.getState().linkSharedAsset(projectId, asset.id, account, linked);
+    return linked;
+  });
 }
 
 export async function importProjectOutput(projectId: string, output: TaskArtifact, originShared?: AssetItem["originShared"]): Promise<AssetItem | undefined> {

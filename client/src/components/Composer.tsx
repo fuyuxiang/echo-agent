@@ -179,8 +179,6 @@ export function Composer({
   onSelectWorkspace,
   automaticWorkspace,
   defaultWorkspaceCwd,
-  projectWorkspaceDefault,
-  workspaceError,
   // Seed text (from HomePage chips). Consumed once, then cleared via callback.
   initialText,
   onInitialTextConsumed,
@@ -300,8 +298,6 @@ export function Composer({
   onSelectWorkspace?: (cwd: string, trigger?: HTMLButtonElement | null) => void;
   automaticWorkspace?: boolean;
   defaultWorkspaceCwd?: string;
-  projectWorkspaceDefault?: { cwd?: string };
-  workspaceError?: string;
   /** Optional initial text to seed the input (one-shot, then cleared). */
   initialText?: string;
   onInitialTextConsumed?: () => void;
@@ -614,7 +610,6 @@ export function Composer({
     if (skillEditor.current) skillEditor.current.setSelection(start, end);
     else ref.current?.setSelectionRange(start, end);
   };
-  const workspaceErrorId = useId();
   const predictionDescriptionId = useId();
   useEffect(() => {
     if (focusRequest) inputElement()?.focus();
@@ -696,7 +691,7 @@ export function Composer({
   }, [resizeComposer, usesSkillEditor]);
 
   const workspaceUnavailable = workspaceStatus !== "ready";
-  const catalogCwd = workspaceUnavailable ? undefined : cwd || projectWorkspaceDefault?.cwd || defaultWorkspaceCwd;
+  const catalogCwd = workspaceUnavailable ? undefined : cwd || defaultWorkspaceCwd;
   const draftCatalog = useRef(workspaceStatus);
   const loadDraftSkillLabels = async (value: string) => {
     if (workspaceStatus === "checking" || !/(?:^|\s)\/[^\s/]/.test(value) || !slashCommandsEnabled) return;
@@ -1157,7 +1152,7 @@ export function Composer({
   const workspacePickingRef = useRef(false);
   const selectWorkspace = (next: string, trigger?: HTMLButtonElement | null) => {
     // Project drafts already own this confirmation with their project scope.
-    if (projectWorkspaceDefault || next === (automaticWorkspace ? "" : cwd || "") || !hasRelativeWorkspaceMention(textRef.current)) {
+    if (next === (automaticWorkspace ? "" : cwd || "") || !hasRelativeWorkspaceMention(textRef.current)) {
       onSelectWorkspace?.(next, trigger);
       return;
     }
@@ -1597,18 +1592,13 @@ export function Composer({
       onSelectWorkspace={selectWorkspace}
       automaticWorkspace={automaticWorkspace}
       defaultWorkspaceCwd={defaultWorkspaceCwd}
-      projectDefault={projectWorkspaceDefault}
       selectionKey={draftKey}
-      workspaceErrorId={workspaceError ? workspaceErrorId : undefined}
       disabled={composerUnavailable || disabled || sending}
       onBusyChange={busy => { workspacePickingRef.current = busy; setWorkspacePicking(busy); }}
       emptyLabel={homeLayout ? "选择工作区" : undefined}
     />
   );
   const workspaceInHeader = homeLayout && Boolean(workspacePicker);
-  const workspaceNotice = workspaceError && (
-    <p id={workspaceErrorId} role="alert" className="echo-composer-meta__workspace-error">{workspaceError}</p>
-  );
   const slashCommands = slashCommandsEnabled && apiReady && !streaming && workspaceStatus !== "checking" && (
     <SlashCommands
       ref={slashCommandsRef}
@@ -1632,7 +1622,6 @@ export function Composer({
       {Object.keys(storageErrors).length > 0 && <div role="alert" className="composer-storage-error">本机保存失败，当前输入仍保留在窗口中。请先复制内容或到「设置 → 数据管理 → 完整数据备份与恢复」导出备份，再重试保存。{Object.values(storageErrors)[0]}</div>}
       {workspaceInHeader && <div className="echo-composer__workspace-header">
         {workspacePicker}
-        {workspaceNotice}
       </div>}
       <section
         ref={composerRef}
@@ -1893,7 +1882,6 @@ export function Composer({
                 <PermissionPicker onToast={onToast} sessionId={commandSessionId}
                   deferred={workspaceUnavailable}
                   disabled={draftOnly || composerUnavailable || permissionDisabled} />
-                {!workspaceInHeader && workspaceNotice}
               </div>
             )}
             {permissionInline && (permissionControl ?? <PermissionPicker onToast={onToast} sessionId={commandSessionId} deferred={workspaceUnavailable} />)}

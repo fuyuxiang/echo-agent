@@ -228,7 +228,6 @@
 .echo-composer__footer { justify-content: space-between; min-height: 36px; gap: 2px 8px; }
 .echo-composer__context { flex: 1 1 auto; }
 .echo-composer-meta { flex: 0 1 auto; }
-.echo-composer-meta:has(.echo-composer-meta__workspace-error) { flex-basis: 100%; }
 .composer-primary-tools { margin-inline-start: auto; justify-content: flex-end; }
 .composer-primary-tools .model-selector { min-width: 0; }
 .composer-primary-tools .model-selector__trigger { max-width: 100%; min-width: 0; }

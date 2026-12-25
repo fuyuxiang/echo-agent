@@ -5,8 +5,12 @@ import { assistantChatUpdates, assistantChatVisible, assistantLegacyMessages, as
 import { bindTeamProjectSession, canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, teamProjectRequest, type OpenTeamExecution, type TeamProjectSnapshot, type StartTeamWork } from "@/lib/team-project-client";
 import { useHasProjectReminders, useProjectReminders } from "@/lib/project-reminders";
 import { ProjectSessionNotice } from "./components/ProjectSessionNotice";
-import { projectSharingAccount, projectVisibleToAccount, sharedProjectId } from "@/lib/project-sharing";
+import { projectSharingAccount, projectVisibleToAccount, sharedProjectId, useSharedProjectSummary } from "@/lib/project-sharing";
 import { canOpenProjectSession } from "@/lib/project-session-visibility";
+import { importProjectOutput, shareProjectAsset } from "@/lib/project-files";
+import { loadTeamProjectSnapshot } from "@/lib/use-project-workspace";
+import { touchDraft } from "@/lib/draft-lifecycle";
+import type { SaveProjectArtifact } from "./components/DeliveryCards";
 import { localProjectMemory, teamProjectMemory, type ProjectMemorySelection } from "@/lib/project-memory";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
 import { documentEditPrompt, forgetDocumentSessions, refreshDocumentEdit, type DocumentEditContext } from "@/lib/document-workspace";
@@ -172,7 +176,7 @@ import { useUpdateStore } from "./stores/update-store";
 import { useOrgSessionStore } from "./stores/org-session-store";
 import { useKnowledgeStore } from "./stores/knowledge-store";
 import { listenOrgSessionChanged } from "./lib/org-client";
-import { indexTaskArtifacts } from "./lib/artifact-catalog";
+import { indexTaskArtifacts, isTaskArtifact } from "./lib/artifact-catalog";
 import {
   EXPERT_PERSONA_BEGIN,
   EXPERT_PERSONA_END,
@@ -205,6 +209,7 @@ import {
 } from "./lib/session-control";
 
 const ChatView = lazy(() => import("./components/ChatView").then((module) => ({ default: module.ChatView })));
+const ProjectTaskGroup = lazy(() => import("./components/ProjectDetailView").then(module => ({ default: module.ProjectTaskGroup })));
 import { GroupActionsHost } from "./features/groups/GroupActions";
 const GroupChat = lazy(() => import("./features/groups/GroupChat").then(module => ({ default: module.GroupChat })));
 const SettingsPanel = lazy(() => import("./components/SettingsPanel").then((module) => ({ default: module.SettingsPanel })));
@@ -501,7 +506,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const pendingHistoryModels = useRef(new Map<string, string>());
   const workspaceContinuations = useRef(new Map<string, { destination: string; requestId: string }>());
   const [subagentTrail, setSubagentTrail] = useState<SubagentReturnPoint[]>([]);
-  const [projectWorkItemSource, setProjectWorkItemSource] = useState<{ projectId: string; sessionId: string } | null>(null);
+  const [taskProjectGroup, setTaskProjectGroup] = useState<string>();
   const [subagentScrollRestore, setSubagentScrollRestore] = useState<SubagentScrollRestore | null>(null);
   const subagentRestoreSequenceRef = useRef(0);
   const [conversationNavigation, setConversationNavigation] = useState<ConversationNavigationRequest | null>(null);
@@ -1619,17 +1624,85 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     ? state.projects.find(project => projectOwnsSession(project, currentSessionId))
     : undefined);
   const projectAccount = useOrgSessionStore(state => state.session?.loggedIn ? projectSharingAccount(state.session) : undefined);
+  const groupProjectId = currentProject && projectAccount ? sharedProjectId(currentProject, projectAccount) : undefined;
+  const organizationRevision = useOrgSessionStore(state => state.boundaryRevision);
+  const taskGroupScope = groupProjectId ? JSON.stringify([currentProject?.id, groupProjectId, organizationRevision]) : undefined;
+  const groupProject = useSharedProjectSummary(groupProjectId);
+  const closeTaskProjectGroup = useCallback(() => setTaskProjectGroup(undefined), []);
   useLayoutEffect(() => {
     if (currentSessionId && !canOpenProjectSession(currentProject, currentSessionId, projectAccount, currentEntry?.projectAccount)) {
       ++selectionGenerationRef.current;
       sessionsStore.getState().setCurrent(null);
       sessionStore.getState().reset();
-      setProjectWorkItemSource(null);
+      closeTaskProjectGroup();
     }
-  }, [currentSessionId, currentEntry?.projectAccount, currentProject, projectAccount, sessionsStore, sessionStore]);
+  }, [closeTaskProjectGroup, currentSessionId, currentEntry?.projectAccount, currentProject, projectAccount, sessionsStore, sessionStore]);
   const currentTitle = currentProject
     ? projectSessionTitle(currentEntry?.title, currentProject.conversations.find(item => item.sessionId === currentSessionId)?.title)
     : currentEntry?.title || "";
+  const { confirm: confirmProjectArtifact, dialog: projectArtifactDialog } = useAppDialog(currentSessionId);
+  const savingProjectOutput = useRef(false);
+  const saveProjectArtifact: SaveProjectArtifact = (file, shareInGroup = false) => {
+    if (savingProjectOutput.current || !currentProject || !currentSessionId || !currentEntry?.cwd
+      || file.removed || !isTaskArtifact(file, currentEntry.cwd)) return;
+    const projectId = currentProject.id;
+    const sessionId = currentSessionId;
+    const cwd = currentEntry.cwd;
+    const updatedAt = file.producedAt ?? (Date.parse(currentEntry.updatedAt ?? "") || Date.now());
+    const check = () => {
+      const project = useProjectsStore.getState().projects.find(item => item.id === projectId);
+      const org = useOrgSessionStore.getState();
+      const account = org.session?.loggedIn ? projectSharingAccount(org.session) : undefined;
+      if (org.boundaryRevision !== organizationRevision || !project || !projectOwnsSession(project, sessionId)
+        || !canOpenProjectSession(project, sessionId, account, currentEntry?.projectAccount)) {
+        throw new Error("项目或账号已变化，请重新打开任务后重试");
+      }
+      if (shareInGroup && (!account || !groupProjectId || sharedProjectId(project, account) !== groupProjectId)) {
+        throw new Error("项目群不可用，请重新打开项目");
+      }
+    };
+    savingProjectOutput.current = true;
+    void (async () => {
+      const name = file.path.split(/[\\/]/).pop() || file.title;
+      if (shareInGroup && !await confirmProjectArtifact({
+        title: `共享「${name}」到项目？`,
+        description: "文件会上传到共享项目资料，并加入项目群草稿。核对后可在群里发送。",
+        confirmLabel: "共享并加入草稿",
+      })) return;
+      check();
+      const identity = shareInGroup ? captureTeamProjectOperation() : undefined;
+      if (identity && groupProjectId) {
+        const snapshot = await loadTeamProjectSnapshot(groupProjectId, identity);
+        if (!canEditTeamProject(snapshot.role)) throw new Error("当前账号没有共享成果的权限");
+        check();
+      }
+      const asset = await importProjectOutput(projectId, { ...file, sessionId, sessionTitle: currentTitle, cwd, updatedAt });
+      if (!asset) return;
+      check();
+      if (identity && groupProjectId && projectAccount) {
+        const link = await shareProjectAsset(projectId, projectAccount, groupProjectId, asset, identity, check);
+        const snapshot = await loadTeamProjectSnapshot(groupProjectId, identity);
+        check();
+        if (!canEditTeamProject(snapshot.role)) throw new Error("文件已保存在项目资料，当前账号没有发群消息的权限");
+        const document = snapshot.assets.find(item => item.id === link.documentId && (!item.currentDocumentId || item.currentDocumentId === item.id));
+        if (!document) throw new Error("共享文件版本已变化，请在项目资料中核对后引用");
+        const key = `project-chat:${projectAccount}:${groupProjectId}:attachments`;
+        const store = sessionsStore.getState();
+        let attachments: import("./lib/project-conversation").ProjectChatAttachment[] = [];
+        try {
+          const value: unknown = JSON.parse(store.drafts[key] ?? "[]");
+          if (Array.isArray(value)) attachments = value.filter(item => typeof item?.id === "string" && typeof item?.title === "string");
+        } catch { /* Replace invalid optional attachment state. */ }
+        if (!attachments.some(item => item.id === link.documentId)) {
+          if (attachments.length >= 10) throw new Error("文件已共享，群草稿已满。移除一份附件后可从项目资料引用。");
+          touchDraft(key);
+          store.setDraft(key, JSON.stringify([...attachments, { id: document.id, title: document.title, version: document.version }]));
+        }
+        setTaskProjectGroup(taskGroupScope);
+        showToast("已添加到项目群草稿");
+      } else showToast("已保存到项目资料");
+    })().catch(error => showToast(friendlyError(error))).finally(() => { savingProjectOutput.current = false; });
+  };
   const activeSessionCwd = currentEntry?.cwd;
   const assistantWorkspaceCandidate = /(?:^|[\\/])Assistant[\\/][^\\/]+$/.test(activeSessionCwd ?? "");
   useEffect(() => {
@@ -1894,7 +1967,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     requestAnimationFrame(() => document.getElementById("sidebar-projects-heading")?.focus());
   };
   const handleOpenProjects = () => navigate("项目", showProjectList);
-  const handleOpenProject = (projectId: string, focusDraft = false, tab: ProjectTab = focusDraft ? "overview" : "conversation") => {
+  const handleOpenProject = (projectId: string, focusDraft = false, tab: ProjectTab = "overview") => {
     navigate("项目", () => useProjectsStore.getState().setActiveProjectId(projectId, focusDraft, tab));
   };
 
@@ -2972,9 +3045,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       if (intent?.kind !== "search") setSearchOpen(false);
     }
     if (intent?.kind === "project-work-item") {
-      setProjectWorkItemSource({ projectId: intent.projectId, sessionId });
+      if (project && account && projectView?.projectId === project.id && projectView.tab === "conversation") {
+        const id = sharedProjectId(project, account);
+        if (id) setTaskProjectGroup(JSON.stringify([project.id, id, useOrgSessionStore.getState().boundaryRevision]));
+      }
     } else if (!isSubagentNavigation && !refreshingFocusedSession) {
-      setProjectWorkItemSource(null);
+      closeTaskProjectGroup();
     }
     if (intent?.kind === "subagent") {
       const point = { ...intent.source, childSessionId: sessionId };
@@ -3747,7 +3823,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
 
       // Open only if this creation still owns the navigation intent.
       if (selectionGenerationRef.current === creation.selection) {
-        setProjectWorkItemSource(options.sourceTab === "task" ? { projectId, sessionId } : null);
+        closeTaskProjectGroup();
         setPlaceholderView(null);
         setCurrentModelId(modelId);
         sessionsStore.getState().setCurrent(sessionId);
@@ -3895,7 +3971,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       identity.assertCurrent();
       sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectAccount: account, currentModelId: actualModel, permissionMode, status: "working" });
       if (!capability?.autoGrant && selectionGenerationRef.current === selection) {
-        if (localProject) setProjectWorkItemSource({ projectId: localProject.id, sessionId });
+        const groupScope = localProject && JSON.stringify([localProject.id, project.id, useOrgSessionStore.getState().boundaryRevision]);
+        if (groupScope && (taskProjectGroup === groupScope || projectView?.projectId === localProject.id && projectView.tab === "conversation")) {
+          setTaskProjectGroup(groupScope);
+        } else closeTaskProjectGroup();
         sessionsStore.getState().setCurrent(sessionId); sessionStore.getState().setSession(sessionId); setCurrentModelId(actualModel); setPlaceholderView(null);
       }
       if (!beginAgentTurn({ sessionId, promptText: prompt, displayText: task.title, attachments, allowBackgroundSession: true })) throw new Error("执行未能发送，请重新打开执行后重试");
@@ -4216,9 +4295,22 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                     name: currentProject.name,
                     onOpenProjects: handleOpenProjects,
                     onOpenProject: () => handleOpenProject(currentProject.id, false,
-                      projectWorkItemSource?.projectId === currentProject.id && projectWorkItemSource.sessionId === currentSessionId
-                        ? "task" : "overview"),
+                      taskGroupScope && taskProjectGroup === taskGroupScope ? "conversation" : "overview"),
                   } : undefined}
+                  projectGroup={currentProject && taskGroupScope && !viewingAssistant ? {
+                    unread: groupProject?.unreadCount ?? 0,
+                    canShare: !groupProject || canEditTeamProject(groupProject.role),
+                    onToggle: () => setTaskProjectGroup(previous => previous === taskGroupScope ? undefined : taskGroupScope),
+                    onClose: closeTaskProjectGroup,
+                    panel: taskProjectGroup === taskGroupScope ? drawer => <ProjectTaskGroup key={taskGroupScope} project={currentProject} embeddedDrawer={drawer}
+                      onBack={closeTaskProjectGroup} onCloseEmbeddedGroup={closeTaskProjectGroup}
+                      onOpenEmbeddedDraft={() => handleOpenProject(currentProject.id, true)}
+                      onOpenProjectWorkItemSession={placeholderProps.onOpenProjectWorkItemSession}
+                      onOpenTeamExecution={handleOpenTeamExecution} onStartTeamWork={handleStartTeamWork}
+                      onStartConversation={handleStartProjectConversation} models={models} defaultModelId={currentModelId}
+                      onOpenOrganization={() => handleNavigate("组织")} onToast={showToast} /> : undefined,
+                  } : undefined}
+                  onSaveProjectArtifact={currentProject && !viewingAssistant ? saveProjectArtifact : undefined}
                   attentionRequest={trayAttention?.sessionId === currentSessionId ? trayAttention.sequence : undefined}
                   notice={<>
                     {modelCatalogNotice}
@@ -4449,6 +4541,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       </Suspense>
       <GroupActionsHost onFeedback={showActionToast} />
       {automationExitDialog}
+      {projectArtifactDialog}
     </div>
     </SessionWorkspaceContext.Provider>
     </ModelCatalogContext.Provider>

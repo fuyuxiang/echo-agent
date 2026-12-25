@@ -105,6 +105,8 @@ export function useModalFocus<T extends HTMLElement>(
   returnFocus?: HTMLElement | null,
   /** A durable control when the action removed the original invoker. */
   fallbackFocus?: () => HTMLElement | null,
+  /** Composite inputs may dismiss their own inline suggestions first. */
+  ownsEscape?: (target: EventTarget | null) => boolean,
 ): RefObject<T> {
   const containerRef = useRef<T>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -112,6 +114,8 @@ export function useModalFocus<T extends HTMLElement>(
   onEscapeRef.current = onEscape;
   const fallbackFocusRef = useRef(fallbackFocus);
   fallbackFocusRef.current = fallbackFocus;
+  const ownsEscapeRef = useRef(ownsEscape);
+  ownsEscapeRef.current = ownsEscape;
 
   useEffect(() => {
     if (!open) return;
@@ -140,7 +144,7 @@ export function useModalFocus<T extends HTMLElement>(
       if (event.key === "Escape") {
         // A selector opened by this modal gets first refusal, including when
         // its options live in a portal. One Escape dismisses only that layer.
-        if (transient) return;
+        if (transient || ownsEscapeRef.current?.(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();

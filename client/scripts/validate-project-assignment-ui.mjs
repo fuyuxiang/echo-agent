@@ -9,8 +9,8 @@ console.log('Screenshots:', output);
 const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/expert-project-review.tsx' });
 let browser;
 async function openTasks(page) {
-  await page.getByRole('button', { name: '项目进展', exact: true }).click();
-  await page.getByRole('dialog', { name: '项目进展' }).getByRole('button', { name: '全部任务', exact: true }).click();
+  await page.locator('.project-surface-heading').getByRole('button', { name: /更多操作$/ }).click();
+  await page.getByRole('menuitem', { name: '全部任务', exact: true }).click();
 }
 try {
   const chromium = await reviewChromium();
@@ -36,10 +36,10 @@ try {
       const chat = page.getByRole('region', { name: '项目对话', exact: true });
       await chat.getByText(/周五评审项目协作方案/).waitFor({ timeout: 15000 });
       await page.evaluate(() => document.fonts.ready);
-      assert.equal(await page.getByRole('tab').count(), 3);
+      assert.equal(await page.getByRole('tablist', { name: '项目内容' }).count(), 0);
       const panel = page.getByRole('complementary', { name: '项目详情' });
       if (width === 1440) {
-        if (!(await panel.isVisible())) await page.getByRole('button', { name: '项目详情', exact: true }).click();
+        if (!(await panel.isVisible())) await page.getByRole('button', { name: '项目成员', exact: true }).click();
         await panel.getByRole('button', { name: /林夏/ }).waitFor();
         await shot('team-discussion');
         await panel.getByRole('button', { name: '邀请同事', exact: true }).click();
@@ -57,6 +57,7 @@ try {
         const publish = page.getByRole('dialog', { name: '发布项目专家' });
         await publish.getByRole('button', { name: '发布到本项目' }).click();
         await panel.getByRole('button', { name: /业务分析师/ }).waitFor();
+        await panel.getByRole('button', { name: '关闭项目详情' }).click();
       }
       const composer = chat.getByRole('textbox', { name: '项目消息', exact: true });
       await composer.fill('@');
@@ -102,6 +103,7 @@ try {
       await chat.getByText('等待前置任务', { exact: true }).first().waitFor();
       await shot('linked-cards');
       if (width === 1440) {
+        await page.getByRole('button', { name: '项目成员', exact: true }).click();
         await panel.getByRole('button', { name: /林夏/ }).click();
         const member = page.getByRole('complementary', { name: '成员详情' });
         await member.getByRole('button', { name: /补齐竞品调研/ }).waitFor();
@@ -128,8 +130,7 @@ try {
       // that no assignment implicitly started execution.
       assert.equal(await page.evaluate(() => window.reviewCalls.filter(c => c.command === 'review_start_project_task').length), 0);
       const summary = await page.evaluate(() => window.reviewLoadSubmission());
-      await page.getByRole('tab', { name: '资料与成果', exact: true }).click();
-      await page.getByRole('button', { name: '刷新', exact: true }).click();
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
       await openTasks(page);
       const summaryTask = tasks.filter({ hasText: '汇总评审简报' });
       await summaryTask.getByText('待验收', { exact: true }).waitFor();
@@ -165,7 +166,7 @@ try {
       await shot('published');
       await reply.locator('button.project-conversation__quoted').click();
       await page.waitForFunction(id => document.activeElement?.dataset.msgId === id, creates[2].sourceMessageIds.at(-1));
-      await page.getByRole('tab', { name: '资料与成果' }).click();
+      await page.getByRole('button', { name: '资料与成果' }).click();
       await page.locator('.project-material-row').filter({ hasText: '已就绪' }).filter({ hasText: '项目协作评审简报.md' })
         .getByRole('button', { name: '预览', exact: true }).click();
       await preview.getByText(/汇总简报应能追溯两份来源材料/).first().waitFor();

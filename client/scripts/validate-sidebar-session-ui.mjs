@@ -31,7 +31,7 @@ async function verifySessionMenuFocus() {
     const page = await browser.newPage({ viewport: { width, height: 800 }, colorScheme: theme });
     try {
       await page.goto(`${url}&theme=${theme}`, { waitUntil: "domcontentloaded", timeout: 90000 });
-      await page.locator('[data-catalog-project="sidebar-project-0"] .sidebar__node-open[aria-expanded="true"]').waitFor({ timeout: 90000 });
+      await page.locator('[data-catalog-project="sidebar-project-0"] .sidebar__node-disclosure[aria-expanded="true"]').waitFor({ timeout: 90000 });
       const composer = page.locator(".echo-composer__input");
       for (const sessionId of ["sidebar-task-0", "sidebar-child-0"]) {
         const row = page.locator(`[data-session-id="${sessionId}"]`);
@@ -331,11 +331,11 @@ async function verifyRowHitTargets() {
     assert.equal(await taskAction.evaluate(button => getComputedStyle(button).opacity), "1", "touch users must see the task action without hovering");
     await touch.locator(".sidebar").evaluate(sidebar => sidebar.style.setProperty("--app-sidebar-width", "240px"));
     await touch.evaluate(() => { document.documentElement.style.fontSize = `${16 * 18 / 13}px`; });
-    const project = touch.getByRole("button", { name: "产品设计", exact: true });
-    assert.equal(await project.getAttribute("aria-expanded"), "true");
-    await project.tap();
-    assert.equal(await project.getAttribute("aria-expanded"), "false");
-    await project.tap();
+    const disclosure = touch.getByRole("button", { name: /产品设计的任务列表/ });
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
+    await disclosure.tap();
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "false");
+    await disclosure.tap();
     const row = touch.locator('[data-session-id="sidebar-project-session"]');
     assert.equal(await row.locator(".sidebar__conv-action").evaluate(button => getComputedStyle(button).opacity), "1",
       "touch users must see the project session action without hovering");
@@ -384,7 +384,7 @@ async function verifySessionLayout() {
     await resizeSidebar(width);
     await page.evaluate(size => { document.documentElement.style.fontSize = `${16 * size / 13}px`; }, fontSize);
     await settleLayout();
-    await page.locator('.sidebar__node-open[aria-expanded="true"]', { hasText: "产品设计" }).waitFor();
+    await page.locator('.sidebar__node-open', { hasText: "产品设计" }).waitFor();
     await page.mouse.move(900, 0);
     const hierarchy = await page.evaluate(() => {
       const textStyle = selector => {
@@ -396,16 +396,16 @@ async function verifySessionLayout() {
         projectHeading: textStyle(".sidebar__list-section--projects .sidebar__section-label"),
         taskHeading: textStyle(".sidebar__list-section--tasks .sidebar__section-label"),
         project: textStyle(".sidebar__node-name"),
-        discussion: textStyle(".sidebar__project-discussion"),
+        projectTask: textStyle(".sidebar__children .sidebar__conv-title"),
       };
     });
     assert.deepEqual(hierarchy.projectHeading, hierarchy.taskHeading, "project and task headings share their typography");
     assert.ok(hierarchy.navigation.size > hierarchy.projectHeading.size, "navigation text is larger than collection headings");
     assert.ok(hierarchy.projectHeading.size > hierarchy.project.size, "collection headings are larger than project names");
-    assert.equal(hierarchy.project.size, hierarchy.discussion.size, "project and discussion text uses the same size");
-    assert.ok(hierarchy.project.weight < hierarchy.discussion.weight, "discussion text has more weight than its project name");
+    assert.equal(hierarchy.project.size, hierarchy.projectTask.size, "project and task text uses the same size");
+    assert.ok(hierarchy.project.weight < hierarchy.projectTask.weight, "task text has more weight than its project name");
     assert.notEqual(hierarchy.projectHeading.color, hierarchy.project.color);
-    assert.notEqual(hierarchy.project.color, hierarchy.discussion.color);
+    assert.notEqual(hierarchy.project.color, hierarchy.projectTask.color);
     const geometry = () => page.locator(".sidebar__conv").evaluateAll(rows => rows.map(row => {
       const box = element => {
         if (!element) return null;

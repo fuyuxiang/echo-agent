@@ -20,7 +20,7 @@ export function WorkFolderLinks({ projects }: { projects: readonly { id: string;
       <strong>项目工作文件夹</strong>
       <span role="status">已关联 {count} / {projects.length}</span>
     </div>
-    {count < projects.length && <p>为新任务选择本机文件夹，也可以稍后在项目的「讨论会话」中关联。</p>}
+    {count < projects.length && <p>为新任务选择本机文件夹，也可以稍后在项目的「项目主页」中关联。</p>}
     <ul>
       {projects.map(project => {
         const folder = displayPath(linked.get(project.id) ?? "");

@@ -9,7 +9,7 @@ import { friendlyError } from "@/lib/error-format";
  * their fixed directory; this control never navigates through session history. */
 export function WorkspacePicker({
   cwd, onSelectWorkspace, disabled = false, automaticWorkspace = false,
-  defaultWorkspaceCwd, projectDefault, workspaceErrorId, onBusyChange, selectionKey, emptyLabel,
+  defaultWorkspaceCwd, projectDefault, onBusyChange, selectionKey, emptyLabel, actionLabel,
 }: {
   cwd?: string;
   onSelectWorkspace: (cwd: string, trigger?: HTMLButtonElement | null) => void;
@@ -17,9 +17,9 @@ export function WorkspacePicker({
   automaticWorkspace?: boolean;
   defaultWorkspaceCwd?: string;
   projectDefault?: { cwd?: string };
-  workspaceErrorId?: string;
   onBusyChange?: (busy: boolean) => void;
   emptyLabel?: string;
+  actionLabel?: string;
   /** Invalidate native results when navigation reuses the same control. */
   selectionKey?: string | number;
 }) {
@@ -78,12 +78,12 @@ export function WorkspacePicker({
   };
   return <div className={`workspace-picker${selected ? " workspace-picker--selected" : ""}`}>
     <button type="button" ref={triggerRef} className="workspace-picker__trigger"
-      disabled={disabled || picking} aria-busy={picking}
-      aria-label={directory
+      disabled={disabled || picking} aria-busy={picking} data-modal-initial-focus={actionLabel ? "" : undefined}
+      aria-label={actionLabel ?? (directory
         ? `工作目录：${displayPath(directory)}。点击更换`
-        : emptyLabel ?? (automaticWorkspace ? "自动工作区：点击为本次任务选择固定目录" : "工作目录")}
-      aria-describedby={[workspaceErrorId, error ? errorId : undefined].filter(Boolean).join(" ") || undefined}
-      aria-invalid={Boolean(workspaceErrorId || error) || undefined}
+        : emptyLabel ?? (automaticWorkspace ? "自动工作区：点击为本次任务选择固定目录" : "工作目录"))}
+      aria-describedby={error ? errorId : undefined}
+      aria-invalid={Boolean(error) || undefined}
       data-tip={directory
         ? `${displayPath(directory)}（点击更换）`
         : automaticWorkspace ? "每个任务自动分配独立文件夹；点击为本次任务选择固定目录" : "选择用于此任务的文件夹"}
@@ -92,7 +92,7 @@ export function WorkspacePicker({
       <Folder size={14} strokeWidth={1.75} aria-hidden="true" />
       <span className="workspace-picker__label">{picking
         ? "正在选择…"
-        : directory ? attachmentBasename(displayPath(directory)) : unselectedLabel}</span>
+        : actionLabel ?? (directory ? attachmentBasename(displayPath(directory)) : unselectedLabel)}</span>
     </button>
     {canClear && <button type="button" className="workspace-picker__clear" disabled={disabled || picking}
       aria-label={projectDefault ? "使用项目工作目录" : "取消选择工作目录"}
@@ -102,7 +102,7 @@ export function WorkspacePicker({
         setPickError(undefined);
         onSelectWorkspace("", triggerRef.current);
         restoreFocus();
-      }}><X size={12} strokeWidth={1.75} aria-hidden="true" /></button>}
+      }}>{actionLabel && projectDefault ? "使用项目工作目录" : <X size={12} strokeWidth={1.75} aria-hidden="true" />}</button>}
     {error && <span className="workspace-picker__error" role="alert" id={errorId}>{error}</span>}
   </div>;
 }

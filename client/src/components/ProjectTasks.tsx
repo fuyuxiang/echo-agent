@@ -14,7 +14,7 @@ import { projectReviewOutputs, projectTaskRows, sameTaskOutput, taskDiscussionSo
 import { projectPublicationLinks } from "@/lib/project-sharing";
 import { requestUuid } from "@/lib/project-assignment-actions";
 import { canEditTeamProject, captureTeamProjectOperation, projectCollaborationCapabilities, TEAM_TASK_LABELS, type StartTeamWork, type OpenTeamExecution } from "@/lib/team-project-client";
-import type { ProjectWorkspace } from "@/lib/use-project-workspace";
+import { loadTeamProjectSnapshot, type ProjectWorkspace } from "@/lib/use-project-workspace";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { useAppDialog } from "./AppDialog";
 import { SessionInteractionNotice } from "./SessionInteractionNotice";
@@ -32,7 +32,7 @@ import "@/styles/project-tasks.css";
 
 export interface ProjectTasksProps {
   executionGrant?: (row: UnifiedTask) => React.ReactNode;
-  mode?: "list" | "detail" | "review";
+  mode?: "list" | "detail" | "review" | "create";
   reviewOutput?: TaskArtifact;
   reviewDocument?: ProjectChatAttachment;
   rows?: UnifiedTask[];
@@ -55,7 +55,7 @@ export interface ProjectTasksProps {
   outputs?: TaskArtifact[]; onPreviewOutput?: (output: TaskArtifact) => void;
   createForMember?: {id: string};
   onCreateForMemberHandled?: () => void;
-  createFromMessage?: { message: ProjectChatMessage; shared: boolean };
+  createFromMessage?: { message: ProjectChatMessage; shared: boolean; execute?: boolean };
   onCreateFromMessageHandled?: () => void;
   onOpenSourceMessage?: (id: string, shared: boolean) => void;
   onPublishOutput?: (output: TaskArtifact, task: UnifiedTask) => void;
@@ -147,6 +147,7 @@ export function ProjectTasks(props: Props) {
     const local = useProjectsStore.getState().projects.find(p => p.id === project.id)?.tasks.find(t => t.id === localId);
     const link = local?.sharedTasks?.[account];
     if (!writable || !local || !sharedId || link?.projectId !== sharedId || !link.requestId) throw new Error("任务关联尚未保存，请重试");
+    if (link.taskId) return link.taskId;
     const identity = captureTeamProjectOperation();
     await flushProjectPersistence();
     identity.assertCurrent();
@@ -185,9 +186,11 @@ export function ProjectTasks(props: Props) {
     identity.assertCurrent();
     await useProjectsStore.getState().linkSharedTask(project.id, local.id, account, { ...link, taskId: created.id });
     await workspace.refresh();
+    return created.id;
   };
   const create = (from?: Props["createFromMessage"], memberId?: string) => {
     const source = from?.message;
+    const execute = from?.execute === true;
     const targetId = from?.shared === false ? undefined : sharedId;
     if (from?.shared && !targetId || targetId && (!workspace.snapshot || workspace.snapshot.id !== targetId || !writable)) {
       setError("当前无法创建协作任务，请刷新项目或检查权限。");
@@ -199,9 +202,16 @@ export function ProjectTasks(props: Props) {
     const structured = !!targetId && workspace.snapshot?.assignmentBatches === true;
     const mentioned = members.filter(member => source?.mentionIds?.includes(member.userId));
     let savedId: string | undefined;
-    return requestInput({ title: source ? "从讨论创建任务" : "新建任务",
-    description: <>{targetId ? "新任务对项目成员可见。" : "新任务仅保存在本机。"}{context.element}</>,
-    fields: [
+    let savedExecution: string | undefined;
+    return requestInput({ title: execute ? "交给 Echo 执行" : source ? "从讨论创建任务" : "新建任务",
+    description: <>{targetId ? "新任务对项目成员可见。" : "新任务仅保存在本机。"}
+      {execute ? <details><summary>核对引用资料</summary>{context.element}</details> : context.element}</>,
+    fields: execute ? [
+      { name: "description", label: "需要 Echo 完成什么？", required: true, multiline: true, maxLength: 12000,
+        defaultValue: source?.text.replace(/^@Echo(?:[\s,，:：]+|(?=\p{Script=Han}))/iu, "").trim() },
+      { name: "modelId", label: "任务执行模型", required: true,
+        defaultValue: defaultModelId ?? models[0]?.id, options: models.map(model => ({ value: model.id, label: model.label || model.id })) },
+    ] : [
       { name: "title", label: "任务名称", required: true, maxLength: 300, defaultValue: source?.text.trim().split("\n")[0].slice(0, 100) },
       { name: "description", label: "任务说明", multiline: true, maxLength: 12000, defaultValue: source?.text },
       { name: "acceptance", label: "验收要求", multiline: true, maxLength: 4000 },
@@ -211,7 +221,7 @@ export function ProjectTasks(props: Props) {
         { name: "reviewerId", label: "审核人", options: [{ value: "", label: "项目管理员" }, ...people] },
         { name: "expectedOutputs", label: "预期成果", maxLength: 2000 },
       ] : []),
-    ], confirmLabel: "创建任务",
+    ], confirmLabel: execute ? "开始执行" : "创建任务",
     action: async values => {
       if (live.current.props.project.id !== project.id || live.current.props.account !== account ||
           targetId && (targetId !== live.current.props.sharedId || useOrgSessionStore.getState().boundaryRevision !== boundary)) {
@@ -233,31 +243,68 @@ export function ProjectTasks(props: Props) {
       }
       if (structured && source && !source.revision) throw new Error("来源消息缺少版本，请刷新讨论后重试。");
       if (!store.projects.some(p => p.id === project.id)) throw new Error("原项目已删除。");
+      const config = live.current.props;
+      if (execute && (!targetId || !actor || !config.onStartTeamWork || config.runDisabled || !config.models.some(model => model.id === values.modelId))) {
+        throw new Error("请先配置可用模型和执行权限，再从原消息启动任务。");
+      }
+      const title = values.title?.trim() || values.description.trim().split("\n")[0].slice(0, 100);
+      const assigneeId = execute ? actor : values.assigneeId || undefined;
       const selectedContext = {
         ...context.read(scope(!!targetId)),
         ...(structured && {
           assignmentSources: source ? [{ id: source.id, revision: source.revision! }] : [],
-          expectedOutputs: values.expectedOutputs, executor: values.executor === "echo" ? "echo" as const : "human" as const,
+          expectedOutputs: values.expectedOutputs, executor: execute || values.executor === "echo" ? "echo" as const : "human" as const,
           reviewerId: values.reviewerId || undefined,
         }),
       };
-      if (savedId) {
-        store.updateTask(project.id, savedId, { title: values.title.trim(), description: values.description, acceptance: values.acceptance, assigneeId: values.assigneeId || undefined, ...selectedContext });
+      const execution = execute ? JSON.stringify([title, values.description, selectedContext]) : undefined;
+      if (savedId && execute && execution !== savedExecution) {
+        throw new Error("任务创建请求已提交。请恢复原任务内容后重试，或从最近任务打开该任务后编辑。");
       }
-      const id = savedId ?? store.addTask(project.id, values.title.trim(), undefined, {
+      if (savedId && !execute) {
+        store.updateTask(project.id, savedId, { title, description: values.description, acceptance: values.acceptance, assigneeId, ...selectedContext });
+      }
+      const id = savedId ?? store.addTask(project.id, title, execute ? values.modelId : undefined, {
         ...selectedContext,
         ...(source && { sourceMessageIds: [source.id], sourceAuthorId: source.author.id, sourceAuthorName: source.author.name }),
         creatorId: targetId ? actor : undefined,
-        description: values.description, acceptance: values.acceptance, sourceMessageId: source?.id, assigneeId: values.assigneeId || undefined,
+        description: values.description, acceptance: values.acceptance, sourceMessageId: source?.id, assigneeId,
         ...(targetId && {
           originShared: { account, projectId: targetId },
           sharedTasks: { [account]: { projectId: targetId, requestId: crypto.randomUUID() } },
         }),
       });
       savedId = id;
+      savedExecution = execution;
       await flushProjectPersistence();
       if (targetId) {
-        try { await publishTask(id); } catch (error) {
+        try {
+          const remoteId = await publishTask(id);
+          if (execute && config.onStartTeamWork) {
+            const identity = captureTeamProjectOperation();
+            const snapshot = await loadTeamProjectSnapshot(targetId, identity);
+            const remote = snapshot.tasks.find(item => item.id === remoteId);
+            if (!remote) throw new Error("任务已创建，暂时无法读取执行所需信息，请在任务详情继续。");
+            if (!mounted.current || live.current.props.sharedId !== targetId || live.current.props.project.id !== project.id) return;
+            if (!canEditTeamProject(snapshot.role) || !["pending", "blocked"].includes(remote.status)
+              || remote.assigneeId !== actor || taskExecutionReserved(snapshot, remote)) {
+              throw new Error("任务状态或执行权已变化，请关闭对话框并从最近任务查看。");
+            }
+            const key = JSON.stringify([project.id, remoteId, account, targetId]);
+            if (dispatching.has(key)) throw new Error("任务已在启动，请等待执行回执。");
+            dispatching.add(key);
+            try {
+              const sessionId = await config.onStartTeamWork(snapshot, remote, values.modelId);
+              identity.assertCurrent();
+              if (!sessionId) throw new Error("任务已创建，执行尚未启动，请从任务详情继续。");
+              store.linkTaskSession(project.id, id, sessionId, values.modelId);
+            } finally {
+              dispatching.delete(key);
+            }
+            return;
+          }
+        } catch (error) {
+          if (execute) throw error;
           setError(String(error).replace(/^Error:\s*/, "") + "。任务已保存在本机，可在详情中重试同步。");
         }
       }
@@ -269,7 +316,7 @@ export function ProjectTasks(props: Props) {
   const consumedSource = useRef<Props["createFromMessage"]>();
   useEffect(() => {
     const source = props.createFromMessage;
-    if (!source || consumedSource.current === source || props.mode && props.mode !== "list") return;
+    if (!source || consumedSource.current === source || props.mode && props.mode !== "list" && props.mode !== "create") return;
     consumedSource.current = source;
     create(source);
     props.onCreateFromMessageHandled?.();
@@ -487,6 +534,7 @@ export function ProjectTasks(props: Props) {
     key={JSON.stringify([account, sharedId, boundary, current.id])} config={props} row={current} actor={actor}
     outputs={currentOutputs} previewId={previewId} onPreview={id => setDeliveryPreview(id ? { task: current.id, id } : undefined)} />;
   if (previewId && reviewPanel && props.mode === "detail") return reviewPanel;
+  if (props.mode === "create") return <>{error && <p className="project-inline-error" role="alert">{error}</p>}{dialog}</>;
   if (props.mode === "review") {
     if (!current || current.id !== props.selectedTaskId || !canManage || activeRun) return null;
     if (reviewPanel) return reviewPanel;

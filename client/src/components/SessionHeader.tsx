@@ -37,7 +37,7 @@ export function SessionNavigation({ sidebarCollapsed, onToggleSidebar, onNewTask
 /** One non-scrolling session header. Domain state and workspace navigation stay in ChatView. */
 export function SessionHeader({ sessionId, title, onRename, actions, searchable, activeView,
   onView, onToggleWorkspace, onFind, findOpen, navigation, leading, historyDisabled, projectBreadcrumb,
-  artifacts = [], allArtifacts = artifacts, onOpenArtifact, onOpenTaskProgress,
+  artifacts = [], allArtifacts = artifacts, onOpenArtifact, onOpenTaskProgress, projectActions,
 }: {
   sessionId: string;
   title: string;
@@ -57,6 +57,7 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
   allArtifacts?: readonly SessionArtifact[];
   onOpenArtifact?: (artifact: SessionArtifact) => void;
   onOpenTaskProgress?: () => void;
+  projectActions?: ReactNode;
 }) {
   const [showAll, setShowAll] = useState(false);
   const completed = allArtifacts.filter(artifact => artifact.status === "completed");
@@ -86,6 +87,7 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
       </nav>
     ) : <div className="session-header__identity" data-tauri-drag-region>{sessionTitle}</div>}
     <div className="session-header__actions">
+      {projectActions}
       <TopbarActions key={sessionId} sessionId={sessionId} title={title} {...actions} historyDisabled={historyDisabled}
         onFind={searchable ? onFind : undefined} findOpen={findOpen} />
       <ActionMenu label="成果与进度" menuLabel={showAll ? "全部成果" : "成果与进度"} resetKey={sessionId}

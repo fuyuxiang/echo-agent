@@ -104,7 +104,7 @@ async function checkPrimaryAction(action, theme, font, add) {
 async function openProject(page, projectId) {
   await page.evaluate(async (id) => {
     const { useProjectsStore } = await import("/src/stores/projects-store.ts");
-    useProjectsStore.getState().setActiveProjectId(id, false, "conversation");
+    useProjectsStore.getState().setActiveProjectId(id, false, "overview");
   }, projectId);
   await page.locator(".project-surface-heading").waitFor();
 }
@@ -341,11 +341,12 @@ try {
       assert.equal(await navigationPage.getByRole("textbox", { name: "搜索项目", exact: true }).count(), 0);
       assert.equal(await navigationPage.getByRole("button", { name: /^(列表视图|卡片视图)$/ }).count(), 0);
       await openProject(navigationPage, "collection-project-0");
-      await navigationPage.getByRole("button", { name: "工作台", exact: true }).click();
       await navigationPage.getByRole("heading", { name: "产品需求全流程", exact: true }).waitFor();
       const verifyLegacyParticipants = async () => {
-        await navigationPage.getByRole("button", { name: "项目设置", exact: true }).click();
+        await navigationPage.locator(".project-surface-heading").getByRole("button", { name: /更多操作$/ }).click();
+        await navigationPage.getByRole("menuitem", { name: "项目设置", exact: true }).click();
         const settings = navigationPage.getByRole("dialog", { name: "项目设置", exact: true });
+        await settings.getByText("高级选项", { exact: true }).click();
         await settings.locator("summary").filter({ hasText: "历史记录" }).click();
         await settings.getByText("发布负责人 · 林", { exact: true }).waitFor();
         await settings.getByRole("button", { name: "关闭项目设置", exact: true }).click();
@@ -356,12 +357,12 @@ try {
       await toggle.click();
       await navigationPage.locator(".app__body--collapsed").waitFor();
       const heading = await projectHeading.boundingBox();
-      const tabs = await navigationPage.locator(".pd-tabs-row").boundingBox();
+      const composer = await navigationPage.locator(".project-home-content .echo-composer").boundingBox();
       const rail = await navigationPage.locator(".sidebar").boundingBox();
       assert.equal(await navigationPage.locator(".pd-page > .page-toolbar").count(), 0);
       assert.ok(Math.abs(heading.x - rail.width) <= 1, "Project details must sit next to the collapsed sidebar");
       assert.equal(heading.y, expandedHeading.y, "Project heading moves vertically while collapsing");
-      assert(tabs.y >= heading.y + heading.height, "Project workbench tabs must follow the heading");
+      assert(composer.y >= heading.y + heading.height, "The project composer must follow its heading");
       await verifyLegacyParticipants();
       await projectHeading.getByRole("button", { name: "返回项目列表", exact: true }).click();
       await navigationPage.getByRole("heading", { name: "项目", exact: true }).waitFor();

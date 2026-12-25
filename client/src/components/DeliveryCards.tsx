@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { ExternalLink, FolderOpen, Save } from "lucide-react";
+import { ExternalLink, FolderOpen, MessagesSquare, Save } from "lucide-react";
 import { FilePreviewMenu } from "./FilePreviewMenu";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { formatFileSize } from "@/lib/file-utils";
@@ -34,8 +34,11 @@ export function groupDeliveries(files: readonly SessionArtifact[], messages: rea
   return groups;
 }
 
-export function DeliveryCards({ files, cwd, onOpen, onToast }: {
+export type SaveProjectArtifact = (file: SessionArtifact, shareInGroup?: boolean) => void;
+
+export function DeliveryCards({ files, cwd, onOpen, onToast, onSaveProject, shareInProjectGroup }: {
   files: SessionArtifact[]; cwd?: string; onOpen: (file: SessionArtifact) => void; onToast?: (message: string) => void;
+  onSaveProject?: SaveProjectArtifact; shareInProjectGroup?: boolean;
 }) {
   const hasProblems = files.some(f => f.pendingVerification);
   return <div className="delivery-files" role="group" aria-label={hasProblems ? "本轮文件和异常项" : "本次交付的文件"}>
@@ -62,6 +65,8 @@ export function DeliveryCards({ files, cwd, onOpen, onToast }: {
           {file.size != null && <small>{formatFileSize(file.size)}</small>}
         </button>
         <FilePreviewMenu fileKey={file.id} actions={[
+          ...(onSaveProject ? [{ label: "保存到项目", icon: Save, onSelect: () => onSaveProject(file) }] : []),
+          ...(onSaveProject && shareInProjectGroup ? [{ label: "分享到项目群", icon: MessagesSquare, onSelect: () => onSaveProject(file, true) }] : []),
           { label: "用系统应用打开", icon: ExternalLink, onSelect: () => void openLocalPath(path, { cwd, onToast, revealFile: false }) },
           { label: "另存为", icon: Save, onSelect: () => void invoke<string | null>("save_artifact_copy", { path, cwd: cwd ?? null })
             .then(saved => { if (saved) onToast?.("已另存为 " + saved); })

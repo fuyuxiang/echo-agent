@@ -159,8 +159,8 @@ try {
     await page.screenshot({ path: join(output, `schedules-large-text-${theme}.png`) });
 
     await page.goto(`${routes}/enterprise-theme-review?surface=project&theme=${theme}`, { waitUntil: "networkidle" });
-    await page.getByRole("tab", { name: "资料与成果", exact: true }).click();
-    await page.getByRole("tabpanel", { name: "资料与成果", exact: true })
+    await page.getByRole("button", { name: "资料与成果", exact: true }).click();
+    await page.locator('.project-side-panel[aria-label="资料与成果"]')
       .getByRole("button", { name: "参考资料", exact: true }).click();
     await checkSelectedStates(page, "project", selectedProjectFilter, 1, theme);
 

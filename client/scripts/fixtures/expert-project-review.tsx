@@ -6,11 +6,14 @@ import "../../src/styles/index.css";
 import { ThemeProvider } from "../../src/components/ThemeProvider";
 import { AssistantsPanel } from "../../src/components/AssistantsPanel";
 import { ProjectsPanel } from "../../src/components/ProjectsPanel";
+import { ChatView } from "../../src/components/ChatView";
+import { ProjectTaskGroup } from "../../src/components/ProjectDetailView";
 import { InputAddMenu } from "../../src/components/InputAddMenu";
 import { ModelCatalogContext } from "../../src/lib/model-management";
 import { useProjectsStore, type ProjectMeta } from "../../src/stores/projects-store";
 import { useOrgSessionStore } from "../../src/stores/org-session-store";
 import { useSessionsStore } from "../../src/stores/sessions-store";
+import { useSessionStore } from "../../src/stores/session-store";
 import { useKnowledgeStore } from "../../src/stores/knowledge-store";
 import type { TeamProjectSnapshot } from "../../src/lib/team-project-client";
 import type { ProjectChatDraft, ProjectChatExpert, ProjectChatMessage } from "../../src/lib/project-conversation";
@@ -34,8 +37,13 @@ const shared:TeamProjectSnapshot = {id:"00000000-0000-4000-8000-000000000001",na
 const remote:TeamProjectSnapshot = {...structuredClone(shared),id:"00000000-0000-4000-8000-000000000002",name:"客户交付",role:params.has("remoteAdmin") ? "admin" : "viewer"};
 shared.comments=[]; remote.comments=[];
 const workspaceReview=params.get("surface")==="workspace";
+const taskReview=params.get("surface")==="project-task";
 const assignment = params.get("surface") === "assignment" ? assignmentReview(project, shared) : undefined;
 const scopeReview=params.has("discussionScopes") || !!assignment;
+if (taskReview) {
+ shared.assets.push({id:"task-group-file",familyId:"task-group-family",title:"核对资料.md",version:1,status:"ready",ftsStatus:"ready",
+  byteSize:50,currentDocumentId:"task-group-file",updatedAt:Date.now()});
+}
 const projectMessages: ProjectChatMessage[] = workspaceReview || scopeReview ? [{
  id: "review-project-topic", sequence: 1, createdAt: Date.now() - 2000, text: "本轮验收使用项目需求说明中的三项关键场景。",
  author: { id: "self", name: "我", kind: "human" },
@@ -80,7 +88,8 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
      const result = assignment(args.action, args.body, args.resourceId);
      if (result !== undefined) return result;
    }
-   if(args.action==="conversation"&&scopeReview)return {messages:[{id:"org-discussion",sequence:1,createdAt:Date.now(),author:{id:"a",name:"项目负责人",kind:"human"},text:"这条消息只在组织讨论中显示。"}],experts:[],hasOlder:false};
+   if(args.action==="conversation"&&scopeReview)return {messages:[{id:"org-discussion",sequence:1,createdAt:Date.now(),author:{id:"a",name:"项目负责人",kind:"human"},text:"这条消息只在组织讨论中显示。",
+    attachments:taskReview ? [{id:"task-group-file",title:"核对资料.md",version:1}] : undefined}],experts:[],hasOlder:false};
    if(args.action==="delete"){
     const target=args.projectId===remote.id?remote:args.projectId===shared.id?shared:undefined;
     if(!target||target.role!=="admin")throw new Error("当前项目角色无权执行此操作");
@@ -98,6 +107,7 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
   }
   case "org_project_upload":shared.assets=[{id:"shared-document",familyId:"shared-family",title:"需求说明.md",version:1,status:"ready",ftsStatus:"ready",byteSize:100,currentDocumentId:"shared-document",updatedAt:Date.now()}];return {docId:"shared-document",familyId:"shared-family",status:"ready"};
   case "org_fetch_document":return {text:"项目规范原文：结论需保留来源，任务完成后由负责人验收。"};
+  case "org_preview_document":return {content:"核对资料原文"};
   case "projects_prepare_workspace":return `/review/EchoAgent/Projects/${args.projectId}`;
   case "projects_save":return;
   case "projects_load":return [project];
@@ -135,10 +145,26 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
  }
 }},__TAURI_EVENT_PLUGIN_INTERNALS__:{unregisterListener:()=>{}}});
 if(params.get("linked")==="1")project.sharedProjects={"review-account":shared.id};
+if(taskReview) {
+ useSessionStore.getState().setSession("project-workbench-session");
+ useSessionsStore.setState({currentSessionId:"project-workbench-session", independent:[{sessionId:"project-workbench-session",
+  title:"整理评审材料",cwd:project.cwd,status:"completed"}]});
+}
 useProjectsStore.setState({projects:params.has("empty")?[]:[project],persistError:null,persisting:false});
 useOrgSessionStore.setState({hydrated:true,boundaryRevision:1,session:{loggedIn:true,accountId:"review-account",accountGeneration:1,serverUrl:"https://isolated.example",user:{id:"a",username:"owner",displayName:"项目负责人",role:"member",clearance:0}}});
 if(params.get("surface")==="knowledge"){
  useOrgSessionStore.setState({session:{...useOrgSessionStore.getState().session!,organizationMemoryEnabled:true,bootstrap:{apiVersion:1,user:{id:"a",username:"owner",displayName:"项目负责人",role:"member",clearance:0},scopes:[{id:"team",kind:"team",name:"产品团队"},{id:"org",kind:"org",name:"全公司"}],policy:{},serverTime:Date.now()}}});
  useKnowledgeStore.setState({sessionSources:{"select-review":["organization"]},sessionOrganizationScopeIds:{"select-review":["team"]}});
 }
-createRoot(document.getElementById("root")!).render(<ThemeProvider><ModelCatalogContext.Provider value={models}>{params.get("surface")==="expert"?<AssistantsPanel/>:params.get("surface")==="knowledge"?<div style={{ padding: 24, marginTop: 340 }}><InputAddMenu onPickFiles={() => {}} knowledge={{ sessionId: "select-review" }} /></div>:<ProjectsPanel models={models} defaultModelId={models[0].id} onOpenProjectWorkItemSession={(projectId,sessionId,cwd)=>{calls.push({command:"review_open_project_session",args:{projectId,sessionId,cwd}});}} onStartProjectConversation={async(projectId,text,modelId,options)=>{const attachments=await options.prepareAttachments?.();calls.push({command:"review_start_project_task",args:{projectId,text,modelId,attachments,cwd:options.cwd}});const sessionId=`new-session-${Date.now()}`;useProjectsStore.getState().addConversation(projectId,{sessionId,title:text,createdAt:new Date().toISOString(),modelId});useSessionsStore.getState().upsert({sessionId,title:text,cwd:options.cwd??"/review/task",status:"working"});return sessionId;}}/>}</ModelCatalogContext.Provider></ThemeProvider>);
+function ProjectTaskReview() {
+ const [isGroupOpen, setGroupOpen] = React.useState(false);
+ const closeGroup = () => setGroupOpen(false);
+ return <main className="app__main" style={{height:"100%"}}>
+  <ChatView title="整理评审材料" cwd={project.cwd} modelId={models[0].id} models={models} apiReady
+   onCancel={() => {}} onSend={() => {}} projectGroup={{unread:1,canShare:true,onClose:closeGroup,
+    onToggle:() => setGroupOpen(open => !open), panel:isGroupOpen ? drawer => <ProjectTaskGroup project={project}
+     onBack={closeGroup} onCloseEmbeddedGroup={closeGroup} embeddedDrawer={drawer} models={models} defaultModelId={models[0].id} /> : undefined}} />
+ </main>;
+}
+
+createRoot(document.getElementById("root")!).render(<ThemeProvider><ModelCatalogContext.Provider value={models}>{params.get("surface")==="expert"?<AssistantsPanel/>:params.get("surface")==="knowledge"?<div style={{ padding: 24, marginTop: 340 }}><InputAddMenu onPickFiles={() => {}} knowledge={{ sessionId: "select-review" }} /></div>:taskReview?<ProjectTaskReview />:<ProjectsPanel models={models} defaultModelId={models[0].id} onOpenProjectWorkItemSession={(projectId,sessionId,cwd)=>{calls.push({command:"review_open_project_session",args:{projectId,sessionId,cwd}});}} onStartProjectConversation={async(projectId,text,modelId,options)=>{const attachments=await options.prepareAttachments?.();calls.push({command:"review_start_project_task",args:{projectId,text,modelId,attachments,cwd:options.cwd}});const sessionId=`new-session-${Date.now()}`;useProjectsStore.getState().addConversation(projectId,{sessionId,title:text,createdAt:new Date().toISOString(),modelId});useSessionsStore.getState().upsert({sessionId,title:text,cwd:options.cwd??"/review/task",status:"working"});return sessionId;}}/>}</ModelCatalogContext.Provider></ThemeProvider>);

@@ -1,10 +1,10 @@
 // Evaluated by the isolated native project journey. All feature actions use production DOM controls.
 (() => {
   const text = element => element?.textContent?.trim() ?? "";
-  const workspace = () => document.querySelector(".project-workspace");
-  const conversation = () => workspace()?.querySelector(".project-conversation-shell");
+  const workspace = () => document.querySelector(".project-hub:not(.project-hub--embedded)");
+  const conversation = () => workspace()?.querySelector(".project-conversation");
   const composer = () => conversation()?.querySelector(".project-conversation__composer textarea");
-  const details = () => conversation()?.querySelector('aside[aria-label="项目详情"]');
+  const details = () => workspace()?.querySelector('aside[aria-label="项目详情"]');
   const selectedAttachment = () => conversation()?.querySelector('[aria-label="即将发送的资料和提及"]');
   const rowById = id => [...(conversation()?.querySelectorAll("article[data-msg-id]") ?? [])]
     .find(row => row.dataset.msgId === id);
@@ -25,8 +25,8 @@
 
   async function openConversation(ctx) {
     await ctx.wait(() => ctx.visible(workspace()), "已打开当前验收项目");
-    if (!ctx.visible(conversation())) (await waitButton(ctx, workspace, "对话")).click();
-    if (details()?.getAttribute("role") === "dialog") (await waitButton(ctx, details, "关闭项目详情")).click();
+    if (ctx.visible(details())) (await waitButton(ctx, details, "关闭项目详情")).click();
+    if (!ctx.visible(conversation())) (await waitButton(ctx, workspace, "项目群")).click();
     return ctx.wait(() => ctx.visible(composer()) && composer(), "项目讨论输入框");
   }
 
@@ -89,7 +89,7 @@
   async function publishExpert(ctx, state) {
     const name = configuredName(ctx, state);
     await openConversation(ctx);
-    if (!ctx.visible(details())) (await waitButton(ctx, workspace, "项目详情")).click();
+    if (!ctx.visible(details())) (await waitButton(ctx, workspace, "项目成员")).click();
     await ctx.wait(() => ctx.visible(details()), "项目详情中的专家");
     const listed = () => {
       const experts = [...(details()?.querySelectorAll(".project-person-details section") ?? [])]

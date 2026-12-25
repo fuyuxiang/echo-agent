@@ -59,16 +59,17 @@ window.__echoNativeProjectReview = async scope => {
     return !document.querySelector('.project-task-drawer');
   }, 'Task drawer closed or unmounted');
   const hasSourceMarker = content => /SOURCE[-=:：]\s*[a-f0-9]{32}/.test(content);
-  const tab = async name => (await wait(() => [...document.querySelectorAll('.project-workspace [role="tab"]')].find(t => visible(t) && t.getAttribute('aria-label') === name), `Project tab ${name}`)).click();
-  const openTasks = async () => {
-    (await wait(() => document.querySelector('.project-workspace button[aria-label="项目进展"]'), 'Project progress')).click();
-    await click(() => dialog('项目进展'), '全部任务');
+  const projectAction = async label => {
+    (await wait(() => document.querySelector('.project-surface-heading button[aria-haspopup="menu"]'), 'Project actions')).click();
+    (await wait(() => [...document.querySelectorAll('[role="menuitem"]')].find(item =>
+      visible(item) && !item.disabled && item.textContent.trim() === label), label)).click();
   };
-  const startTeamTask = async () => {
-    await tab('任务会话');
-    (await wait(() => document.querySelector('.project-workspace button[aria-label="我的会话记录"]'), 'Project session history')).click();
-    await click(() => dialog('我的会话记录'), '发起团队任务');
+  const openMaterials = async () => {
+    const control = await wait(() => document.querySelector('.project-surface-heading button[aria-label="资料与成果"]'), 'Project materials');
+    if (control.getAttribute('aria-expanded') !== 'true') control.click();
   };
+  const openTasks = () => projectAction('全部任务');
+  const startTeamTask = () => projectAction('发起团队任务');
   const waitProject = () => wait(() => {
     const heading = document.querySelector('.project-workspace .project-surface-heading h1');
     return visible(heading) && heading.textContent.trim() === report.expected.name;
@@ -84,23 +85,28 @@ window.__echoNativeProjectReview = async scope => {
   const openProject = async () => {
     const crumb = document.querySelector('.session-header__project-name');
     if (visible(crumb)) { crumb.click(); await waitProject(); return; }
-    if (document.querySelector('.project-workspace')) { await waitProject(); return; }
+    if (document.querySelector('.project-surface-heading')) { await waitProject(); return; }
     await openProjectsList();
     const projectDiscussion = await wait(() => {
       const row = [...document.querySelectorAll('#sidebar-project-list [data-catalog-project]')]
         .find(item => item.querySelector('.sidebar__node-name')?.textContent?.trim() === report.expected.name);
-      const toggle = row?.querySelector('.sidebar__node-open');
-      if (visible(toggle) && toggle.getAttribute('aria-expanded') === 'false') toggle.click();
-      const discussion = row?.querySelector('.sidebar__project-discussion');
+      const discussion = row?.querySelector('.sidebar__node-open');
       return visible(discussion) && discussion;
     }, 'Owned project discussion');
     projectDiscussion.click();
     await waitProject();
   };
   const showContext = async () => {
-    const control = await wait(() => document.querySelector('.project-workspace button[aria-label="项目详情"]'), 'Project details control');
-    if (control.getAttribute('aria-pressed') !== 'true') control.click();
-    return wait(() => document.querySelector('.project-side-panel .project-person-details'), 'Project details panel');
+    const details = () => document.querySelector('.project-side-panel .project-person-details');
+    if (!visible(details())) {
+      if (!visible(document.querySelector('.project-conversation'))) {
+        const group = document.querySelector('.project-surface-heading button[aria-label="项目群"]');
+        if (visible(group)) group.click();
+        else await projectAction('本机讨论');
+      }
+      (await wait(() => document.querySelector('.project-group-panel :is(button[aria-label="项目成员"], button[aria-label="讨论详情"])'), 'Project details control')).click();
+    }
+    return wait(details, 'Project details panel');
   };
   const read = path => call('read_text_file', { path, cwd: scope.cwd });
   const ownedSessions = () => report.expected?.sessionIds ?? [];
@@ -333,7 +339,7 @@ window.__echoNativeProjectReview = async scope => {
         return result;
       });
       await stage('output-preview-copy-and-new-task', async () => {
-        await openProject(); await tab('资料与成果');
+        await openProject(); await openMaterials();
         (await wait(() => [...document.querySelectorAll('.project-file-title')].find(b => b.textContent.trim() === 'project-result.md'), 'Actual generated output row')).click();
         const d = await wait(() => dialog('预览：project-result.md'), 'Actual file preview');
         await wait(() => d.textContent.includes('TOTAL=18') && d.textContent.includes('SOURCE-'), 'Preview reads actual output bytes');
@@ -348,7 +354,7 @@ window.__echoNativeProjectReview = async scope => {
         return { ...result, copiedPath: e.copiedPath, sourceSessionId: e.sessionIds[0], nativeAttachmentSelected: true };
       });
       await stage('share-generated-file-and-accept', async () => {
-        await openProject(); await tab('资料与成果');
+        await openProject(); await openMaterials();
         const row = await wait(() => [...document.querySelectorAll('.project-material-row')].find(r => r.textContent.includes('project-result.md') && button(r, '共享到项目')), 'Explicit local outcome sharing');
         button(row, '共享到项目').click(); await click(() => dialog('共享「project-result.md」到项目？'), '共享文件');
         e.documentId = await wait(async () => (await snapshot()).assets.find(a => a.title === 'project-result.md' && a.status === 'ready')?.id, 'Real scanned and ingested shared document', 180000);
@@ -362,7 +368,7 @@ window.__echoNativeProjectReview = async scope => {
         return { documentId: e.documentId, accepted: true };
       });
       await stage('scheduled-project-work-actual-due', async () => {
-        await tab('对话'); await showContext();
+        await showContext();
         (await wait(() => document.querySelector('[aria-label="管理项目定时工作"]'), 'Project schedule entry')).click();
         await click(() => document.querySelector('.project-task-drawer'), '新建定时工作');
         set(await wait(() => {

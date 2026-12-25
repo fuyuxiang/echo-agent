@@ -5,7 +5,7 @@ import { isManagedTaskWorkspace } from "@/lib/display-path";
 import { SessionWorkspaceDirectory } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
-import { ArrowDown, Play, X } from "lucide-react";
+import { ArrowDown, MessagesSquare, Play, X } from "lucide-react";
 import { TasksPanel } from "./TasksPanel";
 import { executionSource, resolveExecutionTurn, turnPresentation, validPromptIndex } from "@/lib/execution-turn";
 import { useSessionStore, type ChatMessage, type ToolCallView } from "@/stores/session-store";
@@ -46,6 +46,7 @@ import { SubagentPanel } from "./SubagentPanel";
 import { deriveSubagents } from "@/lib/subagents";
 import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { SessionHeader, SessionNavigation, type ProjectSessionBreadcrumb, type SessionNavigationProps, type WorkspaceTarget } from "./SessionHeader";
+import { useProjectDrawer } from "./ProjectSidePanel";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { QueuePanel } from "./QueuePanel";
 import { useMessageQueueStore } from "@/stores/message-queue-store";
@@ -175,6 +176,8 @@ export function ChatView({
   assistantHistory,
   onOpenAssistantTask,
   projectBreadcrumb,
+  projectGroup,
+  onSaveProjectArtifact,
   notice,
   taskRefreshSignal,
   attentionRequest,
@@ -254,6 +257,8 @@ export function ChatView({
   assistantHistory?: AssistantLegacyMessage[];
   onOpenAssistantTask?: (sessionId: string) => void;
   projectBreadcrumb?: ProjectSessionBreadcrumb;
+  projectGroup?: { panel?: (drawer: boolean) => ReactNode; unread: number; canShare: boolean; onToggle: () => void; onClose: () => void };
+  onSaveProjectArtifact?: import("./DeliveryCards").SaveProjectArtifact;
   notice?: ReactNode;
   taskRefreshSignal?: number;
 }) {
@@ -771,6 +776,8 @@ export function ChatView({
 
   // ---- Phase 2/3: tool detail + artifacts side panel ----
   const panelOpen = workspaceView !== null;
+  const chatRoot = useRef<HTMLDivElement>(null);
+  const groupDrawer = useProjectDrawer(chatRoot);
   const panelMode: ToolSidePanelMode = panelOpen ? workspaceView as ToolSidePanelMode : "artifacts";
   const [activeTool, setActiveTool] = useState<ToolCallView | null>(null);
   const [previewRequest, setPreviewRequest] = useState<{ path: string; artifact?: SessionArtifact; sessionId: string | null; sequence: number } | null>(null);
@@ -1085,11 +1092,12 @@ export function ChatView({
     setWorkspaceTrailDepth(workspaceTrail.current.length);
   }, [sessionId]);
   const handleOpenTool = useCallback((tc: ToolCallView) => {
+    if (projectGroup?.panel) projectGroup.onClose();
     if (workspaceViewRef.current !== "tool" || workspaceSelectionRef.current.tool?.toolCallId !== tc.toolCallId) pushWorkspaceFrame();
     setActiveTool(tc);
     setPreviewRequest(null);
     transitionWorkspace("tool");
-  }, [pushWorkspaceFrame, transitionWorkspace]);
+  }, [projectGroup, pushWorkspaceFrame, transitionWorkspace]);
   const openTaskProgress = useCallback((view: TaskProgressView) => {
     if (scrollRef.current?.closest(".chatview")?.querySelector(".tool-side-panel--maximized:not([hidden])")) transitionWorkspace(null);
     setTaskView(view);
@@ -1099,6 +1107,7 @@ export function ChatView({
     return () => openTaskProgress("plan");
   }, [cwd, hasSessionPlan, openTaskProgress, sessionId]);
   const handleSelectArtifact = useCallback((artifact: SessionArtifact, sourceOnly = false, preferArtifactView = false) => {
+    if (projectGroup?.panel) projectGroup.onClose();
     const showPlan = openSessionPlan(artifact.path);
     if (showPlan) {
       showPlan();
@@ -1114,7 +1123,7 @@ export function ChatView({
     setPreviewRequest({ path: artifact.path, artifact, sessionId, sequence: ++previewSequence.current });
     const catalogued = artifact.verifiedOutput || artifactCatalogRef.current.some(item => artifactFileKey(item.path, cwd) === artifactFileKey(artifact.path, cwd));
     transitionWorkspace(!preferArtifactView && current === "fileTree" ? "fileTree" : catalogued ? "artifacts" : "fileTree");
-  }, [browserPanel?.artifacts, cwd, openSessionPlan, pushWorkspaceFrame, sessionId, transitionWorkspace]);
+  }, [browserPanel?.artifacts, cwd, openSessionPlan, projectGroup, pushWorkspaceFrame, sessionId, transitionWorkspace]);
   const markdownConfig = useMemo(() => {
     const previewablePaths = new Set(markdownArtifactPaths);
     return createMarkdownHostConfig({
@@ -1409,8 +1418,9 @@ export function ChatView({
     focusComposer(".workspace-side-chat");
   };
   const openWorkspace = (view: WorkspaceTarget) => {
+    if (projectGroup?.panel) projectGroup.onClose();
     setWorkspaceNavigationId(value => value + 1);
-    transitionWorkspace(workspaceViewRef.current === view ? null : view);
+    transitionWorkspace(!projectGroup?.panel && workspaceViewRef.current === view ? null : view);
   };
   // Native pauses and chat cancellations share feedback beside their turn.
   // Passive capability probes never create a mode-specific toolbar.
@@ -1564,6 +1574,8 @@ export function ChatView({
                       assistantChat={assistantChat}
                       hideIdentity={assistantChat}
                       deliveryFiles={sessionId && !inheritedIds.has(m.id) ? deliveryCards.get(m.id) : undefined}
+                      onSaveProjectArtifact={onSaveProjectArtifact}
+                      shareInProjectGroup={projectGroup?.canShare}
                       messageDay={messageDay}
                       executionLabel={execution?.label}
                       executionDescription={execution?.description}
@@ -1702,7 +1714,7 @@ export function ChatView({
 
   return (
     <>
-    <div className={"chatview" + (panelOpen ? " chatview--with-panel" : "") + (assistantChat ? " assistant-chat" : "")}>
+    <div ref={chatRoot} className={"chatview" + (panelOpen && !projectGroup?.panel ? " chatview--with-panel" : "") + (assistantChat ? " assistant-chat" : "")}>
       <div className="chatview__main" data-composer-pane>
         {assistantChat ? <header className="main-topbar assistant-chat__header" data-tauri-drag-region>
           <div className="assistant-chat__identity">
@@ -1712,14 +1724,21 @@ export function ChatView({
         </header> : sessionId && <SessionHeader key={`header:${sessionId}`} sessionId={sessionId} title={title || "新任务"}
           onRename={onRename} navigation={navigation ?? { onNewTask }} leading={headerLeading}
           projectBreadcrumb={projectBreadcrumb}
+          projectActions={projectGroup && <button type="button" className="main-topbar__btn session-header__project-group" aria-label="项目群" title="项目群"
+            aria-description={projectGroup.unread > 0 ? `${projectGroup.unread} 条未读消息` : undefined}
+            aria-expanded={Boolean(projectGroup.panel)} onClick={projectGroup.onToggle}>
+              <MessagesSquare size={17} aria-hidden="true" />
+              {projectGroup.unread > 0 && <b className="project-group-unread" aria-hidden="true">{projectGroup.unread > 99 ? "99+" : projectGroup.unread}</b>}
+            </button>}
           artifacts={deliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
           onOpenTaskProgress={defaultTaskView ? () => openTaskProgress(taskView ?? defaultTaskView) : undefined}
           actions={{ onToast,
             onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
             onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
           }} historyDisabled={historyDisabled || replacingTurn || continuationPending || retryBlocked}
-          searchable={searchable} activeView={workspaceView} onView={openWorkspace}
+          searchable={searchable} activeView={projectGroup?.panel ? null : workspaceView} onView={openWorkspace}
           onToggleWorkspace={() => {
+            if (projectGroup?.panel) { projectGroup.onToggle(); transitionWorkspace(workspaceViewRef.current ?? "start"); return; }
             const handOffFocus = document.activeElement?.classList.contains("session-header__workspace-toggle");
             transitionWorkspace(workspaceViewRef.current ? null : restoredWorkspace(workspaceOwner) ?? "start");
             if (handOffFocus && workspaceViewRef.current) requestAnimationFrame(() => {
@@ -1979,6 +1998,9 @@ export function ChatView({
         </div>
       </div>
 
+      {projectGroup?.panel && <div className={`chatview__project-group${groupDrawer ? " chatview__project-group--drawer" : ""}`}>
+        {projectGroup.panel(groupDrawer)}
+      </div>}
       <ToolSidePanel key={workspaceOwner}
         documentAgentDisabled={!workspace.available || workspace.busy || streaming || awaitingQuestion || awaitingDecision || awaitingPlan || !apiReady || replacingTurn || continuationPending}
         approvalPending={awaitingDecision || awaitingQuestion || awaitingPlan}
@@ -2003,10 +2025,12 @@ export function ChatView({
         artifactPreviewOnly
         details={useContextInChat => sessionId && visitedChanges.current === sessionId && <FileChangesPanel key={sessionId} messages={messages} onUseContext={useContextInChat}
           onOpenFile={path => handleSelectArtifact({ id: path, path, kind: "file", title: path, toolCallId: "", status: "completed" })} />}
-        open={panelOpen}
+        open={panelOpen && !projectGroup?.panel}
         mode={panelMode}
         toolCall={activeTool}
         artifacts={artifacts}
+        onSaveProjectArtifact={onSaveProjectArtifact}
+        shareInProjectGroup={projectGroup?.canShare}
         previewPath={previewPath}
         previewRequestId={previewRequest?.sequence}
         browserRequest={browserRequest?.sessionId === sessionId ? browserRequest : undefined}

@@ -5,15 +5,14 @@ import type { ProjectResource } from "./ProjectResourcePreview";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta, type AssetItem, type TaskItem } from "@/stores/projects-store";
 import { filesystemPickFiles, projectAssetsImport, projectAssetsUse, openLocalPath, projectAssetRemove } from "@/lib/agent-client";
 import { orgDownloadDocument } from "@/lib/org-client";
-import { canEditTeamProject, captureTeamProjectOperation, teamProjectUpload, type SharedAsset, type TeamProjectOperation } from "@/lib/team-project-client";
+import { canEditTeamProject, captureTeamProjectOperation, type SharedAsset, type TeamProjectOperation } from "@/lib/team-project-client";
 import { deliveryIsCurrent, isProjectOriginVisible, projectAssetRows, unarchivedProjectOutputs, type UnifiedAsset } from "@/lib/project-tasks";
 import { projectPublicationLinks } from "@/lib/project-sharing";
 import type { ProjectWorkspace } from "@/lib/use-project-workspace";
 import { useAppDialog } from "./AppDialog";
 import { ActionMenu } from "./ActionMenu";
-import { withProjectAssetSharing } from "@/lib/project-asset-sharing";
 import { findProjectConversationDocuments } from "@/lib/project-conversation";
-import { importProjectOutput, isPersonalProjectDocument } from "@/lib/project-files";
+import { authorizeProjectCopy, importProjectOutput, isPersonalProjectDocument, shareProjectAsset } from "@/lib/project-files";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { displayPath } from "@/lib/display-path";
 import "@/styles/project-materials.css";
@@ -26,13 +25,6 @@ function modified(value?: string | number) {
   if (!value) return;
   const time = new Date(value);
   if (Number.isFinite(time.getTime())) return dateFormat.format(time);
-}
-async function authorizeCopy(projectId: string, path: string, revision?: string) {
-  const [granted] = revision
-    ? await projectAssetsUse(projectId, [path], "share", { [path]: revision })
-    : await projectAssetsUse(projectId, [path], "share");
-  if (!granted) throw new Error("文件副本授权尚未完成");
-  return granted;
 }
 function FileGlyph({ name, folder }: { name: string; folder?: boolean }) {
   const extension = name.split(".").pop()?.toLowerCase();
@@ -125,27 +117,9 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
       throw new Error("团队资料版本已变化，请刷新后重新选择");
     }
   };
-  const share = async (asset: AssetItem, identity: TeamProjectOperation, previous?: SharedAsset) => {
-    if (!sharedId || !asset.path || asset.kind !== "file") throw new Error("文件副本未就绪");
-    const path = asset.path;
-    await withProjectAssetSharing(project.id, account, sharedId, asset.id, async () => {
-      const check = () => {
-        assertWritable(identity, previous);
-        const live = useProjectsStore.getState().projects.find(p => p.id === project.id)?.assets.find(a => a.id === asset.id);
-        if (!live || live.path !== path || live.fileRevision !== asset.fileRevision || !isProjectOriginVisible(live.originShared, account, sharedId))
-          throw new Error("文件副本已变化或不可访问，请重新选择");
-        return live.sharedAssets?.[account];
-      };
-      const link = check();
-      if (link?.projectId === sharedId && link.documentId) return;
-      await flushProjectPersistence();
-      check();
-      const granted = await authorizeCopy(project.id, path, asset.fileRevision);
-      check();
-      const result = await teamProjectUpload(sharedId, granted, previous, identity);
-      identity.assertCurrent();
-      await useProjectsStore.getState().linkSharedAsset(project.id, asset.id, account, { projectId: sharedId, documentId: result.docId, familyId: result.familyId ?? previous?.familyId });
-    });
+  const share = (asset: AssetItem, identity: TeamProjectOperation, previous?: SharedAsset) => {
+    if (!sharedId) throw new Error("项目尚未开启共享");
+    return shareProjectAsset(project.id, account, sharedId, asset, identity, () => assertWritable(identity, previous), previous);
   };
   const upload = (previous?: SharedAsset) => run(async () => {
     const identity = sharedId ? captureTeamProjectOperation() : undefined;
@@ -220,7 +194,7 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
     const path = asset.path;
     if (asset.kind === "file") {
       await flushProjectPersistence();
-      const granted = await authorizeCopy(project.id, path, asset.fileRevision);
+      const granted = await authorizeProjectCopy(project.id, path, asset.fileRevision);
       if (current.current.scope === scope) await openLocalPath(granted);
     } else await openLocalPath(path);
   });

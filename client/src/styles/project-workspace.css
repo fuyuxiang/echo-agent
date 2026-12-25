@@ -88,7 +88,6 @@
 .project-workspace .project-sync-state button { min-height:1.6rem; padding:.15rem .3rem; font-size:var(--echo-caption-compact-size); }
 .project-workspace .project-unified-body .pd-tab-content { padding:1.3rem 0; scrollbar-gutter:stable; }
 .project-workspace .pd-composer-shell { padding:0 0 1.2rem; margin-top:.25rem; }
-.project-workspace .echo-composer { box-shadow:var(--ui-shadow-xs); }
 .project-workspace-context { border-left:1px solid var(--echo-border-default); background:var(--echo-bg-secondary); padding:1.2rem 1rem; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:1rem; }
 .project-workspace-context > section { border-bottom:1px solid var(--echo-border-default); padding-bottom:1rem; display:grid; gap:.4rem; }
 .project-workspace-context > section:last-child { border:0; }

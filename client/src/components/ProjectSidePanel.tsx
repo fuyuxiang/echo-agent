@@ -5,7 +5,7 @@ import type { TeamProjectOperation } from "@/lib/team-project-client";
 import type { ProjectResource } from "./ProjectResourcePreview";
 
 export type ProjectPanel =
-  | { type: "overview" | "activity" | "progress" | "history" }
+  | { type: "overview" | "activity" | "progress" | "materials" }
   | { type: "person"; id: string }
   | { type: "task"; id: string }
   | { type: "resource"; value: ProjectResource; localDiscussion?: boolean; organization?: TeamProjectOperation };
@@ -24,11 +24,13 @@ export function useProjectDrawer(root: RefObject<HTMLDivElement>) {
 }
 
 /** Docked context stays keyboard-accessible alongside the conversation. Only the drawer traps focus. */
-export function ProjectSidePanel({ title, drawer, children, onClose, onBack, backLabel, autoFocus }: {
+export function ProjectSidePanel({ title, drawer, children, onClose, onBack, backLabel, autoFocus, headerActions, hidden, className = "" }: {
   title: string; drawer: boolean; children: ReactNode; onClose: () => void;
   onBack?: () => void; backLabel?: string; autoFocus: boolean;
+  headerActions?: ReactNode; hidden?: boolean; className?: string;
 }) {
-  const ref = useModalFocus<HTMLElement>(drawer, onClose);
+  const ref = useModalFocus<HTMLElement>(drawer && !hidden, onClose, undefined, undefined, target =>
+    target instanceof HTMLTextAreaElement && target.matches('.project-conversation textarea[aria-activedescendant]'));
   useEffect(() => {
     if (drawer || !autoFocus) return;
     const previous = document.activeElement;
@@ -39,7 +41,7 @@ export function ProjectSidePanel({ title, drawer, children, onClose, onBack, bac
           (document.activeElement === document.body || panel?.contains(document.activeElement))) previous.focus({ preventScroll: true });
     };
   }, [drawer, autoFocus, ref]);
-  const content = <aside className="project-side-panel" ref={ref} aria-label={title} tabIndex={-1}
+  const content = <aside className={`project-side-panel ${className}`} ref={ref} aria-label={title} tabIndex={-1} hidden={hidden}
     role={drawer ? "dialog" : "complementary"} aria-modal={drawer || undefined}
     onKeyDown={event => {
       if (!drawer && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
@@ -50,7 +52,8 @@ export function ProjectSidePanel({ title, drawer, children, onClose, onBack, bac
     <header className="project-panel-bar">
       {onBack && <button type="button" className="pd-btn pd-btn--ghost" aria-label={backLabel ?? "返回上一级"} onClick={onBack}><ArrowLeft size={16} /></button>}
       <h2>{title === "项目上下文" ? "项目详情" : title}</h2>
-      <button type="button" className="pd-btn pd-btn--ghost project-panel-close" aria-label={title === "项目上下文" ? "收起项目上下文" : `关闭${title}`} onClick={onClose}><X size={17} /></button>
+      {headerActions}
+      <button type="button" className="pd-btn pd-btn--ghost project-panel-close" data-modal-initial-focus aria-label={title === "项目上下文" ? "收起项目上下文" : `关闭${title}`} onClick={onClose}><X size={17} /></button>
     </header>
     <div className="project-panel-content">{children}</div>
   </aside>;

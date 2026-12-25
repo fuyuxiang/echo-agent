@@ -100,8 +100,8 @@ export function ProjectsPanel({
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [checkedSnapshot, setCheckedSnapshot] = useState<CheckedProjectSnapshot>();
-  const [sharedAttempt, setSharedAttempt] = useState<{ id: string; boundary: number; focusDraft: boolean; opening: boolean; error?: string }>();
-  const [initialTab, setInitialTab] = useState<ProjectTab>("conversation");
+  const [sharedAttempt, setSharedAttempt] = useState<{ id: string; boundary: number; focusDraft: boolean; tab: ProjectTab; opening: boolean; error?: string }>();
+  const [initialTab, setInitialTab] = useState<ProjectTab>("overview");
   const [navigationRequest, setNavigationRequest] = useState(0);
   const [draftFocusRequest, setDraftFocusRequest] = useState(0);
   const projectListHintRef = useRef<HTMLParagraphElement>(null);
@@ -112,7 +112,7 @@ export function ProjectsPanel({
     ++navigationRevision.current;
     setSharedAttempt(undefined);
   }, []);
-  const navigateProject = useCallback((id: string | null, focusDraft = false, tab: ProjectTab = focusDraft ? "overview" : "conversation", checked?: CheckedProjectSnapshot) => {
+  const navigateProject = useCallback((id: string | null, focusDraft = false, tab: ProjectTab = "overview", checked?: CheckedProjectSnapshot) => {
     cancelSharedOpen();
     onNavigate?.();
     setOpenId(id);
@@ -132,7 +132,7 @@ export function ProjectsPanel({
   // Auto-open a project when navigated from the sidebar.
   useEffect(() => {
     if (activeProjectId) {
-      if (activeProjectId.startsWith("shared:")) void openSharedProject(activeProjectId.slice("shared:".length), focusProjectDraft);
+      if (activeProjectId.startsWith("shared:")) void openSharedProject(activeProjectId.slice("shared:".length), focusProjectDraft, activeProjectTab);
       else navigateProject(activeProjectId, focusProjectDraft, activeProjectTab);
       setActiveProjectId(null);
     }
@@ -145,9 +145,9 @@ export function ProjectsPanel({
     }
   };
 
-  const openSharedProject = async (id: string, focusDraft = false) => {
+  const openSharedProject = async (id: string, focusDraft = false, tab: ProjectTab = "overview") => {
     const revision = ++navigationRevision.current;
-    const attempt = { id, boundary: sharedCatalog.boundary, focusDraft, opening: true };
+    const attempt = { id, boundary: sharedCatalog.boundary, focusDraft, tab, opening: true };
     setSharedAttempt(previous => previous?.id === id && previous.boundary === attempt.boundary
       ? { ...attempt, error: previous.error } : attempt);
     try {
@@ -160,7 +160,7 @@ export function ProjectsPanel({
       const existing = store.projects.find(project => projectVisibleToAccount(project, account) && sharedProjectId(project, sharedCatalog.account) === id);
       const local = existing ?? store.add({ name: snapshot.name, sharedProjects: { [sharedCatalog.account]: id }, originShared: { account: sharedCatalog.account, projectId: id } });
       const canEdit = snapshot.role === "admin" || snapshot.role === "collaborator";
-      navigateProject(local.id, focusDraft && canEdit, focusDraft && canEdit ? "overview" : "conversation", { boundary: attempt.boundary, snapshot });
+      navigateProject(local.id, focusDraft && canEdit, tab, { boundary: attempt.boundary, snapshot });
       if (focusDraft && !canEdit) onToast?.("当前账号只能查看此共享项目。");
     } catch (error) {
       if (revision !== navigationRevision.current || useOrgSessionStore.getState().boundaryRevision !== attempt.boundary) return;
@@ -415,7 +415,7 @@ export function ProjectsPanel({
           </div>}
           {sharedAttempt?.opening && <p className="project-collaboration-status" role="status">正在连接共享项目…</p>}
           {sharedAttempt?.error ? <ProjectConnectionNotice error={sharedAttempt.error} openingProject loading={sharedAttempt.opening}
-            onRetry={() => void openSharedProject(sharedAttempt.id, sharedAttempt.focusDraft)} onOpenOrganization={onOpenOrganization} />
+            onRetry={() => void openSharedProject(sharedAttempt.id, sharedAttempt.focusDraft, sharedAttempt.tab)} onOpenOrganization={onOpenOrganization} />
             : sharedCatalog.error && <ProjectConnectionNotice error={sharedCatalog.error} loading={sharedCatalog.loading}
               partialResults={sharedCatalog.projects.length > 0} onRetry={() => void sharedCatalog.reload()} onOpenOrganization={onOpenOrganization} />}
           <p className="project-management__hint" ref={projectListHintRef} tabIndex={-1}>从侧边栏打开或新建项目。</p>

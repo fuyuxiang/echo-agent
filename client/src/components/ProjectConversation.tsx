@@ -35,7 +35,6 @@ export interface ProjectConversationProps {
   assignmentCard?: ReactNode;
   assignmentSourceId?: string;
   decisionSuggestion?: { sourceId: string; card: ReactNode };
-  onNewTask?: () => void;
   taskOptions?: Attachment[];
   renderTaskCard?: (taskId: string) => ReactNode;
   mentionRequest?: MentionRequest;
@@ -49,6 +48,8 @@ export interface ProjectConversationProps {
   onProposeDecision?: (message: ProjectChatMessage) => void;
   onSchedule?: (message: ProjectChatMessage) => void;
   onCreateTask?: (message: ProjectChatMessage) => void;
+  onExecuteMessage?: (message: ProjectChatMessage) => void;
+  onSendForExecution?: (draft: ProjectChatDraft) => Promise<void>;
   onEditMessage?: (message: ProjectChatMessage) => void;
   onRetractMessage?: (message: ProjectChatMessage) => void;
   onOpenTask?: (id: string) => void;
@@ -112,9 +113,9 @@ function messageSummary(message: ProjectChatMessage) {
 }
 
 export function ProjectConversation({ scopeKey, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
-  onPlanTasks, assignmentCard, assignmentSourceId, decisionSuggestion, onNewTask, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
+  onPlanTasks, assignmentCard, assignmentSourceId, decisionSuggestion, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
   composition, onDraftChange, onCompositionChange, onSend, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
-  onOpenReference, onProposeDecision, onSchedule, onCreateTask, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
+  onOpenReference, onProposeDecision, onSchedule, onCreateTask, onExecuteMessage, onSendForExecution, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
   pendingReplies = 0, hasOlder, onLoadOlder, onReadLatest, collaborationEnabled, collaborationFailures, onRetryCollaboration }: ProjectConversationProps) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composer = useRef<HTMLFormElement>(null);
@@ -405,12 +406,14 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
 
   const canCollaborate = (ids: string[]) => ids.length >= 2 &&
     ids.every(id => recipients.some(member => member.id === id && member.kind === "expert"));
-  let showCollaboration = false;
-  if (collaborationEnabled && draft.includes("@")) {
-    try { showCollaboration = canCollaborate(mentionRecipients(draft, recipients, mentions.current)); }
+  let draftRecipients: string[] = [];
+  if ((collaborationEnabled || onSendForExecution) && draft.includes("@")) {
+    try { draftRecipients = mentionRecipients(draft, recipients, mentions.current); }
     catch { /* Ambiguous names are reported on send. */ }
   }
-  const send = async (collaborate = false) => {
+  const showCollaboration = collaborationEnabled && canCollaborate(draftRecipients);
+  const showExecution = onSendForExecution && draftRecipients.some(id => recipients.some(member => member.kind === "echo" && member.id === id));
+  const send = async (collaborate = false, execute = false) => {
     if (!canSend || chooseTask || inFlight.current || composing.current || (!draft.trim() && !selectedAttachments.length && !taskIds.length)) return;
     const submitting = draft;
     const revision = editRevision.current;
@@ -429,7 +432,8 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
       });
       const outgoing: ProjectChatDraft = { text: submitting.trim(), mentionIds, ...(collaborate ? { collaborate: true } : {}), ...(target ? { replyTo: target } : {}),
         ...(references.length && { references }), ...(selectedAttachments.length ? { attachmentIds: selectedAttachments.map(file => file.id) } : {}) };
-      if (onPlanTasks && isProjectPlanningRequest(outgoing)) {
+      if (execute && onSendForExecution) await onSendForExecution(outgoing);
+      else if (onPlanTasks && isProjectPlanningRequest(outgoing)) {
         if (target && !replyingTo) throw new Error("请先加载原消息，再提取任务。");
         const sources = replyingTo ? [replyingTo] : messages.filter(message => !message.retracted && message.author.kind !== "system").slice(-12);
         await onPlanTasks(sources, outgoing);
@@ -545,6 +549,7 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
                       {normalActions && onSchedule && /每(?:个?工作日|天|日|周|星期|月)|定期|定时|周期性/.test(message.text) &&
                         <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog"
                           onClick={() => { close(true); onSchedule(message); }}><CalendarClock size={15} />创建定时工作</button>}
+                      {normalActions && message.text.trim() && onExecuteMessage && <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onExecuteMessage(message); }}><CheckSquare size={15} aria-hidden="true" />交给 Echo 执行</button>}
                       {normalActions && onCreateTask && <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onCreateTask(message); }}><ArrowUpRight size={15} aria-hidden="true" />从消息创建任务</button>}
                       {normalActions && tasks.size > 0 && !pending && taskIds.length < 10 &&
                         <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
@@ -659,10 +664,11 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
           {recipients.length > 0 && <Button size="compact" variant="ghost" aria-label="提及成员" onClick={() => insertMention()}><AtSign size={17} aria-hidden="true" /><span>提及</span></Button>}
           {taskOptions.length > 0 && <IconButton label="引用任务" disabled={pending || taskIds.length >= 10}
             onClick={() => setChooseTask(!chooseTask)} aria-expanded={chooseTask}><Link2 size={17} aria-hidden="true" /></IconButton>}
-          {onNewTask && <Button size="compact" variant="ghost" aria-label="新建任务" onClick={onNewTask}><CheckSquare size={16} aria-hidden="true" /><span>新建任务</span></Button>}
           <span className="project-conversation__keyhint">{showCollaboration ? "Enter 普通发送" : "Enter 发送 · Shift + Enter 换行"}</span>
           {showCollaboration && <Button type="button" size="compact" disabled={pending || chooseTask}
             title="发送并启动选中的专家协作" onClick={() => void send(true)}>发起协作</Button>}
+          {showExecution && <Button type="button" size="compact" disabled={pending || chooseTask}
+            onClick={() => void send(false, true)}>交给 Echo 执行</Button>}
           <IconButton label="发送项目消息" type="submit" variant="brand" loading={pending} disabled={chooseTask || (!draft.trim() && !selectedAttachments.length && !taskIds.length)}><ArrowUp size={18} aria-hidden="true" /></IconButton>
         </div>
       </form>}

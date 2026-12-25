@@ -58,7 +58,8 @@ try {
       await button("移除引用").waitFor();
       assert.equal(await page.getByRole("textbox", { name: "输入问题或任务" }).inputValue(), "");
       await button("移除引用").click();
-      await page.getByRole("tab", { name: "对话", exact: true }).click();
+      await page.locator(".project-surface-heading").getByRole("button", { name: /更多操作$/ }).click();
+      await page.getByRole("menuitem", { name: "本机讨论", exact: true }).click();
       await input.waitFor();
       assert.equal(await button("核对变更").count(), 0);
       await page.evaluate(async () => {

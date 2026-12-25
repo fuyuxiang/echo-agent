@@ -380,7 +380,26 @@ body.vscode-dark #sidebar-task-filter-menu {
   font-weight: 400;
   text-align: start;
   cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
 }
+.sidebar__node-open > svg { flex: none; }
+.sidebar__node-open[aria-current="page"] { color: var(--echo-text-strong); font-weight: 600; }
+.sidebar__node-disclosure {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-inline-start: -3px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: color-mix(in srgb, var(--sidebar-text) 72%, var(--sidebar-muted));
+  cursor: pointer;
+}
+.sidebar__node-disclosure:hover { background: var(--echo-bg-active); color: var(--sidebar-text); }
 .sidebar__node-action {
   width: 24px;
   height: 24px;
@@ -392,44 +411,18 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__node-action:hover { background: var(--echo-bg-active); }
 
 .sidebar__node-open,
+.sidebar__node-disclosure,
 .sidebar__node-action {
   /* Focus scrolls the inner button; include the surrounding project row. */
   scroll-margin-block: 6px;
 }
 
 .sidebar__children {
-  --sidebar-project-child-inset: 32px;
   display: flex;
   flex-direction: column;
   gap: var(--echo-spacing-1);
   margin-block-start: var(--echo-spacing-2);
 }
-
-.sidebar__children > .sidebar__empty { padding-inline-start: var(--sidebar-project-child-inset); }
-
-.sidebar__project-discussion {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  width: 100%;
-  padding: 4px 12px 4px var(--sidebar-project-child-inset);
-  border: 0;
-  border-radius: var(--echo-radius-control);
-  background: transparent;
-  color: var(--sidebar-text);
-  font: inherit;
-  font-size: var(--echo-caption-size);
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  scroll-margin-block-start: 36px;
-}
-
-.sidebar__project-discussion:hover { background: var(--sidebar-hover); }
-.sidebar__project-discussion--active { background: var(--sidebar-selected); color: var(--echo-text-strong); font-weight: 600; }
-.sidebar__project-discussion--active:hover { background: var(--sidebar-selected-hover); }
-.sidebar__project-discussion > span { flex: 1; min-width: 0; }
 
 .sidebar__more-popover {
   top: 0;
@@ -660,8 +653,8 @@ body.vscode-dark #sidebar-task-filter-menu {
 }
 
 .sidebar :is(.sidebar__nav-item, .sidebar__section-label, .sidebar__section-action,
-  .sidebar__more-item, .sidebar__node-open, .sidebar__node-action,
-  .sidebar__conv-select, .sidebar__conv-action, .sidebar__project-discussion,
+  .sidebar__more-item, .sidebar__node-open, .sidebar__node-disclosure, .sidebar__node-action,
+  .sidebar__conv-select, .sidebar__conv-action,
   .sidebar__icon-btn, .sidebar__user):focus-visible {
   outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: -2px;

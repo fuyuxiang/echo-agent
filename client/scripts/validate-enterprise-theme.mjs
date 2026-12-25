@@ -139,32 +139,32 @@ try {
     }
 
     await go(targeted, { surface: "project" });
-    for (const tab of ["对话", "任务会话", "资料与成果"]) {
-      await page.getByRole("tab", { name: tab, exact: true }).click();
-      await page.getByRole("tabpanel", { name: tab, exact: true }).waitFor();
-      await capture(`project-${tab}`);
-      if (tab === "任务会话") {
-        await page.getByRole("button", { name: "我的会话记录", exact: true }).click();
-        const history = page.getByRole("dialog", { name: "我的会话记录", exact: true });
-        await history.getByRole("button", { name: "全部任务", exact: true }).click();
-        await page.getByRole("combobox", { name: "任务范围", exact: true }).waitFor();
-        await capture("project-全部任务");
-      }
-    }
-    await page.getByRole("tab", { name: "对话", exact: true }).click();
-    const projectDetails = page.getByRole("button", { name: "项目详情", exact: true });
-    const activityButton = page.getByRole("button", { name: "活动记录", exact: true });
-    if (!(await activityButton.isVisible())) await projectDetails.click();
-    await activityButton.click();
+    const projectAction = async name => {
+      await page.locator(".project-surface-heading").getByRole("button", { name: /更多操作$/ }).click();
+      await page.getByRole("menuitem", { name, exact: true }).click();
+    };
+    await page.getByRole("textbox", { name: "输入问题或任务" }).waitFor();
+    await capture("project-任务会话");
+    await projectAction("本机讨论");
+    await page.getByRole("textbox", { name: "项目消息" }).waitFor();
+    await capture("project-对话");
+    await page.getByRole("button", { name: "关闭本机讨论", exact: true }).click();
+    await page.getByRole("button", { name: "资料与成果", exact: true }).click();
+    await capture("project-资料与成果");
+    await page.getByRole("button", { name: "关闭资料与成果" }).click();
+    await projectAction("全部任务");
+    await page.getByRole("combobox", { name: "任务范围", exact: true }).waitFor();
+    await capture("project-全部任务");
+    await page.getByRole("button", { name: "返回任务会话" }).click();
+    await projectAction("活动记录");
     await page.getByRole("heading", { name: "活动记录", exact: true }).waitFor();
     await capture("project-活动记录");
     await page.getByRole("button", { name: "关闭活动记录", exact: true }).click();
-    const projectDrawer = page.getByRole("dialog", { name: "项目详情", exact: true });
-    if (await projectDrawer.isVisible()) await projectDrawer.getByRole("button", { name: "关闭项目详情", exact: true }).click();
-    await page.getByRole("button", { name: "项目设置", exact: true }).click();
+    await projectAction("项目设置");
     const projectSettings = page.getByRole("dialog", { name: "项目设置", exact: true });
     await projectSettings.getByRole("textbox", { name: /^项目指令/ }).waitFor();
     await capture("project-config-指令");
+    await projectSettings.getByText("高级选项", { exact: true }).click();
     for (const name of ["专家", "连接器", "技能"]) {
       await projectSettings.getByRole("button", { name: `选择${name}`, exact: true }).click();
       const picker = page.getByRole("dialog", { name: `添加${name}`, exact: true });
@@ -174,9 +174,7 @@ try {
       await picker.waitFor({ state: "hidden" });
     }
     await projectSettings.getByRole("button", { name: "关闭项目设置", exact: true }).click();
-    const schedulesButton = page.getByRole("button", { name: "管理项目定时工作", exact: true });
-    if (!(await schedulesButton.isVisible())) await projectDetails.click();
-    await schedulesButton.click();
+    await projectAction("定时工作");
     const projectSchedules = page.getByRole("dialog", { name: "任务：项目定时工作", exact: true });
     await projectSchedules.waitFor();
     await capture("project-config-定时任务");

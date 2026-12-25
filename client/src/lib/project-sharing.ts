@@ -123,6 +123,13 @@ function reloadSharedProjectCatalog(boundary: number, showLoading: boolean) {
 }
 
 /** Shared metadata is memory-only and disappears immediately at an account boundary. */
+export function useSharedProjectSummary(projectId?: string) {
+  const boundary = useOrgSessionStore(state => state.boundaryRevision);
+  return useCatalogState(state => projectId && state.boundary === boundary
+    ? state.projects.find(project => project.id === projectId)
+    : undefined);
+}
+
 export function useSharedProjectCatalog() {
   const session = useOrgSessionStore(state => state.session), boundary = useOrgSessionStore(state => state.boundaryRevision);
   const enabled = session?.loggedIn === true;

@@ -25,7 +25,7 @@ describe("恢复后关联工作文件夹", () => {
   it("允许稍后关联，按项目确认并展示已完成数量与路径", async () => {
     render(<WorkFolderLinks projects={[web, store]} />);
     expect(screen.getByRole("status")).toHaveTextContent("已关联 0 / 2");
-    expect(screen.getByText(/稍后在项目的「讨论会话」/)).toBeVisible();
+    expect(screen.getByText(/稍后在项目的「项目主页」/)).toBeVisible();
     expect(filesystemPickDirectory).not.toHaveBeenCalled();
     fireEvent.click(choose("官网"));
     const popup = await screen.findByRole("dialog", { name: "关联工作文件夹" });

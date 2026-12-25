@@ -1,6 +1,6 @@
 // Runs in the second account's desktop renderer against the real shared project.
 window.__echoProjectReviewerUi = (() => {
-  const workspace = () => document.querySelector('.project-workspace');
+  const workspace = () => document.querySelector('.project-hub:not(.project-hub--embedded)');
   const snapshot = (ctx, state) => ctx.team('snapshot', { projectId: state.remoteProjectId });
   const timeline = (ctx, state) => ctx.team('conversation', { projectId: state.remoteProjectId });
   const projectRow = (ctx, state) => {
@@ -22,16 +22,19 @@ window.__echoProjectReviewerUi = (() => {
   async function openDiscussion(ctx, state) {
     const discussion = await ctx.wait(() => {
       const row = projectRow(ctx, state);
-      const toggle = row?.querySelector('.sidebar__node-open');
-      if (ctx.visible(toggle) && toggle.getAttribute('aria-expanded') === 'false') toggle.click();
-      const control = row?.querySelector('.sidebar__project-discussion');
+      const control = row?.querySelector('.sidebar__node-open');
       return ctx.visible(control) && control;
     }, 'Second account can open the invited shared project');
     discussion.click();
     await ctx.wait(() => {
       const heading = workspace()?.querySelector('.project-surface-heading h1');
       return ctx.visible(heading) && heading.textContent === state.projectName;
-    }, 'Second account entered the shared project discussion');
+    }, 'Second account entered the shared project');
+    (await ctx.wait(() => {
+      const control = workspace()?.querySelector('button[aria-label="项目群"]');
+      return ctx.visible(control) && control;
+    }, 'Second account project group')).click();
+    await ctx.wait(() => ctx.visible(workspace()?.querySelector('.project-group-panel .project-conversation')), 'Second account entered the shared project discussion');
   }
 
   async function openProject(ctx, state, { verifyUnread = true } = {}) {
@@ -71,13 +74,6 @@ window.__echoProjectReviewerUi = (() => {
     };
   }
 
-  async function tab(ctx, label) {
-    (await ctx.wait(() => {
-      const control = workspace()?.querySelector(`[role="tab"][aria-label="${CSS.escape(label)}"]`);
-      return ctx.visible(control) && control;
-    }, `Second account project tab ${label}`)).click();
-  }
-
   async function downloadArtifact(ctx, state) {
     const filename = 'project-result.md';
     const downloadPath = `${ctx.scope.cwd}/${filename}`;
@@ -85,7 +81,10 @@ window.__echoProjectReviewerUi = (() => {
     const expectedBytes = state.artifactBytes;
     ctx.assert(/^[0-9a-f]{64}$/.test(expectedSha) && Number.isInteger(expectedBytes) && expectedBytes > 0
       && expectedBytes <= 1024 * 1024, 'Missing independently calculated owner artifact hash and byte length');
-    await tab(ctx, '资料与成果');
+    (await ctx.wait(() => {
+      const control = workspace()?.querySelector('button[aria-label="资料与成果"]');
+      return ctx.visible(control) && control;
+    }, 'Second account project materials')).click();
     const fileRow = () => [...document.querySelectorAll('.project-material-row')].find(row => {
       const title = row.querySelector('.project-file-title');
       return ctx.visible(row) && title?.textContent.trim() === filename && row.textContent.includes('已就绪');

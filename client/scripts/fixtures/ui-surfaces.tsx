@@ -1196,6 +1196,7 @@ function ConversationLayoutFixture() {
 function HomeReviewFixture() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [projectPage, setProjectPage] = useState(false);
+  const [projectView, setProjectView] = useState<import("../../src/lib/project-view").ProjectViewSelection | null>(null);
   const [pendingTask, setPendingTask] = useState<{ text: string; attachments: string[] }>();
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const layout = useAppSidebarLayout();
@@ -1223,6 +1224,10 @@ function HomeReviewFixture() {
     <ReviewWindowChrome />
     <div ref={layout.bodyRef} style={layout.style} className={"app__body" + (layout.collapsed ? " app__body--collapsed" : "") + (layout.resizing ? " app__body--sidebar-resizing" : "")}>
       <Sidebar activeNav={projectPage ? "项目" : "新建任务"} onNewSession={() => { (window as any).workbenchNewTask = true; }} onSelect={() => {}} onNavigate={() => {}} onOpenSettings={() => {}} onOpenSearch={() => setSearchOpen(true)}
+        projectView={projectView} onOpenProject={id => {
+          useProjectsStore.getState().setActiveProjectId(id);
+          setProjectPage(true);
+        }}
         onProjectAction={query.has("projectActions") ? request => {
           useProjectsStore.getState().setPanelRequest(request);
           setProjectPage(true);
@@ -1234,7 +1239,7 @@ function HomeReviewFixture() {
           <SessionNavigation sidebarCollapsed={layout.collapsed} onToggleSidebar={layout.context.toggleSidebar}
             onNewTask={() => { (window as any).workbenchNewTask = true; }} />
         </header>
-        {projectPage ? <ProjectsPanel cwd={cwd} /> : <HomePage onSend={send} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading" || Boolean(pendingTask)} pendingTask={pendingTask} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" onSelectWorkspace={setCwd} />}
+        {projectPage ? <ProjectsPanel cwd={cwd} onViewChange={setProjectView} /> : <HomePage onSend={send} streaming={false} apiReady={state !== "unconfigured" && !noModel} creatingSession={state === "loading" || Boolean(pendingTask)} pendingTask={pendingTask} sendError={sendError} onOpenSettings={() => {}} onPlaceholder={() => {}} models={noModel ? [] : [{ id: "review/model", label: "评审模型", providerId: "review", providerKind: "custom" }]} modelId="review/model" onModelChange={() => {}} cwd={cwd} automaticWorkspace={!cwd} defaultWorkspaceCwd="/review/EchoAgent" onSelectWorkspace={setCwd} />}
       </main>
     </div>
     <SearchOverlay open={searchOpen} onClose={() => setSearchOpen(false)} onSelect={() => setSearchOpen(false)} />
