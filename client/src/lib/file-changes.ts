@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import React from "react";
 import { basenameOf, extOf } from "./drop-utils";
 import { FileTypeIcon } from "@/lib/file-type-icon";
+import { sessionPlanOwner } from "./artifact-file-key";
 
 /** 单个文件的聚合变更。 */
 export interface FileChange {
@@ -71,6 +72,7 @@ export function aggregateFileChanges(messages: ChatMessage[]): FileChangesSummar
       for (const c of p.toolCall.content ?? []) {
         if (c.type !== "diff") continue;
         const path = c.diff.path || "(unknown)";
+        if (sessionPlanOwner(path)) continue;
         const stats = diffLineStats(c.diff);
         const existing = byPath.get(path);
         if (existing) {

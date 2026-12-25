@@ -782,6 +782,13 @@ mod tests {
         let observation = Observation::begin(&root, &[]).unwrap();
         let path = root.join("chart.png");
         std::fs::write(&path, "png").unwrap();
+        // The filesystem can report a coarser timestamp than the turn clock.
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(d.turn_started.unwrap() + std::time::Duration::from_secs(2))
+            .unwrap();
         let verified = d.publish_outputs(observation, &folder).unwrap();
         assert!(verified.is_empty());
         let observed = d.publish_review(&folder, "s", &verified).unwrap();

@@ -628,7 +628,14 @@ pub async fn document_export(
     request: DocumentExportRequest,
 ) -> Result<Option<DocumentExportReceipt>, String> {
     if let Some(session) = &session_id {
-        state.session_workspace(session)?;
+        if request.format == "md" {
+            // A saved plan can be exported from history even when its original
+            // workspace is offline. The native dialog still owns the destination.
+            crate::harness::commands::trusted_session_history_cwd(&state, session, None)?;
+            crate::org::project_session_scope(&app, session).await?;
+        } else {
+            state.session_workspace(session)?;
+        }
     }
     let result = export_for_session(&app, request, session_id.as_deref()).await?;
     if let Some(receipt) = &result {

@@ -1,7 +1,7 @@
 import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import type { DiffContent } from "@/lib/types";
 import { isOfficeCreateTool, officeReceiptFromToolCall } from "@/lib/document-export";
-import { artifactFileKey, artifactFilePath, isWindowsArtifactPath } from "./artifact-file-key";
+import { artifactFileKey, artifactFilePath, isWindowsArtifactPath, sessionPlanOwner } from "./artifact-file-key";
 
 /** A file produced by a successful tool call in the current transcript. */
 export interface SessionArtifact {
@@ -32,13 +32,17 @@ export interface SessionArtifact {
 export function listSessionDeliverables(artifacts: readonly SessionArtifact[], explicitOutputs: ReadonlySet<string>, cwd?: string): SessionArtifact[] {
   const root = cwd?.replace(/\\/g, "/").replace(/\/$/, "");
   return artifacts.filter(item => {
-    if (item.pendingVerification || item.status !== "completed") return false;
+    if (item.pendingVerification || item.status !== "completed" || sessionPlanOwner(item.path, cwd)) return false;
     if (item.restoredCopy || explicitOutputs.has(item.id)) return true;
     const path = item.path.replace(/\\/g, "/");
     const localPath = root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path.split("/").pop() ?? path;
     return !/(?:^|\/)(?:\.git|\.echoagent|\.codex|\.cache|node_modules|logs?|tmp|temp)(?:\/|$)/i.test(localPath)
       && /\.(?:docx?|odt|xlsx?|ods|pptx?|odp|pdf|md|txt|rtf|csv|tsv|html?|png|jpe?g|webp|gif|svg|zip|mp[34]|wav)$/i.test(path);
   });
+}
+
+export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, catalog: SessionArtifact[] = []): SessionArtifact[] {
+  return collectSessionOutputs(messages, cwd, catalog).artifacts;
 }
 
 /**
@@ -50,7 +54,7 @@ export function listSessionDeliverables(artifacts: readonly SessionArtifact[], e
  * We therefore trust structured diffs first, and only inspect path arguments
  * for tools whose kind/title explicitly describes a write-like operation.
  */
-export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, catalog: SessionArtifact[] = []): SessionArtifact[] {
+export function collectSessionOutputs(messages: ChatMessage[], cwd?: string, catalog: SessionArtifact[] = [], sessionId?: string) {
   const byPath = new Map(mergeSessionArtifacts(catalog, cwd).map(item => [item.id, item]));
 
   for (const msg of messages) {
@@ -116,7 +120,14 @@ export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, c
       byPath.set(key, { ...item, id: key });
     }
   }
-  return Array.from(byPath.values());
+  const artifacts: SessionArtifact[] = [];
+  let hasSessionPlan = false;
+  for (const item of byPath.values()) {
+    const planOwner = sessionPlanOwner(item.path, cwd);
+    if (!planOwner) artifacts.push(item);
+    else if (planOwner === sessionId?.toLowerCase()) hasSessionPlan = true;
+  }
+  return { artifacts, hasSessionPlan };
 }
 
 function extractPathsFromToolCall(tc: ToolCallView, cwd?: string): string[] {

@@ -3,7 +3,7 @@ import { isTauriAvailable } from "./tauri-kb-reader";
 import { collectSessionArtifacts, type SessionArtifact } from "@/lib/session-artifacts";
 import type { ChatMessage, SessionTranscript } from "@/stores/session-store";
 import type { DocumentExportReceipt } from "@/lib/document-export";
-import { artifactFileKey } from "./artifact-file-key";
+import { artifactFileKey, sessionPlanOwner } from "./artifact-file-key";
 
 export interface TaskArtifact extends SessionArtifact {
   sessionId: string;
@@ -17,8 +17,9 @@ const STORAGE_KEY = "echoagent.task-artifacts.v1";
 export const ARTIFACT_CATALOG_EVENT = "echoagent:artifact-catalog-changed";
 
 /** Keep output-producing tools and reject obvious read/search-only paths. */
-export function isTaskArtifact(artifact: SessionArtifact): boolean {
+export function isTaskArtifact(artifact: SessionArtifact, cwd?: string): boolean {
   if (artifact.pendingVerification || artifact.status !== "completed") return false;
+  if (sessionPlanOwner(artifact.path, cwd)) return false;
   if (artifact.verifiedOutput) return true;
   const label = `${artifact.kind} ${artifact.title}`.toLowerCase();
   if (/\b(read|open|view|list|search|find|grep|glob|stat)\b/.test(label)) {
@@ -36,7 +37,7 @@ export function taskArtifactsFromMessages(
   catalog: SessionArtifact[] = [],
 ): TaskArtifact[] {
   return collectSessionArtifacts(messages, cwd, catalog)
-    .filter(isTaskArtifact)
+    .filter(artifact => isTaskArtifact(artifact, cwd))
     .map((artifact) => ({ ...artifact, sessionId, sessionTitle, cwd, updatedAt }));
 }
 
@@ -50,7 +51,7 @@ export function loadTaskArtifacts(): TaskArtifact[] {
         && typeof item === "object"
         && typeof item.path === "string"
         && typeof item.sessionId === "string"
-        && isTaskArtifact(item as TaskArtifact))
+        && isTaskArtifact(item as TaskArtifact, typeof item.cwd === "string" ? item.cwd : undefined))
       : [];
   } catch {
     return [];
@@ -185,7 +186,7 @@ export async function loadObservedOutputs(sessionId: string): Promise<SessionArt
   if (!("__TAURI_INTERNALS__" in window)) return [];
   const changes = await invoke<{ path: string; promptId: string; size: number; producedAt: number; removed: boolean; pendingVerification?: boolean }[]>(
     "session_output_changes", { sessionId });
-  return (changes ?? []).map(({ pendingVerification, ...row }): SessionArtifact => ({
+  return (changes ?? []).filter(row => !sessionPlanOwner(row.path)).map(({ pendingVerification, ...row }): SessionArtifact => ({
     ...row, id: row.path, title: row.path.split(/[\\/]/).pop() ?? row.path,
     kind: "observed_output", status: "completed",
     ...(pendingVerification ? { pendingVerification: true } : { verifiedOutput: true }),

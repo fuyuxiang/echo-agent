@@ -8655,6 +8655,22 @@ button.diff__path {
 .plan-panel--empty p {
   margin: 8px 0 0;
 }
+.plan-panel__document {
+  align-self: stretch;
+  min-width: 0;
+  border: 1px solid var(--echo-border-default);
+  border-radius: 8px;
+  text-align: start;
+}
+.plan-panel__document > summary {
+  padding: 8px 10px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.plan-panel__document-body {
+  padding: 0 10px 10px;
+  overflow-wrap: anywhere;
+}
 .plan-panel__hint {
   font-size: var(--echo-caption-compact-size);
   color: var(--echo-text-weak);

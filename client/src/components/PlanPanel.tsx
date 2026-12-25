@@ -9,8 +9,12 @@
  *  - Plan mode 开关按钮
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useSessionStore } from "@/stores/session-store";
 import { Button } from "./Button";
+import { Markdown } from "./Markdown";
+import { exportDocument } from "@/lib/document-export";
+import { registerDocumentArtifact } from "@/lib/artifact-catalog";
 import {
   agentResolvePlanApproval,
   setPlanMode as agentSetPlanMode,
@@ -50,6 +54,9 @@ const PRIORITY_CYCLE: PlanEntryPriority[] = ["high", "medium", "low"];
 
 interface PlanPanelProps {
   sessionId?: string;
+  cwd?: string;
+  hasStoredPlan?: boolean;
+  planRevision?: string;
   onSend?: (text: string) => boolean | void | Promise<boolean | void>;
   onToast?: (msg: string) => void;
   /** Keep an owning workflow in sync with runtime approval. */
@@ -63,6 +70,9 @@ interface PlanPanelProps {
 
 export function PlanPanel({
   sessionId,
+  cwd,
+  hasStoredPlan,
+  planRevision,
   onSend,
   onToast,
   onApprovalResolved,
@@ -409,19 +419,26 @@ export function PlanPanel({
     </>
   ) : null;
 
+  const storedPlan = hasStoredPlan && sessionId && (
+    <StoredPlanDocument key={sessionId} sessionId={sessionId} cwd={cwd}
+      revision={planApproval?.requestId ?? planRevision}
+      initiallyOpen={!plan?.entries.length && !planApproval?.planContent} onToast={onToast} />
+  );
+
   // Empty states
   if ((planMode || planApproval) && (!plan || plan.entries.length === 0) && !hasEmptyRevision) {
     return (
       <div className="plan-panel plan-panel--empty">
         <TaskListIcon size="xl" color="var(--echo-text-tertiary)" />
         <p>计划模式已开启</p>
-        <p className="plan-panel__hint">
+        {!storedPlan && !planApproval?.planContent && <p className="plan-panel__hint">
           描述任务后，EchoPilot 会先制定计划，待你批准后执行。
-        </p>
+        </p>}
         {planApproval?.planContent && (
           <pre className="plan-panel__approval-content">{planApproval.planContent}</pre>
         )}
         {approvalActions}
+        {storedPlan}
         <button className="plan-panel__mode-btn" onClick={handleTogglePlanMode}>
           退出计划模式
         </button>
@@ -430,6 +447,7 @@ export function PlanPanel({
   }
 
   if (!plan || (plan.entries.length === 0 && !hasEmptyRevision)) {
+    if (storedPlan) return <div className="plan-panel">{storedPlan}</div>;
     return (
       <div className="plan-panel plan-panel--empty">
         <TaskListIcon size="xl" color="var(--echo-text-tertiary)" />
@@ -510,6 +528,7 @@ export function PlanPanel({
 
       {/* Approval buttons (shown when plan is awaiting user confirmation) */}
       {awaitingApproval && approvalActions}
+      {storedPlan}
 
       {/* Completion banner */}
       {allDone && (
@@ -573,6 +592,68 @@ export function PlanPanel({
       </div>
     </div>
   );
+}
+
+function StoredPlanDocument({ sessionId, cwd, revision, initiallyOpen, onToast }: {
+  sessionId: string;
+  cwd?: string;
+  revision?: string;
+  initiallyOpen: boolean;
+  onToast?: (message: string) => void;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ content: string | null } | { error: string }>();
+  const [exporting, setExporting] = useState(false);
+  const exportInFlight = useRef(false);
+  const content = result && "content" in result ? result.content : null;
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setResult(undefined);
+    void invoke<string | null>("session_plan_document", { sessionId }).then(
+      content => { if (active) setResult({ content }); },
+      error => { if (active) setResult({ error: String(error).replace(/^Error:\s*/, "") }); },
+    );
+    return () => { active = false; };
+  }, [sessionId, revision, attempt, open]);
+
+  const savePlan = async () => {
+    if (!content || exportInFlight.current) return;
+    exportInFlight.current = true;
+    setExporting(true);
+    try {
+      const title = "执行计划";
+      const receipt = await exportDocument(title, content, "md", sessionId);
+      if (receipt) {
+        registerDocumentArtifact(receipt, sessionId, title, cwd ?? "");
+        onToast?.(`已导出“${receipt.path.split(/[/\\]/).pop()}”，可在成果中查看`);
+      }
+    } catch (error) {
+      onToast?.(`导出计划失败：${String(error).replace(/^Error:\s*/, "")}`);
+    } finally {
+      exportInFlight.current = false;
+      setExporting(false);
+    }
+  };
+
+  return <details className="plan-panel__document" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>计划文档</summary>
+    {open && <div className="plan-panel__document-body">
+      {!result ? <p role="status">正在读取计划…</p>
+        : "error" in result ? <>
+          <p role="alert">{result.error}</p>
+          <Button size="compact" onClick={() => setAttempt(value => value + 1)}>重新读取</Button>
+        </> : !content ? <p>计划文档已不可用。</p>
+          : <>
+            <Button size="compact" disabled={exporting} onClick={() => void savePlan()}>
+              {exporting ? "正在导出…" : "导出计划"}
+            </Button>
+            <Markdown complete config={{ staticRendering: true }}>{content}</Markdown>
+          </>}
+    </div>}
+  </details>;
 }
 
 interface PlanRowProps {

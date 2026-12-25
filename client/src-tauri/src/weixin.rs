@@ -169,7 +169,7 @@ impl Binding {
         }
         self.cursor = cursor.into();
         self.uncommitted_digests.clear();
-        self.seen_ids.extend(self.uncommitted_ids.drain(..));
+        self.seen_ids.append(&mut self.uncommitted_ids);
         while self.seen_ids.len() > MAX_SEEN {
             self.seen_ids.pop_front();
         }

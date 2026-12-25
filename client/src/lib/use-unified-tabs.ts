@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import type { FileChange } from "@/lib/file-changes";
-import { artifactFileKey } from "./artifact-file-key";
+import { artifactFileKey, sessionPlanOwner } from "./artifact-file-key";
 import { getWorkspacePresentation, saveWorkspacePresentation } from "./workspace-presentation";
 
 /** 右侧栏支持的视图。 */
@@ -315,7 +315,8 @@ function restoreSessionTabs(resetKey?: string, persist?: boolean): UnifiedTab[] 
   sessionTabsCache.delete(resetKey);
   sessionTabsCache.set(resetKey, cached);
   // Side-chat tabs now come from the parent session's conversation state.
-  const owned = filterTabsByOwner(cloneTabs(cached), resetKey).filter(tab => tab.viewWhenActive !== "sideChat");
+  const owned = filterTabsByOwner(cloneTabs(cached), resetKey).filter(tab =>
+    tab.viewWhenActive !== "sideChat" && !sessionPlanOwner(tab.filePath ?? tab.artifactId ?? ""));
   // Earlier versions stored Git as a separate tool tab. Keep its position in the merged changes view.
   if (!persist || !owned.some(tab => tab.id === "tool:git")) return owned;
   const migrated = owned.map(tab => tab.id === "tool:git"

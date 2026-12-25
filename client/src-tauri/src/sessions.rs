@@ -1418,6 +1418,51 @@ pub(crate) fn agent_sessions_root() -> PathBuf {
     crate::paths::echo_agent_home_dir().join("sessions")
 }
 
+#[tauri::command]
+pub async fn session_plan_document(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<Option<String>, String> {
+    if !valid_history_id(&session_id) {
+        return Err("会话 ID 无效".into());
+    }
+    crate::org::project_session_scope(&app, &session_id).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        read_session_plan_document(&agent_sessions_root(), &session_id)
+    })
+    .await
+    .map_err(|error| format!("读取计划失败：{error}"))?
+}
+
+fn read_session_plan_document(root: &Path, session_id: &str) -> Result<Option<String>, String> {
+    let root = match crate::paths::canonical_managed_dir(root) {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("无法读取会话目录：{error}")),
+    };
+    let Some((directory, _, _)) = find_persisted_summary(&root, session_id)? else {
+        return Ok(None);
+    };
+    let parent = directory.parent().ok_or("会话目录无效")?;
+    let workspace = crate::paths::canonical_managed_dir(parent)
+        .map_err(|error| format!("无法读取会话目录：{error}"))?;
+    let directory = crate::paths::canonical_managed_dir(&directory)
+        .map_err(|error| format!("无法读取会话目录：{error}"))?;
+    if workspace.parent() != Some(root.as_path()) || directory.parent() != Some(workspace.as_path())
+    {
+        return Err("计划文件不在会话目录内".into());
+    }
+    const MAX_PLAN_BYTES: u64 = 2 * 1024 * 1024;
+    match crate::shell_fs::read_regular_file_bounded_io(&directory.join("plan.md"), MAX_PLAN_BYTES)
+    {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(|content| (!content.trim().is_empty()).then_some(content))
+            .map_err(|_| "计划文件不是有效的 UTF-8 文本".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("无法读取计划文件：{error}")),
+    }
+}
+
 /// Run only before constructing Runtime actors. Live summaries are owned by
 /// their actors and must never be rewritten behind Runtime's back.
 pub(crate) fn clear_removed_models_before_runtime() -> Result<usize, String> {
@@ -1551,6 +1596,45 @@ mod tests {
         recover_title_from_updates, summary_cwd, to_session_summary, workspace_dir_matches_request,
         SessionSummary, SummaryFile, MAX_SUMMARY_BYTES, MAX_TITLE_CHARS,
     };
+
+    #[test]
+    fn session_plan_document_reads_the_persisted_plan_without_the_workspace() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("sessions");
+        let workspace = home.path().join("offline");
+        let encoded = echo_agent_runtime::util::echo_agent_home::encode_cwd_dirname(
+            &workspace.to_string_lossy(),
+        );
+        let id = "01a2ab52-9992-75f2-a560-2c53e64beb59";
+        let session = root.join(encoded).join(id);
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(
+            session.join("summary.json"),
+            serde_json::to_vec(&serde_json::json!({"info": {"id": id, "cwd": workspace}})).unwrap(),
+        )
+        .unwrap();
+        let plan = session.join("plan.md");
+        assert_eq!(super::read_session_plan_document(&root, id).unwrap(), None);
+        std::fs::write(&plan, "# 执行计划").unwrap();
+        assert_eq!(
+            super::read_session_plan_document(&root, id)
+                .unwrap()
+                .as_deref(),
+            Some("# 执行计划")
+        );
+        assert_eq!(
+            super::read_session_plan_document(&root, "../offline").unwrap(),
+            None
+        );
+        #[cfg(unix)]
+        {
+            let other = home.path().join("other.md");
+            std::fs::write(&other, "other").unwrap();
+            std::fs::remove_file(&plan).unwrap();
+            std::os::unix::fs::symlink(&other, &plan).unwrap();
+            assert!(super::read_session_plan_document(&root, id).is_err());
+        }
+    }
 
     #[test]
     fn startup_migrates_saved_models_without_rewriting_history_or_unknown_fields() {

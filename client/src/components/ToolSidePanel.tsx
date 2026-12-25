@@ -1,6 +1,6 @@
 import { assistantSendArtifact } from "@/lib/assistant-client";
 import { MAX_ZIP_INPUT_BYTES } from "@/lib/zip-reader";
-import { artifactFileKey } from "@/lib/artifact-file-key";
+import { artifactFileKey, sessionPlanOwner } from "@/lib/artifact-file-key";
 /** One session-scoped container for resources, runtime details and tool inspection.
  * Narrow panels show a list or preview; a split requires a measured 360px preview.
  */
@@ -250,7 +250,13 @@ export function ToolSidePanel({
   const workspaceWaitMessage = workspaceStatus === "checking" ? "正在检查工作目录…"
     : workspaceStatus === "model-setup" ? "配置模型后即可连接工作目录。" : undefined;
   const workspaceWaiting = workspaceWaitMessage && <p className="tool-side-panel__empty" role="status">{workspaceWaitMessage}</p>;
-  const saved = useMemo(() => getWorkspacePresentation<PanelSelection>(owner, "selection"), [owner]);
+  const saved = useMemo(() => {
+    const selection = getWorkspacePresentation<PanelSelection>(owner, "selection");
+    if (!selection) return;
+    const artifact = sessionPlanOwner(selection.artifact ?? "", cwd) ? undefined : selection.artifact;
+    const file = sessionPlanOwner(selection.file ?? "", cwd) ? undefined : selection.file;
+    return artifact === selection.artifact && file === selection.file ? selection : { ...selection, artifact, file, list: true };
+  }, [owner, cwd]);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | undefined>(saved?.artifact);
   const [selectedFilePath, setSelectedFilePath] = useState<string | undefined>(saved?.file);
   const [showList, setShowList] = useState(saved?.list ?? true);
@@ -750,9 +756,15 @@ export function ToolSidePanel({
       ? { ...tab, label: basename(cwd.replace(/[\\/]+$/, "")) || cwd, subtitle: cwd } : tab);
   const activeTabId = activeContentTab?.id ?? currentSurface?.id;
   const returnToChat = () => {
+    const focusBeforeClose = document.activeElement;
     onClose();
     requestAnimationFrame(() => {
-      const chat = panelRef.current?.closest(".chatview");
+      const panel = panelRef.current;
+      if (!panel?.hidden) return;
+      const focused = document.activeElement;
+      // A menu or another control may have taken focus while the panel closed.
+      if (focused !== focusBeforeClose && focused !== document.body && !panel.contains(focused)) return;
+      const chat = panel.closest(".chatview");
       const input = chat?.querySelector<HTMLElement>(".echo-composer__input");
       input?.focus();
       if (document.activeElement !== input) document.querySelector<HTMLElement>(".session-header__workspace-toggle")?.focus();

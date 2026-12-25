@@ -60,6 +60,22 @@ it("restores one Changes tab at the first legacy Changes or Git position", () =>
   expect(result.current.activeTabId).toBe("tool:changes");
 });
 
+it("drops stale tabs for the internal plan while restoring an exported plan", () => {
+  const resetKey = "legacy-plan-workspace";
+  const internal = "/data/.echo-agent/sessions/%2Fwork/01a2ab52-9992-75f2-a560-2c53e64beb59/plan.md";
+  const exported = "/work/plan.md";
+  saveWorkspacePresentation(resetKey, "tabs", [
+    { id: `artifact:${internal}`, kind: "artifact", label: "plan.md", artifactId: internal, viewWhenActive: "artifacts" },
+    { id: `changes:${internal}`, kind: "changes", label: "plan.md", artifactId: internal, viewWhenActive: "changes" },
+    { id: `file:${internal}`, kind: "file", label: "plan.md", filePath: internal, viewWhenActive: "fileTree" },
+    { id: `artifact:${exported}`, kind: "artifact", label: "plan.md", artifactId: exported, viewWhenActive: "artifacts" },
+  ]);
+  const { result } = renderHook(() => useUnifiedTabs(baseOptions({
+    resetKey, persist: true, artifacts: [artifact(exported, exported)],
+  })));
+  expect(result.current.tabs.map(tab => tab.id)).toEqual([`artifact:${exported}`]);
+});
+
 describe("lastSegment", () => {
   it("returns last segment for unix paths", () => {
     expect(lastSegment("/a/b/c.ts")).toBe("c.ts");

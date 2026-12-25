@@ -1666,6 +1666,62 @@ it("本轮观察到的脚本产物作为正常交付物展示", async () => {
   expect(screen.queryByText(/待核实|未取得工具写入回执/)).toBeNull();
 });
 
+it("在任务进度中读取和导出会话计划，同名工作区交付件仍能预览和定位", async () => {
+  const sessionId = "01a2ab52-9992-75f2-a560-2c53e64beb59";
+  const cwd = String.raw`C:\Work`;
+  const internal = [String.raw`\\?\C:\Users\Taurus\.echo-agent\sessions\%5C%5C%3F%5CC%3A%5CWork`, sessionId, "plan.md"].join("\\");
+  const output = String.raw`C:\Work\delivery\plan.md`;
+  const exported = String.raw`C:\Work\执行计划.md`;
+  const content = "# 已保存的执行计划\n\n- 核对交付结果";
+  const receipt = { path: exported, byteSize: 60, sha256: "a".repeat(64), format: "md" };
+  setStore({ sessionId, plan: null, planApproval: undefined, streaming: false, error: null, messages: [
+    { id: "request", role: "user", complete: true, promptId: "plan-turn", parts: [{ kind: "text", text: "请交付计划" }] },
+    { id: "reply", role: "assistant", complete: true, promptId: "plan-turn", parts: [
+      ...[internal, output].map((path, index) => ({ kind: "tool_call", toolCall: {
+        toolCallId: `write-plan-${index}`, title: "Write plan", kind: "edit", status: "completed",
+        content: [{ type: "diff", diff: { path, old: "", new: content } }],
+      } })),
+      { kind: "text", text: "计划已生成" },
+    ] },
+  ] });
+  artifactMocks.load.mockReset().mockResolvedValue([]);
+  artifactMocks.changes.mockReset().mockResolvedValue([]);
+  const ipc = vi.fn(async (command: string) => {
+    if (command === "session_plan_document") return content;
+    if (command === "read_text_file") return "这是交付版本";
+    if (command === "document_export") {
+      artifactMocks.load.mockResolvedValue([{ id: exported, path: exported, title: "执行计划",
+        kind: "document_export", toolCallId: `document-export:${receipt.sha256}`, status: "completed", verifiedOutput: true }]);
+      return receipt;
+    }
+  });
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: ipc });
+  try {
+    render(<ThemeProvider><ChatView {...baseProps} cwd={cwd} /></ThemeProvider>);
+    const cards = within(screen.getByRole("group", { name: "本次交付的文件" }));
+    fireEvent.click(cards.getByRole("button", { name: "预览 plan.md" }));
+    expect(await screen.findByText("这是交付版本")).toBeVisible();
+    fireEvent.click(cards.getByRole("button", { name: "更多文件操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "显示所在位置" }));
+    expect(ipc).toHaveBeenCalledWith("reveal_in_folder", { path: output, cwd }, undefined);
+    expect(ipc).toHaveBeenCalledWith("read_text_file", expect.objectContaining({ path: output }), undefined);
+
+    const menu = await openConversationArtifacts();
+    fireEvent.click(menu.getByRole("menuitem", { name: "任务进度" }));
+    expect(await screen.findByRole("heading", { name: "已保存的执行计划" })).toBeVisible();
+    expect(ipc).toHaveBeenCalledWith("session_plan_document", { sessionId }, undefined);
+    expect(ipc).not.toHaveBeenCalledWith("read_text_file", expect.objectContaining({ path: internal }), undefined);
+    fireEvent.click(screen.getByRole("button", { name: "导出计划" }));
+    expect(ipc).toHaveBeenCalledWith("document_export", {
+      sessionId, request: { title: "执行计划", markdown: content, format: "md" },
+    }, undefined);
+    expect((await openConversationArtifacts()).getByRole("menuitem", { name: /^执行计划\.md/ })).toBeVisible();
+  } finally {
+    vi.unstubAllGlobals();
+    localStorage.removeItem("echoagent.task-artifacts.v1");
+  }
+});
+
 it("restored native export receipts become reachable after history loading binds the session", async () => {
   storeState = { ...storeState, sessionId: "export-history", messages: [], streaming: false, error: null, plan: null };
   artifactMocks.load.mockReset().mockResolvedValue([{ id: "manual", path: "/synthetic/report.docx", kind: "document_export",

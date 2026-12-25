@@ -12,6 +12,7 @@ fn fixture(discussion: bool) -> (Group, String) {
         id: "member-a".into(),
         name: "A".into(),
         expert: Some("A".into()),
+        expert_path: None,
         role: "delivery".into(),
         profile: serde_json::json!({}),
         model_id: "M3".into(),

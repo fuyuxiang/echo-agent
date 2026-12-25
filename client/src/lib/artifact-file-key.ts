@@ -49,3 +49,18 @@ export function artifactFileKey(path: string, cwd?: string): string {
   }
   return prefix + segments.join("/") || ".";
 }
+
+/** Identify Runtime's sessions/<encoded-cwd>/<session-id>/plan.md storage layout. */
+export function sessionPlanOwner(path: string, cwd?: string): string | undefined {
+  if (!/[/\\]plan\.md$/i.test(path)) return;
+  const key = artifactFileKey(path, cwd);
+  if (!/^(?:\/|[a-z]:\/|~\/)/i.test(key)) return;
+  const normalized = isWindowsArtifactPath(key) ? key.toLowerCase() : key;
+  const match = normalized.match(/\/sessions\/([^/]+)\/([a-fA-F\d]{8}(?:-[a-fA-F\d]{4}){3}-[a-fA-F\d]{12})\/plan\.md$/);
+  if (!match) return;
+  // The workspace directory is URL-encoded on disk, or slugged with a hash
+  // for long paths. The app's data home can be relocated.
+  if (/^(?:%2f|%5c|[a-z]%3a(?:%5c|%2f))/i.test(match[1]) || /^[a-z0-9-]{1,40}-[a-f\d]{16}$/i.test(match[1])) {
+    return match[2].toLowerCase();
+  }
+}

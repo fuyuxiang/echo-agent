@@ -1,12 +1,33 @@
 import { describe, it, expect } from "vitest";
 import {
   collectSessionArtifacts,
+  collectSessionOutputs,
   findToolCall,
+  listSessionDeliverables,
 } from "../session-artifacts";
 import type { ChatMessage } from "@/stores/session-store";
 import { artifactFileKey, artifactFilePath } from "../artifact-file-key";
 
 describe("session-artifacts", () => {
+  it.each([
+    [String.raw`\\?\C:\Users\Taurus\.echo-agent\sessions\%5C%5C%3F%5CC%3A%5CWork`, "\\"],
+    ["/Users/me/.echo-agent/sessions/%2Fwork", "/"],
+    ["/relocated/profile/sessions/workspace-0123456789abcdef", "/"],
+  ])("keeps plans under %s out of delivered files", (directory, separator) => {
+    const sessionId = "01a2ab52-9992-75f2-a560-2c53e64beb59";
+    const internal = [directory, sessionId, "plan.md"].join(separator);
+    const cwd = separator === "\\" ? String.raw`C:\Work` : "/work";
+    const workspacePlan = artifactFilePath("delivery/plan.md", cwd);
+    const messages = [
+      toolMessage("edit", "Write plan", "completed", { path: internal }),
+      toolMessage("write", "Write deliverable", "completed", { path: "delivery/plan.md" }),
+    ];
+    const { artifacts, hasSessionPlan } = collectSessionOutputs(messages, cwd, [], sessionId);
+    expect(hasSessionPlan).toBe(true);
+    expect(collectSessionOutputs(messages, cwd, [], "another-session").hasSessionPlan).toBe(false);
+    expect(listSessionDeliverables(artifacts, new Set(), cwd).map(item => item.path)).toEqual([workspacePlan]);
+  });
+
   it.each([
     String.raw`\\?\C:\项目`,
     String.raw`\\?\UNC\server\share\项目`,

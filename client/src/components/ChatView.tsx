@@ -19,12 +19,12 @@ import { rewindExecute, rewindPoints, rewindUndoPreview, sessionContinue, type C
 import { continuationTargets, inheritedMessageIds, continuationAnchor, latestContinuationTarget } from "@/lib/session-continuation";
 import { ConversationOrigin, ContinuationLinks } from "./ConversationContinuation";
 import {
-  collectSessionArtifacts,
+  collectSessionOutputs,
   findToolCall,
   listSessionDeliverables,
   type SessionArtifact,
 } from "@/lib/session-artifacts";
-import { artifactFileKey } from "@/lib/artifact-file-key";
+import { artifactFileKey, sessionPlanOwner } from "@/lib/artifact-file-key";
 import { ARTIFACT_CATALOG_EVENT, loadSessionDocumentArtifacts, loadTaskArtifacts, loadObservedOutputs } from "@/lib/artifact-catalog";
 import { groupDeliveries } from "./DeliveryCards";
 import { AnswerSelectionActions } from "./AnswerSelectionActions";
@@ -88,7 +88,10 @@ const restorableViews: readonly WorkspaceTarget[] = ["start", "artifacts", "file
 function restoredWorkspace(owner: string | undefined) {
   const value = getWorkspacePresentation<WorkspaceTarget>(owner, "view");
   if (value === "git") return "changes";
-  if (value === "artifacts" && !getWorkspacePresentation<{ artifact?: string }>(owner, "selection")?.artifact) return "start";
+  if (value === "artifacts") {
+    const path = getWorkspacePresentation<{ artifact?: string }>(owner, "selection")?.artifact;
+    if (!path || sessionPlanOwner(path)) return "start";
+  }
   return value && restorableViews.includes(value) ? value : undefined;
 }
 
@@ -293,7 +296,6 @@ export function ChatView({
       void openSessionWorkspaceFolder(workspace.cwd, { cwd: workspace.cwd, onToast });
     }
   };
-  const hasVisiblePlan = Boolean(plan && (plan.entries.length > 0 || planRevisionDirty) || planApproval?.sessionId === sessionId && planApproval);
   const goal = useSessionStore(s => sessionId ? s.transcripts[sessionId]?.goal : undefined);
   const currentStageTitle = useSessionStore(s => sessionId ? s.transcripts[sessionId]?.executionStageTitle : undefined);
   const traceLoadError = useKnowledgeStore(state => sessionId ? state.traceLoadErrors[sessionId] : undefined);
@@ -818,11 +820,13 @@ export function ChatView({
     window.addEventListener(ARTIFACT_CATALOG_EVENT, load);
     return () => { active = false; window.removeEventListener(ARTIFACT_CATALOG_EVENT, load); };
   }, [sessionId, modelLoading, streaming, completedReply, onToast]);
-  const artifacts = useMemo(() => {
+  const { artifacts, hasSessionPlan } = useMemo(() => {
     const registered = exportArtifacts?.sessionId === sessionId ? exportArtifacts.items : [];
     const justExported = previewRequest?.sessionId === sessionId && previewRequest.artifact?.verifiedOutput ? [previewRequest.artifact] : [];
-    return collectSessionArtifacts(messages, cwd, [...restoredArtifacts, ...registered, ...justExported]);
+    return collectSessionOutputs(messages, cwd, [...restoredArtifacts, ...registered, ...justExported], sessionId ?? undefined);
   }, [messages, exportArtifacts, restoredArtifacts, sessionId, cwd, previewRequest]);
+  const hasVisiblePlan = hasSessionPlan || Boolean(plan && (plan.entries.length > 0 || planRevisionDirty)
+    || planApproval?.sessionId === sessionId && planApproval);
   const deliverables = useMemo(() => {
     const outputs = exportArtifacts?.sessionId === sessionId ? exportArtifacts?.items ?? [] : [];
     return listSessionDeliverables(artifacts, new Set(outputs.filter(item => item.kind === 'document_export').map(item => artifactFileKey(item.path, cwd))), cwd).sort((a,b) => (b.producedAt ?? 0) - (a.producedAt ?? 0));
@@ -1086,7 +1090,20 @@ export function ChatView({
     setPreviewRequest(null);
     transitionWorkspace("tool");
   }, [pushWorkspaceFrame, transitionWorkspace]);
+  const openTaskProgress = useCallback((view: TaskProgressView) => {
+    if (scrollRef.current?.closest(".chatview")?.querySelector(".tool-side-panel--maximized:not([hidden])")) transitionWorkspace(null);
+    setTaskView(view);
+  }, [scrollRef, transitionWorkspace]);
+  const openSessionPlan = useCallback((path: string) => {
+    if (!hasSessionPlan || sessionPlanOwner(path, cwd) !== sessionId?.toLowerCase()) return;
+    return () => openTaskProgress("plan");
+  }, [cwd, hasSessionPlan, openTaskProgress, sessionId]);
   const handleSelectArtifact = useCallback((artifact: SessionArtifact, sourceOnly = false, preferArtifactView = false) => {
+    const showPlan = openSessionPlan(artifact.path);
+    if (showPlan) {
+      showPlan();
+      return;
+    }
     const current = workspaceViewRef.current;
     if (current === "tool") pushWorkspaceFrame();
     if (!sourceOnly && !artifact.restoredCopy && sessionId && browserPanel?.artifacts !== false && /\.html?$/i.test(artifact.path) && "__TAURI_INTERNALS__" in window) {
@@ -1097,14 +1114,16 @@ export function ChatView({
     setPreviewRequest({ path: artifact.path, artifact, sessionId, sequence: ++previewSequence.current });
     const catalogued = artifact.verifiedOutput || artifactCatalogRef.current.some(item => artifactFileKey(item.path, cwd) === artifactFileKey(artifact.path, cwd));
     transitionWorkspace(!preferArtifactView && current === "fileTree" ? "fileTree" : catalogued ? "artifacts" : "fileTree");
-  }, [browserPanel?.artifacts, cwd, pushWorkspaceFrame, sessionId, transitionWorkspace]);
+  }, [browserPanel?.artifacts, cwd, openSessionPlan, pushWorkspaceFrame, sessionId, transitionWorkspace]);
   const markdownConfig = useMemo(() => {
     const previewablePaths = new Set(markdownArtifactPaths);
     return createMarkdownHostConfig({
       cwd,
       sessionId,
       onToast,
-      openFilePreview: sessionId && previewablePaths.size ? path => {
+      openFilePreview: sessionId && (previewablePaths.size || hasSessionPlan) ? path => {
+        const showPlan = openSessionPlan(path);
+        if (showPlan) return showPlan;
         const key = artifactFileKey(path, cwd);
         if (!previewablePaths.has(key)) return;
         return () => {
@@ -1117,7 +1136,8 @@ export function ChatView({
         transitionWorkspace("browser");
       } : undefined,
     });
-  }, [browserPanel?.web, cwd, handleSelectArtifact, markdownArtifactPaths, onToast, sessionId, transitionWorkspace]);
+  }, [browserPanel?.web, cwd, handleSelectArtifact, hasSessionPlan, markdownArtifactPaths, onToast,
+    openSessionPlan, sessionId, transitionWorkspace]);
   const handleWorkspaceBack = () => {
     const previous = workspaceTrail.current.pop();
     setWorkspaceTrailDepth(workspaceTrail.current.length);
@@ -1341,10 +1361,6 @@ export function ChatView({
   }, [findActive, findOccurrences, normalizedFindQuery, scrollRef, inheritedIds, sessionId,
     pauseFollowing, inheritedPage.reveal, mainPage.reveal]);
   const closeWorkspace = () => transitionWorkspace(null);
-  const openTaskProgress = (view: TaskProgressView) => {
-    if (scrollRef.current?.closest(".chatview")?.querySelector(".tool-side-panel--maximized:not([hidden])")) closeWorkspace();
-    setTaskView(view);
-  };
   const focusComposer = (pane: string) => {
     requestAnimationFrame(() => {
       if (useSessionStore.getState().sessionId !== sessionId) return;
@@ -1719,7 +1735,8 @@ export function ChatView({
           </div>
           <div className="session-task-progress__body" ref={taskPanelRef}>
             {hasVisiblePlan && visitedTaskViews.current.views.has("plan") && <section hidden={!planOpen}>
-              <PlanPanel sessionId={sessionId ?? undefined} onSend={onSend} onToast={onToast} />
+              <PlanPanel sessionId={sessionId ?? undefined} cwd={cwd} hasStoredPlan={hasSessionPlan}
+                planRevision={completedReply} onSend={onSend} onToast={onToast} />
             </section>}
             <section hidden={taskView !== "subagents"}>
               <TasksPanel sessionId={!modelLoading ? sessionId ?? undefined : undefined} refreshSignal={taskRefreshSignal}

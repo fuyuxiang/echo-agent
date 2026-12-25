@@ -429,7 +429,7 @@ async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn only_active_outputs_without_writes_are_disclosed_once_without_retrying() {
+async fn missing_active_outputs_get_one_correction_and_one_disclosure() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let server = MockInferenceServer::start().await.unwrap();
@@ -455,12 +455,17 @@ async fn only_active_outputs_without_writes_are_disclosed_once_without_retrying(
             }
             server.enqueue_response(
                 "/v1/responses",
+                ScriptedResponse::sse(responses_api_script_exact("暂未生成。", "test")),
+            );
+            server.enqueue_response(
+                "/v1/responses",
                 ScriptedResponse::sse(responses_api_script_exact("请假邮件正文。", "test")),
             );
-            for (id, prompt) in [
-                ("pending", "仅登记待办"),
-                ("export", "生成两份文件"),
-                ("mail", "写请假邮件"),
+            let mut request_count = 0;
+            for (id, prompt, expected_answer, expected_requests) in [
+                ("pending", "仅登记待办", "已登记。", 2),
+                ("export", "生成两份文件", "暂未生成。", 3),
+                ("mail", "写请假邮件", "请假邮件正文。", 1),
             ] {
                 let mut block = acp::TextContent::new(prompt.to_owned());
                 let mut meta = acp::Meta::new();
@@ -486,6 +491,17 @@ async fn only_active_outputs_without_writes_are_disclosed_once_without_retrying(
                 .await
                 .unwrap()
                 .unwrap();
+                let requests = server.requests();
+                let inference_requests = requests
+                    .iter()
+                    .filter(|r| r.header("x-echo-agent-turn-idx").is_some())
+                    .collect::<Vec<_>>();
+                request_count += expected_requests;
+                assert_eq!(inference_requests.len(), request_count, "{id}");
+                if id == "export" {
+                    let repair = inference_requests.last().unwrap().body.as_ref().unwrap();
+                    assert!(repair.to_string().contains("以下声明的交付文件尚未找到或无法打开"));
+                }
                 let mut text = String::new();
                 while let Ok(event) = events.try_recv() {
                     if let SessionEvent::Notification(SessionNotification::Acp(n)) = event
@@ -495,6 +511,7 @@ async fn only_active_outputs_without_writes_are_disclosed_once_without_retrying(
                         text.push_str(&item.text);
                     }
                 }
+                assert!(text.contains(expected_answer), "{id}: {text}");
                 for path in ["report.docx", "summary.xlsx"] {
                     assert_eq!(
                         text.matches(path).count(),
@@ -503,14 +520,6 @@ async fn only_active_outputs_without_writes_are_disclosed_once_without_retrying(
                     );
                 }
             }
-            assert_eq!(
-                server
-                    .requests()
-                    .iter()
-                    .filter(|r| r.header("x-echo-agent-turn-idx").is_some())
-                    .count(),
-                5
-            );
         })
         .await;
 }

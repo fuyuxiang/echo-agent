@@ -81,4 +81,15 @@ describe("artifact catalog", () => {
     }]));
     expect(loadTaskArtifacts()).toEqual([]);
   });
+
+  it("旧成果缓存不会重新显示运行时计划", () => {
+    const base = {
+      kind: "edit", title: "Write", toolCallId: "write-plan", status: "completed",
+      verifiedOutput: true, sessionId: "01a2ab52-9992-75f2-a560-2c53e64beb59", sessionTitle: "任务", cwd: "/work", updatedAt: 1,
+    };
+    const stored = `/home/user/.echo-agent/sessions/%2Fwork/${base.sessionId}/plan.md`;
+    const exported = "/work/plan.md";
+    window.localStorage.setItem("echoagent.task-artifacts.v1", JSON.stringify([stored, exported].map(path => ({ ...base, id: path, path }))));
+    expect(loadTaskArtifacts().map(item => item.path)).toEqual([exported]);
+  });
 });
