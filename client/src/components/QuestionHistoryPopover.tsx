@@ -24,7 +24,8 @@ export function buildQuestionHistory(messages: ChatMessage[]): QuestionHistoryIt
       .replace(/\s+/g, " ")
       .trim();
     const attachments = (message.attachments ?? []).map(attachmentBasename);
-    const label = text || (attachments.length > 0 ? `附件：${attachments.join("、")}` : "无文字内容");
+    const label = text || (attachments.length > 0 ? `附件：${attachments.join("、")}`
+      : message.replyQuotes?.length ? `${message.replyQuotes.length} 条引用` : "无文字内容");
     items.push({
       id: message.id,
       order: items.length + 1,

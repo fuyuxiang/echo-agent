@@ -36,6 +36,7 @@ import {
   parseLegacyAttachmentPrompt,
   stripInjectedUserContext,
   appendReplyQuotes,
+  type ReplyQuote,
 } from "@/lib/user-message";
 import { ReplyQuotes } from "./ReplyQuotes";
 import { highlightSegments } from "@/lib/extract-text";
@@ -122,7 +123,7 @@ type MessageEdit = {
 function InlineMessageEditor({ initialText, initialAttachments, replyQuotes, cwd, edit, onCancel }: {
   initialText: string;
   initialAttachments: string[];
-  replyQuotes?: string[];
+  replyQuotes?: ReplyQuote[];
   cwd?: string;
   edit: MessageEdit;
   onCancel: () => void;
@@ -170,7 +171,7 @@ function InlineMessageEditor({ initialText, initialAttachments, replyQuotes, cwd
     setSending(true);
     setError("");
     try {
-      const accepted = await edit.onSend(text.trim() || "请分析附件。", attachments);
+      const accepted = await edit.onSend(text.trim() || (attachments.length ? "请分析附件。" : ""), attachments);
       if (accepted === false) setError("发送未完成，请重试。");
       else edit.onClose();
     } catch (error) {

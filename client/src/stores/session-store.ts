@@ -16,7 +16,8 @@ import {
   parseLegacyAttachmentPrompt,
   stripAttachmentTransportContext,
   stripInjectedUserContext,
-  REPLY_QUOTES_META_KEY,
+  replayReplyQuotes,
+  type ReplyQuote,
 } from "@/lib/user-message";
 import {
   persistSessionControl,
@@ -46,7 +47,7 @@ export interface ChatMessage {
   parts: MessagePart[];
   /** Local paths attached to a user prompt, in selection order. */
   attachments?: string[];
-  replyQuotes?: string[];
+  replyQuotes?: ReplyQuote[];
   /** Exact model-facing prompt before Runtime execution. Hidden expert/project
    * context may differ from the visible text and must survive regeneration. */
   agentText?: string;
@@ -290,7 +291,7 @@ interface SessionState {
     sessionId?: string,
     agentText?: string,
     continuationOf?: string,
-    replyQuotes?: string[],
+    replyQuotes?: ReplyQuote[],
   ) => void;
   /** Remove the most recent optimistic user message and its empty assistant
    *  placeholder when `agent_send` rejects before the turn starts. */
@@ -764,13 +765,17 @@ function completeStreamingAssistant(
 interface ReplayedUserChunk {
   text: string;
   agentText?: string;
-  replyQuotes?: string[];
+  replyQuotes?: ReplyQuote[];
   attachments: string[];
   promptIndex?: number;
   sentAt?: number;
   hasText: boolean;
   hidden: boolean;
   continuationOf?: string;
+}
+
+function hasUserContent(chunk: ReplayedUserChunk): boolean {
+  return Boolean(chunk.text || chunk.attachments.length || chunk.replyQuotes?.length);
 }
 
 /** Normalize one ACP UserMessageChunk, including pre-metadata legacy prompts. */
@@ -807,10 +812,7 @@ function normalizeUserChunk(update: Record<string, unknown>): ReplayedUserChunk 
   const legacy = parseLegacyAttachmentPrompt(rawText);
   const transport = stripAttachmentTransportContext(rawText);
   const visibleText = displayText ?? legacy.text;
-  const storedQuotes: unknown = contentMeta[REPLY_QUOTES_META_KEY];
-  const replyQuotes = Array.isArray(storedQuotes)
-    ? storedQuotes.filter((quote): quote is string => typeof quote === "string" && Boolean(quote.trim()))
-    : [];
+  const replyQuotes = replayReplyQuotes(contentMeta);
   return {
     text: visibleText,
     ...(replyQuotes.length ? { replyQuotes } : {}),
@@ -1723,7 +1725,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
           const edit = updateMeta?.desktopEditedFrom as { sourcePromptIndex?: unknown; sourcePromptId?: unknown } | undefined;
           if (validPromptIndex(edit?.sourcePromptIndex) && typeof edit?.sourcePromptId === "string") {
             const chunk = normalizeUserChunk(u as unknown as Record<string, unknown>);
-            if (!chunk.hidden && chunk.promptIndex === edit.sourcePromptIndex && (chunk.text || chunk.attachments.length)) {
+            if (!chunk.hidden && chunk.promptIndex === edit.sourcePromptIndex && hasUserContent(chunk)) {
               const edited = applyEditedUserChunk(tr, chunk, updatePromptId, edit.sourcePromptId);
               if (edited) return edited;
               // A delayed admission must never merge with a different user
@@ -1851,7 +1853,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
               const { messages, id } = ensureStreamingAssistant(tr.messages, null, updatePromptId, isReplay);
               return { ...tr, messages, streamingMessageId: id, executionStageTitle: undefined };
             }
-            if (!chunk.text && chunk.attachments.length === 0) return tr;
+            if (!hasUserContent(chunk)) return tr;
             return activatePendingSendNow(applyUserChunk(tr, chunk, updatePromptId, isReplay));
           }
           case "task_backgrounded": {

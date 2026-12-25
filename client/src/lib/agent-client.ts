@@ -12,6 +12,7 @@ import { AUTOMATION_RECORDS_CHANGED, NOTIFICATION_READ_STATE_CHANGED } from "./a
 import { invoke } from "@tauri-apps/api/core";
 import { useContinuationStore } from "@/stores/continuation-store";
 import type { ConversationEditTarget } from "@/lib/message-retry";
+import { replyQuotePayload, type ReplyQuote } from "./user-message";
 import { modelDisplayName } from "./model-presentation";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
@@ -658,7 +659,7 @@ export interface AgentTurnOptions {
   continuationOf?: string;
   expectedGoalId?: string;
   editTarget?: ConversationEditTarget;
-  replyQuotes?: string[];
+  replyQuotes?: ReplyQuote[];
 }
 
 /** Knowledge preparation may await native checkpoints, retrieval and disk I/O.
@@ -747,7 +748,7 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
       displayText,
       promptId: promptId ?? null,
       sendNow,
-      ...(options?.replyQuotes?.length ? { replyQuotes: options.replyQuotes } : {}),
+      ...replyQuotePayload(options?.replyQuotes),
       ...(options?.mode ? { mode: options.mode } : {}),
       ...(options?.continuationOf ? { continuationOf: options.continuationOf } : {}),
       ...(options?.expectedGoalId ? { expectedGoalId: options.expectedGoalId } : {}),

@@ -1074,6 +1074,25 @@ describe("session-store transcripts", () => {
     expect(useSessionStore.getState().streaming).toBe(false);
   });
 
+  it("历史引用按原始位置恢复侧边来源，忽略无效内容并保留空正文", () => {
+    const s = useSessionStore.getState();
+    s.setSession("A");
+    s.applyUpdate(userChunk({
+      type: "text",
+      text: "请参考引用内容。",
+      _meta: {
+        displayText: "",
+        echoAgentReplyQuotes: ["主会话选区", "", "侧边回复\n第二行", "另一段"],
+        echoDesktopSideChatQuoteIndices: [2, 3],
+      },
+    }, "A", 1));
+    const [message] = useSessionStore.getState().messages;
+    expect(userMessageTextForTest(message)).toBe("");
+    expect(message.replyQuotes).toEqual([
+      "主会话选区", { source: "sideChat", text: "侧边回复\n第二行" }, { source: "sideChat", text: "另一段" },
+    ]);
+  });
+
   it("实时 user_message_chunk 与乐观消息合并，不产生重复气泡", () => {
     const s = useSessionStore.getState();
     s.setSession("A");

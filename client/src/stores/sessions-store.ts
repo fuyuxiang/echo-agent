@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { saveRecoverySessionId } from "@/lib/recovery-context";
 import { readDurable, writeDurable, isStringMap } from "@/lib/durable-ui-state";
 import type { SessionSummary } from "@/lib/types";
+import type { DraftReplyQuote } from "@/lib/user-message";
 import type { PermissionMode, WorkspaceInfo } from "@/lib/agent-client";
 import {
   persistSessionControl,
@@ -38,11 +39,11 @@ interface SideChat {
 type SideChatFields = Omit<SideChatThread, "id" | "number" | "open">;
 type StoredSideChat = SideChatFields & Partial<SideChat>;
 const LEGACY_SIDE_CHAT_ID = "legacy";
-interface DraftReplyQuote { id: string; text: string }
 
 function isDraftReplyQuoteMap(value: unknown): value is Record<string, DraftReplyQuote[]> {
   return !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(quotes =>
-    Array.isArray(quotes) && quotes.every(quote => quote && typeof quote.id === "string" && typeof quote.text === "string"));
+    Array.isArray(quotes) && quotes.every(quote => quote && typeof quote.id === "string" && typeof quote.text === "string"
+      && (quote.source === undefined || quote.source === "sideChat")));
 }
 
 function isSideChatFields(value: unknown): value is SideChatFields {

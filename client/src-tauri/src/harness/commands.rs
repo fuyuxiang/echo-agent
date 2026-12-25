@@ -1967,6 +1967,7 @@ pub async fn agent_send(
     expected_goal_id: Option<String>,
     edit_target: Option<HostPromptEdit>,
     reply_quotes: Option<Vec<String>>,
+    side_chat_quote_indices: Option<Vec<usize>>,
 ) -> Result<(), String> {
     if prompt_id.as_deref().is_some_and(|id| !valid_session_id(id))
         || !valid_session_id(&session_id)
@@ -1991,6 +1992,7 @@ pub async fn agent_send(
         expected_goal_id,
         edit_target,
         reply_quotes,
+        side_chat_quote_indices,
         None,
         admission.as_ref(),
     )
@@ -2031,6 +2033,7 @@ pub(crate) async fn agent_send_from_weixin(
         None,
         None,
         None,
+        None,
         Some(authorization),
         Some(admission),
     )
@@ -2060,6 +2063,27 @@ fn unstarted_project_summary(
     }
 }
 
+// Source labels are for desktop history only. The runtime reads the original
+// string array, without any labels, thread titles or conversation identifiers.
+fn insert_reply_quotes(
+    meta: &mut serde_json::Map<String, serde_json::Value>,
+    quotes: Vec<String>,
+    side_chat_indices: Option<Vec<usize>>,
+) {
+    if let Some(indices) = side_chat_indices.filter(|indices| {
+        !indices.is_empty()
+            && indices.len() <= quotes.len()
+            && indices.iter().all(|&index| index < quotes.len())
+            && indices.windows(2).all(|pair| pair[0] < pair[1])
+    }) {
+        meta.insert("echoDesktopSideChatQuoteIndices".into(), indices.into());
+    }
+    meta.insert(
+        echo_agent_runtime::session::helpers::host_prompt_context::REPLY_QUOTES_KEY.into(),
+        quotes.into(),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn agent_send_impl(
     app: tauri::AppHandle,
@@ -2075,6 +2099,7 @@ async fn agent_send_impl(
     expected_goal_id: Option<String>,
     edit_target: Option<HostPromptEdit>,
     reply_quotes: Option<Vec<String>>,
+    side_chat_quote_indices: Option<Vec<usize>>,
     weixin: Option<&crate::weixin::PromptAuthorization>,
     admission: Option<&HostPromptAdmission>,
 ) -> Result<(), String> {
@@ -2390,9 +2415,10 @@ async fn agent_send_impl(
                 .insert("echoDesktopExpectedGoal".into(), id.into());
         }
         if let Some(quotes) = reply_quotes.filter(|quotes| !quotes.is_empty()) {
-            block.meta.get_or_insert_with(Default::default).insert(
-                echo_agent_runtime::session::helpers::host_prompt_context::REPLY_QUOTES_KEY.into(),
-                serde_json::json!(quotes),
+            insert_reply_quotes(
+                block.meta.get_or_insert_with(Default::default),
+                quotes,
+                side_chat_quote_indices,
             );
         }
     }
@@ -3549,6 +3575,24 @@ pub fn agent_clear_session_expert(session_id: String) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn side_chat_quote_sources_are_separate_from_model_excerpts() {
+        let mut meta = serde_json::Map::new();
+        let quotes = vec!["主会话选区".to_owned(), "侧边回复\n第二行".to_owned()];
+        super::insert_reply_quotes(&mut meta, quotes.clone(), Some(vec![1]));
+        assert_eq!(meta["echoAgentReplyQuotes"], serde_json::json!(quotes));
+        assert_eq!(
+            meta["echoDesktopSideChatQuoteIndices"],
+            serde_json::json!([1])
+        );
+        for indices in [None, Some(vec![2]), Some(vec![0, 0])] {
+            let mut meta = serde_json::Map::new();
+            super::insert_reply_quotes(&mut meta, quotes.clone(), indices);
+            assert_eq!(meta["echoAgentReplyQuotes"], serde_json::json!(quotes));
+            assert!(!meta.contains_key("echoDesktopSideChatQuoteIndices"));
+        }
+    }
+
     #[test]
     fn queued_project_cancellation_is_distinct_from_stopping_an_active_turn() {
         use agent_client_protocol::{PromptResponse, StopReason};

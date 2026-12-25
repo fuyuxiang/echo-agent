@@ -38,6 +38,15 @@ beforeEach(() => {
   useKnowledgeStore.setState({ defaultSources: [], sessionSources: { task: ["organization"] }, sessionOrganizationScopeIds: {}, turnTraces: {} });
 });
 
+it.each([agentSend, agentSendNow])("混合引用按原顺序发送，来源和原文均不写入输入正文", async send => {
+  const text = "比较两段内容";
+  const side = { source: "sideChat", text: "侧边回复\n第二行" } as const;
+  await send("task", text, [], text, "quoted", { replyQuotes: ["主会话选区", side] });
+  expect(invoke).toHaveBeenCalledWith("agent_send", expect.objectContaining({
+    text, displayText: text, replyQuotes: ["主会话选区", side.text], sideChatQuoteIndices: [1],
+  }));
+});
+
 it("isolates a native-confirmed memory lookup from the session's organization knowledge connector", async () => {
   const text = '/memory-get global "工作约定"';
   vi.mocked(invoke).mockImplementation(async command => {

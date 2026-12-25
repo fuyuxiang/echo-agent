@@ -2,9 +2,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MessageSquareText, X } from "lucide-react";
 import { useAnchoredFloating } from "@/lib/use-anchored-floating";
+import { replyQuoteText, type DraftReplyQuote, type ReplyQuote } from "@/lib/user-message";
 
 export function ReplyQuotes({ quotes, onRemove }: {
-  quotes: readonly (string | { id: string; text: string })[];
+  quotes: readonly (ReplyQuote | DraftReplyQuote)[];
   onRemove?: (id?: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -32,12 +33,13 @@ export function ReplyQuotes({ quotes, onRemove }: {
   }, [open]);
 
   if (!quotes.length) return null;
+  const hasSideChat = quotes.some(quote => typeof quote !== "string" && quote.source === "sideChat");
   return <div className={`reply-quotes${onRemove ? "" : " reply-quotes--sent"}`} ref={group}>
     <button type="button" className="reply-quotes__trigger" ref={trigger}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? previewId : undefined}
       onClick={() => setOpen(value => !value)}>
       <MessageSquareText size={14} aria-hidden="true" />
-      {quotes.length} {onRemove ? "条引用" : "个已选文本片段"}
+      {quotes.length} {onRemove || hasSideChat ? "条引用" : "个已选文本片段"}
     </button>
     {onRemove && <button type="button" className="reply-quotes__remove" aria-label={quotes.length === 1 ? "移除引用" : "移除全部引用"}
       title={quotes.length === 1 ? "移除引用" : "移除全部引用"} onClick={() => { setOpen(false); onRemove(); }}>
@@ -52,16 +54,24 @@ export function ReplyQuotes({ quotes, onRemove }: {
           setOpen(false);
           trigger.current?.focus({ preventScroll: true });
         }}>
-        {quotes.map((quote, index) => <div key={typeof quote === "string" ? index : quote.id} className="reply-quotes__excerpt">
-          <blockquote>{typeof quote === "string" ? quote : quote.text}</blockquote>
-          {onRemove && typeof quote !== "string" && quotes.length > 1 && <button type="button" className="reply-quotes__remove"
-            aria-label={`移除第 ${index + 1} 条引用`} onClick={() => {
-              preview.current?.focus({ preventScroll: true });
-              onRemove(quote.id);
-            }}>
-            <X size={13} aria-hidden="true" />
-          </button>}
-        </div>)}
+        {quotes.map((quote, index) => {
+          const id = typeof quote !== "string" && "id" in quote ? quote.id : undefined;
+          return <div key={id ?? index} className="reply-quotes__excerpt">
+            <div className="reply-quotes__content">
+              {hasSideChat && <div className="reply-quotes__source">
+                {typeof quote !== "string" && quote.source === "sideChat" ? "来自侧边聊天" : "来自主会话"}
+              </div>}
+              <blockquote>{replyQuoteText(quote)}</blockquote>
+            </div>
+            {onRemove && id && quotes.length > 1 && <button type="button" className="reply-quotes__remove"
+              aria-label={`移除第 ${index + 1} 条引用`} onClick={() => {
+                preview.current?.focus({ preventScroll: true });
+                onRemove(id);
+              }}>
+              <X size={13} aria-hidden="true" />
+            </button>}
+          </div>;
+        })}
       </div>,
       document.body,
     )}

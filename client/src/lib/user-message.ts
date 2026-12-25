@@ -5,10 +5,50 @@ export const EXPERT_PERSONA_END = "<!--EXPERT_PERSONA_END-->";
 /** Metadata key persisted on ACP prompt text blocks for attachment replay. */
 export const ATTACHMENTS_META_KEY = "echoAgentAttachments";
 export const REPLY_QUOTES_META_KEY = "echoAgentReplyQuotes";
+const SIDE_CHAT_QUOTE_INDICES_KEY = "echoDesktopSideChatQuoteIndices";
 
-export function appendReplyQuotes(text: string, quotes?: readonly string[]): string {
+/** Plain strings are selections, including previously saved quotes. */
+export type ReplyQuote = string | { source: "sideChat"; text: string };
+export interface DraftReplyQuote { id: string; text: string; source?: "sideChat" }
+
+export function isReplyQuote(value: unknown): value is ReplyQuote {
+  return typeof value === "string" || (typeof value === "object" && value !== null
+    && "source" in value && value.source === "sideChat" && "text" in value && typeof value.text === "string");
+}
+
+export function replyQuoteText(quote: ReplyQuote | DraftReplyQuote): string {
+  return typeof quote === "string" ? quote : quote.text;
+}
+
+/** Match the desktop bridge's 4 MiB UTF-8 budget before changing the draft. */
+export function exceedsReplyQuoteLimit(quotes: readonly DraftReplyQuote[], next: string): boolean {
+  return new Blob([...quotes.map(quote => quote.text), next]).size > 4 * 1024 * 1024;
+}
+
+/** Keep source labels out of both the user's message and the model excerpts. */
+export function replyQuotePayload(quotes?: readonly ReplyQuote[]) {
+  if (!quotes?.length) return {};
+  const sideChatQuoteIndices = quotes.flatMap((quote, index) => typeof quote === "string" ? [] : [index]);
+  return {
+    replyQuotes: quotes.map(replyQuoteText),
+    ...(sideChatQuoteIndices.length ? { sideChatQuoteIndices } : {}),
+  };
+}
+
+export function replayReplyQuotes(meta: Record<string, unknown>): ReplyQuote[] {
+  const quotes = meta[REPLY_QUOTES_META_KEY];
+  if (!Array.isArray(quotes)) return [];
+  const indices = meta[SIDE_CHAT_QUOTE_INDICES_KEY];
+  const sideChat = new Set(Array.isArray(indices) ? indices : []);
+  return quotes.flatMap<ReplyQuote>((text, index) => {
+    if (typeof text !== "string" || !text.trim()) return [];
+    return [sideChat.has(index) ? { source: "sideChat", text } : text];
+  });
+}
+
+export function appendReplyQuotes(text: string, quotes?: readonly ReplyQuote[]): string {
   if (!quotes?.length) return text;
-  const blocks = quotes.map(quote => quote.split(/\r\n?|\n/).map(line => line ? `> ${line}` : ">").join("\n"));
+  const blocks = quotes.map(quote => replyQuoteText(quote).split(/\r\n?|\n/).map(line => line ? `> ${line}` : ">").join("\n"));
   return [text, ...blocks].filter(Boolean).join("\n\n");
 }
 

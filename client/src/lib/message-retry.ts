@@ -1,4 +1,5 @@
 import type { ChatMessage } from "@/stores/session-store";
+import type { ReplyQuote } from "./user-message";
 import { partitionAssistantParts } from "@/lib/execution-process";
 
 /**
@@ -19,7 +20,7 @@ export type MessageRetrySendRequest = {
   displayText: string;
   promptText: string;
   attachments: string[];
-  replyQuotes?: string[];
+  replyQuotes?: ReplyQuote[];
 } & ({ kind: MessageRetryKind } | {
   kind: "edit";
   recoveryQueueItemId: string;

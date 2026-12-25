@@ -1,5 +1,6 @@
 import type { DocumentEditContext } from "@/lib/document-workspace";
 import type { ConversationEditTarget } from "@/lib/message-retry";
+import { isReplyQuote, type ReplyQuote } from "@/lib/user-message";
 /**
  * 消息队列 store —— 对齐 EchoAgent `session:enqueueMessage/getMessageQueue/...`。
  *
@@ -42,7 +43,7 @@ export interface QueueItem {
   text: string;
   /** Local paths that must travel with this queued prompt. */
   attachments?: string[];
-  replyQuotes?: string[];
+  replyQuotes?: ReplyQuote[];
   documentEdit?: DocumentEditContext;
   pendingConversationEdit?: PendingConversationEdit;
   editTarget?: ConversationEditTarget;
@@ -63,7 +64,7 @@ interface QueueState {
   queues: QueueMap;
   /** 入队一条(追加到末尾,默认 queued)。返回新 item 的 id。 */
   enqueue: (sessionId: string, text: string, attachments?: string[], documentEdit?: DocumentEditContext, status?: EditableQueueItemStatus,
-    pendingConversationEdit?: PendingConversationEdit, editTarget?: ConversationEditTarget, replyQuotes?: string[]) => string;
+    pendingConversationEdit?: PendingConversationEdit, editTarget?: ConversationEditTarget, replyQuotes?: ReplyQuote[]) => string;
   /** 编辑某条文本。 */
   update: (sessionId: string, id: string, text: string, attachments?: string[]) => boolean;
   /** 删除某条。 */
@@ -120,7 +121,7 @@ function validQueues(value: unknown): value is StoredQueueMap {
       && ["queued", "paused", "sending", "accepted"].includes(item.status) && Number.isFinite(item.createdAt)
       && (item.promptId === undefined || typeof item.promptId === "string")
       && (item.replyQuotes === undefined || (Array.isArray(item.replyQuotes)
-        && item.replyQuotes.every((quote: unknown) => typeof quote === "string")))
+        && item.replyQuotes.every(isReplyQuote)))
       && (item.pendingConversationEdit === undefined || (item.pendingConversationEdit && item.status === "paused" && !item.documentEdit
         && typeof item.pendingConversationEdit.requestId === "string" && item.pendingConversationEdit.requestId.length > 0
         && typeof item.pendingConversationEdit.sourcePromptId === "string" && item.pendingConversationEdit.sourcePromptId.length > 0

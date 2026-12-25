@@ -1,6 +1,6 @@
 import { AssistantWelcome, AssistantWeixinDialog } from "../../src/components/AssistantWelcome";
 import { defaultAssistantPreferences } from "../../src/lib/assistant-client";
-import { appendReplyQuotes } from "../../src/lib/user-message";
+import { replyQuotePayload } from "../../src/lib/user-message";
 import { BrowserPreview } from "../../src/components/BrowserPreview";
 import { AboutDialog } from "../../src/components/AboutDialog";
 import { FeedbackDialog } from "../../src/components/FeedbackDialog";
@@ -1102,12 +1102,13 @@ function ConversationLayoutFixture() {
       <main className="app__main">
         <ChatView onSend={(text, attachments, _queueItemId, promptTextOverride, continuationOf, _expectedGoalId, replyQuotes) => {
           (window as any).workbenchCalls.push({command:"review_send",args:{sessionId,text,attachments,promptTextOverride,continuationOf,
-            ...(replyQuotes?.length ? { replyQuotes } : {})}});
+            ...replyQuotePayload(replyQuotes)}});
           if (sessionId) {
             const transcript = useSessionStore.getState();
             transcript.resumeSession(sessionId);
             if (continuationOf || replyQuotes?.length || query.get("followSend") === "1") {
-              transcript.pushUser(text, attachments, sessionId, promptTextOverride ?? appendReplyQuotes(text, replyQuotes), continuationOf, replyQuotes);
+              const prompt = text || (replyQuotes?.length ? "请参考引用内容。" : "");
+              transcript.pushUser(text, attachments, sessionId, promptTextOverride ?? prompt, continuationOf, replyQuotes);
             }
             if (query.get("followSend") === "1") transcript.startStreaming(sessionId, "review-follow-send");
           }

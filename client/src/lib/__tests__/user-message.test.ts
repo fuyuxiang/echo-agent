@@ -2,13 +2,26 @@ import { describe, expect, it } from "vitest";
 import {
   AttachmentKind,
   LEGACY_ATTACHMENT_HEADING,
+  appendReplyQuotes,
   attachmentBasename,
   classifyAttachment,
+  exceedsReplyQuoteLimit,
   isImageAttachment,
   parseLegacyAttachmentPrompt,
   stripAttachmentTransportContext,
   stripInjectedUserContext,
 } from "../user-message";
+
+it("复制和导出混合引用时保留原文与换行", () => {
+  expect(appendReplyQuotes("对比", ["选区", { source: "sideChat", text: "第一行\r\n\r\n第二行" }]))
+    .toBe("对比\n\n> 选区\n\n> 第一行\n>\n> 第二行");
+});
+
+it("引用总量按 UTF-8 字节数校验，允许恰好达到上限", () => {
+  const draft = [{ id: "first", text: "x".repeat(4 * 1024 * 1024 - 3) }];
+  expect(exceedsReplyQuoteLimit(draft, "中")).toBe(false);
+  expect(exceedsReplyQuoteLimit(draft, "中文")).toBe(true);
+});
 
 describe("isImageAttachment", () => {
   it("与 ACP 多模态附件格式保持一致", () => {

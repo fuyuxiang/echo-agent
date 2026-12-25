@@ -20,7 +20,7 @@ async function validateReplySelection(browser) {
   const side = page.getByRole("region", { name: "侧边聊天", exact: true });
   const sideInput = side.getByRole("textbox", { name: "侧边聊天输入" });
   const viewport = page.locator(".chatview__main .chatview__scroll");
-  const quoteChip = (pane, count = 1) => pane.getByRole("button", { name: `${count} 条引用`, exact: true });
+  const quoteChip = (pane, count = 1) => pane.locator(".echo-composer").getByRole("button", { name: `${count} 条引用`, exact: true });
   const quotePreview = page.getByRole("dialog", { name: "引用内容", exact: true });
   const sentQuote = (row, count = 1) => row.getByRole("button", { name: `${count} 个已选文本片段`, exact: true });
   const reply = page.locator('[data-msg-id="selection-reply"]');
@@ -142,6 +142,27 @@ async function validateReplySelection(browser) {
       && call.args.displayText === "已有侧边草稿"));
     await quoteChip(side).waitFor({ state: "hidden" });
     assert.equal(await mainInput.inputValue(), originalDraft);
+    const reference = side.getByRole("button", { name: "引用到主会话", exact: true });
+    await mainInput.evaluate(node => node.setSelectionRange(2, 2));
+    await sideInput.fill("下一条侧边草稿");
+    await reference.click();
+    await quoteChip(main, 2).waitFor();
+    await page.waitForFunction(value => document.activeElement?.value === value, originalDraft);
+    assert.equal(await mainInput.evaluate(node => node.selectionStart), 2);
+    await reference.click();
+    await page.getByText("这段内容已在引用中", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "关闭提示" }).click();
+    assert.equal(await mainInput.inputValue(), originalDraft);
+    assert.equal(await sideInput.inputValue(), "下一条侧边草稿");
+    assert.equal(await page.evaluate(() => window.workbenchCalls.some(call => call.command === "review_send")), false);
+    await quoteChip(main, 2).click();
+    await quotePreview.waitFor();
+    assert.deepEqual(await quotePreview.locator("blockquote").allTextContents(), [excerpt, "侧边聊天回复"]);
+    assert.deepEqual(await quotePreview.locator(".reply-quotes__source").allTextContents(), ["来自主会话", "来自侧边聊天"]);
+    await page.screenshot({ path: join(output, "side-chat-mixed-quotes.png") });
+    await quotePreview.getByRole("button", { name: "移除第 2 条引用" }).click();
+    assert.deepEqual(await quotePreview.locator("blockquote").allTextContents(), [excerpt]);
+    await page.keyboard.press("Escape");
     await mainInput.press("Enter");
     await page.waitForFunction(({ text, quote }) => window.workbenchCalls.some(call =>
       call.command === "review_send" && call.args.text === text && call.args.replyQuotes?.[0] === quote),
@@ -164,6 +185,57 @@ async function validateReplySelection(browser) {
     await page.evaluate(() => document.activeElement?.blur());
     await page.screenshot({ path: join(output, "reply-quote-sent.png") });
 
+    await reference.click();
+    await quoteChip(main).waitFor();
+    assert.equal(await mainInput.inputValue(), "");
+    assert(await main.getByRole("button", { name: "发送", exact: true }).isEnabled());
+    await page.screenshot({ path: join(output, "side-chat-reference.png") });
+    await quoteChip(main).click();
+    await quotePreview.getByText("来自侧边聊天", { exact: true }).waitFor();
+    assert.equal(await quotePreview.locator("blockquote").textContent(), "侧边聊天回复");
+    await page.keyboard.press("Escape");
+    await mainInput.fill("请继续分析");
+    await mainInput.press("Enter");
+    await quoteChip(main).waitFor({ state: "hidden" });
+    const sent = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").at(-1).args);
+    assert.equal(sent.text, "请继续分析");
+    assert.deepEqual(sent.replyQuotes, ["侧边聊天回复"]);
+    assert.deepEqual(sent.sideChatQuoteIndices, [0]);
+    const sentRow = main.locator(".msg--user").last();
+    assert.equal(await sentRow.locator(".msg__bubble").textContent(), "请继续分析");
+    await sentRow.getByRole("button", { name: "1 条引用", exact: true }).click();
+    await quotePreview.getByText("来自侧边聊天", { exact: true }).waitFor();
+    assert.equal(await quotePreview.locator("blockquote").textContent(), "侧边聊天回复");
+    await page.keyboard.press("Escape");
+    assert.equal(await sideInput.inputValue(), "下一条侧边草稿");
+
+    // Quoting several complete replies keeps the original Markdown in order.
+    await reference.click();
+    const longReply = "示例代码\n\n```text\n" + "x".repeat(5500) + "\n```\n\n结束";
+    await page.evaluate(async text => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const chat = useSessionStore.getState();
+      const sessionId = "review-workspace-side-chat";
+      chat.pushUser("给我一段示例", [], sessionId);
+      chat.startStreaming(sessionId, "side-code");
+      chat.applyUpdate({ __sessionId: sessionId, sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text }, _meta: { promptId: "side-code" } });
+      chat.markComplete({ sessionId, promptId: "side-code", stopReason: "end_turn" });
+    }, longReply);
+    await reference.nth(1).click();
+    await quoteChip(main, 2).click();
+    await quotePreview.waitFor();
+    assert.deepEqual(await quotePreview.locator("blockquote").allTextContents(), ["侧边聊天回复", longReply]);
+    assert(await quotePreview.evaluate(node => node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth));
+    await page.keyboard.press("Escape");
+    await mainInput.press("Enter");
+    await quoteChip(main, 2).waitFor({ state: "hidden" });
+    const onlyQuotes = await page.evaluate(() => window.workbenchCalls.filter(call => call.command === "review_send").at(-1).args);
+    assert.equal(onlyQuotes.text, "");
+    assert.deepEqual(onlyQuotes.replyQuotes, ["侧边聊天回复", longReply]);
+    assert.deepEqual(onlyQuotes.sideChatQuoteIndices, [0, 1]);
+    assert.equal(await main.locator(".msg--user").last().locator(".msg__bubble").count(), 0);
+
     await page.evaluate(async () => {
       const { useSessionStore } = await import("/src/stores/session-store.ts");
       const chat = useSessionStore.getState();
@@ -183,6 +255,12 @@ async function validateReplySelection(browser) {
     await actions.waitFor();
     await addToChat.click();
     assert.equal(await mainInput.inputValue(), "");
+    await reference.first().click();
+    await quoteChip(main, 2).waitFor();
+    await main.getByRole("button", { name: "移除全部引用" }).click();
+    await quoteChip(main, 2).waitFor({ state: "hidden" });
+    await reference.first().click();
+    await quoteChip(main).waitFor();
     await page.evaluate(async () => {
       const { useSessionStore } = await import("/src/stores/session-store.ts");
       useSessionStore.getState().startStreaming("review-conversation", "quote-queue-test");
@@ -190,9 +268,10 @@ async function validateReplySelection(browser) {
     await main.getByRole("button", { name: "加入队列", exact: true }).click();
     await main.getByRole("button", { name: "待发送 1 条", exact: true }).click();
     const queued = main.getByRole("listitem").filter({ has: page.getByRole("button", { name: "编辑消息：仅引用消息", exact: true }) });
-    await sentQuote(queued).click();
+    await queued.getByRole("button", { name: "1 条引用", exact: true }).click();
     await quotePreview.waitFor();
-    assert.equal(await quotePreview.locator("blockquote").textContent(), "补充说明");
+    assert.equal(await quotePreview.locator("blockquote").textContent(), "侧边聊天回复");
+    assert(await quotePreview.getByText("来自侧边聊天", { exact: true }).isVisible());
     await page.keyboard.press("Escape");
     await quoteChip(main).waitFor({ state: "hidden" });
   } finally {

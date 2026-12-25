@@ -66,7 +66,7 @@ import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import { useStickToBottom } from "./use-stick-to-bottom";
 import { isGlobalShortcutBlocked } from "@/lib/keyboard-scope";
 import { matchesShortcut } from "@/lib/keyboard-shortcuts";
-import { stripAttachmentTransportContext, stripInjectedUserContext } from "@/lib/user-message";
+import { exceedsReplyQuoteLimit, stripAttachmentTransportContext, stripInjectedUserContext, type ReplyQuote } from "@/lib/user-message";
 import { automationStatusForMessage, computerTaskRunning } from "@/lib/computer-task";
 import type { BrowserOpenRequest } from "./BrowserPreview";
 import { AutomationApprovalCard } from "./AutomationControls";
@@ -187,7 +187,7 @@ export function ChatView({
     promptTextOverride?: string,
     continuationOf?: string,
     expectedGoalId?: string,
-    replyQuotes?: string[],
+    replyQuotes?: ReplyQuote[],
   ) => boolean | void | Promise<boolean | void>;
   /** Atomically replace the active turn with this user message. */
   onSendNow?: (
@@ -874,7 +874,7 @@ export function ChatView({
   if (taskView) visitedTaskViews.current.views.add(taskView);
   const conversationTurns = useMemo(() => buildConversationTurns(messages, questions, liveSubagents), [messages, questions, liveSubagents]);
   const searchable = messages.some(m => m.parts.some(p => p.kind === "text" && p.text.trim()));
-  const hasContent = messages.some(m => m.parts.length > 0 || m.attachments?.length);
+  const hasContent = messages.some(m => m.parts.length > 0 || m.attachments?.length || m.replyQuotes?.length);
   const [undoableEmptySession, setUndoableEmptySession] = useState<string | null>(null);
   useEffect(() => {
     setUndoableEmptySession(null);
@@ -931,7 +931,7 @@ export function ChatView({
     if (accepted !== false && useSessionStore.getState().sessionId === sessionId) goToLatest();
     return accepted;
   };
-  const sendComposerMessage = async (text: string, attachments: string[] = [], replyQuotes?: string[]) => {
+  const sendComposerMessage = async (text: string, attachments: string[] = [], replyQuotes?: ReplyQuote[]) => {
     let promptText: string | undefined;
     if (activeDocumentEdit) {
       await documentSession(activeDocumentEdit.sessionId, activeDocumentEdit.path).flush();
@@ -945,12 +945,12 @@ export function ChatView({
     if (accepted !== false && activeDocumentEdit) setDocumentEdit(null);
     return accepted;
   };
-  const submitWithReplyQuotes = async (submit: (quotes?: string[]) => boolean | void | Promise<boolean | void>) => {
+  const submitWithReplyQuotes = async (submit: (quotes?: ReplyQuote[]) => boolean | void | Promise<boolean | void>) => {
     const sessions = useSessionsStore.getState();
     const quotes = sessionId ? sessions.draftReplyQuotes[sessionId] : undefined;
     if (!sessionId || !quotes?.length) return submit();
 
-    const accepted = await submit(quotes.map(quote => quote.text));
+    const accepted = await submit(quotes.map(({ text, source }) => source ? { text, source } : text));
     if (accepted !== false) {
       const sent = new Set(quotes.map(quote => quote.id));
       sessions.updateDraftReplyQuotes(sessionId, current => current.filter(quote => !sent.has(quote.id)));
@@ -1361,13 +1361,13 @@ export function ChatView({
   }, [findActive, findOccurrences, normalizedFindQuery, scrollRef, inheritedIds, sessionId,
     pauseFollowing, inheritedPage.reveal, mainPage.reveal]);
   const closeWorkspace = () => transitionWorkspace(null);
-  const focusComposer = (pane: string) => {
+  const focusComposer = (pane: string, caret: "preserve" | "end" = "end") => {
     requestAnimationFrame(() => {
       if (useSessionStore.getState().sessionId !== sessionId) return;
       const root = scrollRef.current?.closest(".chatview")?.querySelector(pane);
       const input = root?.querySelector<HTMLTextAreaElement>(".echo-composer__input:not(:disabled)");
       input?.focus({ preventScroll: true });
-      if (input) input.setSelectionRange(input.value.length, input.value.length);
+      if (input && caret === "end") input.setSelectionRange(input.value.length, input.value.length);
     });
   };
   const appendWorkspaceContext = (text: string) => {
@@ -1378,17 +1378,24 @@ export function ChatView({
     setDraft(sessionId, previous.trim() ? `${previous}\n\n${text}` : text);
     focusComposer(".chatview__main");
   };
-  const addReplyQuote = (text: string) => {
-    if (!sessionId || useSessionStore.getState().sessionId !== sessionId) return;
-    useSessionsStore.getState().updateDraftReplyQuotes(sessionId, quotes => quotes.some(quote => quote.text === text)
-      ? quotes : [...quotes, { id: crypto.randomUUID(), text }]);
-    focusComposer(".chatview__main");
+  const addReplyQuote = (text: string, source?: "sideChat") => {
+    if (!sessionId || useSessionStore.getState().sessionId !== sessionId || !text.trim()) return;
+    const sessions = useSessionsStore.getState();
+    const current = sessions.draftReplyQuotes[sessionId] ?? [];
+    if (current.some(quote => quote.text === text)) {
+      onToast?.("这段内容已在引用中");
+    } else if (exceedsReplyQuoteLimit(current, text)) {
+      onToast?.("未添加引用，引用内容合计不能超过 4 MiB");
+    } else {
+      sessions.updateDraftReplyQuotes(sessionId, quotes => [...quotes, { id: crypto.randomUUID(), text, source }]);
+    }
+    focusComposer(".chatview__main", "preserve");
   };
   const removeReplyQuote = (id?: string) => {
     if (!sessionId) return;
     useSessionsStore.getState().updateDraftReplyQuotes(sessionId, quotes => id ? quotes.filter(quote => quote.id !== id) : []);
     if (!useSessionsStore.getState().draftReplyQuotes[sessionId]?.length) {
-      focusComposer(".chatview__main");
+      focusComposer(".chatview__main", "preserve");
     }
   };
   const askAboutAnswer = (text: string) => {
@@ -1981,6 +1988,7 @@ export function ChatView({
         models={models}
         onOpenModelSettings={onOpenSettings}
         onUseContext={appendWorkspaceContext}
+        onReferenceReply={text => addReplyQuote(text, "sideChat")}
         onOpenWeb={url => {
           if (!sessionId) return;
           setBrowserRequest({ sessionId, kind: "open", url, sequence: ++previewSequence.current });

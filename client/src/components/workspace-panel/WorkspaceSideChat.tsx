@@ -26,9 +26,9 @@ async function loadSideChat(sessionId: string, cwd: string) {
   if (modelId) useSessionsStore.getState().upsert({ sessionId, currentModelId: modelId });
 }
 
-export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, ready, active, onOpenSettings, onToast, onUseContext }: {
+export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, ready, active, onOpenSettings, onToast, onReferenceReply }: {
   parentId?: string; threadId?: string; cwd?: string; modelId?: string; models?: ModelOption[]; ready: boolean; active: boolean;
-  onOpenSettings?: () => void; onToast?: (message: string) => void; onUseContext?: (text: string) => void;
+  onOpenSettings?: () => void; onToast?: (message: string) => void; onReferenceReply?: (text: string) => void;
 }) {
   const chat = useSessionsStore(state => parentId ? state.sideChats?.[parentId] : undefined);
   const thread = getSideChatThread(chat, threadId);
@@ -220,7 +220,7 @@ export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, re
             }}>新建侧边聊天</Button>}
           </div> : messages?.map((message, index) => <MessageItem key={message.id} message={message}
             sessionId={child} cwd={cwd} streaming={streaming} waitingForModel={!pendingPermission && !pendingQuestion}
-            latest={index === messages.length - 1} compactActions onReferenceReply={onUseContext} />)}
+            latest={index === messages.length - 1} compactActions onReferenceReply={onReferenceReply} />)}
         </div>
       </div>
       {readingHistory && !showState && <button type="button" className="chatview__jump-latest" onClick={scrollToBottom} aria-label="回到最新消息">

@@ -177,6 +177,7 @@ import {
   EXPERT_PERSONA_BEGIN,
   EXPERT_PERSONA_END,
   stripInjectedUserContext,
+  type ReplyQuote,
 } from "./lib/user-message";
 import {
   beginAgentTurn,
@@ -343,7 +344,7 @@ function prepareExistingProjectTurn(sessionId: string, body: string) {
   })();
 }
 
-function queuedUserPrompt(text: string, replyQuotes?: string[], document?: DocumentEditContext) {
+function queuedUserPrompt(text: string, replyQuotes?: ReplyQuote[], document?: DocumentEditContext) {
   const body = text.trim() || !replyQuotes?.length ? text : "请参考引用内容。";
   if (!document) return body;
   return refreshDocumentEdit(document).then((current) => documentEditPrompt(current, body));
@@ -2065,7 +2066,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     promptTextOverride?: string,
     continuationOf?: string,
     expectedGoalId?: string,
-    draftReplyQuotes?: string[],
+    draftReplyQuotes?: ReplyQuote[],
   ): Promise<boolean> => {
     if (!text.trim() && attachments.length === 0 && !draftReplyQuotes?.length && !queueItemId) return false;
     if (!currentSessionId) return handleSendNew(text, attachments);
@@ -2377,7 +2378,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     let sendText = text;
     let promptText = text;
     let sendAttachments = attachments;
-    let replyQuotes: string[] | undefined;
+    let replyQuotes: ReplyQuote[] | undefined;
     let queuedDocument: DocumentEditContext | undefined;
     if (queueItemId) {
       const claimed = useMessageQueueStore.getState().claimById(

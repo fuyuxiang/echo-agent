@@ -57,6 +57,17 @@
   color: var(--echo-text-medium);
 }
 
+@container composer (max-width: 11rem) {
+  .reply-quotes .reply-quotes__trigger {
+    min-width: 0;
+    padding-inline: 2px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .reply-quotes__trigger > svg { display: none; }
+}
+
 .reply-quotes--sent {
   border-radius: 999px;
 }
@@ -96,6 +107,7 @@
 
 .reply-quotes__preview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 10px;
   border: 1px solid var(--echo-border-default);
@@ -111,9 +123,20 @@
   gap: 6px;
 }
 
-.reply-quotes__excerpt blockquote {
+.reply-quotes__content {
   flex: 1;
   min-width: 0;
+}
+
+.reply-quotes__source {
+  margin-bottom: 4px;
+  color: var(--echo-text-medium);
+  font-size: var(--echo-ui-text-size);
+  line-height: 1.5;
+  font-weight: 500;
+}
+
+.reply-quotes__excerpt blockquote {
   margin: 0;
   padding: 4px 8px;
   border-inline-start: 2px solid var(--echo-border-default);

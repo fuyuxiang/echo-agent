@@ -394,17 +394,24 @@ export async function validateWorkspacePresentation(browser, base) {
     assert.ok(await composer.isEnabled());
     assert.equal(await composer.inputValue(), "主会话独立草稿");
     await dismissApproval("workspace-side-approval", "允许一次", "allow");
+    const mainComposer = page.locator(".chatview__main .echo-composer");
+    const mainQuote = mainComposer.getByRole("button", { name: "1 条引用", exact: true });
+    await panel.getByRole("button", { name: "最大化", exact: true }).click();
     await panel.getByRole("button", { name: "引用到主会话", exact: true }).click();
-    await page.waitForFunction(() => document.querySelector(".chatview__main .echo-composer__input")?.value.includes("侧边聊天回复"));
-    assert.match(await composer.inputValue(), /主会话独立草稿[\s\S]*侧边聊天回复/);
-    assert.ok(await composer.isVisible());
+    await mainQuote.waitFor();
+    await page.waitForFunction(() => document.activeElement === document.querySelector(".chatview__main .echo-composer__input"));
+    assert.equal(await composer.inputValue(), "主会话独立草稿");
+    assert.ok(await panel.isVisible(), "A maximized workspace should return to split view");
     await sideInput.fill("侧边独立草稿");
     await sidebarSession("review-other").click();
     await panel.waitFor({ state: "hidden" });
+    assert.equal(await mainQuote.count(), 0);
     await sidebarSession("review-conversation").click();
     await panel.getByText("侧边聊天回复", { exact: true }).waitFor();
     assert.equal(await tab("侧边聊天").getAttribute("aria-selected"), "true");
     assert.equal(await sideInput.inputValue(), "侧边独立草稿");
+    await mainQuote.waitFor();
+    await mainComposer.getByRole("button", { name: "移除引用" }).click();
     await page.setViewportSize({ width: 900, height: 826 });
     await page.locator(".tool-side-panel--maximized:not([hidden])").waitFor();
     await requestApproval("workspace-narrow-approval");
@@ -420,6 +427,13 @@ export async function validateWorkspacePresentation(browser, base) {
       && Math.abs(narrowExpandBox.x - narrowCloseBox.x) < 1 && Math.abs(narrowExpandBox.y - narrowCloseBox.y) < 1
       && Math.abs(narrowExpandBox.width - narrowCloseBox.width) < 1 && Math.abs(narrowExpandBox.height - narrowCloseBox.height) < 1,
       `Narrow full-view collapse control takes over the expand entry position: ${JSON.stringify({ narrowExpandBox, narrowCloseBox })}`);
+    await panel.getByRole("button", { name: "引用到主会话", exact: true }).click();
+    await panel.waitFor({ state: "hidden" });
+    await mainQuote.waitFor();
+    await page.waitForFunction(() => document.activeElement === document.querySelector(".chatview__main .echo-composer__input"));
+    assert.equal(await composer.inputValue(), "主会话独立草稿");
+    await page.getByRole("button", { name: "展开工作区", exact: true }).click();
+    assert.equal(await sideInput.inputValue(), "侧边独立草稿");
     await page.evaluate(() => { window.workspaceAuditHoldSideTurn = true; });
     await sideInput.press("Enter");
     await page.waitForFunction(() => typeof window.workspaceAuditReleaseSideTurn === "function");
@@ -449,6 +463,15 @@ export async function validateWorkspacePresentation(browser, base) {
       if (Object.keys(stored).some(key => key.includes("review-conversation"))) throw new Error("原工作区未被淘汰");
     });
     await page.reload();
+    await page.setViewportSize({ width: 390, height: 826 });
+    await mainQuote.click();
+    const restoredPreview = page.getByRole("dialog", { name: "引用内容", exact: true });
+    await restoredPreview.getByText("来自侧边聊天", { exact: true }).waitFor();
+    assert.equal(await restoredPreview.locator("blockquote").textContent(), "侧边聊天回复");
+    assert.ok(await mainComposer.locator(".reply-quotes").evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    assert.ok(await restoredPreview.evaluate(node => node.getBoundingClientRect().right <= innerWidth));
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 900, height: 826 });
     await page.getByRole("button", { name: "展开工作区", exact: true }).click();
     await tab("侧边聊天").click();
     assert.equal(await tab("侧边聊天").getAttribute("aria-selected"), "true");

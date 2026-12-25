@@ -113,6 +113,7 @@ interface ToolSidePanelProps {
   models?: ModelOption[];
   onOpenModelSettings?: () => void;
   onUseContext?: (context: string) => void;
+  onReferenceReply?: (text: string) => void;
   onOpenWeb?: (url: string) => void;
   mode: ToolSidePanelMode;
   toolCall?: ToolCallView | null;
@@ -164,6 +165,7 @@ export function ToolSidePanel({
   models,
   onOpenModelSettings,
   onUseContext,
+  onReferenceReply,
   onOpenWeb,
   workspaceInfo,
   workspaceStatus = "ready",
@@ -893,7 +895,8 @@ export function ToolSidePanel({
           {view === "sideChat" && !showToolDetail && <div className="task-details__side-chat">
             {workspaceWaiting || <WorkspaceSideChat key={sideChatThreadId} parentId={sessionId} threadId={sideChatThreadId} cwd={workspaceAvailable ? cwd : undefined} modelId={modelId} models={models}
               ready={assistantReady} onOpenSettings={onOpenModelSettings} onToast={onToast}
-              active={open && view === "sideChat" && !showToolDetail} onUseContext={useContextInChat} />}
+              active={open && view === "sideChat" && !showToolDetail}
+              onReferenceReply={onReferenceReply && (text => { revealChat(); onReferenceReply(text); })} />}
           </div>}
           {changesView && gitAvailable && workspaceAvailable && <div className="workspace-task-tabs" role="group" aria-label="变更范围">
             <button type="button" aria-pressed={!showGit} onClick={() => setChangeScope("task")}>本任务</button>

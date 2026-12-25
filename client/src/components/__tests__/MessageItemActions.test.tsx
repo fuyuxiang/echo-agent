@@ -33,6 +33,18 @@ function openReplyExportMenu() {
   return screen.getByRole("menu", { name: "导出当前回复" });
 }
 
+it("仅引用的消息编辑后保持空正文，不添加分析附件的提示", async () => {
+  const onSend = vi.fn();
+  const onClose = vi.fn();
+  renderMessage({
+    id: "quoted", role: "user", complete: true, parts: [], replyQuotes: [{ source: "sideChat", text: "侧边回复" }],
+  }, { edit: { active: true, sendDisabled: false, onOpen: vi.fn(), onClose, onSend } });
+  expect(screen.getByRole("button", { name: "1 条引用" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(onSend).toHaveBeenCalledWith("", []);
+});
+
 it("操作栏时间使用本地自然日，跨午夜时当前会话无需重载", () => {
   const sentAt = new Date(2026, 10, 9, 23, 58, 10).getTime();
   const endedAt = new Date(2026, 10, 9, 23, 59, 59).getTime();

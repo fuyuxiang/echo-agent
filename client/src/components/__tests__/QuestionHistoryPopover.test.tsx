@@ -10,9 +10,11 @@ describe("QuestionHistoryPopover", () => {
       { id: "u1", role: "user", complete: true, parts: [{ kind: "text", text: "先看项目结构\n<!--EXPERT_PERSONA_BEGIN-->内部提示<!--EXPERT_PERSONA_END-->" }] },
       { id: "a1", role: "assistant", complete: true, parts: [{ kind: "text", text: "完成" }] },
       { id: "u2", role: "user", complete: true, parts: [], attachments: ["C:\\work\\design.png"] },
+      { id: "u3", role: "user", complete: true, parts: [], replyQuotes: [{ source: "sideChat", text: "侧边回复" }] },
     ];
 
     expect(buildQuestionHistory(messages)).toEqual([
+      { id: "u3", order: 3, text: "1 条引用", preview: "1 条引用" },
       { id: "u2", order: 2, text: "附件：design.png", preview: "附件：design.png" },
       { id: "u1", order: 1, text: "先看项目结构", preview: "先看项目结构" },
     ]);
