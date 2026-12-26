@@ -148,8 +148,16 @@ Object.assign(window, { __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: 
     if (command === "automation_capability_status") return { supported: true, permissionMode: "ask", locked: false };
     if (command === "group_permission_mode_get" || command === "group_permission_mode_set") {
       const group = groups.find(group => group.id === args.groupId)!;
-      if (command === "group_permission_mode_set") { group.permissionMode=args.mode; changed(group); }
-      return { permissionMode:group.permissionMode ?? "ask", configuredPermissionMode:group.permissionMode ?? "ask", autoModeAvailable:true, alwaysApproveAvailable:true, locked:false, runtimeSyncState:"synced", runtimeAppliedMode:group.permissionMode ?? "ask", remainingPending:0 };
+      if (command === "group_permission_mode_set") {
+        const revision = group.permissionRevision ?? 0;
+        if (args.expectedRevision != null && args.expectedRevision !== revision) throw new Error("专家团权限已变化，请重新确认");
+        if ((group.permissionMode ?? "ask") !== args.mode) {
+          group.permissionMode = args.mode;
+          group.permissionRevision = revision + 1;
+          changed(group);
+        }
+      }
+      return { permissionMode:group.permissionMode ?? "ask", configuredPermissionMode:group.permissionMode ?? "ask", modeRevision:group.permissionRevision ?? 0, autoModeAvailable:true, alwaysApproveAvailable:true, locked:false, runtimeSyncState:"synced", runtimeAppliedMode:group.permissionMode ?? "ask", remainingPending:0 };
     }
     if (command === "permission_mode_get") return { permissionMode: "ask", locked: false };
     if (command === "plugin:dialog|open") return ["/review/需求说明.md"];

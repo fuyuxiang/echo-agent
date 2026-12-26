@@ -23,7 +23,7 @@ fn status(state: &HarnessState, group: &Group) -> PermissionModeStatus {
     let running = state.tx.lock().unwrap().is_some();
     let mut status = config::permission_mode_status(running, None);
     // A group does not share the new-task preference's revision.
-    status.mode_revision = 0;
+    status.mode_revision = group.permission_revision;
     if !status.locked {
         status.configured_permission_mode = group.permission_mode.clone();
         status.permission_mode = config::effective_permission_mode(
@@ -46,6 +46,11 @@ fn status(state: &HarnessState, group: &Group) -> PermissionModeStatus {
         .filter(|sid| state.session_workspace(sid).is_ok());
     for sid in sessions {
         let member = config::permission_mode_status(running, Some(sid));
+        if member.runtime_sync_state == PermissionRuntimeSyncState::Syncing {
+            status.runtime_sync_state = PermissionRuntimeSyncState::Syncing;
+            status.runtime_applied_mode = None;
+            continue;
+        }
         if member.runtime_sync_state != PermissionRuntimeSyncState::Synced
             || member.runtime_applied_mode.as_deref() != Some(status.permission_mode.as_str())
         {
@@ -58,8 +63,10 @@ fn status(state: &HarnessState, group: &Group) -> PermissionModeStatus {
                 running.then(|| "部分成员的权限尚未同步，请重新选择权限模式重试".into());
             return status;
         }
-        status.runtime_sync_state = PermissionRuntimeSyncState::Synced;
-        status.runtime_applied_mode = Some(status.permission_mode.clone());
+        if status.runtime_sync_state != PermissionRuntimeSyncState::Syncing {
+            status.runtime_sync_state = PermissionRuntimeSyncState::Synced;
+            status.runtime_applied_mode = Some(status.permission_mode.clone());
+        }
     }
     status
 }
@@ -119,8 +126,8 @@ pub(super) struct TransitionError {
     pub rollback_failed: bool,
 }
 
-/// Native acknowledgement precedes persistence. A partial native failure or
-/// disk failure restores the previous group mode across the entire target set.
+/// Native acknowledgement precedes persistence. Restore the previous mode
+/// after failure only while the saved group revision still belongs to this transition.
 pub(super) async fn transition(
     store: &Store,
     group_id: &str,
@@ -128,12 +135,14 @@ pub(super) async fn transition(
     sessions: &[String],
     mode: &str,
     previous: &str,
+    previous_revision: u64,
 ) -> Result<(), TransitionError> {
     let apply = async {
         if let Some(tx) = tx {
             config::sync_group_session_permission_modes(tx, sessions, mode).await?;
         }
         store.update(group_id, |group| {
+            require_current_revision(group.permission_revision, Some(previous_revision))?;
             group.permission_mode = mode.into();
             Ok(())
         })
@@ -141,9 +150,12 @@ pub(super) async fn transition(
     .await;
     if let Err(error) = apply {
         let rollback_failed = if let Some(tx) = tx {
-            config::sync_group_session_permission_modes(tx, sessions, previous)
-                .await
-                .is_err()
+            store
+                .permission_snapshot(group_id)
+                .is_ok_and(|(_, revision)| revision != previous_revision)
+                || config::sync_group_session_permission_modes(tx, sessions, previous)
+                    .await
+                    .is_err()
         } else {
             false
         };
@@ -151,6 +163,13 @@ pub(super) async fn transition(
             message: error,
             rollback_failed,
         });
+    }
+    Ok(())
+}
+
+fn require_current_revision(current: u64, expected: Option<u64>) -> Result<(), String> {
+    if expected.is_some_and(|revision| revision != current) {
+        return Err("专家团权限已变化，请重新确认".into());
     }
     Ok(())
 }
@@ -164,9 +183,10 @@ pub async fn group_permission_mode_set(
     group_id: String,
     mode: String,
     confirmed_full_access: Option<bool>,
+    expected_revision: Option<u64>,
 ) -> Result<PermissionModeSetResult, String> {
     config::require_permission_confirmation(window.label(), &mode, confirmed_full_access)?;
-    set_permission_mode(&app, &state, &permissions, &group_id, &mode).await
+    set_permission_mode(&app, &state, &permissions, &group_id, &mode, expected_revision).await
 }
 
 pub(crate) async fn set_permission_mode(
@@ -175,6 +195,7 @@ pub(crate) async fn set_permission_mode(
     permissions: &Permissions,
     group_id: &str,
     mode: &str,
+    expected_revision: Option<u64>,
 ) -> Result<PermissionModeSetResult, String> {
     // Same ordering as execution: group dispatch gate, then permission gate.
     let _dispatch = tokio::time::timeout(
@@ -185,6 +206,7 @@ pub(crate) async fn set_permission_mode(
     .map_err(|_| "成员仍在准备执行，请稍后重试切换权限".to_string())?;
     let _transition = config::permission_transition_lock().lock().await;
     let group = db()?.header(group_id)?;
+    require_current_revision(group.permission_revision, expected_revision)?;
     if group.archived {
         return Err("请先恢复专家团，再调整权限".into());
     }
@@ -204,15 +226,27 @@ pub(crate) async fn set_permission_mode(
     for sid in &sessions {
         config::mark_session_permission_mode_syncing(sid, &previous);
     }
-    if let Err(error) = transition(db()?, group_id, tx.as_ref(), &sessions, &mode, &previous).await
+    if let Err(error) = transition(
+        db()?,
+        group_id,
+        tx.as_ref(),
+        &sessions,
+        &mode,
+        &previous,
+        group.permission_revision,
+    )
+    .await
     {
         if error.rollback_failed {
+            for sid in &sessions {
+                config::mark_session_permission_mode_failed(sid, group.permission_revision);
+            }
             if let Some(tx) = tx.as_ref() {
                 if state.quarantine_runtime_if_current(tx, &error.message) {
                     let _ = app.emit("agent://agent-died", json!({"reason":error.message}));
                 }
             }
-            return Err("成员权限同步与回滚未获确认，Agent 已安全停止；原权限配置已保留".into());
+            return Err("成员权限同步与回滚未获确认，Agent 已安全停止。请重新读取权限状态".into());
         }
         for sid in &sessions {
             config::mark_session_permission_mode_synced(sid, &previous);
@@ -264,12 +298,58 @@ mod tests {
         let other = super::super::tests::group();
         store.create(&group).unwrap();
         store.create(&other).unwrap();
-        transition(&store, &group.id, None, &[], "auto", "ask")
+        transition(&store, &group.id, None, &[], "auto", "ask", 0)
             .await
             .unwrap();
         let reloaded = Store::open(&path).unwrap();
         assert_eq!(reloaded.get(&group.id).unwrap().permission_mode, "auto");
         assert_eq!(reloaded.get(&other.id).unwrap().permission_mode, "ask");
+    }
+
+    #[tokio::test]
+    async fn old_group_confirmation_cannot_survive_a_mode_round_trip() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::open(&home.path().join("groups.sqlite")).unwrap();
+        let group = super::super::tests::group();
+        store.create(&group).unwrap();
+        let (_, confirmed_revision) = store.permission_snapshot(&group.id).unwrap();
+        store
+            .update(&group.id, |group| {
+                group.name = "新名称".into();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            store.permission_snapshot(&group.id).unwrap().1,
+            confirmed_revision
+        );
+
+        transition(&store, &group.id, None, &[], "auto", "ask", confirmed_revision)
+            .await
+            .unwrap();
+        let (_, revision) = store.permission_snapshot(&group.id).unwrap();
+        transition(&store, &group.id, None, &[], "ask", "auto", revision)
+            .await
+            .unwrap();
+        let (mode, revision) = store.permission_snapshot(&group.id).unwrap();
+        assert_eq!(mode, "ask");
+        assert!(require_current_revision(revision, Some(confirmed_revision)).is_err());
+        let failure = transition(
+            &store,
+            &group.id,
+            None,
+            &[],
+            "always-approve",
+            "ask",
+            confirmed_revision,
+        )
+        .await
+        .unwrap_err();
+        assert!(!failure.rollback_failed);
+        assert_eq!(
+            store.permission_snapshot(&group.id).unwrap(),
+            ("ask".into(), revision)
+        );
     }
 
     #[tokio::test]
@@ -290,6 +370,7 @@ mod tests {
                     &["coordinator".into(), "expert".into(), "discussion".into()],
                     "always-approve",
                     "ask",
+                    0,
                 )
                 .await
             }
@@ -331,6 +412,7 @@ mod tests {
                     &["coordinator".into(), "expert".into()],
                     "auto",
                     "ask",
+                    0,
                 )
                 .await
             }
@@ -367,6 +449,7 @@ mod tests {
                     &["member".into()],
                     "auto",
                     "ask",
+                    0,
                 )
                 .await
             });

@@ -320,18 +320,19 @@ impl Store {
         Self::read_header(&self.connect()?, id)
     }
     /// Approval checks must not hydrate the group's entire message/work log.
-    pub fn permission_mode(&self, id: &str) -> Result<String, String> {
-        let mode: Option<Option<String>> = self
+    pub fn permission_snapshot(&self, id: &str) -> Result<(String, u64), String> {
+        self
             .connect()?
             .query_row(
-                "SELECT json_extract(data,'$.permissionMode') FROM groups WHERE id=?",
+                "SELECT COALESCE(json_extract(data,'$.permissionMode'), 'ask'),
+                        COALESCE(json_extract(data,'$.permissionRevision'), 0)
+                 FROM groups WHERE id=?",
                 [id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
-            .map_err(|error| error.to_string())?;
-        mode.ok_or_else(|| "专家团不存在".to_string())
-            .map(|mode| mode.unwrap_or_else(|| "ask".into()))
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "专家团不存在".to_string())
     }
     fn write_preview(c: &Connection, group: &Group) -> Result<(), String> {
         let snapshot = group.clone().snapshot();
@@ -527,6 +528,9 @@ impl Store {
         let out = f(&mut g)?;
         if g == previous {
             return Ok(out);
+        }
+        if g.permission_mode != previous.permission_mode {
+            g.permission_revision = previous.permission_revision + 1;
         }
         g.refresh_public_revisions(&previous);
         g.revision += 1;

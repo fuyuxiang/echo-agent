@@ -492,7 +492,7 @@ desktop_permission_mode = "ask"
     // Auto prompt for an ungranted MCP tool. Full Access skips the prompt for
     // an allowed tool and still enforces the read-only allowlist.
     let select_mode = async |mode: &str| {
-        let previous = db().unwrap().permission_mode(&gid).unwrap();
+        let (previous, revision) = db().unwrap().permission_snapshot(&gid).unwrap();
         crate::harness::permission_config::mark_session_permission_mode_syncing(&sid, &previous);
         super::permissions::transition(
             db().unwrap(),
@@ -501,6 +501,7 @@ desktop_permission_mode = "ask"
             std::slice::from_ref(&sid),
             mode,
             &previous,
+            revision,
         )
         .await
         .unwrap();

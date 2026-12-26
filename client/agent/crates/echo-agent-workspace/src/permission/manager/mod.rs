@@ -38,6 +38,7 @@ use crate::permission::types::{
 };
 use echo_agent_mcp::servers::parse_mcp_qualified_name;
 use echo_agent_paths::AbsPathBuf;
+use echo_agent_tools::desktop_office::OfficeCall;
 use echo_agent_tools::implementations::echo_agent_build::web_fetch::{
     DomainMatcher, config::DEFAULT_ALLOWED_DOMAINS, domain::normalize_domain, public_fetch_candidate,
 };
@@ -73,6 +74,54 @@ fn desktop_reads_outside_workspace(
     match (cwd.canonicalize(), path.canonicalize()) {
         (Ok(root), Ok(target)) => !target.starts_with(root),
         _ => true,
+    }
+}
+
+fn desktop_office_auto_approvable(call: &OfficeCall, auto_mode: bool) -> bool {
+    if call.reads.is_empty() && call.output.is_none() {
+        // Bound calculations and invoice arithmetic have no filesystem effects.
+        return true;
+    }
+    if !call.root.is_dir()
+        || !dunce::canonicalize(&call.root).is_ok_and(|root| root == call.root)
+    {
+        return false;
+    }
+    let reads_within_workspace = || {
+        call.reads.iter().all(|path| {
+            path.starts_with(&call.root)
+                && path
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.is_file())
+                && dunce::canonicalize(path).is_ok_and(|resolved| resolved == *path)
+        })
+    };
+    match (call.name.as_str(), call.output.as_deref()) {
+        ("office_verify" | "office_document_read", None) => {
+            call.reads.len() == 1 && reads_within_workspace()
+        }
+        ("office_create" | "office_revise_docx", Some(output)) if auto_mode => {
+            output.starts_with(&call.root)
+                && matches!(output.symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+                && call.args.get("overwrite").is_none_or(|value| value.as_bool() == Some(false))
+                && super::shell_access::desktop_edit_target_protection(output).is_none()
+                && reads_within_workspace()
+                // Default output directories may not exist yet. The nearest existing
+                // parent must be a real directory on the reviewed path.
+                && output
+                    .ancestors()
+                    .skip(1)
+                    .find_map(|parent| match parent.symlink_metadata() {
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                        Ok(metadata) => Some(
+                            metadata.is_dir()
+                                && dunce::canonicalize(parent).is_ok_and(|resolved| resolved == parent),
+                        ),
+                        Err(_) => Some(false),
+                    })
+                    .unwrap_or(false)
+        }
+        _ => false,
     }
 }
 
@@ -2143,15 +2192,12 @@ fn spawn_permission_manager_with_pin(
                     }
 
                     if let Some(op) = office
-                        && client_type == ClientType::Desktop
+                        && desktop
                         && !policy_forced_prompt
-                        && !auto_mode
                         && !yolo_mode
-                        && prompt_policy == crate::permission::types::PromptPolicy::Ask
-                        // Only pure calculations and host-scoped reads qualify.
-                        // Writes need the ordinary task grant or an actual approval.
-                        && op.output.is_none()
-                        && matches!(&access, AccessKind::MCPTool{name,..} if !state.disallowed_mcp_tools.contains(name))
+                        && !mcp_tool_disallowed
+                        && prompt_policy != PromptPolicy::Deny
+                        && desktop_office_auto_approvable(op, auto_mode)
                     {
                         let decision = Decision::Allow;
                         let event =
@@ -2850,7 +2896,16 @@ fn spawn_permission_manager_with_pin(
                     });
                     let prompter = mandatory.as_ref().unwrap_or(&prompter);
                     let mut displayed = std::borrow::Cow::Borrowed(&tool_call_update);
-                    if desktop_external_read {
+                    let external_office_read = desktop
+                        && office.is_some_and(|op| {
+                            dunce::canonicalize(&op.root).is_ok_and(|root| {
+                                op.reads.iter().any(|path| {
+                                    dunce::canonicalize(path)
+                                        .is_ok_and(|target| !target.starts_with(&root))
+                                })
+                            })
+                        });
+                    if desktop_external_read || external_office_read {
                         displayed
                             .to_mut()
                             .meta
@@ -3431,6 +3486,149 @@ mod tests {
                 }
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn desktop_auto_office_creates_and_verifies_without_widening_approval() {
+        use crate::permission::types::{PermissionConfig, PermissionRule, RuleAction, ToolFilter};
+        use serde_json::{Value, json};
+
+        echo_agent_tools::desktop_office::register(|_| Box::pin(async { Err("test host".into()) }))
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        local.run_until(async {
+            let workspace = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(workspace.path()).unwrap();
+            let cwd = AbsPathBuf::new(root.clone()).unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let external = dunce::canonicalize(outside.path()).unwrap().join("原件.docx");
+            std::fs::write(&external, "原件").unwrap();
+            let start = async |rule: Option<PermissionRule>| {
+                let client = RecordingClient::default();
+                let prompts = client.prompts.clone();
+                let config = PermissionConfig::new(rule.into_iter().collect());
+                let (manager, _) =
+                    manager_with_recording_client(&cwd, Some(config), client, ClientType::Desktop);
+                assert_eq!(manager.apply_mode(false, true, true).await, Some((false, true)));
+                (manager, prompts)
+            };
+            let request = async |manager: &PermissionHandle, name: &str, input: Value, bind: bool| {
+                let office = bind.then(|| {
+                    OfficeCall::prepare("test-session", &root, name, &input, "turn").unwrap()
+                });
+                manager
+                    .request_with_path_context_resolved(
+                        AccessKind::MCPTool { name: name.into(), input },
+                        tool_call(),
+                        Some(RequestPathContext {
+                            real_cwd: root.clone(),
+                            display_cwd: None,
+                            edit: None,
+                            office,
+                            tool_result: None,
+                            builtin_skill_read: None,
+                        }),
+                        Some("test-session".into()),
+                        None,
+                        None,
+                    )
+                    .await
+            };
+            let create = "echoagent-office__office_create";
+            let verify = "echoagent-office__office_verify";
+            let output = json!({"format":"docx","outputPath":"成果/报告.docx"});
+            let verification = json!({"path":"成果/报告.docx","containsText":["标题"]});
+            let (manager, prompts) = start(None).await;
+            let result = request(&manager, create, output.clone(), true).await;
+            assert_eq!(result.decision, Decision::Allow);
+            assert_eq!(
+                result.event.unwrap().decision_reason.as_deref(),
+                Some(reasons::DESKTOP_OFFICE)
+            );
+            assert!(prompts.borrow().is_empty());
+
+            // Stand in for the host's no-overwrite publish between create and verify.
+            std::fs::create_dir(root.join("成果")).unwrap();
+            std::fs::write(root.join("成果/报告.docx"), "标题").unwrap();
+            for (name, args) in [
+                (verify, verification.clone()),
+                ("echoagent-office__office_document_read", json!({"path":"成果/报告.docx"})),
+                ("echoagent-office__office_calculate", json!({"operation":"sum","values":["1","2"]})),
+                (create, json!({"format":"docx","title":"默认成果"})),
+                ("echoagent-office__office_revise_docx", json!({"source":"成果/报告.docx","outputPath":"成果/修订稿.docx"})),
+            ] {
+                let result = request(&manager, name, args, true).await;
+                assert_eq!(result.decision, Decision::Allow, "{name}");
+                assert!(prompts.borrow().is_empty(), "{name}");
+            }
+
+            let external_output = json!({"format":"docx","outputPath":external.parent().unwrap().join("越界.docx")});
+            assert!(OfficeCall::prepare("test-session", &root, create, &external_output, "turn").is_none());
+            let confirmation_cases = [
+                ("existing destination", create, output, true),
+                ("external destination", create, external_output, false),
+                ("overwrite request", create, json!({"format":"docx","outputPath":"另一份.docx","overwrite":true}), true),
+                ("in-place update", "echoagent-office__office_document_update", json!({"path":"成果/报告.docx"}), true),
+                ("external input", verify, json!({"path":external}), true),
+                ("external PDF source", create, json!({"format":"pdf","outputPath":"选段.pdf","pdfPages":[{"path":external}]}), true),
+                ("unbound office name", verify, verification.clone(), false),
+                ("third-party tool", "thirdparty__office_verify", verification.clone(), false),
+            ];
+            #[cfg(unix)]
+            let confirmation_cases = {
+                std::os::unix::fs::symlink(&external, root.join("链接.docx")).unwrap();
+                std::os::unix::fs::symlink(external.parent().unwrap(), root.join("链接目录")).unwrap();
+                confirmation_cases.into_iter().chain([
+                    ("symlink input", verify, json!({"path":"链接.docx"}), true),
+                    ("symlink output parent", create, json!({"format":"docx","outputPath":"链接目录/报告.docx"}), true),
+                ])
+            };
+            for (label, name, input, bind) in confirmation_cases {
+                let result = request(&manager, name, input, bind).await;
+                let prompts = std::mem::take(&mut *prompts.borrow_mut());
+                assert!(matches!(result.decision, Decision::Reject(_)), "{label}: {result:?}");
+                assert_eq!(prompts.len(), 1, "{label}");
+                if matches!(label, "external input" | "symlink input") {
+                    assert_eq!(
+                        prompts[0].tool_call.meta.as_ref().unwrap()["echo.agent/permissionPromptReason"],
+                        "outside_workspace_read"
+                    );
+                }
+            }
+
+            for (action, tool, name, input) in [
+                (RuleAction::Ask, ToolFilter::Read, verify, verification),
+                (RuleAction::Deny, ToolFilter::Edit, create, json!({"format":"docx","outputPath":"禁止创建.docx"})),
+            ] {
+                let rule = PermissionRule { action, tool, pattern: None, pattern_mode: Default::default() };
+                let (manager, prompts) = start(Some(rule)).await;
+                let result = request(&manager, name, input, true).await;
+                if action == RuleAction::Deny {
+                    assert!(matches!(result.decision, Decision::PolicyDeny(_)));
+                    assert!(prompts.borrow().is_empty());
+                } else {
+                    assert!(matches!(result.decision, Decision::Reject(_)));
+                    assert_eq!(prompts.borrow().len(), 1);
+                }
+            }
+
+            // All six directed transitions on one running manager. An earlier
+            // decision must not make a later request inherit the old mode.
+            for (yolo, auto) in [(false, false), (false, true), (true, false),
+                (false, true), (false, false), (true, false), (false, false)] {
+                assert_eq!(manager.apply_mode(yolo, auto, true).await, Some((yolo, auto)));
+                for (name, input, bind, allowed) in [
+                    (verify, json!({"path":"成果/报告.docx"}), true, true),
+                    (create, json!({"format":"docx","outputPath":"另一份.docx"}), true, yolo || auto),
+                    ("thirdparty__office_verify", json!({"path":"成果/报告.docx"}), false, yolo),
+                ] {
+                    let result = request(&manager, name, input, bind).await;
+                    assert_eq!(result.decision == Decision::Allow, allowed, "{yolo}/{auto}: {name}");
+                    assert_eq!(std::mem::take(&mut *prompts.borrow_mut()).len(), usize::from(!allowed));
+                }
+            }
+        })
+        .await;
     }
 
     use crate::permission::bash_command_splitting::primary_command_from_script;

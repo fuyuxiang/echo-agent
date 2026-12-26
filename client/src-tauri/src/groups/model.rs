@@ -198,6 +198,8 @@ pub struct Group {
     pub coordinator_id: String,
     #[serde(default = "default_group_permission_mode")]
     pub permission_mode: String,
+    #[serde(default)]
+    pub permission_revision: u64,
     pub members: Vec<Member>,
     pub messages: Vec<Message>,
     pub works: Vec<Work>,

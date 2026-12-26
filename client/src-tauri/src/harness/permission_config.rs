@@ -479,8 +479,8 @@ fn configured_permission_snapshot(session_id: Option<&str>) -> (String, u64) {
         {
             return (ECHO_DESKTOP_MODE.into(), 0);
         }
-        if let Some(mode) = crate::groups::configured_permission_mode_for_session(id) {
-            return (mode, 0);
+        if let Some(snapshot) = crate::groups::permission_snapshot_for_session(id) {
+            return snapshot;
         }
     }
     match crate::meta::permission_snapshot(session_id) {
@@ -855,7 +855,9 @@ pub(crate) fn mark_session_permission_mode_syncing(session_id: &str, applied_mod
 pub(crate) fn mark_session_permission_mode_synced(session_id: &str, mode: &str) {
     // A recovered scheduled run can carry a temporary grant. Never cache it
     // as the interactive mode after automation cleanup.
-    let (stored, revision) = crate::meta::permission_snapshot(Some(session_id)).unwrap_or_default();
+    let (stored, revision) = crate::groups::permission_snapshot_for_session(session_id)
+        .map(|(mode, revision)| (Some(mode), revision))
+        .unwrap_or_else(|| crate::meta::permission_snapshot(Some(session_id)).unwrap_or_default());
     let mode = if crate::automations::is_full_access_session(session_id)
         || crate::automations::has_active_run_for_session(session_id)
     {
@@ -879,7 +881,7 @@ fn publish_session_permission_mode(session_id: &str, mode: &str, revision: u64) 
     echo_agent_runtime::session::notify_desktop_permission_settled();
 }
 
-fn mark_session_permission_mode_failed(session_id: &str, revision: u64) {
+pub(crate) fn mark_session_permission_mode_failed(session_id: &str, revision: u64) {
     session_permission_sync().lock().unwrap().insert(
         session_id.to_string(),
         RuntimePermissionSync {
@@ -1187,7 +1189,7 @@ pub async fn permission_mode_set(
     }
     let app = window.app_handle();
     if let Some(group_id) = crate::groups::permission_scope_for_session(&session_id) {
-        return crate::groups::set_permission_mode(app, &state, &permissions, &group_id, &mode)
+        return crate::groups::set_permission_mode(app, &state, &permissions, &group_id, &mode, expected_revision)
             .await;
     }
     let _transition_guard = permission_transition_lock().lock().await;

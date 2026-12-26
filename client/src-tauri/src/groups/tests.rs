@@ -68,6 +68,7 @@ pub(super) fn group() -> Group {
         source_team_id: None,
         coordinator_id: members[0].id.clone(),
         permission_mode: "ask".into(),
+        permission_revision: 0,
         members,
         messages: vec![],
         works: vec![],

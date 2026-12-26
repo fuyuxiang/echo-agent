@@ -56,9 +56,9 @@ pub fn is_member_session(session: &str) -> bool {
 pub(crate) fn permission_scope_for_session(session: &str) -> Option<String> {
     session_owner(session).map(|(group, _)| group)
 }
-pub(crate) fn configured_permission_mode_for_session(session: &str) -> Option<String> {
+pub(crate) fn permission_snapshot_for_session(session: &str) -> Option<(String, u64)> {
     let group = permission_scope_for_session(session)?;
-    db().and_then(|store| store.permission_mode(&group)).ok()
+    db().and_then(|store| store.permission_snapshot(&group)).ok()
 }
 fn session_owner(session: &str) -> Option<Owner> {
     let cache = OWNERS.get_or_init(Default::default);
@@ -329,6 +329,7 @@ async fn prepare_group(
         source_team_id: None,
         coordinator_id: coordinator,
         permission_mode: "ask".into(),
+        permission_revision: 0,
         members,
         messages: vec![],
         works: vec![],

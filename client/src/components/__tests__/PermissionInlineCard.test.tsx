@@ -1,13 +1,15 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { resolvePermission, setPermissionMode } = vi.hoisted(() => ({
+const { resolvePermission, getPermissionMode, setPermissionMode } = vi.hoisted(() => ({
   resolvePermission: vi.fn(),
+  getPermissionMode: vi.fn(),
   setPermissionMode: vi.fn(),
 }));
 
 vi.mock("@/lib/agent-client", () => ({
   agentResolvePermission: resolvePermission,
+  permissionModeGet: getPermissionMode,
   permissionModeSet: setPermissionMode,
 }));
 
@@ -37,13 +39,21 @@ const request: PermissionRequest = {
   ],
 };
 
+const taskPermission = {
+  sessionId: request.sessionId, permissionMode: "ask", configuredPermissionMode: "ask",
+  modeRevision: 4, autoModeAvailable: true, alwaysApproveAvailable: true,
+  locked: false, runtimeSyncState: "synced",
+} as const;
+
 describe("PermissionInlineCard", () => {
   beforeEach(() => {
     resolvePermission.mockReset().mockResolvedValue(true);
+    getPermissionMode.mockReset().mockResolvedValue(taskPermission);
     setPermissionMode.mockReset().mockResolvedValue({
       sessionId: "session-1",
       permissionMode: "always-approve",
       configuredPermissionMode: "always-approve",
+      modeRevision: 5,
       autoModeAvailable: true,
       alwaysApproveAvailable: true,
       locked: false,
@@ -56,7 +66,7 @@ describe("PermissionInlineCard", () => {
       resolvedPermissions: [],
     });
     usePermissionStore.setState({ queues: {}, closedRequestIds: [], priorityRequestBySession: {} });
-    usePermissionModeStore.setState({ statuses: {}, capabilityStatus: null });
+    usePermissionModeStore.setState({ statuses: { [request.sessionId]: taskPermission }, capabilityStatus: null });
     useSessionsStore.setState({
       independent: [{
         sessionId: "session-1",
@@ -85,7 +95,7 @@ describe("PermissionInlineCard", () => {
     expect(confirm).toHaveTextContent("协调员与全部成员");
     expect(setPermissionMode).not.toHaveBeenCalled();
     fireEvent.click(within(confirm).getByRole("button",{name:"确认并允许"}));
-    await waitFor(()=>expect(setPermissionMode).toHaveBeenCalledWith("session-1","always-approve",true, undefined));
+    await waitFor(()=>expect(setPermissionMode).toHaveBeenCalledWith("session-1","always-approve",true, 4));
     expect(resolvePermission).not.toHaveBeenCalled();
     expect(usePermissionModeStore.getState().capabilityStatus).toBeNull();
   });
@@ -205,13 +215,32 @@ describe("PermissionInlineCard", () => {
     expect(within(dialog).getByRole("button", { name: "取消" })).toHaveFocus();
     expect(setPermissionMode).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "确认并允许" }));
-    await waitFor(() => expect(setPermissionMode).toHaveBeenCalledWith("session-1", "always-approve", true, undefined));
+    await waitFor(() => expect(setPermissionMode).toHaveBeenCalledWith("session-1", "always-approve", true, 4));
     expect(resolvePermission).not.toHaveBeenCalled();
     expect(usePermissionModeStore.getState().statuses["session-1"]?.permissionMode).toBe("always-approve");
     expect(useSessionsStore.getState().independent[0].permissionMode).toBe("always-approve");
     act(() => usePermissionStore.getState().close(request.requestId, request.sessionId));
     act(() => usePermissionStore.getState().request(request));
     await waitFor(() => expect(screen.queryByRole("region", { name: "操作授权" })).toBeNull());
+  });
+
+  it("先读取权限版本，旧确认不能覆盖更新后的任务权限", async () => {
+    usePermissionModeStore.setState({ statuses: {} });
+    let finishRead!: (value: typeof taskPermission) => void;
+    getPermissionMode.mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }))
+      .mockResolvedValueOnce({ ...taskPermission, permissionMode: "auto", configuredPermissionMode: "auto", modeRevision: 5 });
+    setPermissionMode.mockRejectedValueOnce(new Error("任务权限已变化，请重新确认"));
+    render(<PermissionInlineCard sessionId="session-1" />);
+    chooseTaskAlways();
+    expect(getPermissionMode).toHaveBeenCalledWith("session-1");
+    const confirm = screen.getByRole("alertdialog", { name: "确认本任务免审批" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "确认并允许" }));
+    expect(setPermissionMode).not.toHaveBeenCalled();
+    await act(async () => { finishRead(taskPermission); });
+    expect(setPermissionMode).toHaveBeenCalledWith("session-1", "always-approve", true, 4);
+    expect(await screen.findByRole("alert")).toHaveTextContent("任务权限已变化");
+    await waitFor(() => expect(usePermissionModeStore.getState().statuses["session-1"].modeRevision).toBe(5));
+    expect(resolvePermission).not.toHaveBeenCalled();
   });
 
   it("模式切换失败时保留请求且不会批准当前操作", async () => {

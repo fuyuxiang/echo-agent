@@ -41,6 +41,27 @@ describe("permission presentation", () => {
     expect(update.preview).toBe(outputPath);
     expect(update.purpose).toContain("第 7 版");
   });
+
+  it("将需要确认的工作区外文档验收显示为只读文件操作", () => {
+    const tool = "echoagent-office__office_verify";
+    const path = "/shared/原件.docx";
+    const verification: PermissionRequest = {
+      ...request, toolKind: "other", title: tool, promptReason: "outside_workspace_read",
+      rawInput: { variant: "UseTool", tool_name: tool, tool_input: { path, containsText: ["标题"] } },
+    };
+    const view = permissionPresentation(verification);
+    expect(view).toMatchObject({ category: "file", title: "是否允许验收此文档？", preview: path,
+      purpose: "读取目标超出当前任务工作区的授权范围，需要你确认。",
+      details: { tool_input: { containsText: ["标题"] } },
+    });
+    const bounded = permissionPresentation({ ...verification, rawInput: {
+      _truncated: true, tool_name: tool, summary: { path },
+    } });
+    expect(bounded.title).toBe(view.title);
+    expect(bounded.preview).toContain(path);
+    expect(bounded.purpose).toContain("工作区的授权范围");
+  });
+
   it("长请求只展示已知字段和核对提示，不展示截断标记", () => {
     const view = permissionPresentation({ ...request, rawInput: { _truncated: true, tool_name: "echoagent-office__office_create",
       summary: { outputPath: "库存.xlsx", format: "xlsx", rowsCount: 480, overwrite: false } } });

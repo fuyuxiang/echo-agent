@@ -12,7 +12,9 @@ async fn desktop_office_permission_is_bound_and_honors_policy() {
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
-            let root = std::env::current_dir().unwrap();
+            let workspace = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(workspace.path()).unwrap();
+            std::fs::write(root.join("source.docx"), "fixture").unwrap();
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             drop(rx);
             let dest = root.join("test-new-office-report.xlsx");

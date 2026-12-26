@@ -2,13 +2,27 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 import { ChevronDown, FileText, Globe, Terminal, Wrench } from "lucide-react";
 import { usePermissionStore, selectPermissionForSession } from "@/stores/permission-store";
-import { agentResolvePermission, permissionModeSet } from "@/lib/agent-client";
-import { applyTaskPermissionResult, usePermissionModeStore } from "@/stores/permission-mode-store";
+import { agentResolvePermission, permissionModeGet, permissionModeSet } from "@/lib/agent-client";
+import { applyTaskPermissionResult, permissionModeStatusFromEvent, usePermissionModeStore } from "@/stores/permission-mode-store";
 import { useAnchoredFloating } from "@/lib/use-anchored-floating";
 import type { PermissionOption } from "@/lib/types";
 import { permissionPresentation } from "@/lib/permission-presentation";
 
 const ENABLE_ALWAYS_APPROVE_OPTION_ID = "enable-always-approve";
+
+async function refreshPermissionRevision(sessionId: string) {
+  const previous = usePermissionModeStore.getState().statuses[sessionId];
+  try {
+    const status = permissionModeStatusFromEvent(await permissionModeGet(sessionId));
+    if (status?.sessionId !== sessionId || status.modeRevision == null) return;
+    const store = usePermissionModeStore.getState();
+    const latest = store.statuses[sessionId];
+    if (latest === previous || status.modeRevision > (latest?.modeRevision ?? -1)) store.setStatus(status);
+    return status.modeRevision;
+  } catch {
+    return undefined;
+  }
+}
 
 function optionPresentation(option: PermissionOption, groupScope = false): { label: string; description?: string } {
   if (option.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) return { label: groupScope ? "本专家团免审批" : "本任务免审批", description: groupScope ? "协调员与全部成员共用，需再次确认" : "当前任务和新任务，需再次确认" };
@@ -43,7 +57,10 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
   const consumePriority = usePermissionStore(s => s.consumePriority);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<{ requestId: string; modeRevision?: number }>();
+  const [confirmation, setConfirmation] = useState<{
+    requestId: string;
+    modeRevision: number | Promise<number | undefined>;
+  }>();
   const confirmingAlways = !!confirmation && confirmation.requestId === head?.requestId;
   const [menuOpen, setMenuOpen] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState(false);
@@ -134,7 +151,10 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
     try {
       if (option?.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) {
         if (!confirmingAlways) return;
-        const result = await permissionModeSet(request.sessionId, "always-approve", true, confirmation.modeRevision);
+        const modeRevision = await confirmation.modeRevision;
+        if (!isCurrent()) return;
+        if (modeRevision == null) throw new Error("无法确认当前权限，请重试");
+        const result = await permissionModeSet(request.sessionId, "always-approve", true, modeRevision);
         if (!groupScope) applyTaskPermissionResult(request.sessionId, result);
         // Runtime rechecks the original operation. A second reply here could
         // override a mandatory prompt or target a request already retired.
@@ -145,7 +165,10 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
       close(request.requestId, request.sessionId);
     } catch (e) {
       const message = String(e).replace(/^Error:\s*/, "");
-      if (isCurrent()) setError(message);
+      if (isCurrent()) {
+        setError(message);
+        if (option?.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) void refreshPermissionRevision(request.sessionId);
+      }
     } finally {
       pendingRef.current.delete(request.requestId);
       if (isCurrent()) setResolvingId(null);
@@ -228,12 +251,10 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
               onClick={() => {
                 if (option.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) {
                   setMenuOpen(false);
-                  setConfirmation({
-                    requestId: head.requestId,
-                    modeRevision: usePermissionModeStore.getState().statuses[head.sessionId]?.modeRevision,
-                  });
-                }
-                else void resolve(option);
+                  const { requestId, sessionId } = head;
+                  const cached = usePermissionModeStore.getState().statuses[sessionId]?.modeRevision;
+                  setConfirmation({ requestId, modeRevision: cached ?? refreshPermissionRevision(sessionId) });
+                } else void resolve(option);
               }}>
               <span>{copy.label}</span>
               {copy.description && <small>{copy.description}</small>}

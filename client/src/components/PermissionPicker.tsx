@@ -22,7 +22,7 @@ const FULL_ACCESS_DETAILS = [
 ];
 
 export function PermissionPicker({
-  onToast, triggerLabel, compact = false, sessionId, groupId, groupPermissionMode, disabled = false, deferred = false, inheritTaskDefault = false,
+  onToast, triggerLabel, compact = false, sessionId, groupId, groupPermissionMode, groupPermissionRevision, disabled = false, deferred = false, inheritTaskDefault = false,
 }: {
   onToast?: (msg: string) => void;
   triggerLabel?: string;
@@ -30,6 +30,7 @@ export function PermissionPicker({
   compact?: boolean;
   groupId?: string;
   groupPermissionMode?: PermissionMode;
+  groupPermissionRevision?: number;
   disabled?: boolean;
   deferred?: boolean;
   inheritTaskDefault?: boolean;
@@ -95,7 +96,8 @@ export function PermissionPicker({
       if (stale) return;
       const result = permissionModeStatusFromEvent(payload);
       if (!result || result.sessionId !== sessionId) throw new Error("任务权限状态无效");
-      if (groupId) setGroupStatus(result);
+      if (groupId) setGroupStatus(previous =>
+        (result.modeRevision ?? -1) < (previous?.modeRevision ?? -1) ? previous : result);
       else if (sessionId) {
         const latest = usePermissionModeStore.getState().statuses[sessionId];
         // A policy event during IPC wins ties, even if the saved choice didn't change.
@@ -105,7 +107,7 @@ export function PermissionPicker({
     };
     void read().catch(() => { if (!stale) setReadFailed(true); });
     return () => { stale = true; };
-  }, [sessionId, groupId, groupPermissionMode, refreshDefault, retry, setStatus, lockedMode, autoAvailable, fullAvailable]);
+  }, [sessionId, groupId, groupPermissionMode, groupPermissionRevision, refreshDefault, retry, setStatus, lockedMode, autoAvailable, fullAvailable]);
 
   useEffect(() => {
     if (!open) return;
@@ -131,8 +133,9 @@ export function PermissionPicker({
     setError(undefined);
     try {
       if (groupId) {
-        const result = await groupPermissionModeSet(groupId, mode, confirmed);
-        if (writing.current === operation) setGroupStatus(result);
+        const result = await groupPermissionModeSet(groupId, mode, confirmed, expectedRevision);
+        if (writing.current === operation) setGroupStatus(previous =>
+          previous === status || (result.modeRevision ?? -1) > (previous?.modeRevision ?? -1) ? result : previous);
       } else if (sessionId && deferred) {
         const store = usePermissionModeStore.getState();
         if (store.pending[sessionId]?.syncing) return;

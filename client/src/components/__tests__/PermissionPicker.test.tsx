@@ -190,9 +190,41 @@ describe("desktop permission mode", () => {
     await user.click(await screen.findByRole("button", { name: "专家团权限：帮我批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
     await user.click(screen.getByRole("button", { name: "开启完全访问" }));
-    expect(mocks.groupWrite).toHaveBeenCalledExactlyOnceWith("g", "always-approve", true);
+    expect(mocks.groupWrite).toHaveBeenCalledExactlyOnceWith("g", "always-approve", true, 1);
     expect(usePermissionModeStore.getState().capabilityStatus?.permissionMode).toBe("ask");
     expect(mocks.write).not.toHaveBeenCalled();
+  });
+
+  it("keeps the group revision captured before full access confirmation", async () => {
+    const user = userEvent.setup();
+    render(<PermissionPicker groupId="g" groupPermissionRevision={1} />);
+    await user.click(await screen.findByRole("button", { name: "专家团权限：帮我批准" }));
+    await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
+    mocks.groupRead.mockResolvedValue(status("ask", { modeRevision: 2 }));
+    mocks.groupWrite.mockRejectedValue(new Error("专家团权限已变化，请重新确认"));
+    await user.click(screen.getByRole("button", { name: "开启完全访问" }));
+    expect(mocks.groupWrite).toHaveBeenCalledExactlyOnceWith("g", "always-approve", true, 1);
+    await screen.findByRole("button", { name: "专家团权限：请求批准" });
+    expect(screen.getByRole("alert")).toHaveTextContent("专家团权限已变化，请重新确认");
+    expect(screen.getByRole("button", { name: "开启完全访问" })).toBeEnabled();
+  });
+
+  it("retains a newer group status when the previous write responds late", async () => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    mocks.groupWrite.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(status("ask", { modeRevision: 2 }));
+    }));
+    const view = render(<PermissionPicker groupId="g" groupPermissionRevision={1} />);
+    await user.click(await screen.findByRole("button", { name: "专家团权限：帮我批准" }));
+    await user.click(screen.getByRole("menuitemradio", { name: /^请求批准/ }));
+    mocks.groupRead.mockResolvedValue(status("always-approve", { modeRevision: 3 }));
+    view.rerender(<PermissionPicker groupId="g" groupPermissionRevision={3} />);
+    await screen.findByRole("button", { name: "专家团权限：完全访问权限" });
+
+    await act(async () => { finish(); });
+    expect(screen.getByRole("button", { name: "专家团权限：完全访问权限" })).toBeVisible();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it.each([

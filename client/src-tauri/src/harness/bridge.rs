@@ -1504,61 +1504,7 @@ async fn handle_client_message(
                 });
             }
 
-            // An interactive Runtime request has already passed its mode-specific
-            // fast paths. Preserve its explicit approval decision in the desktop.
             let host_control = is_builtin_computer_permission(&req.tool_call);
-            let automation_full_access = !host_control
-                && crate::automations::is_full_access_session(&session_id_str)
-                && crate::harness::permission_config::ensure_always_approve_available().is_ok();
-            if automation_full_access {
-                let auto_option = preferred_allow_option(&options);
-                if let Some(opt) = auto_option {
-                    let response = acp::RequestPermissionResponse::new(
-                        acp::RequestPermissionOutcome::Selected(
-                            acp::SelectedPermissionOutcome::new(acp::PermissionOptionId::new(
-                                Arc::from(opt.option_id.as_str()),
-                            )),
-                        ),
-                    );
-                    tracing::info!(session_id = %session_id_str, "auto-approved permission (always-approve mode)");
-                    let response = dispatch
-                        .publish(&state, || response)
-                        .unwrap_or_else(cancelled_permission);
-                    let _ = b.response_tx.send(Ok(response));
-                    return;
-                }
-                // 没有 allow 选项时不静默选择 first（那可能是 deny，会让工具莫名失败）。
-                // 改为回退到下方正常的人工审批流程，把决定权交给用户。
-                tracing::info!(
-                    session_id = %session_id_str,
-                    "always-approve mode but no allow option present — falling back to manual approval"
-                );
-            }
-
-            // Computer tools already have a session-bound desktop consent gate.
-            // Do not ask once in Runtime and again inside that same service.
-            if host_control
-                && crate::automation::manages_computer_permissions(&session_id_str).await
-            {
-                if let Some(opt) = options.iter().find(|option| option.kind == "allow") {
-                    let response = acp::RequestPermissionResponse::new(
-                        acp::RequestPermissionOutcome::Selected(
-                            acp::SelectedPermissionOutcome::new(acp::PermissionOptionId::new(
-                                Arc::from(opt.option_id.as_str()),
-                            )),
-                        ),
-                    );
-                    tracing::info!(session_id = %session_id_str, "delegated computer permission to desktop consent gate");
-                    let response = dispatch
-                        .publish(&state, || response)
-                        .unwrap_or_else(cancelled_permission);
-                    let _ = b.response_tx.send(Ok(response));
-                    return;
-                }
-            }
-
-            // Normal prompts for scoped lookups and a user-requested new file
-            // can be resolved without a second confirmation.
             let explicit_approval = req
                 .tool_call
                 .meta
@@ -1566,11 +1512,26 @@ async fn handle_client_message(
                 .and_then(|meta| meta.get("echo.agent/explicitApprovalRequired"))
                 .and_then(Value::as_bool)
                 == Some(true);
-            if !explicit_approval
-                && (is_builtin_live_info_permission(&req.tool_call)
-                    || echo_artifact_permission(app, &state, &session_id_str, &req.tool_call))
-            {
-                if let Some(opt) = options.iter().find(|option| option.kind == "allow") {
+            // An explicit Runtime decision takes precedence over all desktop
+            // conveniences, including scheduled grants and computer consent.
+            if let Some(opt) = automatic_allow_once(&options, explicit_approval) {
+                let reason = if !host_control
+                    && crate::automations::is_full_access_session(&session_id_str)
+                    && crate::harness::permission_config::ensure_always_approve_available().is_ok()
+                {
+                    Some("scheduled task grant")
+                } else if host_control
+                    && crate::automation::manages_computer_permissions(&session_id_str).await
+                {
+                    Some("desktop consent gate")
+                } else if is_builtin_live_info_permission(&req.tool_call)
+                    || echo_artifact_permission(app, &state, &session_id_str, &req.tool_call)
+                {
+                    Some("scoped built-in operation")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
                     let response = acp::RequestPermissionResponse::new(
                         acp::RequestPermissionOutcome::Selected(
                             acp::SelectedPermissionOutcome::new(acp::PermissionOptionId::new(
@@ -1578,7 +1539,7 @@ async fn handle_client_message(
                             )),
                         ),
                     );
-                    tracing::info!(session_id = %session_id_str, "approved scoped built-in operation");
+                    tracing::info!(session_id = %session_id_str, reason, "approved permission through desktop grant");
                     let response = dispatch
                         .publish(&state, || response)
                         .unwrap_or_else(cancelled_permission);
@@ -1660,7 +1621,8 @@ async fn handle_client_message(
                 && crate::automations::is_full_access_session(&session_id_str)
                 && crate::harness::permission_config::ensure_always_approve_available().is_ok()
             {
-                preferred_allow_option(&frontend.options).map(|option| option.option_id.clone())
+                automatic_allow_once(&frontend.options, explicit_approval)
+                    .map(|option| option.option_id.clone())
             } else {
                 None
             };
@@ -3018,15 +2980,15 @@ fn permission_kind_str(k: &acp::PermissionOptionKind) -> &'static str {
     }
 }
 
-/// Choose the least-persistent successful outcome. Global always-approve
-/// already supplies the policy; it must not create an extra remembered grant.
-fn preferred_allow_option(
+/// A desktop convenience may answer only an ordinary one-time prompt.
+fn automatic_allow_once(
     options: &[PermissionOptionFrontend],
+    explicit_approval: bool,
 ) -> Option<&PermissionOptionFrontend> {
-    options
-        .iter()
-        .find(|option| option.kind == "allow")
-        .or_else(|| options.iter().find(|option| option.kind == "allow_always"))
+    if explicit_approval {
+        return None;
+    }
+    options.iter().find(|option| option.option_id == "allow-once" && option.kind == "allow")
 }
 
 fn is_builtin_live_info_permission(call: &acp::ToolCallUpdate) -> bool {
@@ -3119,14 +3081,42 @@ fn echo_artifact_permission(
             };
             crate::assistant::permits_requested_creation(app, session_id, format)
                 && args.get("pdfPages").is_none_or(Value::is_null)
-                && output.is_absolute()
-                && state
-                    .session_workspace(session_id)
-                    .is_ok_and(|workspace| output.starts_with(dunce::simplified(&workspace)))
-                && matches!(output.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+                && state.session_workspace(session_id).is_ok_and(|workspace| {
+                    is_new_assistant_output(&workspace, output, args.get("overwrite"))
+                })
         }
         _ => false,
     }
+}
+
+fn is_new_assistant_output(
+    workspace: &std::path::Path,
+    output: &std::path::Path,
+    overwrite: Option<&Value>,
+) -> bool {
+    if overwrite.is_some_and(|value| value.as_bool() != Some(false)) {
+        return false;
+    }
+    let workspace = dunce::simplified(workspace);
+    let output = dunce::simplified(output);
+    let Ok(relative) = output.strip_prefix(workspace) else {
+        return false;
+    };
+    !relative.as_os_str().is_empty()
+        && relative.components().all(|part| {
+            matches!(part, std::path::Component::Normal(name) if !name.to_string_lossy().starts_with('.'))
+        })
+        && workspace.is_dir()
+        && dunce::canonicalize(workspace).is_ok_and(|root| root == workspace)
+        && matches!(output.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        && output
+            .ancestors()
+            .skip(1)
+            .take_while(|path| *path != workspace)
+            .all(|parent| match parent.symlink_metadata() {
+                Ok(metadata) => metadata.is_dir(),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            })
 }
 
 fn is_builtin_computer_permission(call: &acp::ToolCallUpdate) -> bool {
@@ -3224,15 +3214,43 @@ mod tests {
     }
 
     #[test]
-    fn always_approve_prefers_allow_once_over_remembered_grant() {
+    fn desktop_automatic_grants_only_answer_ordinary_one_time_options() {
         let options = vec![
+            permission_option("enable-always-approve", "allow"),
             permission_option("remember", "allow_always"),
-            permission_option("once", "allow"),
+            permission_option("allow-once", "allow"),
         ];
         assert_eq!(
-            preferred_allow_option(&options).map(|option| option.option_id.as_str()),
-            Some("once")
+            automatic_allow_once(&options, false).map(|option| option.option_id.as_str()),
+            Some("allow-once")
         );
+        assert!(automatic_allow_once(&options, true).is_none());
+        assert!(automatic_allow_once(&options[..2], false).is_none());
+    }
+
+    #[test]
+    fn assistant_permission_only_allows_new_outputs_on_real_workspace_paths() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(workspace.path()).unwrap();
+        let outside = dunce::canonicalize(outside.path()).unwrap();
+        let existing = root.join("existing.docx");
+        std::fs::write(&existing, "original").unwrap();
+        let new_output = root.join("deliveries/report.docx");
+        assert!(is_new_assistant_output(&root, &new_output, None));
+        assert!(is_new_assistant_output(&root, &new_output, Some(&Value::Bool(false))));
+        assert!(!is_new_assistant_output(&root, &new_output, Some(&Value::Bool(true))));
+        assert!(!is_new_assistant_output(&root, &existing, None));
+        assert!(!is_new_assistant_output(&root, &root.join(".config/report.docx"), None));
+        assert!(!is_new_assistant_output(&root, &root.join("../report.docx"), None));
+        assert!(!is_new_assistant_output(&root, &outside.join("report.docx"), None));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("redirect")).unwrap();
+            std::os::unix::fs::symlink(root.join("missing"), root.join("broken")).unwrap();
+            assert!(!is_new_assistant_output(&root, &root.join("redirect/nested/report.docx"), None));
+            assert!(!is_new_assistant_output(&root, &root.join("broken/report.docx"), None));
+        }
     }
 
     #[test]
