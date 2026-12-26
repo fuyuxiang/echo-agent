@@ -2928,6 +2928,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "pulldown-cmark",
  "serde",
  "thiserror 2.0.19",
  "tokio",

@@ -25,7 +25,6 @@ function extractContent(node: Element): string {
 /**
  * Attach language / content / meta onto parent <pre> node.data so the React
  * `pre` component can render headers without re-walking children.
- * Also marks block vs inline on <code>.
  */
 export function rehypeCodeBlock() {
   return (tree: Root) => {
@@ -45,11 +44,6 @@ export function rehypeCodeBlock() {
           meta,
           ...(node.data || {}),
         });
-        if (!node.data) node.data = {};
-        (node.data as { inline?: boolean }).inline = false;
-      } else {
-        if (!node.data) node.data = {};
-        (node.data as { inline?: boolean }).inline = true;
       }
     });
   };

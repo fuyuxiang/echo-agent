@@ -54,15 +54,7 @@ pub struct WaitDiagnostics {
     pub ended: bool,
 }
 
-/// Handles needed to wait on screen conditions without holding any outer session lock.
-///
-/// The HTTP server wraps `PtySession` in a mutex; a long-poll must clone
-/// this handle and drop the session guard, or it would block send/screen
-/// for the whole wait.
-///
-/// TODO: the next verb needing lock-free session access must instead make
-/// `stop()` take `&self` and switch the server state to `Arc<PtySession>`,
-/// deleting this handle — do not clone another field trio.
+/// Handles for waiting on the grid independently of session operations.
 pub struct WaitHandle {
     pub(crate) terminal: Arc<Mutex<Terminal>>,
     pub(crate) generation_rx: watch::Receiver<u64>,

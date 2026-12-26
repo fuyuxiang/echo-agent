@@ -9,14 +9,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use futures_util::{SinkExt, StreamExt};
-use tokio::sync::Mutex;
 use tower_http::cors::CorsLayer;
 
 use crate::session::{PtySession, WaitCondition, WaitOutcome};
 use crate::term::ScreenOpts;
 
 /// Shared application state.
-type AppState = Arc<Mutex<PtySession>>;
+type AppState = Arc<PtySession>;
 
 /// Query parameters for screen endpoint.
 #[derive(Debug, serde::Deserialize, Default)]
@@ -90,7 +89,7 @@ enum WsClientMessage {
 
 /// Build the axum router.
 pub fn build_router(session: PtySession) -> Router {
-    let state: AppState = Arc::new(Mutex::new(session));
+    let state: AppState = Arc::new(session);
 
     Router::new()
         .route("/query/screen", get(handle_screen))
@@ -137,10 +136,9 @@ fn build_screen_opts(params: &ScreenParams) -> ScreenOpts {
 }
 
 async fn handle_screen(
-    State(state): State<AppState>,
+    State(session): State<AppState>,
     Query(params): Query<ScreenParams>,
 ) -> Response {
-    let session = state.lock().await;
     let opts = build_screen_opts(&params);
 
     let format = params.format.as_deref().unwrap_or("text");
@@ -160,8 +158,7 @@ async fn handle_screen(
     }
 }
 
-async fn handle_cursor(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let session = state.lock().await;
+async fn handle_cursor(State(session): State<AppState>) -> Json<serde_json::Value> {
     let cursor = session.cursor().await;
     Json(serde_json::json!({
         "row": cursor.row,
@@ -169,8 +166,7 @@ async fn handle_cursor(State(state): State<AppState>) -> Json<serde_json::Value>
     }))
 }
 
-async fn handle_status(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let session = state.lock().await;
+async fn handle_status(State(session): State<AppState>) -> Json<serde_json::Value> {
     let status = session.status().await;
     Json(serde_json::json!({
         "alive": status.alive,
@@ -183,10 +179,9 @@ async fn handle_status(State(state): State<AppState>) -> Json<serde_json::Value>
 }
 
 async fn handle_send(
-    State(state): State<AppState>,
+    State(session): State<AppState>,
     Json(req): Json<SendRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let session = state.lock().await;
     match session.send_keys(&req.keys).await {
         Ok(()) => Ok(Json(serde_json::json!({"ok": true}))),
         Err(e) => Err((
@@ -197,10 +192,9 @@ async fn handle_send(
 }
 
 async fn handle_resize(
-    State(state): State<AppState>,
+    State(session): State<AppState>,
     Json(req): Json<ResizeRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let session = state.lock().await;
     match session.resize(req.cols, req.rows).await {
         Ok(()) => Ok(Json(serde_json::json!({"ok": true}))),
         Err(e) => Err((
@@ -215,7 +209,7 @@ async fn handle_resize(
 /// Timeout is a normal outcome (200 with `matched: false` + diagnostics),
 /// not an error — `--gone`/`--stable_ms` waits time out routinely.
 async fn handle_wait(
-    State(state): State<AppState>,
+    State(session): State<AppState>,
     Query(params): Query<WaitParams>,
 ) -> Result<Json<WaitOutcome>, (StatusCode, Json<serde_json::Value>)> {
     let mut conditions = Vec::new();
@@ -244,9 +238,7 @@ async fn handle_wait(
         .unwrap_or(WAIT_DEFAULT_TIMEOUT_MS)
         .min(WAIT_MAX_TIMEOUT_MS);
 
-    // Clone the wait handles and drop the session guard, or send/screen would block for the whole wait.
-    let handle = state.lock().await.wait_handle();
-    match handle
+    match session
         .wait_for(condition, std::time::Duration::from_millis(timeout_ms))
         .await
     {
@@ -259,19 +251,24 @@ async fn handle_wait(
     }
 }
 
-async fn handle_stop(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let mut session = state.lock().await;
-    let _ = session.stop().await;
-    Json(serde_json::json!({"ok": true}))
+async fn handle_stop(
+    State(session): State<AppState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    match session.stop().await {
+        Ok(()) => Ok(Json(serde_json::json!({"ok": true}))),
+        Err(error) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": error.to_string()})),
+        )),
+    }
 }
 
 // -- Scrollback --
 
 async fn handle_scrollback(
-    State(state): State<AppState>,
+    State(session): State<AppState>,
     Query(params): Query<ScrollbackParams>,
 ) -> Json<serde_json::Value> {
-    let session = state.lock().await;
     let count = params.lines.unwrap_or(100);
     let lines = session.scrollback(count).await;
     Json(serde_json::json!({
@@ -308,9 +305,7 @@ async fn handle_ws_connection(socket: WebSocket, state: AppState) {
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     // Subscribe to the PTY output broadcast channel.
-    let session = state.lock().await;
-    let mut output_rx = session.subscribe();
-    drop(session);
+    let mut output_rx = state.subscribe();
 
     // Task: forward PTY output -> WebSocket (binary frames).
     let state_output = state.clone();
@@ -332,8 +327,7 @@ async fn handle_ws_connection(socket: WebSocket, state: AppState) {
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                     // PTY output channel closed — process likely exited.
-                    let session = state_output.lock().await;
-                    let status = session.status().await;
+                    let status = state_output.status().await;
                     let msg = serde_json::json!({
                         "type": "closed",
                         "exit_code": status.exit_code,
@@ -346,28 +340,25 @@ async fn handle_ws_connection(socket: WebSocket, state: AppState) {
     });
 
     // Task: receive WebSocket messages -> PTY input / control.
-    let state_input = state.clone();
     let mut recv_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = ws_rx.next().await {
             match msg {
                 Message::Binary(bytes) => {
                     // Raw binary input -> PTY.
-                    let session = state_input.lock().await;
-                    let _ = session.send_bytes(&bytes).await;
+                    let _ = state.send_bytes(&bytes).await;
                 }
                 Message::Text(text) => {
                     // JSON-structured command.
                     if let Ok(cmd) = serde_json::from_str::<WsClientMessage>(&text) {
-                        let session = state_input.lock().await;
                         match cmd {
                             WsClientMessage::Input { data } => {
-                                let _ = session.send_bytes(data.as_bytes()).await;
+                                let _ = state.send_bytes(data.as_bytes()).await;
                             }
                             WsClientMessage::Keys { keys: notation } => {
-                                let _ = session.send_keys(&notation).await;
+                                let _ = state.send_keys(&notation).await;
                             }
                             WsClientMessage::Resize { cols, rows } => {
-                                let _ = session.resize(cols, rows).await;
+                                let _ = state.resize(cols, rows).await;
                             }
                         }
                     }
@@ -419,6 +410,24 @@ mod tests {
             "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn control_stop_confirms_exit_before_answering() {
+        let session = start_session(vec!["/bin/sleep".into(), "3".into()]).await;
+        let router = super::build_router(session);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let stop = http(port, &post_json("/control/stop", "{}")).await;
+        assert!(stop.starts_with("HTTP/1.1 200"), "{stop}");
+        let status = http(port, &get("/query/status")).await;
+        assert!(status.contains(r#""alive":false"#), "{status}");
+        assert!(!status.contains(r#""exit_code":null"#), "{status}");
+        let repeated = http(port, &post_json("/control/stop", "{}")).await;
+        assert!(repeated.starts_with("HTTP/1.1 200"), "{repeated}");
+        server.abort();
     }
 
     /// A long-poll /wait must not hold the session mutex: the send and screen

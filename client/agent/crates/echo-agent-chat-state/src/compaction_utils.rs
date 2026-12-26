@@ -3,6 +3,9 @@
 //! These are stateless functions that operate on conversation data only —
 //! no I/O, no actor state. They live in `echo-agent-chat-state` so that both
 //! this crate and `echo-agent-runtime` can share them without duplication.
+pub use echo_agent_compaction::{
+    format_compact_summary, format_compact_summary_content, is_degenerate_summary, wrap_user_query,
+};
 use echo_agent_sampling_types::{ContentPart, ConversationItem, SyntheticReason, ToolResultItem};
 use std::collections::BTreeSet;
 pub const AGENT_MESSAGE_MODEL_LABEL: &str =
@@ -804,38 +807,6 @@ impl CompactionStateContext {
         }
     }
 }
-/// Clean the compaction model's raw output into the plain-text `Summary:`
-/// block that seeds the next turn.
-///
-/// Drafting scratchpad (a top-level `<analysis>` block, or a nested
-/// `<analysis>`/`<summary>` wrapper / untagged markdown "**Analysis**" header
-/// inside the summary) is stripped; control tokens echoed *within* the body
-/// (the model sometimes quotes its own instruction under section 6) are
-/// neutralized so they can't prime the next turn to re-emit a `<summary>`
-/// block. A summary that already leads with a numbered section is preserved
-/// verbatim even when it quotes `</analysis>`/`<summary>` in a later section.
-pub fn format_compact_summary(summary: &str) -> String {
-    echo_agent_compaction::code_compaction::summary::format_compact_summary(summary)
-}
-/// Clean tags via [`format_compact_summary`] and prepend the continuation
-/// preamble. This is the user message content that replaces the compacted
-/// conversation.
-pub fn format_compact_summary_content(raw_summary: &str) -> String {
-    let cleaned = format_compact_summary(raw_summary);
-    format!(
-        "This session is being continued from a previous conversation that ran out of context. \
-         The summary below covers the earlier portion of the conversation.\n\n{cleaned}"
-    )
-}
-/// Floor for the cleaned seed (degenerate band observed at 75–264
-/// chars; smallest healthy prod summary observed at 3,242 chars).
-const MIN_SUMMARY_SEED_CHARS: usize = 500;
-/// True when the cleaned summary seed is too small to plausibly carry the
-/// task state of the conversation it would replace. Callers should
-/// retry like a transient failure.
-pub fn is_degenerate_summary(raw_summary: &str) -> bool {
-    format_compact_summary(raw_summary).chars().count() < MIN_SUMMARY_SEED_CHARS
-}
 /// Cap (in `char`s) for the rejected-summary text captured on
 /// [`CompactionAttempt::summary`].
 pub const MAX_CAPTURED_SUMMARY_CHARS: usize = 8_192;
@@ -890,15 +861,6 @@ pub fn format_transcript_location(path: &str) -> String {
          </transcript_location>"
     )
 }
-/// Wrap text in `<user_query>...</user_query>` tags.
-///
-/// This is the canonical wrapping used for user messages that contain
-/// a query or compaction summary. Centralised here so both
-/// `echo-agent-chat-state` and `echo-agent-runtime` share the same format.
-pub fn wrap_user_query(text: impl Into<String>) -> String {
-    let text = text.into();
-    format!("<user_query>\n{text}\n</user_query>")
-}
 /// Input data for building a compacted conversation history.
 ///
 /// All fields are plain data — no I/O, no network, no shell dependencies.
@@ -923,39 +885,25 @@ pub struct CompactedHistoryInput<'a> {
     /// An optional pre-rendered `<system-reminder>` block to append after the
     /// summary. `None` means no state reminder is appended.
     pub system_reminder: Option<String>,
-    /// When `true`, emit the compaction summary *before* recent messages.
-    /// When `false` (the default), recent messages come first (echo-agent-build
-    /// ordering).
+    /// Compatibility input for callers targeting the alternate carrier.
+    /// The desktop carrier follows recent messages.
     pub summary_before_recent: bool,
     /// Pre-built transcript hint appended to the summary (caller builds it via
     /// [`crate::CompactionMode::transcript_hint`] or
-    /// [`format_transcript_location`]). `None` to omit. Appended to BOTH the
-    /// carrier and the echo-agent-build summary.
+    /// [`format_transcript_location`]). `None` to omit.
     pub transcript_hint: Option<String>,
-    /// Number of summaries generated so far for this user query, *including*
-    /// the one being built. Rendered verbatim into the carrier's
-    /// "Total summaries generated so far …" footer. Ignored by the echo-agent-build
-    /// (`summary_before_recent == false`) path. Callers that don't track a
-    /// counter pass `1`.
+    /// Compatibility input for the alternate carrier's summary count.
     pub summary_count: u64,
-}
-/// `None` twin: the alternate carrier format is not compiled in.
-fn summary_before_recent_carrier(_input: &CompactedHistoryInput<'_>) -> Option<String> {
-    None
 }
 /// This is a pure function with no I/O. It mirrors exactly what
 /// `run_compact_inner` in `echo-agent-runtime` assembles inline, but is
 /// independently testable.
 pub fn build_compacted_history(input: CompactedHistoryInput<'_>) -> Vec<ConversationItem> {
-    let carrier = summary_before_recent_carrier(&input);
-    let summary_first = carrier.is_some();
-    let mut summary_item = carrier.map(ConversationItem::user_meta).unwrap_or_else(|| {
-        let mut formatted_summary = format_compact_summary_content(&input.compaction_summary);
-        if let Some(ref hint) = input.transcript_hint {
-            formatted_summary.push_str(hint);
-        }
-        ConversationItem::user_meta(formatted_summary)
-    });
+    let mut formatted_summary = format_compact_summary_content(&input.compaction_summary);
+    if let Some(hint) = input.transcript_hint {
+        formatted_summary.push_str(&hint);
+    }
+    let mut summary_item = ConversationItem::user_meta(formatted_summary);
     if let ConversationItem::User(user) = &mut summary_item {
         user.knowledge_context = input.state_context.knowledge_context.clone();
     }
@@ -1001,17 +949,8 @@ pub fn build_compacted_history(input: CompactedHistoryInput<'_>) -> Vec<Conversa
     {
         compacted.push(anchor.item);
     }
-    if summary_first {
-        compacted.push(summary_item);
-        for msg in input.state_context.recent_messages.iter().cloned() {
-            compacted.push(msg);
-        }
-    } else {
-        for msg in input.state_context.recent_messages.iter().cloned() {
-            compacted.push(msg);
-        }
-        compacted.push(summary_item);
-    }
+    compacted.extend(input.state_context.recent_messages.iter().cloned());
+    compacted.push(summary_item);
     if let Some(ref reminder) = input.system_reminder {
         compacted.push(ConversationItem::system_reminder(reminder.clone()));
     }

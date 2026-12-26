@@ -223,7 +223,7 @@ const MeetingRecordingIndicator = lazy(() => import("./components/MeetingRecordi
 type SessionSelectionIntent =
   | { kind: "subagent"; source: SubagentOpenContext }
   | { kind: "return"; point: SubagentReturnPoint }
-  | { kind: "search" }
+  | { kind: "search"; signal: AbortSignal; onRestoring: () => void }
   | { kind: "project-work-item"; projectId: string };
 
 type SessionRestore = { sessionId: string; generation: number } & (
@@ -382,7 +382,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   useGroupEvents(!!init?.ok);
   const [projectCollaborationId, setProjectCollaborationId] = useState<string | null>(null);
   const projectCollaboration = useGroupStore(state => state.current?.id === projectCollaborationId ? state.current : null);
-  const projectCollaborationError = useGroupStore(state => state.error);
+  const projectCollaborationError = useGroupStore(state =>
+    state.currentId === projectCollaborationId ? state.selectionError : null,
+  );
   const [initAttempt, setInitAttempt] = useState(0);
   const [exitStage, setExitStage] = useState<ExitPreparationStage | null>(null);
   const exitPreparing = exitStage !== null;
@@ -1083,8 +1085,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             // for every session (including background automation sessions).
             // 消息队列自动续发(对齐 EchoAgent message-queue):该会话若有 active
             // 队列项,取下一条继续发送,实现「回完一条自动发下一条」。
-            const q = useMessageQueueStore.getState().getQueue(p.sessionId);
+            const queue = useMessageQueueStore.getState();
+            const q = queue.getQueue(p.sessionId);
             if (hasActiveItems(q)) {
+              if (queue.pauseAutomaticAdvanceForEdit(p.sessionId)) return;
               if (preparingProjectTurns.current.has(p.sessionId)) {
                 // The replacement may be rejected once it observes the completed
                 // turn. Keep later messages behind it for an explicit resume.
@@ -1108,7 +1112,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 return;
               }
               const queuedPromptId = createAgentPromptId();
-              const next = useMessageQueueStore.getState().claimNext(p.sessionId, queuedPromptId);
+              const next = queue.claimNext(p.sessionId, queuedPromptId);
               if (!next) return;
 
               preparingProjectTurns.current.add(p.sessionId);
@@ -2928,8 +2932,18 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     handleNavigate("项目协作");
   };
 
-  const openProjectCollaboration = async (groupId: string, generation: number, activeOnly = false) => {
+  const returnToProject = () => {
+    void useGroupStore.getState().select(null);
+    setProjectCollaborationId(null);
+    handleNavigate("项目");
+  };
+
+  const openProjectCollaboration = async (groupId: string, generation: number, activeOnly = false, signal?: AbortSignal) => {
+    const assertCurrent = () => {
+      if (signal?.aborted || selectionGenerationRef.current !== generation) throw new SessionNavigationSupersededError();
+    };
     const selected = await useGroupStore.getState().select(groupId, {
+      assertCurrent,
       validate: group => {
         if (activeOnly && group.archived) throw new Error("项目协作已归档");
         if (group.localProjectId) {
@@ -2942,7 +2956,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         }
       },
     });
-    if (selectionGenerationRef.current !== generation) throw new SessionNavigationSupersededError();
+    assertCurrent();
     const group = requireSelectedGroup(selected);
     const projectId = group.localProjectId ?? (group.projectBinding ? `shared:${group.projectBinding.projectId}` : null);
     if (!projectId) throw new Error("独立专家团入口已停用");
@@ -2963,12 +2977,14 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     const isSubagentNavigation = intent?.kind === "subagent" || intent?.kind === "return";
     const refreshingFocusedSession = preservePlaceholder && sessionId === focusedSessionId;
     const generation = ++selectionGenerationRef.current;
+    const searchSignal = intent?.kind === "search" ? intent.signal : undefined;
+    const canCommitSelection = () => !searchSignal?.aborted && selectionGenerationRef.current === generation;
     if (!isSubagentNavigation && !preservePlaceholder) {
       let ownerId: string | null;
       try {
         ownerId = await resolveGroupForSession(sessionId, useGroupStore.getState().groups);
       } catch (error) {
-        if (selectionGenerationRef.current !== generation) {
+        if (!canCommitSelection()) {
           if (strict) throw new SessionNavigationSupersededError();
           return;
         }
@@ -2976,13 +2992,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         if (strict) throw error;
         return;
       }
-      if (selectionGenerationRef.current !== generation) {
+      if (!canCommitSelection()) {
         if (strict) throw new SessionNavigationSupersededError();
         return;
       }
       if (ownerId) {
         try {
-          await openProjectCollaboration(ownerId, generation);
+          await openProjectCollaboration(ownerId, generation, false, searchSignal);
         } catch (error) {
           if (strict) throw error;
           if (!(error instanceof SessionNavigationSupersededError)) showToast(friendlyError(error));
@@ -2995,7 +3011,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (!entry) {
       try {
         const persisted = await agentFindSessionSummary(sessionId);
-        if (selectionGenerationRef.current !== generation) {
+        if (!canCommitSelection()) {
           if (strict) throw new SessionNavigationSupersededError();
           return;
         }
@@ -3004,14 +3020,14 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           entry = findSessionSummary(sessionId);
         }
       } catch (error) {
-        if (selectionGenerationRef.current === generation) {
+        if (canCommitSelection()) {
           showToast(`加载会话信息失败：${friendlyError(error)}`, 6000);
         }
         if (strict) throw error;
         return;
       }
     }
-    if (selectionGenerationRef.current !== generation) {
+    if (!canCommitSelection()) {
       if (strict) throw new SessionNavigationSupersededError();
       return;
     }
@@ -3078,6 +3094,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     // don't (first open / post-restart) the upcoming replay fills the empty
     // transcript. Either way the focused mirror is refreshed in one step.
     sessionStore.getState().setSession(sessionId);
+    if (intent?.kind === "search") intent.onRestoring();
     let historyLoaded = false;
     let restoreResult: SessionRestore | null = null;
     try {
@@ -4261,14 +4278,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
               {placeholderView === "项目协作" ? (
                 projectCollaboration
                   ? <GroupChat key={projectCollaboration.id} group={projectCollaboration} models={models}
-                      onToast={showToast} backLabel="返回项目" onBack={() => {
-                        void useGroupStore.getState().select(null);
-                        handleNavigate("项目");
-                      }}
+                      onToast={showToast} backLabel="返回项目" onBack={returnToProject}
                       onOpenSettings={() => openSettings("model")} onOpenKnowledgeBase={() => handleNavigate("知识库")}
                       onOpenOrganization={() => handleNavigate("组织")} loadError={projectCollaborationError} />
                   : <div className="app__notice" role="status">
-                      {projectCollaborationError || "协作记录已关闭。"} <button type="button" onClick={() => handleNavigate("项目")}>返回项目</button>
+                      {projectCollaborationError || "协作记录已关闭。"} <button type="button" onClick={returnToProject}>返回项目</button>
                     </div>
               ) : placeholderView ? (
                 <PlaceholderPage
@@ -4466,7 +4480,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             key={projectAccount}
             open
             onClose={() => setSearchOpen(false)}
-            onSelect={(sessionId, cwd) => handleSelectSession(sessionId, cwd, false, true, { kind: "search" })}
+            onSelect={(sessionId, cwd, signal, onRestoring) => handleSelectSession(sessionId, cwd, false, true, { kind: "search", signal, onRestoring })}
           />
         </Suspense>
       )}

@@ -58,12 +58,19 @@ pub(crate) const PRESENCE_ACTIVITY_WINDOW_MS: u64 =
 pub(crate) const SCHEDULED_TASK_KEEP_AWAKE_WINDOW_MS: u64 = 13 * 60 * 60 * 1000; // 13 hours
 
 /// Ignore poll results older than this, so a dead poller cannot keep the sandbox awake.
-const SCHEDULER_POLL_MAX_AGE_MS: u64 = 5 * 60 * 1000; // 5 minutes
+pub(crate) const SCHEDULER_POLL_MAX_AGE_MS: u64 = 5 * 60 * 1000; // 5 minutes
 
-/// One saved scheduler poll: the next run it reported and when the poll happened.
-struct ScheduledPoll {
-    next_fire_ms: u64,
-    seen_at_ms: u64,
+/// The next run and the time the scheduler reported it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ScheduledPoll {
+    pub(crate) next_fire_ms: u64,
+    pub(crate) seen_at_ms: u64,
+}
+
+impl ScheduledPoll {
+    pub(crate) fn is_fresh(self, now: u64) -> bool {
+        now.saturating_sub(self.seen_at_ms) <= SCHEDULER_POLL_MAX_AGE_MS
+    }
 }
 
 struct SessionActivity {
@@ -148,9 +155,8 @@ pub struct ActivityTracker {
     presence_activity_window_ms: u64,
     /// See [`SCHEDULED_TASK_KEEP_AWAKE_WINDOW_MS`]; overridable via the builder. `0` turns it off.
     scheduled_task_keep_awake_window_ms: u64,
-    /// The last scheduler poll that saw a live loop with a run coming; `None` = no hold.
-    /// One lock for the pair, so a reader can never see a new run time with an old poll time.
-    scheduled_poll: Mutex<Option<ScheduledPoll>>,
+    /// A snapshot of each scheduler's latest confirmed run. Each entry expires on its own.
+    scheduled_polls: Mutex<Vec<ScheduledPoll>>,
     /// Epoch ms a visible client-presence note was last received (`0` = none).
     last_presence_ms: AtomicU64,
     /// Highest presence-note `seq` applied (`0` = none). Guards against a
@@ -250,7 +256,7 @@ impl ActivityTracker {
             last_client_rpc_ms: AtomicU64::new(0),
             presence_activity_window_ms: PRESENCE_ACTIVITY_WINDOW_MS,
             scheduled_task_keep_awake_window_ms: SCHEDULED_TASK_KEEP_AWAKE_WINDOW_MS,
-            scheduled_poll: Mutex::new(None),
+            scheduled_polls: Mutex::new(Vec::new()),
             last_presence_ms: AtomicU64::new(0),
             last_presence_seq: Mutex::new(0),
             preview_ws_tunnels_open: AtomicU64::new(0),
@@ -303,19 +309,26 @@ impl ActivityTracker {
         self.record_scheduler_poll_at(next_fire_ms, now_ms());
     }
 
-    /// `record_scheduler_poll` with the poll time passed in, so tests can fake an old poll.
     fn record_scheduler_poll_at(&self, next_fire_ms: Option<u64>, seen_at_ms: u64) {
-        let next = next_fire_ms.map(|next_fire_ms| ScheduledPoll {
-            next_fire_ms,
-            seen_at_ms,
-        });
+        self.record_scheduler_polls(
+            next_fire_ms
+                .into_iter()
+                .map(|next_fire_ms| ScheduledPoll {
+                    next_fire_ms,
+                    seen_at_ms,
+                })
+                .collect(),
+        );
+    }
 
+    /// Publish the current workspace's plans with their individual confirmation times.
+    pub(crate) fn record_scheduler_polls(&self, next: Vec<ScheduledPoll>) {
+        let now = now_ms();
         let mut poll = self
-            .scheduled_poll
+            .scheduled_polls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let changed =
-            poll.as_ref().map(|p| p.next_fire_ms) != next.as_ref().map(|p| p.next_fire_ms);
+        let changed = earliest_live_schedule(&poll, now) != earliest_live_schedule(&next, now);
         *poll = next;
         drop(poll);
 
@@ -331,17 +344,12 @@ impl ActivityTracker {
         }
 
         let poll = self
-            .scheduled_poll
+            .scheduled_polls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(poll) = poll.as_ref() else {
-            return false;
-        };
-        if now.saturating_sub(poll.seen_at_ms) > SCHEDULER_POLL_MAX_AGE_MS {
-            return false;
-        }
-
-        now.saturating_add(self.scheduled_task_keep_awake_window_ms) >= poll.next_fire_ms
+        earliest_live_schedule(&poll, now).is_some_and(|next| {
+            now.saturating_add(self.scheduled_task_keep_awake_window_ms) >= next
+        })
     }
 
     /// Wire the shared per-session `events.jsonl` writer map into the tracker so
@@ -1142,7 +1150,15 @@ fn activity_stamp_withholds_idle(now: u64, last_activity_ms: u64, window_ms: u64
     last_activity_ms != 0 && now.saturating_sub(last_activity_ms) < window_ms
 }
 
-fn now_ms() -> u64 {
+fn earliest_live_schedule(polls: &[ScheduledPoll], now: u64) -> Option<u64> {
+    polls
+        .iter()
+        .filter(|poll| poll.is_fresh(now))
+        .map(|poll| poll.next_fire_ms)
+        .min()
+}
+
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -1781,6 +1797,27 @@ mod tests {
             None,
             "a dead poller cannot keep the sandbox awake"
         );
+    }
+
+    #[test]
+    fn a_second_fresh_schedule_outlives_an_earlier_expired_confirmation() {
+        let tracker = ActivityTracker::new();
+        let now = now_ms();
+        tracker.record_scheduler_polls(vec![
+            ScheduledPoll {
+                next_fire_ms: now + 60_000,
+                seen_at_ms: now - SCHEDULER_POLL_MAX_AGE_MS,
+            },
+            ScheduledPoll {
+                next_fire_ms: now + 120_000,
+                seen_at_ms: now,
+            },
+        ]);
+
+        assert!(tracker.scheduled_fire_withholds_idle(now));
+        assert!(tracker.scheduled_fire_withholds_idle(now + 1));
+        assert!(tracker.scheduled_fire_withholds_idle(now + SCHEDULER_POLL_MAX_AGE_MS));
+        assert!(!tracker.scheduled_fire_withholds_idle(now + SCHEDULER_POLL_MAX_AGE_MS + 1));
     }
 
     #[test]

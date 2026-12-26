@@ -50,7 +50,7 @@ export function SearchOverlay({
 }: {
   open: boolean;
   onClose: () => void;
-  onSelect: (sessionId: string, cwd?: string) => void | Promise<void>;
+  onSelect: (sessionId: string, cwd: string | undefined, signal: AbortSignal, onRestoring: () => void) => void | Promise<void>;
 }) {
   // The local catalog already spans every historical working directory.
   const independent = useSessionsStore((s) => s.independent);
@@ -67,7 +67,7 @@ export function SearchOverlay({
   const [indexBootstrapping, setIndexBootstrapping] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<{ message: string; offset: number } | null>(null);
-  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [openingPhase, setOpeningPhase] = useState<"checking" | "restoring" | null>(null);
   const [localLimit, setLocalLimit] = useState(30);
   const [failedOpen, setFailedOpen] = useState<{
     message: string;
@@ -77,37 +77,36 @@ export function SearchOverlay({
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchGenerationRef = useRef(0);
-  const lifecycleGenerationRef = useRef(0);
-  const openingRef = useRef(false);
+  const openingRef = useRef<AbortController | null>(null);
   const focusedResultRef = useRef<string | null>(null);
-  const modalRef = useModalFocus<HTMLDivElement>(open, onClose);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) {
-      const lifecycleGeneration = ++lifecycleGenerationRef.current;
       setQuery("");
       setRemoteHits([]);
       setNextRemoteOffset(null);
       setIndexBootstrapping(false);
       setSearchError(null);
       setSearching(false);
-      setOpeningId(null);
+      setOpeningPhase(null);
       setFailedOpen(null);
       focusedResultRef.current = null;
       return () => {
         searchGenerationRef.current += 1;
-        if (lifecycleGenerationRef.current === lifecycleGeneration) {
-          lifecycleGenerationRef.current += 1;
-        }
-        openingRef.current = false;
+        openingRef.current?.abort();
+        openingRef.current = null;
       };
     }
   }, [open]);
 
+  const dismiss = () => {
+    openingRef.current?.abort();
+    onClose();
+  };
+  const modalRef = useModalFocus<HTMLDivElement>(open, dismiss);
   useLayoutEffect(() => {
     // FTS replaces duplicate title-only rows with snippets. Keep the same
     // task focused when that async merge removes its original DOM button.
-    if (!open || openingId !== null || !focusedResultRef.current) return;
+    if (!open || openingPhase !== null || !focusedResultRef.current) return;
     if (document.activeElement !== document.body && document.activeElement?.isConnected) return;
     const replacement = Array.from(modalRef.current?.querySelectorAll<HTMLButtonElement>(".conversation-search-modal__item:not(:disabled)") ?? [])
       .find(button => button.dataset.resultKey === focusedResultRef.current);
@@ -206,15 +205,15 @@ export function SearchOverlay({
 
   const openSession = async (sessionId: string, cwd?: string) => {
     if (openingRef.current) return;
-    openingRef.current = true;
-    const lifecycleGeneration = lifecycleGenerationRef.current;
-    setOpeningId(sessionId);
+    const opening = new AbortController();
+    openingRef.current = opening;
+    setOpeningPhase("checking");
     setFailedOpen(null);
     try {
       let summary = sessions.find((item) => item.sessionId === sessionId);
       if (!summary) {
         const persisted = await agentFindSessionSummary(sessionId);
-        if (lifecycleGenerationRef.current !== lifecycleGeneration) return;
+        if (opening.signal.aborted) return;
         if (persisted) {
           useSessionsStore.getState().mergeSessions([persisted]);
           summary = useSessionsStore.getState().independent.find((item) => item.sessionId === sessionId);
@@ -229,16 +228,18 @@ export function SearchOverlay({
       if (summary.hidden) {
         throw new Error("该记录属于子代理，请从所属主任务的子代理面板打开");
       }
-      await onSelect(summary.sessionId, summary.cwd);
-      if (lifecycleGenerationRef.current === lifecycleGeneration) onClose();
+      await onSelect(summary.sessionId, summary.cwd, opening.signal, () => {
+        if (openingRef.current === opening && !opening.signal.aborted) setOpeningPhase("restoring");
+      });
+      if (!opening.signal.aborted) onClose();
     } catch (error) {
-      if (lifecycleGenerationRef.current === lifecycleGeneration && !(error instanceof TrayActionCancelled)) {
+      if (!opening.signal.aborted && !(error instanceof TrayActionCancelled)) {
         setFailedOpen({ message: String(error).replace(/^Error:\s*/, ""), sessionId, cwd });
       }
     } finally {
-      if (lifecycleGenerationRef.current === lifecycleGeneration) {
-        openingRef.current = false;
-        setOpeningId(null);
+      if (openingRef.current === opening) {
+        openingRef.current = null;
+        setOpeningPhase(null);
       }
     }
   };
@@ -263,6 +264,8 @@ export function SearchOverlay({
   };
 
   if (!open) return null;
+  const closeLabel = openingPhase === "restoring" ? "关闭搜索并进入会话"
+    : openingPhase === "checking" ? "取消打开" : "关闭";
 
   return (
     <div
@@ -279,7 +282,7 @@ export function SearchOverlay({
           ? target.dataset.resultKey ?? null : null;
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) dismiss();
       }}
     >
       <div className="conversation-search-modal">
@@ -292,7 +295,7 @@ export function SearchOverlay({
             placeholder="搜索任务标题、对话内容…"
             aria-label="搜索会话标题或内容"
             value={query}
-            readOnly={openingId !== null}
+            readOnly={openingPhase !== null}
             onChange={(e) => {
               searchGenerationRef.current += 1;
               setRemoteHits([]);
@@ -309,8 +312,9 @@ export function SearchOverlay({
           )}
           <button
             className="conversation-search-modal__close"
-            onClick={onClose}
-            aria-label="关闭"
+            onClick={dismiss}
+            aria-label={closeLabel}
+            title={closeLabel}
             type="button"
           >
             <X size={16} strokeWidth={1.75} />
@@ -318,11 +322,13 @@ export function SearchOverlay({
         </div>
 
         <div className="conversation-search-modal__body">
-          {openingId && <div className="conversation-search-modal__count" role="status">正在打开…</div>}
+          {openingPhase && <div className="conversation-search-modal__count" role="status">
+            {openingPhase === "restoring" ? "会话已打开，正在恢复历史。可关闭搜索，先写草稿。" : "正在打开…"}
+          </div>}
           {failedOpen && (
             <div className="conversation-search-modal__error" role="alert">
               <div className="conversation-search-modal__error-title">打开失败：{failedOpen.message}</div>
-              <button type="button" className="conversation-search-modal__retry" disabled={openingId !== null} onClick={() => void openSession(failedOpen.sessionId, failedOpen.cwd)}>重试打开</button>
+              <button type="button" className="conversation-search-modal__retry" disabled={openingPhase !== null} onClick={() => void openSession(failedOpen.sessionId, failedOpen.cwd)}>重试打开</button>
             </div>
           )}
           {searchError && (
@@ -348,7 +354,7 @@ export function SearchOverlay({
                       className="conversation-search-modal__item"
                       data-result-key={`session:${s.sessionId}`}
                       onClick={() => void openSession(s.sessionId, s.cwd)}
-                      disabled={openingId !== null}
+                      disabled={openingPhase !== null}
                       title={s.title}
                     >
                       <span className="conversation-search-modal__item-heading">
@@ -359,7 +365,7 @@ export function SearchOverlay({
                   </li>
                 ))}
               </ul>
-              {localOnly.length > localLimit && <button type="button" className="conversation-search-modal__more" disabled={openingId !== null}
+              {localOnly.length > localLimit && <button type="button" className="conversation-search-modal__more" disabled={openingPhase !== null}
                 onClick={() => setLocalLimit(value => value + 30)}>显示更多本地会话（还有 {localOnly.length - localLimit} 项）</button>}
             </section>
           )}
@@ -378,7 +384,7 @@ export function SearchOverlay({
                         className="conversation-search-modal__item conversation-search-modal__item--remote"
                         data-result-key={`session:${h.sessionId}`}
                         onClick={() => void openSession(h.sessionId, h.cwd)}
-                        disabled={openingId !== null}
+                        disabled={openingPhase !== null}
                         title={h.title || undefined}
                       >
                         <span className="conversation-search-modal__item-body">
@@ -398,12 +404,12 @@ export function SearchOverlay({
               {indexBootstrapping && (
                 <div className="conversation-search-modal__count" role="status">
                   正在建立历史索引，全文结果可能尚未完整。
-                  <button type="button" className="conversation-search-modal__more" disabled={searching || openingId !== null}
+                  <button type="button" className="conversation-search-modal__more" disabled={searching || openingPhase !== null}
                     onClick={() => void runRemoteSearch(query)}>刷新全文结果</button>
                 </div>
               )}
               {!indexBootstrapping && nextRemoteOffset !== null && !searchError && (
-                <button type="button" className="conversation-search-modal__more" disabled={searching || openingId !== null}
+                <button type="button" className="conversation-search-modal__more" disabled={searching || openingPhase !== null}
                   onClick={() => void runRemoteSearch(query, nextRemoteOffset)}>继续检索历史正文</button>
               )}
             </section>

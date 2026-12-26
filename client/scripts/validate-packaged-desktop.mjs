@@ -3,11 +3,12 @@ import { mkdtempSync, existsSync, readFileSync, rmSync, mkdirSync, copyFileSync,
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
+import { cleanNativeReviewEnvironment } from "./lib/native-review-isolation.mjs";
 const executable = process.argv[2];
 if (!executable || !existsSync(executable)) throw new Error("Pass the packaged application executable");
 const home = mkdtempSync(join(tmpdir(), "echo-desktop-validation-"));
 // An empty executable search path makes the Office check independent of system Node and Git.
-const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"));
+const env = Object.fromEntries(Object.entries(cleanNativeReviewEnvironment(process.env)).filter(([key]) => key.toLowerCase() !== "path"));
 env.PATH = join(home, "empty-path");
 mkdirSync(env.PATH);
 const app = spawn(resolve(executable), [], { env: { ...env, ECHO_AGENT_HOME: home, ECHO_DESKTOP_VALIDATION: "1" }, stdio: "inherit" });

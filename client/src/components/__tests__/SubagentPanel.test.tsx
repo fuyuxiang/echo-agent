@@ -98,6 +98,79 @@ describe("SubagentPanel", () => {
     expect(screen.getByText(/7 工具/)).toBeInTheDocument();
   });
 
+  it("迟到的进度补充工具名称，保留已完成任务的最终诊断信息", () => {
+    useSessionStore.setState({ sessionId: "s1" });
+    const { applyEvent } = useSubagentStore.getState();
+    applyEvent({
+      sessionId: "s1",
+      phase: "finished",
+      subagentId: "child",
+      childSessionId: "child",
+      status: "completed",
+      durationMs: 5300,
+      turnCount: 3,
+      toolCallCount: 7,
+      tokensUsed: 12000,
+      output: "已完成检查",
+      occurredAt: 1_788_000_000_000,
+      isReplay: true,
+    });
+    render(<SubagentPanel messages={[]} />);
+    act(() => {
+      applyEvent({
+        sessionId: "s1",
+        phase: "spawned",
+        subagentId: "child",
+        childSessionId: "child",
+        status: "running",
+        description: "核对维修记录",
+        occurredAt: 1_787_999_999_000,
+        isReplay: true,
+      });
+      applyEvent({
+        sessionId: "s1",
+        phase: "progress",
+        subagentId: "child",
+        childSessionId: "child",
+        status: "running",
+        durationMs: 2000,
+        turnCount: 1,
+        toolCallCount: 2,
+        tokensUsed: 3000,
+        toolsUsed: ["read_file"],
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /核对维修记录/ }));
+    fireEvent.click(screen.getByText("诊断信息"));
+    expect(screen.getByText("3 轮 · 7 工具 · 5s · 12.0k tok")).toBeVisible();
+    expect(screen.getByText(new Date(1_788_000_000_000).toLocaleString())).toBeVisible();
+    expect(screen.getByText("持久化生命周期回放")).toBeVisible();
+    expect(screen.getByText("read_file")).toBeVisible();
+    expect(screen.getByText("已完成检查")).toBeVisible();
+  });
+
+  it.each([false, true])("原生实时收尾缺省回放字段，保留实时来源（先收尾 %s）", (finishFirst) => {
+    useSessionStore.setState({ sessionId: "s1" });
+    const { applyEvent } = useSubagentStore.getState();
+    const spawn: SubagentLiveEvent = {
+      sessionId: "s1", phase: "spawned", subagentId: "child", childSessionId: "child",
+      description: "检查迁移结果", status: "running", occurredAt: 1_787_999_999_000, isReplay: true,
+    };
+    const finish: SubagentLiveEvent = {
+      sessionId: "s1", phase: "finished", subagentId: "child", childSessionId: "child",
+      status: "cancelled", turnCount: 0, durationMs: 1000, occurredAt: 1_788_000_000_000,
+    };
+    for (const event of finishFirst ? [finish, spawn] : [spawn, finish]) applyEvent(event);
+
+    render(<SubagentPanel messages={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: /检查迁移结果/ }));
+    fireEvent.click(screen.getByText("诊断信息"));
+    expect(screen.getByText("实时生命周期记录")).toBeVisible();
+    expect(screen.getByText(new Date(finish.occurredAt!).toLocaleString())).toBeVisible();
+    expect(screen.getByText("0 轮 · 1s")).toBeVisible();
+  });
+
   it("live + transcript 合并去重(live 优先)", () => {
     // Runtime id and ACP tool-call id are deliberately different. The task
     // result carries the true child id and must still merge into one row.

@@ -2,6 +2,7 @@ import { cleanNativeReviewEnvironment } from "./lib/native-review-isolation.mjs"
 // Full host tests with isolated state. macOS preparation adds only local test
 // signatures; it never changes operating-system checks or release identities.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -22,6 +23,16 @@ const loopbackBypass = [...new Set(['127.0.0.1', 'localhost', '::1',
 const env = { ...clean, NO_PROXY: loopbackBypass, no_proxy: loopbackBypass,
   ECHO_AGENT_HOME: home };
 console.log(`Isolated host test data: ${home}`);
+
+async function runSkillReloadSmoke(command, args, options) {
+  const selection = [...args, '--ignored', '--exact', skillReloadSmoke];
+  const listing = spawnSync(command, [...selection, '--list'], { ...options, encoding: 'utf8' });
+  assert.equal(listing.status, 0, listing.error?.message || listing.stderr);
+  const cases = listing.stdout.split(/\r?\n/).filter(line => line.endsWith(': test'));
+  assert.deepEqual(cases, [`${skillReloadSmoke}: test`], 'The resident skill reload smoke must be discovered as an ignored test');
+  return runNativeTestProcess(command, selection, options);
+}
+
 // Exercise the ONNX staging code on every supported host, including a clean
 // output tree and both Cargo layouts, before compiling the full application.
 const contract = join(home, `ort-library-copy-tests${process.platform === "win32" ? ".exe" : ""}`);
@@ -53,7 +64,7 @@ if (process.platform === 'darwin') {
   if (!process.exitCode) {
     const library = preparation.signed.find(path => basename(path).startsWith('echoagent_lib-'));
     assert.ok(library, 'Expected the signed desktop library harness');
-    process.exitCode = await runNativeTestProcess(library, ['--ignored', '--exact', skillReloadSmoke],
+    process.exitCode = await runSkillReloadSmoke(library, [],
       { cwd: realpathSync('src-tauri'), env });
     if (verifyAutomationRestart && !process.exitCode) {
       process.exitCode = await runNativeTestProcess(process.execPath,
@@ -64,7 +75,7 @@ if (process.platform === 'darwin') {
   process.exitCode = await runNativeTestProcess('cargo', ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml',
     '--lib', '--tests', '-j', '2', '--', '--test-threads=2'], { env });
   if (!process.exitCode) {
-    process.exitCode = await runNativeTestProcess('cargo', ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml',
-      '--lib', '-j', '2', '--', '--ignored', '--exact', skillReloadSmoke], { env });
+    process.exitCode = await runSkillReloadSmoke('cargo', ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml',
+      '--lib', '-j', '2', '--'], { env });
   }
 }

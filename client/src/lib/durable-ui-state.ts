@@ -8,32 +8,43 @@ function problem(key: string, error: unknown) {
   useStorageHealth.setState((state) => ({ errors: { ...state.errors, [key]: String(error) } }));
 }
 
+function clearProblem(key: string) {
+  if (!useStorageHealth.getState().errors[key]) return;
+  useStorageHealth.setState((state) => {
+    const errors = { ...state.errors };
+    delete errors[key];
+    return { errors };
+  });
+}
+
 /** Invalid data is retained for recovery; a failed read never authorizes overwrite. */
-export function readDurable<T>(key: string, fallback: T, validate: (value: unknown) => value is T): T {
-  if (typeof localStorage === "undefined") return fallback;
+export function readDurable<T>(
+  key: string, fallback: T, validate: (value: unknown) => value is T, unavailable = fallback,
+): T {
   try {
+    if (typeof localStorage === "undefined") return unavailable;
     const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const envelope = JSON.parse(raw);
-    if (envelope.version !== 1 || !validate(envelope.data)) throw new Error("保存的数据格式无法读取，请先导出备份");
-    return envelope.data;
+    let data = fallback;
+    if (raw !== null) {
+      const envelope = JSON.parse(raw);
+      if (envelope.version !== 1 || !validate(envelope.data)) throw new Error("保存的数据格式无法读取，请先导出备份");
+      data = envelope.data;
+    }
+    if (unreadable.delete(key)) clearProblem(key);
+    return data;
   } catch (error) {
     unreadable.add(key);
     problem(key, error);
-    return fallback;
+    return unavailable;
   }
 }
 
 export function writeDurable(key: string, data: unknown): boolean {
-  if (typeof localStorage === "undefined") return false;
   try {
+    if (typeof localStorage === "undefined") return false;
     if (unreadable.has(key)) throw new Error("原有数据不可读，已保留原始内容；请先备份并恢复数据");
     localStorage.setItem(key, JSON.stringify({ version: 1, data }));
-    if (useStorageHealth.getState().errors[key]) {
-      useStorageHealth.setState((state) => {
-        const errors = { ...state.errors }; delete errors[key]; return { errors };
-      });
-    }
+    clearProblem(key);
     return true;
   } catch (error) { problem(key, error); return false; }
 }

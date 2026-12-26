@@ -6,7 +6,7 @@ import * as orgClient from "@/lib/org-client";
 import type { TaskArtifact } from "@/lib/artifact-catalog";
 import { ProjectSessionNotice } from "../ProjectSessionNotice";
 import { ProjectMaterials } from "../ProjectMaterials";
-import { agentCancel, agentListPendingInteractions, filesystemPickFiles, projectAssetsUse, projectsPrepareWorkspace } from "@/lib/agent-client";
+import { agentCancel, agentListPendingInteractions, filesystemPickFiles, projectAssetsUse, projectsPrepareWorkspace, projectsSave } from "@/lib/agent-client";
 import { ProjectTasks } from "../ProjectTasks";
 import { ProjectSettingsDialog } from "../ProjectSettingsDialog";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
@@ -209,6 +209,38 @@ it("allocates a missing working directory and preserves legacy instructions, una
  expect(ws.mutate).toHaveBeenCalledWith("update",{name:project.name,goal:"新的共享目标",expectedRevision:1});
  expect(projectsPrepareWorkspace).toHaveBeenCalledExactlyOnceWith(project.id);
  expect(useProjectsStore.getState().projects[0]).toMatchObject({cwd:`/workspace/Projects/${project.id}`,instructions:"原指令",skills:project.skills,members:project.members});
+});
+it("retries local settings persistence after the shared settings were already saved", async () => {
+  const close = vi.fn();
+  const ws = workspace();
+  const save = vi.mocked(projectsSave);
+  save.mockRejectedValue(new Error("本机项目暂时无法保存"));
+  try {
+    render(<ProjectSettingsDialog project={project} sharedId="shared" workspace={ws} picker={picker} onClose={close} />);
+    const goal = screen.getByRole("textbox", { name: "共享项目目标" });
+    fireEvent.change(goal, { target: { value: "新的共享目标" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("共享设置已保存，本机设置尚未保存。");
+    expect(alert).toHaveTextContent("本机项目暂时无法保存");
+    expect(goal).toHaveValue("新的共享目标");
+    expect(ws.mutate).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    const confirmation = await screen.findByRole("alertdialog", { name: "关闭项目设置？" });
+    expect(confirmation).toHaveTextContent("共享设置已保存。本机保存失败");
+    fireEvent.click(within(confirmation).getByRole("button", { name: "继续编辑" }));
+
+    save.mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "重试本机保存" }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(ws.mutate).toHaveBeenCalledTimes(1);
+    expect(projectsPrepareWorkspace).toHaveBeenCalledExactlyOnceWith(project.id);
+    expect(useProjectsStore.getState().projects[0].activity?.filter(entry => entry.kind === "settings")).toHaveLength(1);
+  } finally {
+    save.mockResolvedValue(undefined);
+  }
 });
 it("discards a cancelled settings draft without changing the project",async()=>{
  render(<ProjectSettingsDialog project={project} workspace={workspace()} picker={picker} onClose={vi.fn()}/>);

@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ProjectDetailView } from "../ProjectDetailView";
-import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
+import { flushProjectPersistence, hydrateProjectsFromBackend, useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 import { useSessionsStore } from "@/stores/sessions-store";
-import { filesystemPickFiles, projectAssetsImport } from "@/lib/agent-client";
+import { filesystemPickFiles, projectAssetsImport, projectsLoad, projectsSave } from "@/lib/agent-client";
 
 vi.mock("@/lib/agent-client", () => ({
+  projectsLoad: vi.fn(),
   projectsSave: vi.fn().mockResolvedValue(undefined),
   filesystemPickFiles: vi.fn().mockResolvedValue([]),
   openLocalPath: vi.fn(),
@@ -22,7 +23,7 @@ const project: ProjectMeta = {
   createdAt: new Date().toISOString(),
   connectors: [], experts: [], skills: [], assets: [], members: [],
   conversations: [{ sessionId: "existing", title: "历史会话", createdAt: new Date().toISOString() }],
-  plans: [{ id: "plan1", title: "完成发布检查", status: "pending" }],
+  plans: [],
   tasks: [{ id: "task1", title: "修复阻断问题", scope: "personal", source: "manual", status: "pending" }],
 };
 const models = [
@@ -31,7 +32,10 @@ const models = [
 ];
 
 describe("项目工作台的任务与资料", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await flushProjectPersistence().catch(() => {});
+    localStorage.clear();
+    vi.mocked(projectsSave).mockReset().mockResolvedValue(undefined);
     useProjectsStore.setState({ projects: [structuredClone(project)], persistError: null });
     useSessionsStore.setState({
       independent: [{ sessionId: "existing", title: "历史会话", cwd: "/workspace" }],
@@ -39,19 +43,22 @@ describe("项目工作台的任务与资料", () => {
     });
   });
 
-  it("归档和删除会话同步所有项目引用", () => {
-    useProjectsStore.setState({
-      projects: [{
-        ...structuredClone(project),
-        plans: [{ ...project.plans[0], sessionId: "existing" }],
-        tasks: [{ ...project.tasks[0], sessionId: "existing" }],
-      }],
-    });
+  it("加载旧计划并迁移后，归档和删除会话同步当前项目引用", async () => {
+    const legacyPlan = { id: "plan1", title: "完成发布检查", status: "pending", sessionId: "existing" } as const;
+    vi.mocked(projectsLoad).mockResolvedValueOnce([{
+      ...structuredClone(project),
+      plans: [legacyPlan],
+      tasks: [{ ...project.tasks[0], sessionId: "existing" }],
+    }]);
+    await hydrateProjectsFromBackend();
+    const taskById = (id: string) => useProjectsStore.getState().projects[0].tasks.find(task => task.id === id);
+    const migratedId = "legacy-plan:plan1";
+    expect(taskById(migratedId)).toMatchObject({ title: legacyPlan.title, sessionId: "existing", source: "legacy-plan" });
+
     useProjectsStore.getState().setSessionArchived("existing", true);
     let updated = useProjectsStore.getState().projects[0];
     expect(updated.conversations[0].archived).toBe(true);
-    expect(updated.plans[0].sessionArchived).toBe(true);
-    expect(updated.tasks[0].sessionArchived).toBe(true);
+    for (const id of [migratedId, "task1"]) expect(taskById(id)?.sessionArchived).toBe(true);
 
     useProjectsStore.getState().reconcileSessionArchiveStates([{
       sessionId: "existing",
@@ -59,14 +66,19 @@ describe("项目工作台的任务与资料", () => {
     }]);
     updated = useProjectsStore.getState().projects[0];
     expect(updated.conversations[0].archived).toBe(false);
-    expect(updated.plans[0].sessionArchived).toBe(false);
-    expect(updated.tasks[0].sessionArchived).toBe(false);
+    for (const id of [migratedId, "task1"]) expect(taskById(id)?.sessionArchived).toBe(false);
 
     useProjectsStore.getState().removeSessionReferences("existing");
+    await flushProjectPersistence();
     updated = useProjectsStore.getState().projects[0];
     expect(updated.conversations).toHaveLength(0);
-    expect(updated.plans[0].sessionId).toBeUndefined();
-    expect(updated.tasks[0].sessionId).toBeUndefined();
+    expect(updated.plans).toEqual([]);
+    expect(updated.legacyPlans).toEqual([legacyPlan]);
+    for (const id of [migratedId, "task1"]) {
+      expect(taskById(id)).toBeDefined();
+      expect(taskById(id)?.sessionId).toBeUndefined();
+    }
+    expect(projectsSave).toHaveBeenLastCalledWith([updated], "existing");
   });
 
   it("在当前任务页只派发一次，回执后将执行会话绑定到原任务", async () => {
@@ -219,7 +231,8 @@ describe("项目工作台的任务与资料", () => {
     expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 
-  it("项目设置只编辑指令，明确保存后才持久化", () => {
+  it("项目设置保存名称和指令，保留失败草稿并等待重试写入完成", async () => {
+    vi.mocked(projectsSave).mockRejectedValue(new Error("项目目录暂不可写"));
     render(
       <ProjectDetailView
         project={project}
@@ -233,10 +246,34 @@ describe("项目工作台的任务与资料", () => {
     expect(dialog.queryByRole("textbox", { name: "项目说明" })).not.toBeInTheDocument();
     expect(dialog.queryByRole("button", { name: /选择项目默认模型/ })).not.toBeInTheDocument();
     const input = dialog.getByRole("textbox", { name: /^项目指令/ });
+    fireEvent.change(dialog.getByRole("textbox", { name: "项目名称" }), { target: { value: "发布验收项目" } });
     fireEvent.change(input, { target: { value: "只在完成时保存" } });
+    expect(useProjectsStore.getState().projects[0].name).toBe(project.name);
     expect(useProjectsStore.getState().projects[0].instructions).toBeUndefined();
+    expect(projectsSave).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
-    expect(useProjectsStore.getState().projects[0].instructions).toBe("只在完成时保存");
+    fireEvent.click(dialog.getByRole("button", { name: "保存设置" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("项目目录暂不可写");
+    expect(dialog.getByRole("textbox", { name: "项目名称" })).toHaveValue("发布验收项目");
+    expect(input).toHaveValue("只在完成时保存");
+
+    let finishSave!: () => void;
+    const retry = new Promise<void>(resolve => { finishSave = resolve; });
+    vi.mocked(projectsSave).mockClear().mockReturnValue(retry);
+    fireEvent.click(dialog.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(projectsSave).toHaveBeenCalledWith([
+      expect.objectContaining({ name: "发布验收项目", instructions: "只在完成时保存", cwd: "/workspace" }),
+    ]));
+    expect(dialog.getByRole("button", { name: "保存中…" })).toBeDisabled();
+    await act(async () => finishSave());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "项目设置" })).not.toBeInTheDocument());
+    const saved = vi.mocked(projectsSave).mock.lastCall?.[0];
+    if (!saved) throw new Error("项目设置没有写入后端");
+    expect(useProjectsStore.getState().projects).toEqual(saved);
+    vi.mocked(projectsLoad).mockResolvedValueOnce(saved);
+    await hydrateProjectsFromBackend();
+    expect(useProjectsStore.getState().projects[0]).toMatchObject({
+      name: "发布验收项目", instructions: "只在完成时保存",
+    });
   });
 });

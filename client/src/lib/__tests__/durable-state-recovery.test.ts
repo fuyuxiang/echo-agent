@@ -77,12 +77,36 @@ describe("draft and outbox recovery", () => {
     expect(recovered.settleSending("s1", "consume", "edit")).toMatchObject({ id });
   });
 
-  it("preserves corrupt persisted state instead of replacing it with an empty queue", async () => {
-    const raw = "{broken";
+  it.each(["{broken", ""])("preserves corrupt persisted state %j instead of replacing it with an empty queue", async raw => {
     localStorage.setItem("echoagent.outbox.v1", raw);
     const queue = (await import("@/stores/message-queue-store")).useMessageQueueStore;
     expect(() => queue.getState().enqueue("s1", "draft")).toThrow();
     expect(localStorage.getItem("echoagent.outbox.v1")).toBe(raw);
+  });
+
+  it("can save a draft after verifying its restored value without releasing a different unreadable key", async () => {
+    const { draftAttachments, saveDraftAttachments } = await import("../draft-attachments");
+    const { useStorageHealth } = await import("../durable-ui-state");
+    const draftKey = "echoagent.draft-attachments.v1";
+    const queueKey = "echoagent.outbox.v1";
+    localStorage.setItem(draftKey, "{broken");
+    localStorage.setItem(queueKey, "{broken");
+    const { useMessageQueueStore } = await import("@/stores/message-queue-store");
+    expect(draftAttachments("restored")).toEqual([]);
+    expect(useStorageHealth.getState().errors).toHaveProperty([draftKey]);
+    expect(saveDraftAttachments("other-draft", ["/work/before.png"])).toBe(false);
+    expect(localStorage.getItem(draftKey)).toBe("{broken");
+
+    localStorage.setItem(draftKey, JSON.stringify({ version: 1, data: { restored: ["/work/backup.png"] } }));
+    expect(draftAttachments("restored")).toEqual(["/work/backup.png"]);
+    expect(saveDraftAttachments("restored", ["/work/backup.png", "/work/after.png"])).toBe(true);
+    expect(useStorageHealth.getState().errors).not.toHaveProperty([draftKey]);
+    expect(JSON.parse(localStorage.getItem(draftKey)!).data).toEqual({
+      restored: ["/work/backup.png", "/work/after.png"],
+      "other-draft": ["/work/before.png"],
+    });
+    expect(() => useMessageQueueStore.getState().enqueue("restored", "queued")).toThrow();
+    expect(localStorage.getItem(queueKey)).toBe("{broken");
   });
 
   it("does not acknowledge queue edits, deletion, reordering or resume that failed to persist", async () => {
@@ -114,5 +138,43 @@ describe("draft and outbox recovery", () => {
     saveDraftAttachments("s1", ["/work/new.png"]);
     vi.resetModules();
     expect((await import("../draft-attachments")).draftAttachments("s1")).toEqual(["/work/new.png"]);
+  });
+
+  it.each(["keep", "clear"])("retries a %s draft edit without replacing attachments recovered in its scope", async action => {
+    const { draftAttachments, saveDraftAttachments } = await import("../draft-attachments");
+    const key = "echoagent.draft-attachments.v1";
+    saveDraftAttachments("first", ["/work/old.png"]);
+    const storedBeforeFailure = localStorage.getItem(key);
+    const getItem = Storage.prototype.getItem;
+    const failure = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name) {
+      if (name === key) throw new DOMException("Unavailable", "SecurityError");
+      return getItem.call(this, name);
+    });
+    expect(draftAttachments("first")).toEqual([]);
+    expect(saveDraftAttachments("first", ["/work/staged.png"])).toBe(false);
+    if (action === "clear") expect(saveDraftAttachments("first", [])).toBe(false);
+    failure.mockRestore();
+    expect(localStorage.getItem(key)).toBe(storedBeforeFailure);
+
+    expect(saveDraftAttachments("second", ["/work/second.png"])).toBe(true);
+    expect(draftAttachments("first")).toEqual(action === "keep"
+      ? ["/work/old.png", "/work/staged.png"]
+      : ["/work/old.png"]);
+    expect(draftAttachments("second")).toEqual(["/work/second.png"]);
+  });
+
+  it("retries deleting only the files the draft showed before a quota failure", async () => {
+    const { draftAttachments, saveDraftAttachments } = await import("../draft-attachments");
+    const key = "echoagent.draft-attachments.v1";
+    saveDraftAttachments("first", ["/work/remove.png", "/work/keep.png"]);
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("disk full"); });
+    expect(saveDraftAttachments("first", ["/work/keep.png"])).toBe(false);
+    write.mockRestore();
+    localStorage.setItem(key, JSON.stringify({ version: 1, data: {
+      first: ["/work/remove.png", "/work/keep.png", "/work/restored.png"],
+    } }));
+
+    expect(saveDraftAttachments("second", ["/work/second.png"])).toBe(true);
+    expect(draftAttachments("first")).toEqual(["/work/keep.png", "/work/restored.png"]);
   });
 });

@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { afterEach, expect, it } from "vitest";
+import { cleanNativeReviewEnvironment } from "./lib/native-review-isolation.mjs";
 
 const temporary = [];
 afterEach(() => {
@@ -17,18 +18,20 @@ const ready = {
   officeExported: true, officeError: null, visibleConsoleWindows: [],
 };
 
-function fixture(report, exitCode = 0) {
+function fixture(report, exitCode = 0, parentEnv = {}) {
   const directory = fs.mkdtempSync(path.join(tmpdir(), "echo-validation-script-test-"));
   temporary.push(directory);
   const output = path.join(directory, "diagnostics");
   const executable = path.join(directory, "echoagent.exe");
   fs.writeFileSync(executable, "test executable");
   const logs = [], errors = [];
-  let home;
+  let home, launchEnv;
   const imports = {
+    "./lib/native-review-isolation.mjs": { cleanNativeReviewEnvironment },
     "node:fs": fs, "node:path": path, "node:os": { tmpdir: () => directory },
     "node:timers/promises": { setTimeout: () => new Promise(() => {}) },
     "node:child_process": { spawn(_executable, _args, options) {
+      launchEnv = options.env;
       home = options.env.ECHO_AGENT_HOME;
       expect(options.env.ECHO_DESKTOP_VALIDATION).toBe("1");
       expect(options.env.PATH).toBe(path.join(home, "empty-path"));
@@ -47,7 +50,7 @@ function fixture(report, exitCode = 0) {
   const run = () => runInNewContext(`(async () => { ${js}\n })()`, {
     exports: {}, process: {
       argv: ["node", "validate-packaged-desktop.mjs", executable], platform: "win32",
-      env: { ECHO_DESKTOP_VALIDATION_OUTPUT: output },
+      env: { ...parentEnv, ECHO_DESKTOP_VALIDATION_OUTPUT: output },
     },
     console: { log: value => logs.push(value), error: value => errors.push(value) },
     require: id => {
@@ -55,7 +58,7 @@ function fixture(report, exitCode = 0) {
       return imports[id];
     },
   });
-  return { output, logs, errors, run, home: () => home };
+  return { output, logs, errors, run, home: () => home, launchEnv: () => launchEnv };
 }
 
 it("keeps the console failure gate and retains only the startup report", async () => {
@@ -79,6 +82,20 @@ it("retains successful startup evidence before removing the temporary runtime ho
   expect(fs.existsSync(result.home())).toBe(false);
   expect(JSON.parse(fs.readFileSync(path.join(result.output, "validation-run.json"), "utf8"))).toMatchObject({ passed: true, exitCode: 0, error: null });
   expect(fs.existsSync(path.join(result.output, "desktop-validation.json"))).toBe(true);
+});
+
+it("starts the packaged application without credentials or another review mode", async () => {
+  const result = fixture(ready, 0, {
+    ECHO_DESKTOP_REVIEW: "1", OPENAI_AUDIT_PLACEHOLDER: "synthetic",
+    Path: "system path", ECHO_VALIDATE_LONG_PATHS: "1",
+  });
+  await result.run();
+  const env = result.launchEnv();
+  expect(env.ECHO_DESKTOP_REVIEW).toBeUndefined();
+  expect(env.OPENAI_AUDIT_PLACEHOLDER).toBeUndefined();
+  expect(env.Path).toBeUndefined();
+  expect(env.ECHO_VALIDATE_LONG_PATHS).toBe("1");
+  expect(env.ECHO_AGENT_REVIEW_ISOLATED).toBe("1");
 });
 
 it("preserves an early failure even if the application never wrote a report", async () => {

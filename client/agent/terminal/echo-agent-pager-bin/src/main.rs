@@ -45,6 +45,7 @@ use echo_agent_runtime::leader::{
 use echo_agent_telemetry::process_info::{
     Entrypoint, Interactivity, ProcessIdentity, ReleaseChannel, set_identity, set_release_channel,
 };
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use tokio_util::sync::CancellationToken;
@@ -706,17 +707,19 @@ struct StdioReplayState {
     /// Sessions to restore on reconnect, keyed by session id, in first-seen
     /// order (Vec keeps replay order deterministic).
     sessions: Vec<(String, CachedSession)>,
-    /// cwd/mcp from the most recent `session/new` REQUEST whose response has
-    /// not been observed yet. Folded into `sessions` when the response
-    /// carrying the assigned session id arrives. Never replayed while
-    /// unconfirmed (the id is unknown; the client's own request died with the
-    /// old leader and is its to retry).
-    pending_new: Option<CachedSession>,
+    /// Unconfirmed `session/new` requests, keyed by their typed JSON-RPC ids.
+    /// Their requests remain the client's to retry if the leader disconnects.
+    pending_new: HashMap<serde_json::Value, CachedSession>,
     /// Most recently created/loaded session id — reported in
     /// `echo.agent/leader_reconnected` as the primary restored session.
     last_session_id: Option<String>,
 }
 impl StdioReplayState {
+    fn snapshot_for_reconnect(&mut self) -> Self {
+        self.pending_new.clear();
+        self.clone()
+    }
+
     fn upsert_session(&mut self, sid: &str, cached: CachedSession) {
         if let Some((_, existing)) = self.sessions.iter_mut().find(|(id, _)| id == sid) {
             *existing = cached;
@@ -762,44 +765,42 @@ fn cached_session_from_params(
         },
     ))
 }
-/// Methods whose requests the replay cache reads. One list shared by the
-/// prefilter and the match below so the two cannot drift apart; quoted JSON
-/// spellings so prose mentioning a method does not trigger a parse.
+/// Methods tracked by the replay cache. The raw prefilter also admits lines
+/// with JSON escapes that can spell a method or its key.
 const CACHED_METHODS: &[&str] = &[
-    "\"initialize\"",
-    "\"session/new\"",
-    "\"session/load\"",
-    "\"session/resume\"",
-    "\"session/close\"",
-    "\"echo.agent/session/close\"",
-    "\"_echo.agent/session/close\"",
+    "initialize",
+    "session/new",
+    "session/load",
+    "session/resume",
+    "session/close",
+    "echo.agent/session/close",
+    "_echo.agent/session/close",
 ];
-fn cache_outgoing_acp_state(msg: &str, state: &std::sync::Mutex<StdioReplayState>) {
-    if !CACHED_METHODS.iter().any(|m| msg.contains(m)) {
-        return;
-    }
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(msg) else {
-        return;
-    };
-    let method = json
-        .get("method")
-        .and_then(|m| m.as_str())
-        .unwrap_or_default();
+fn replay_request_id(message: &serde_json::Value) -> Option<&serde_json::Value> {
+    message
+        .get("id")
+        .filter(|id| id.is_string() || id.as_i64().is_some())
+}
+
+fn apply_outgoing_acp_state(
+    msg: String,
+    json: &serde_json::Value,
+    method: &str,
+    state: &mut StdioReplayState,
+) {
     match method {
         "initialize" => {
-            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-            s.initialize_json = Some(msg.to_string());
+            state.initialize_json = Some(msg);
         }
         "session/load" => {
             let Some(params) = json.get("params") else {
                 return;
             };
-            let Some((sid, cached)) = cached_session_from_params(params, Some(msg)) else {
+            let Some((sid, cached)) = cached_session_from_params(params, Some(&msg)) else {
                 return;
             };
-            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-            s.upsert_session(&sid, cached);
-            s.last_session_id = Some(sid);
+            state.upsert_session(&sid, cached);
+            state.last_session_id = Some(sid);
         }
         "session/resume" => {
             let Some(params) = json.get("params") else {
@@ -808,23 +809,27 @@ fn cache_outgoing_acp_state(msg: &str, state: &std::sync::Mutex<StdioReplayState
             let Some((sid, cached)) = cached_session_from_params(params, None) else {
                 return;
             };
-            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-            s.insert_session_if_new(&sid, cached);
-            s.last_session_id = Some(sid);
+            state.insert_session_if_new(&sid, cached);
+            state.last_session_id = Some(sid);
         }
         "session/new" => {
-            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(id) = replay_request_id(json) else {
+                return;
+            };
             let params = json.get("params");
-            s.pending_new = Some(CachedSession {
-                load_request_json: None,
-                cwd: params
-                    .and_then(|p| p.get("cwd"))
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                mcp_servers_json: params
-                    .and_then(|p| p.get("mcpServers"))
-                    .and_then(|m| serde_json::to_string(m).ok()),
-            });
+            state.pending_new.insert(
+                id.clone(),
+                CachedSession {
+                    load_request_json: None,
+                    cwd: params
+                        .and_then(|p| p.get("cwd"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    mcp_servers_json: params
+                        .and_then(|p| p.get("mcpServers"))
+                        .and_then(|m| serde_json::to_string(m).ok()),
+                },
+            );
         }
         "session/close" | "echo.agent/session/close" | "_echo.agent/session/close" => {
             if let Some(sid) = json
@@ -832,24 +837,79 @@ fn cache_outgoing_acp_state(msg: &str, state: &std::sync::Mutex<StdioReplayState
                 .and_then(|p| p.get("sessionId").or_else(|| p.get("session_id")))
                 .and_then(|v| v.as_str())
             {
-                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                s.remove_session(sid);
+                state.remove_session(sid);
             }
         }
         _ => {}
     }
 }
+
+fn replayable_stdio_method(message: &str) -> Option<String> {
+    if !message.contains(r"\/")
+        && !message.contains(r"\u")
+        && !CACHED_METHODS.iter().any(|method| {
+            message.match_indices(method).any(|(index, token)| {
+                message[..index].ends_with('"') && message[index + token.len()..].starts_with('"')
+            })
+        })
+    {
+        return None;
+    }
+    // Borrow the JSON fields until the method is known. A prompt may contain
+    // escapes in a large body even when its method has no replay state.
+    let envelope: HashMap<String, &serde_json::value::RawValue> =
+        serde_json::from_str(message).ok()?;
+    let method: String = serde_json::from_str(envelope.get("method")?.get()).ok()?;
+    CACHED_METHODS.contains(&method.as_str()).then_some(method)
+}
+
+fn send_stdio_to_leader(
+    message: String,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+    state: &std::sync::Mutex<StdioReplayState>,
+) -> Result<(), tokio::sync::mpsc::error::SendError<String>> {
+    let Some(method) = replayable_stdio_method(&message) else {
+        return tx.send(message);
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&message) else {
+        return tx.send(message);
+    };
+
+    // A fast response must see the cache update. A rejected send leaves the
+    // request to stdin retry and must never put it in a reconnect snapshot.
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    tx.send(message.clone())?;
+    apply_outgoing_acp_state(message, &json, &method, &mut state);
+    Ok(())
+}
+
+#[cfg(test)]
+fn cache_outgoing_acp_state(message: &str, state: &std::sync::Mutex<StdioReplayState>) {
+    let (tx, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    send_stdio_to_leader(message.to_owned(), &tx, state).unwrap();
+}
+
 fn cache_incoming_session_id(msg: &str, state: &std::sync::Mutex<StdioReplayState>) {
+    if !msg.contains("\"result\"") && !msg.contains("\"error\"") && !msg.contains(r"\u") {
+        return;
+    }
     let Ok(json) = serde_json::from_str::<serde_json::Value>(msg) else {
         return;
     };
-    if let Some(sid) = json
-        .get("result")
+    let result = json.get("result");
+    if json.get("method").is_some() || (result.is_none() && json.get("error").is_none()) {
+        return;
+    }
+    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+    let pending = replay_request_id(&json).and_then(|id| s.pending_new.remove(id));
+    if json.get("error").is_some() {
+        return;
+    }
+    if let Some(sid) = result
         .and_then(|r| r.get("sessionId").or_else(|| r.get("session_id")))
         .and_then(|v| v.as_str())
     {
-        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pending) = s.pending_new.take() {
+        if let Some(pending) = pending {
             s.upsert_session(sid, pending);
         }
         s.last_session_id = Some(sid.to_string());
@@ -1076,14 +1136,16 @@ async fn forward_stdio_line_to_leader(
     if trimmed.is_empty() {
         return;
     }
-    cache_outgoing_acp_state(&trimmed, replay_state);
     let send_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
     loop {
         {
             let tx = leader_tx.lock().await;
-            match tx.send(trimmed) {
-                Ok(()) => break,
-                Err(tokio::sync::mpsc::error::SendError(v)) => trimmed = v,
+            if !tx.is_closed() {
+                // Keep new requests on the same side of a leader cutover as their send.
+                match send_stdio_to_leader(trimmed, &tx, replay_state) {
+                    Ok(()) => break,
+                    Err(tokio::sync::mpsc::error::SendError(v)) => trimmed = v,
+                }
             }
         }
         if cancel.is_cancelled() || tokio::time::Instant::now() >= send_deadline {
@@ -1368,9 +1430,7 @@ async fn run_agent_command(
                     loop {
                         match rx.recv().await {
                             Some(ref msg) => {
-                                if msg.contains("\"sessionId\"") || msg.contains("\"session_id\"") {
-                                    cache_incoming_session_id(msg, &replay_state);
-                                }
+                                cache_incoming_session_id(msg, &replay_state);
                                 if stdout.write_all(msg.as_bytes()).await.is_err()
                                     || stdout.write_all(b"\n").await.is_err()
                                     || stdout.flush().await.is_err()
@@ -1394,7 +1454,7 @@ async fn run_agent_command(
                                             let state = replay_state
                                                 .lock()
                                                 .unwrap_or_else(|e| e.into_inner())
-                                                .clone();
+                                                .snapshot_for_reconnect();
                                             replay_acp_state_after_reconnect(
                                                 &tx_guard,
                                                 &mut new_rx,
@@ -3042,6 +3102,36 @@ mod tests {
         assert_eq!(s.last_session_id.as_deref(), Some("s1"));
     }
     #[test]
+    fn cache_session_methods_are_decoded_without_rewriting_replay_bytes() {
+        for load in [
+            r#"{"jsonrpc":"2.0","id":2,"method":"session\/load","params":{"sessionId":"s1","cwd":"/tmp","_meta":{"fixture":"a\/b"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"m\u0065thod":"session\u002fload","params":{"sessionId":"s1","cwd":"/tmp"}}"#,
+        ] {
+            let state = make_state();
+            cache_outgoing_acp_state(load, &state);
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.sessions.len(), 1);
+                assert_eq!(s.sessions[0].0, "s1");
+                assert_eq!(s.sessions[0].1.load_request_json.as_deref(), Some(load));
+            }
+            cache_outgoing_acp_state(
+                r#"{"jsonrpc":"2.0","id":3,"method":"session\/prompt","params":{"sessionId":"s1","text":"session/load"}}"#,
+                &state,
+            );
+            {
+                let s = state.lock().unwrap();
+                assert_eq!(s.sessions.len(), 1);
+                assert_eq!(s.sessions[0].1.load_request_json.as_deref(), Some(load));
+            }
+            cache_outgoing_acp_state(
+                r#"{"jsonrpc":"2.0","id":4,"method":"session\/close","params":{"sessionId":"s1"}}"#,
+                &state,
+            );
+            assert!(state.lock().unwrap().sessions.is_empty());
+        }
+    }
+    #[test]
     fn cache_session_new_is_pending_until_response_assigns_id() {
         let state = make_state();
         let load = r#"{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"s1","cwd":"/tmp"}}"#;
@@ -3052,9 +3142,8 @@ mod tests {
             let s = state.lock().unwrap();
             assert_eq!(s.sessions.len(), 1);
             assert_eq!(s.sessions[0].0, "s1");
-            assert!(s.pending_new.is_some());
             assert_eq!(
-                s.pending_new.as_ref().unwrap().cwd.as_deref(),
+                s.pending_new[&serde_json::json!(3)].cwd.as_deref(),
                 Some("/home")
             );
         }
@@ -3063,11 +3152,153 @@ mod tests {
             &state,
         );
         let s = state.lock().unwrap();
-        assert!(s.pending_new.is_none());
+        assert!(s.pending_new.is_empty());
         assert_eq!(s.sessions.len(), 2);
         assert_eq!(s.sessions[1].0, "s2");
         assert_eq!(s.sessions[1].1.cwd.as_deref(), Some("/home"));
         assert_eq!(s.last_session_id.as_deref(), Some("s2"));
+    }
+    #[test]
+    fn cache_session_new_responses_are_correlated_by_id() {
+        let state = make_state();
+        for message in [
+            r#"{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"cwd":"/work/one"}}"#,
+            r#"{"jsonrpc":"2.0","id":"7","method":"session/new","params":{"cwd":"/work/two"}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"session/new","params":{"cwd":"/work/failed"}}"#,
+        ] {
+            cache_outgoing_acp_state(message, &state);
+        }
+        for message in [
+            r#"{"jsonrpc":"2.0","id":8,"result":{"sessionId":"unrelated"}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"terminal/release","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"error":{"code":-32603,"message":"failed"}}"#,
+            r#"{"jsonrpc":"2.0","id":"7","result":{"sessionId":"text"}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"result":{"sessionId":"numeric"}}"#,
+        ] {
+            cache_incoming_session_id(message, &state);
+        }
+        let s = state.lock().unwrap();
+        assert!(s.pending_new.is_empty());
+        assert_eq!(s.sessions.len(), 2);
+        assert_eq!(s.sessions[0].0, "text");
+        assert_eq!(s.sessions[0].1.cwd.as_deref(), Some("/work/two"));
+        assert_eq!(s.sessions[1].0, "numeric");
+        assert_eq!(s.sessions[1].1.cwd.as_deref(), Some("/work/one"));
+        assert_eq!(s.last_session_id.as_deref(), Some("numeric"));
+    }
+
+    #[test]
+    fn reconnect_discards_unconfirmed_new_requests() {
+        let state = make_state();
+        cache_outgoing_acp_state(
+            r#"{"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/old"}}"#,
+            &state,
+        );
+        let snapshot = state.lock().unwrap().snapshot_for_reconnect();
+        assert!(snapshot.sessions.is_empty());
+        assert!(snapshot.pending_new.is_empty());
+
+        cache_incoming_session_id(
+            r#"{"jsonrpc":"2.0","id":3,"result":{"sessionId":"unrelated"}}"#,
+            &state,
+        );
+        assert!(state.lock().unwrap().sessions.is_empty());
+
+        cache_outgoing_acp_state(
+            r#"{"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/new"}}"#,
+            &state,
+        );
+        cache_incoming_session_id(
+            r#"{"jsonrpc":"2.0","id":3,"result":{"sessionId":"restored"}}"#,
+            &state,
+        );
+        let s = state.lock().unwrap();
+        assert_eq!(s.sessions.len(), 1);
+        assert_eq!(s.sessions[0].0, "restored");
+        assert_eq!(s.sessions[0].1.cwd.as_deref(), Some("/new"));
+    }
+    #[tokio::test]
+    async fn request_waiting_for_reconnect_belongs_to_replacement_leader() {
+        let state = make_state();
+        cache_outgoing_acp_state(
+            r#"{"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/old"}}"#,
+            &state,
+        );
+        let (retired, closed) = tokio::sync::mpsc::unbounded_channel();
+        drop(closed);
+        let leader = tokio::sync::Mutex::new(retired);
+        let cancel = CancellationToken::new();
+        let request = r#"{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"cwd":"/new"}}"#;
+        let mut forwarded = Box::pin(forward_stdio_line_to_leader(
+            request.as_bytes().to_vec(),
+            &leader,
+            &state,
+            &cancel,
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(forwarded.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert_eq!(state.lock().unwrap().pending_new.len(), 1);
+
+        let (replacement, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+        {
+            let mut active = leader.lock().await;
+            *active = replacement;
+            state.lock().unwrap().snapshot_for_reconnect();
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), forwarded)
+            .await
+            .unwrap();
+        assert_eq!(incoming.try_recv().unwrap(), request);
+        cache_incoming_session_id(
+            r#"{"jsonrpc":"2.0","id":7,"result":{"sessionId":"replacement"}}"#,
+            &state,
+        );
+        let s = state.lock().unwrap();
+        assert!(s.pending_new.is_empty());
+        assert_eq!(s.sessions.len(), 1);
+        assert_eq!(s.sessions[0].0, "replacement");
+        assert_eq!(s.sessions[0].1.cwd.as_deref(), Some("/new"));
+    }
+
+    #[test]
+    fn rejected_stdio_send_leaves_the_replay_snapshot_untouched() {
+        let state = make_state();
+        let confirmed = r#"{"jsonrpc":"2.0","id":4,"method":"session/load","params":{"sessionId":"confirmed","cwd":"/work/confirmed"}}"#;
+        cache_outgoing_acp_state(confirmed, &state);
+        let (tx, receiver) = tokio::sync::mpsc::unbounded_channel();
+        drop(receiver);
+        for message in [
+            r#"{"jsonrpc":"2.0","id":8,"method":"session\/load","params":{"sessionId":"waiting","cwd":"/work/waiting"}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"session/close","params":{"sessionId":"confirmed"}}"#,
+        ] {
+            let returned = send_stdio_to_leader(message.to_owned(), &tx, &state).unwrap_err();
+            assert_eq!(returned.0, message);
+        }
+        let snapshot = state.lock().unwrap().snapshot_for_reconnect();
+        assert_eq!(snapshot.sessions.len(), 1);
+        assert_eq!(snapshot.sessions[0].0, "confirmed");
+        assert_eq!(
+            snapshot.sessions[0].1.load_request_json.as_deref(),
+            Some(confirmed)
+        );
+        assert_eq!(snapshot.last_session_id.as_deref(), Some("confirmed"));
+    }
+    #[test]
+    fn replay_method_uses_only_the_decoded_top_level_method() {
+        assert_eq!(
+            replayable_stdio_method(r#"{"m\u0065thod":"session\/load","params":{}}"#).as_deref(),
+            Some("session/load")
+        );
+        for message in [
+            r#"{"method":"session/prompt","params":{"text":"Explain session/load"}}"#,
+            r#"{"method":"session\/prompt","params":{"text":"Explain \u96ea and session/load"}}"#,
+            r#"{"method":"session/prompt","params":{"method":"session/load"}}"#,
+        ] {
+            assert!(replayable_stdio_method(message).is_none());
+        }
     }
     #[test]
     fn cache_session_close_stops_replaying_it() {

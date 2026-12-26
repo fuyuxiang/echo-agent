@@ -1,7 +1,7 @@
 import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import { normalizeToolCallContent } from "@/stores/session-store";
 import { officeReceiptFromRawOutput } from "@/lib/document-export";
-import type { GroupMessage, GroupWork } from "./group-client";
+import type { Group, GroupMessage, GroupWork } from "./group-client";
 
 const views = new WeakMap<GroupMessage, { status?: string; error?: string | null; view: ChatMessage }>();
 
@@ -25,4 +25,27 @@ export function groupMessageView(message: GroupMessage, work?: GroupWork): ChatM
   };
   views.set(message, { status: work?.status, error: work?.error, view });
   return view;
+}
+
+export interface GroupToolSelection {
+  workId: string;
+  toolCallId: string;
+}
+
+/** Resolve the selected operation from the current snapshot of its own work. */
+export function groupToolDetail(group: Group, selection: GroupToolSelection) {
+  const work = group.works.find(item => item.id === selection.workId);
+  if (!work) return undefined;
+
+  for (let index = group.messages.length - 1; index >= 0; index--) {
+    const message = group.messages[index];
+    if (message.workId !== work.id || !message.toolCalls.length) continue;
+    const view = groupMessageView(message, work);
+    let tool: ToolCallView | undefined;
+    for (const part of view.parts) {
+      if (part.kind === "tool_call" && part.toolCall.toolCallId === selection.toolCallId) tool = part.toolCall;
+    }
+    if (tool) return { tool, executionEnded: view.complete };
+  }
+  return undefined;
 }

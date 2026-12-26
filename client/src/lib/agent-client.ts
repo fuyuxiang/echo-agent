@@ -2145,8 +2145,8 @@ export function listDirForIndex(path: string, cwd: string): Promise<{
 // ---------- projects (durable backend state) ----------
 
 /** Load the canonical project collection from EchoAgent's private data dir. */
-export async function projectsLoad<T>(): Promise<T[]> {
-  return invoke<T[]>("projects_load");
+export async function projectsLoad<T>(): Promise<T[] | null> {
+  return invoke<T[] | null>("projects_load_if_present");
 }
 
 /** Atomically replace the canonical project collection. */

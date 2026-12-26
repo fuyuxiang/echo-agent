@@ -20,6 +20,9 @@ type Props = {
   expandThreshold?: number;
 };
 
+type DiagramInput = { code: string; theme: NonNullable<Props["theme"]> };
+type DiagramResult = (DiagramInput & { svg: string }) | (DiagramInput & { error: string });
+
 /**
  * Mermaid fenced block. While streaming (`complete === false`) we only show
  * the source so partial graphs never throw. On complete we lazy-load mermaid.
@@ -39,26 +42,30 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
   const reactId = useId().replace(/:/g, "");
   const [mode, setMode] = useState<"diagram" | "code">("diagram");
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [svg, setSvg] = useState<string | null>(null);
-  const [svgUrl, setSvgUrl] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [rendered, setRendered] = useState<DiagramResult | null>(null);
+  const [objectUrl, setObjectUrl] = useState<{ svg: string; url: string } | null>(null);
   const [rendering, setRendering] = useState(false);
-  const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
+  const [downloadStatus, setDownloadStatus] = useState<{ diagram: DiagramResult; message: string } | null>(null);
+  const [downloading, setDownloading] = useState<DiagramResult | null>(null);
 
   const code = content || "";
+  const current = complete && mode === "diagram" && rendered?.code === code && rendered.theme === theme ? rendered : null;
+  const diagram = current && "svg" in current ? current : null;
+  const svg = diagram?.svg ?? null;
+  const svgUrl = objectUrl?.svg === svg ? objectUrl.url : null;
+  const error = current && "error" in current ? current.error : null;
+  const downloadMessage = downloadStatus?.diagram === diagram ? downloadStatus.message : null;
 
   useEffect(() => {
     if (!complete || mode !== "diagram" || !code.trim()) {
-      setSvg(null);
-      setError(null);
+      setRendered(null);
       setRendering(false);
       return;
     }
 
     let cancelled = false;
     setRendering(true);
-    setError(null);
+    setRendered(null);
     setDownloadStatus(null);
 
     (async () => {
@@ -66,13 +73,11 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
         const id = `md-mermaid-${reactId}-${Date.now()}`;
         const standaloneSvg = await renderStandaloneMermaid(id, code, theme);
         if (!cancelled) {
-          setSvg(standaloneSvg);
-          setError(null);
+          setRendered({ code, theme, svg: standaloneSvg });
         }
       } catch (err) {
         if (!cancelled) {
-          setSvg(null);
-          setError(err instanceof Error ? err.message : String(err));
+          setRendered({ code, theme, error: err instanceof Error ? err.message : String(err) });
         }
       } finally {
         if (!cancelled) setRendering(false);
@@ -90,24 +95,26 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
   // Mermaid regressions must not turn SVG markup into executable WebView DOM.
   useEffect(() => {
     if (!svg || typeof URL.createObjectURL !== "function") {
-      setSvgUrl(null);
+      setObjectUrl(null);
       return;
     }
     const nextUrl = URL.createObjectURL(
       new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
     );
-    setSvgUrl(nextUrl);
+    setObjectUrl({ svg, url: nextUrl });
     return () => URL.revokeObjectURL(nextUrl);
   }, [svg]);
 
   const handleDownload = async () => {
-    if (!svg || downloading) return;
-    setDownloading(true);
+    if (!diagram || downloading) return;
+    const { svg, code } = diagram;
+    setDownloading(diagram);
     setDownloadStatus(null);
+    const report = (message: string) => setDownloadStatus({ diagram, message });
     try {
       if (onDownloadMermaid) {
         await onDownloadMermaid(svg, code);
-        setDownloadStatus("已提交下载");
+        report("已提交下载");
         return;
       }
       if (isTauri()) {
@@ -116,7 +123,7 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
           extension: "svg",
           content: svg,
         });
-        setDownloadStatus(savedPath ? `已保存：${savedPath}` : "已取消保存");
+        report(savedPath ? `已保存：${savedPath}` : "已取消保存");
         return;
       }
       const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
@@ -130,15 +137,15 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
         } finally {
           link.remove();
         }
-        setDownloadStatus("已发起下载");
+        report("已发起下载");
       } finally {
         // The browser may only start reading the Blob after the click returns.
         window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
       }
     } catch (downloadError) {
-      setDownloadStatus(`下载失败：${String(downloadError).replace(/^Error:\s*/, "")}`);
+      report(`下载失败：${String(downloadError).replace(/^Error:\s*/, "")}`);
     } finally {
-      setDownloading(false);
+      setDownloading(null);
     }
   };
 
@@ -196,10 +203,10 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
                 type="button"
                 className="md-code-action"
                 onClick={() => void handleDownload()}
-                disabled={downloading}
+                disabled={Boolean(downloading)}
                 title="下载 SVG"
               >
-                <span className="md-code-action-label">{downloading ? "保存中…" : "下载"}</span>
+                <span className="md-code-action-label">{downloading === diagram ? "保存中…" : "下载"}</span>
               </button>
             ) : null}
             <CodeBlockActions
@@ -212,7 +219,7 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
             />
           </div>
         </div>
-        {downloadStatus ? <div className="md-mermaid-download-status" role="status" title={downloadStatus}>{downloadStatus}</div> : null}
+        {downloadMessage ? <div className="md-mermaid-download-status" role="status" title={downloadMessage}>{downloadMessage}</div> : null}
 
         {showSource ? (
           <pre className="md-code-pre md-mermaid-source">

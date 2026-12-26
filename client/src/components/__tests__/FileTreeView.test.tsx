@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -191,6 +191,32 @@ describe("FileTreeView SP1 — context menu, multi-select, inline rename", () =>
     await user.keyboard("{/Control}");
     expect(a).toHaveAttribute("aria-selected", "true");
     expect(b).toHaveAttribute("aria-selected", "true");
+    const setData = vi.fn();
+    fireEvent.dragStart(b, { dataTransfer: { setData } });
+    expect(setData).toHaveBeenCalledWith("application/x-echo-paths", '["/repo/a.ts","/repo/b.ts"]');
+    expect(setData).toHaveBeenCalledWith("text/plain", "/repo/a.ts\n/repo/b.ts");
+  });
+
+  it.each([false, true])("切换目录后拖拽只携带当前目录的选中项（重新挂载 %s）", async (remount) => {
+    listDir.mockImplementation(async (path: string) => [
+      file(path, path === "/previous" ? "previous.ts" : "current.ts"),
+    ]);
+    const user = userEvent.setup();
+    const view = render(<FileTreeView key="previous" rootPath="/previous" onFileSelect={vi.fn()} />);
+    await user.click(await screen.findByRole("treeitem", { name: /previous\.ts/ }));
+
+    view.rerender(<FileTreeView key={remount ? "current" : "previous"} rootPath="/current" onFileSelect={vi.fn()} />);
+    const current = await screen.findByRole("treeitem", { name: /current\.ts/ });
+    await user.keyboard("{Control>}");
+    await user.click(current);
+    await user.keyboard("{/Control}");
+    const setData = vi.fn();
+    fireEvent.dragStart(current, { dataTransfer: { setData } });
+
+    expect(setData.mock.calls).toEqual([
+      ["application/x-echo-paths", '["/current/current.ts"]'],
+      ["text/plain", "/current/current.ts"],
+    ]);
   });
 
   it("renamingPath 命中时节点显示内联重命名输入框，Enter 提交", async () => {

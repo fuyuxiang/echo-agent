@@ -10,7 +10,7 @@
   "patchedSha256": {
     "Cargo.toml": "6d913783315cd9d9981d3424535b1ddb63f6cae5552d2fe3f8f05f7d9648cb69",
     "build.rs": "8d3d962f4cbab30dba24d57042c3fcafd10ff3a387a1e51f3dc947ae6759df36",
-    "copy_libraries.rs": "d3c8aaa8d0567a01aa3b90e31418b0323c263dc50afc65b69ed0d54607c2e25a",
+    "copy_libraries.rs": "3bd4900922139bc99a671538263681f83dea1043eb09b455a8d6adda128b8464",
     "distribution.rs": "819c6017bf05784f0641fd368668c9c657a7db5ccbde2d4b0471f4f21177b817"
   }
 }

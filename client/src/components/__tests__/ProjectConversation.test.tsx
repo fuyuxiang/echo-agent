@@ -63,13 +63,19 @@ it("shows the group approval and eventual result under the message that launched
     prompt: "修复项目问题", status: "running", discussion: false, sessionId: expert.sessionId,
     output: "", error: null, tokens: 0, createdAt: origin.createdAt,
   };
+  const tool = { toolCallId: "project-read", title: "读取当前交付记录", kind: "read_file", status: "in_progress", content: [] };
+  const toolMessage: groupClient.GroupMessage = {
+    id: "tool-message", seq: 1, kind: "assistant", text: "", memberId: expert.id, createdAt: origin.createdAt,
+    workId: work.id, replyTo: null, attachments: [], toolCalls: [tool],
+  };
   const group: groupClient.Group = {
     id: "project-group", name: "项目协作", goal: "", cwd: "/workspace", sourceSessionId: null, sourceTeamId: null,
-    coordinatorId: expert.id, members: [expert], messages: [], works: [work], decisions: [], archived: false,
+    coordinatorId: expert.id, members: [expert], messages: [toolMessage], works: [work], decisions: [], archived: false,
     pinned: false, paused: false, revision: 1, updatedAt: origin.createdAt,
   };
   const snapshot = vi.spyOn(groupClient, "groupSnapshot").mockResolvedValue(group);
-  const previousGroups = useGroupStore.getState().groups;
+  const list = vi.spyOn(groupClient, "groupList").mockRejectedValue(new Error("目录暂时离线"));
+  const { groups: previousGroups, error: previousError, snapshotChanges: previousChanges } = useGroupStore.getState();
   const previousPermissions = usePermissionStore.getState().queues;
   try {
     usePermissionStore.getState().request({
@@ -81,17 +87,158 @@ it("shows the group approval and eventual result under the message that launched
     expect(await card.findByText("开发专家 需要你处理")).toBeVisible();
     expect(card.getByRole("button", { name: "允许一次" })).toBeVisible();
     expect(card.getByRole("button", { name: "停止协作" })).toBeVisible();
-    const complete = { ...group, revision: 2, works: [{ ...work, status: "completed", output: "修复已完成，验证通过。" }] };
+    fireEvent.click(card.getByText("查看分工与执行记录"));
+    fireEvent.click(await card.findByRole("button", { name: /读取当前交付记录/ }));
+    expect(card.getByRole("heading", { name: "读取当前交付记录" })).toBeVisible();
+
+    snapshot.mockRejectedValueOnce(new Error("协作快照暂时离线"));
+    await act(async () => { await useGroupStore.getState().refresh([group.id]); });
+    expect(await card.findByRole("alert")).toHaveTextContent("协作快照暂时离线");
+
+    const finishedTool = {
+      ...tool, status: "completed", content: [{ type: "content", content: { type: "text", text: "已读取当前文件" } }],
+    };
+    const complete = {
+      ...group, revision: 2, works: [{ ...work, status: "completed", output: "修复已完成，验证通过。" }],
+      messages: [{ ...toolMessage, toolCalls: [finishedTool] }],
+    };
     snapshot.mockResolvedValue(complete);
-    act(() => { useGroupStore.setState({ groups: [complete] }); });
+    const reads = snapshot.mock.calls.length;
+    await act(async () => { await useGroupStore.getState().refresh([group.id]); });
     expect(await card.findByText("修复已完成，验证通过。")).toBeVisible();
     expect(card.getByText("本次结论")).toBeVisible();
+    expect(card.getByText("已读取当前文件")).toBeVisible();
+    expect(card.queryByRole("alert")).not.toBeInTheDocument();
+    expect(snapshot).toHaveBeenCalledTimes(reads + 1);
+    expect(useGroupStore.getState().error).toBe("目录暂时离线");
+
+    let finishEarlier!: (groups: groupClient.Group[]) => void;
+    let finishLatest!: (groups: groupClient.Group[]) => void;
+    list.mockImplementationOnce(() => new Promise(resolve => { finishEarlier = resolve; }));
+    list.mockImplementationOnce(() => new Promise(resolve => { finishLatest = resolve; }));
+    const moreRecent = { ...complete, revision: 3, works: [{ ...complete.works[0], output: "终态在目录等待期间到达。" }] };
+    const latest = { ...moreRecent, revision: 4, works: [{ ...moreRecent.works[0], output: "下一条终态已送达。" }] };
+    const beforePending = snapshot.mock.calls.length;
+    snapshot.mockResolvedValue(moreRecent);
+    let earlier!: Promise<void>;
+    await act(async () => { earlier = useGroupStore.getState().refresh([group.id]); });
+    expect(await card.findByText("终态在目录等待期间到达。")).toBeVisible();
+    expect(snapshot).toHaveBeenCalledTimes(beforePending + 1);
+
+    snapshot.mockResolvedValue(latest);
+    let newer!: Promise<void>;
+    await act(async () => { newer = useGroupStore.getState().refresh([group.id]); });
+    expect(await card.findByText("下一条终态已送达。")).toBeVisible();
+    expect(snapshot).toHaveBeenCalledTimes(beforePending + 2);
+    snapshot.mockRejectedValue(new Error("目录返回不应发起快照读取"));
+    await act(async () => { finishLatest([latest]); await newer; });
+    await act(async () => { finishEarlier([moreRecent]); await earlier; });
+    expect(snapshot).toHaveBeenCalledTimes(beforePending + 2);
+    expect(card.getByText("下一条终态已送达。")).toBeVisible();
+    expect(card.queryByRole("alert")).not.toBeInTheDocument();
+    expect(useGroupStore.getState().groups).toEqual([latest]);
+
+    let finishSnapshot!: (group: groupClient.Group) => void;
+    let finishFirstList!: (groups: groupClient.Group[]) => void;
+    let finishSecondList!: (groups: groupClient.Group[]) => void;
+    const covered = { ...latest, revision: 6, works: [{ ...latest.works[0], output: "在途读取已包含更新。" }] };
+    list.mockImplementationOnce(() => new Promise(resolve => { finishFirstList = resolve; }));
+    list.mockImplementationOnce(() => new Promise(resolve => { finishSecondList = resolve; }));
+    snapshot.mockImplementationOnce(() => new Promise(resolve => { finishSnapshot = resolve; }));
+    const beforeOverlap = snapshot.mock.calls.length;
+    let firstList!: Promise<void>;
+    let secondList!: Promise<void>;
+    await act(async () => { firstList = useGroupStore.getState().refresh([group.id]); });
+    await act(async () => { secondList = useGroupStore.getState().refresh([group.id]); });
+    expect(snapshot).toHaveBeenCalledTimes(beforeOverlap + 1);
+    await act(async () => { finishFirstList([latest]); await firstList; });
+    await act(async () => { finishSecondList([covered]); await secondList; });
+    await act(async () => { finishSnapshot(covered); });
+    expect(await card.findByText("在途读取已包含更新。")).toBeVisible();
+    expect(snapshot).toHaveBeenCalledTimes(beforeOverlap + 1);
+    expect(card.queryByRole("alert")).not.toBeInTheDocument();
+
+    let finishAheadList!: (groups: groupClient.Group[]) => void;
+    const immediate = { ...covered, revision: 7, works: [{ ...covered.works[0], output: "先读取到第七版。" }] };
+    const ahead = { ...immediate, revision: 8, works: [{ ...immediate.works[0], output: "目录已证实存在第八版。" }] };
+    list.mockImplementationOnce(() => new Promise(resolve => { finishAheadList = resolve; }));
+    snapshot.mockResolvedValueOnce(immediate).mockResolvedValueOnce(ahead);
+    const beforeAhead = snapshot.mock.calls.length;
+    let reading!: Promise<void>;
+    await act(async () => { reading = useGroupStore.getState().refresh([group.id]); });
+    expect(await card.findByText("先读取到第七版。")).toBeVisible();
+    expect(snapshot).toHaveBeenCalledTimes(beforeAhead + 1);
+    await act(async () => { finishAheadList([ahead]); await reading; });
+    expect(await card.findByText("目录已证实存在第八版。")).toBeVisible();
+    expect(snapshot).toHaveBeenCalledTimes(beforeAhead + 2);
+
+    let finishOldListing!: (groups: groupClient.Group[]) => void;
+    const alreadyShown = { ...ahead, revision: 9, works: [{ ...ahead.works[0], output: "卡片已经显示第九版。" }] };
+    list.mockImplementationOnce(() => new Promise(resolve => { finishOldListing = resolve; }));
+    list.mockResolvedValueOnce([alreadyShown]);
+    snapshot.mockResolvedValueOnce(alreadyShown);
+    snapshot.mockRejectedValue(new Error("另一个专家团的事件无需重读已覆盖的卡片"));
+    let oldListing!: Promise<void>;
+    await act(async () => { oldListing = useGroupStore.getState().refresh([group.id]); });
+    expect(await card.findByText("卡片已经显示第九版。")).toBeVisible();
+    const beforeUnrelated = snapshot.mock.calls.length;
+    await act(async () => { await useGroupStore.getState().refresh(["unrelated-group-event"]); });
+    await act(async () => { finishOldListing([ahead]); await oldListing; });
+    expect(snapshot).toHaveBeenCalledTimes(beforeUnrelated);
+    expect(card.getByText("卡片已经显示第九版。")).toBeVisible();
+    expect(card.queryByRole("alert")).not.toBeInTheDocument();
+
+    let finishDeletedSnapshot!: (group: groupClient.Group) => void;
+    snapshot.mockImplementationOnce(() => new Promise(resolve => { finishDeletedSnapshot = resolve; }));
+    snapshot.mockRejectedValue(new Error("专家团不存在"));
+    await act(async () => { await useGroupStore.getState().refresh([group.id]); });
+    const beforeDeleted = snapshot.mock.calls.length;
+    await act(async () => { useGroupStore.getState().forget(group.id); });
+    expect(await card.findByText("协作记录已删除")).toBeVisible();
+    await act(async () => { finishDeletedSnapshot(group); });
+    expect(card.getByText("协作记录已删除")).toBeVisible();
+    expect(card.queryByText("卡片已经显示第九版。")).not.toBeInTheDocument();
+    expect(card.queryByRole("button", { name: "停止协作" })).not.toBeInTheDocument();
+    expect(card.queryByRole("heading", { name: "读取当前交付记录" })).not.toBeInTheDocument();
+    expect(snapshot).toHaveBeenCalledTimes(beforeDeleted);
   } finally {
     snapshot.mockRestore();
+    list.mockRestore();
     act(() => {
-      useGroupStore.setState({ groups: previousGroups });
+      useGroupStore.setState({ groups: previousGroups, error: previousError, snapshotChanges: previousChanges });
       usePermissionStore.setState({ queues: previousPermissions });
     });
+  }
+});
+
+it("删除协作卡时，在途拒绝不会启动已排队的快照", async () => {
+  const groupId = "group-deleted-with-queued-snapshot";
+  const launch: ProjectChatMessage = {
+    ...origin, id: "deleted-card", text: "删除前等待协作", collaboration: { groupId, state: "done" },
+  };
+  let reject!: (reason: Error) => void;
+  const snapshot = vi.spyOn(groupClient, "groupSnapshot").mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  snapshot.mockRejectedValue(new Error("专家团不存在"));
+  const list = vi.spyOn(groupClient, "groupList").mockResolvedValue([]);
+  const { groups, error, snapshotChanges, directoryGeneration } = useGroupStore.getState();
+  try {
+    render(<ThemeProvider><Conversation messages={[launch]} /></ThemeProvider>);
+    const card = within(screen.getByText(launch.text).closest("article")!);
+    await waitFor(() => expect(snapshot).toHaveBeenCalledTimes(1));
+    await act(async () => { await useGroupStore.getState().refresh([groupId]); });
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      useGroupStore.getState().forget(groupId);
+      reject(new Error("在途快照暂时不可读"));
+      await Promise.resolve();
+    });
+    expect(await card.findByText("协作记录已删除")).toBeVisible();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(card.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    snapshot.mockRestore();
+    list.mockRestore();
+    act(() => useGroupStore.setState({ groups, error, snapshotChanges, directoryGeneration }));
   }
 });
 

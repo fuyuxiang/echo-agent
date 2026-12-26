@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { lexDocumentMarkdown } from "./document-markdown";
 
 export interface DocumentNode {
   type: string;
@@ -90,7 +90,6 @@ function inline(tokens: Token[], marks: DocumentNode["marks"] = []): DocumentNod
  * editable copy as a faithful conversion of the original Markdown. */
 export function markdownDocumentLimitations(markdown: string): string[] {
   const limitations=new Set<string>();
-  const mathSource=(tokens:Token[]):string=>tokens.map(token=>token.type==='codespan'||token.type==='image'?'':token.tokens?mathSource(token.tokens):token.raw ?? token.text ?? '').join('');
   function visit(tokens: Token[]) {
     for(const token of tokens) {
       if(token.type==='code'){if(/^mermaid\b/i.test(token.lang ?? ''))limitations.add('Mermaid 图表');continue;}
@@ -101,14 +100,14 @@ export function markdownDocumentLimitations(markdown: string): string[] {
       if(token.task)limitations.add('任务复选框');
       if(Array.isArray(token.align) && token.align.some(Boolean))limitations.add('表格对齐');
       if(token.type==='link' && !documentLink(token.href ?? ''))limitations.add('相对路径、页内或不支持的链接');
-      if(token.type==='math_source' || ['paragraph','heading','text'].includes(token.type) && /\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]|(^|[^\\$])\${1,2}[^$]+\${1,2}/.test(token.tokens?mathSource(token.tokens):token.raw ?? token.text ?? ''))limitations.add('数学公式');
+      if(token.type==='math_source')limitations.add('数学公式');
       if(token.tokens)visit(token.tokens);
       if(token.items)visit(token.items);
       if(Array.isArray(token.header))visit(token.header);
       if(token.rows)token.rows.forEach(visit);
     }
   }
-  visit(marked.lexer(markdown,{...marked.defaults,gfm:true}) as unknown as Token[]);
+  visit(lexDocumentMarkdown(markdown) as unknown as Token[]);
   return [...limitations];
 }
 export function markdownToDocument(markdown: string): DocumentNode {
@@ -126,42 +125,11 @@ export function markdownToDocument(markdown: string): DocumentNode {
       return [para(token)];
     });
   }
-  return normalizeDocument({ type: "doc", content: blocks(marked.lexer(markdown, { ...marked.defaults, gfm: true }) as unknown as Token[]) });
+  return normalizeDocument({ type: "doc", content: blocks(lexDocumentMarkdown(markdown) as unknown as Token[]) });
 }
 export function documentText(node: DocumentNode): string {
   if (node.type === "text") return node.text ?? "";
   if (node.type === "hardBreak") return "\n";
   const separator = ["doc", "table", "tableCell", "tableHeader", "bulletList", "orderedList", "blockquote", "listItem"].includes(node.type) ? "\n" : node.type === "tableRow" ? "\t" : "";
   return (node.content ?? []).map(documentText).join(separator);
-}
-export function documentToMarkdown(doc: DocumentNode): string {
-  function serialize(node: DocumentNode): string {
-    if (node.type === "text") {
-      let text = (node.text ?? "").replace(/([\\`*_[\]|])/g, "\\$1");
-      for (const mark of node.marks ?? []) {
-        if (mark.type === "bold") text = `**${text}**`;
-        if (mark.type === "italic") text = `*${text}*`;
-        if (mark.type === "strike") text = `~~${text}~~`;
-        if (mark.type === "code") text = `\`${node.text}\``;
-        if (mark.type === "link") text = `[${text}](${mark.attrs?.href})`;
-      }
-      return text;
-    }
-    if (node.type === "hardBreak") return "<br>";
-    const children = node.content ?? [];
-    const text = children.map(serialize).join("");
-    if (node.type === "heading") return `${"#".repeat(Number(node.attrs?.level) || 1)} ${text}\n\n`;
-    if (node.type === "paragraph") return text + "\n\n";
-    if (node.type === "horizontalRule") return "---\n\n";
-    if (node.type === "codeBlock") return `\`\`\`\n${documentText(node)}\n\`\`\`\n\n`;
-    if (node.type === "blockquote") return text.trim().split("\n").map(line => `> ${line}`).join("\n") + "\n\n";
-    if (["bulletList", "orderedList"].includes(node.type)) return children.map((item, index) => `${node.type === "bulletList" ? "-" : `${Number(node.attrs?.start ?? 1) + index}.`} ${serialize(item).trim().replace(/\n/g, "\n  ")}`).join("\n") + "\n\n";
-    if (node.type === "table") {
-      const rows = children.map(row => `| ${(row.content ?? []).map(cell => (cell.content ?? []).map(serialize).join("").trim().replace(/\n+/g, "<br>")).join(" | ")} |`);
-      rows.splice(1, 0, `| ${(children[0]?.content ?? []).map(() => "---").join(" | ")} |`);
-      return rows.join("\n") + "\n\n";
-    }
-    return text;
-  }
-  return serialize(doc).trim();
 }

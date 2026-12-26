@@ -35,7 +35,7 @@ pub(crate) async fn refresh_live_skills(state: &HarnessState) -> Result<(), Stri
     Ok(())
 }
 
-async fn refresh_skills_with_tx(tx: &echo_agent_acp::AcpAgentTx) -> Result<(), String> {
+pub(crate) async fn refresh_skills_with_tx(tx: &echo_agent_acp::AcpAgentTx) -> Result<(), String> {
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         call_ext::<serde_json::Value>(

@@ -9,7 +9,7 @@ use super::replay::{
     line_is_available_commands_update, line_is_dropped_on_replay,
     line_is_in_progress_tool_call_update, prepare_replay_lines, read_replay_segment,
     replay_would_emit, resolve_replay_updates_path, stream_replay_updates_at,
-    stream_replay_updates_at_hinted,
+    stream_replay_updates_at_hinted, stream_replay_updates_at_hinted_with_metadata,
 };
 use super::{
     PromptExtractEvent, ReplayEmission, SUMMARY_FILE, SessionUpdate, SessionUpdateEnvelope,
@@ -1215,6 +1215,81 @@ fn stream_replay_forwards_persisted_line_meta() {
         meta.get("agentTimestampMs").and_then(|v| v.as_i64()),
         Some(1_700_000_000_000)
     );
+}
+
+#[test]
+fn stream_replay_preserves_echo_agent_metadata_and_legacy_emission() {
+    let home = tempfile::tempdir().unwrap();
+    let sid = "child-durable-meta";
+    let dir = home.path().join("sessions").join("cwd").join(sid);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(SUMMARY_FILE), "{}").unwrap();
+    let path = dir.join(UPDATES_FILE);
+    let memory = persist_echo_agent_update(
+        crate::extensions::notification::SessionUpdate::MemoryContextUsed {
+            sources: vec!["fixture".to_owned()],
+        },
+    );
+    let mut annotated: serde_json::Value = serde_json::from_str(&memory).unwrap();
+    let meta = serde_json::json!({"promptId":"original-turn", "agentTimestampMs":1700000000123_i64});
+    annotated["params"]["_meta"] = meta.clone();
+    std::fs::write(&path, format!("{annotated}\n{memory}\n")).unwrap();
+
+    let mut durable_metas = Vec::new();
+    let emission = stream_replay_updates_at_hinted_with_metadata(
+        sid,
+        home.path(),
+        ReplayPathHint::default(),
+        |record, meta| {
+            assert!(matches!(record, ReplayedUpdate::EchoAgent(_)));
+            durable_metas.push(meta);
+        },
+    )
+    .unwrap();
+    assert_eq!(emission, ReplayEmission::Empty);
+    assert_eq!(durable_metas, [Some(meta), None]);
+    assert!(!replay_would_emit(sid, home.path(), ReplayPathHint::default()).unwrap());
+
+    let mut legacy_events = 0;
+    assert_eq!(
+        stream_replay_updates_at_hinted(sid, home.path(), ReplayPathHint::default(), |record| {
+            assert!(matches!(record, ReplayedUpdate::EchoAgent(_)));
+            legacy_events += 1;
+        })
+        .unwrap(),
+        ReplayEmission::Empty,
+    );
+    assert_eq!(legacy_events, 2);
+
+    let acp = acp_envelope_with_meta(
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}"#,
+        r#"{"agentTimestampMs":1700000000321}"#,
+    );
+    std::fs::write(&path, format!("{annotated}\n{acp}\n{memory}\n")).unwrap();
+    let mut kinds = Vec::new();
+    let emission = stream_replay_updates_at_hinted_with_metadata(
+        sid,
+        home.path(),
+        ReplayPathHint::default(),
+        |record, durable_meta| match record {
+            ReplayedUpdate::EchoAgent(_) => kinds.push(if durable_meta.is_some() {
+                "durable with metadata"
+            } else {
+                "durable without metadata"
+            }),
+            ReplayedUpdate::Acp(_, meta) => {
+                assert!(durable_meta.is_none());
+                assert_eq!(
+                    meta.unwrap().get("agentTimestampMs").and_then(serde_json::Value::as_i64),
+                    Some(1_700_000_000_321),
+                );
+                kinds.push("acp");
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(emission, ReplayEmission::Emitted);
+    assert_eq!(kinds, ["durable with metadata", "acp", "durable without metadata"]);
 }
 
 /// A transcript holding only EchoAgent events replays them but stays `Empty`:

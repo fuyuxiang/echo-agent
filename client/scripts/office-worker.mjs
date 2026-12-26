@@ -1,5 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
-import { marked } from "marked";
+import { lexDocumentMarkdown } from "../src/lib/document-markdown.ts";
 import ExcelJS from "exceljs";
 import pptxgen from "pptxgenjs";
 import { PDFDocument, rgb } from "pdf-lib";
@@ -12,62 +12,14 @@ const [outputPath, fontPath] = process.argv.slice(2);
 if (!outputPath || !fontPath) throw new Error("Missing output or font path");
 
 let input = "";
+process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) input += chunk;
 const request = JSON.parse(input);
 const { title, markdown = "", format } = request;
 if (typeof title !== "string" || typeof markdown !== "string") throw new Error("Invalid document request");
 if (!["docx", "pdf", "xlsx", "pptx"].includes(format)) throw new Error("Unsupported document format");
 
-// Protect mathematical source before Markdown consumes HTML-looking terms or
-// backslash escapes. These tokens preserve text; Office does not render TeX.
-marked.use({ extensions: [
-  {
-    name: "math_source", level: "block",
-    start(source) { return source.search(/^ {0,3}(?:\${2,}|\\\[)[ \t]*(?:\r?\n|$)/m); },
-    tokenizer(source) {
-      const opening = /^ {0,3}(\${2,}|\\\[)[ \t]*\r?\n/.exec(source);
-      if (!opening) return;
-      const remainder = source.slice(opening[0].length);
-      const delimiter = opening[1] === "\\[" ? "\\]" : opening[1];
-      for (const closing of remainder.matchAll(/^ {0,3}(\${2,}|\\\])[ \t]*(?:\r?\n|$)/gm)) {
-        if (closing[1] !== delimiter) continue;
-        const raw = source.slice(0, opening[0].length + closing.index + closing[0].length);
-        return { type: "math_source", raw, text: raw };
-      }
-    },
-  },
-  {
-    name: "math_source", level: "inline",
-    start(source) {
-      const positions = [source.indexOf("$"), source.search(/\\(?:\(|\[)/)].filter((index) => index >= 0);
-      return positions.length ? Math.min(...positions) : -1;
-    },
-    tokenizer(source) {
-      const bracket = /^\\(?:\(|\[)/.exec(source)?.[0];
-      if (bracket) {
-        const closing = source.indexOf(bracket === "\\(" ? "\\)" : "\\]", bracket.length);
-        if (closing < 0) return;
-        const raw = source.slice(0, closing + 2);
-        return { type: "math_source", raw, text: raw };
-      }
-      const opening = /^\$+/.exec(source)?.[0];
-      if (!opening) return;
-      for (let index = opening.length; index < source.length; index++) {
-        if (source[index] !== "$") continue;
-        const closing = /^\$+/.exec(source.slice(index))[0];
-        let backslashes = 0;
-        for (let previous = index - 1; previous >= 0 && source[previous] === "\\"; previous--) backslashes++;
-        if (closing === opening && backslashes % 2 === 0
-            && source.slice(opening.length, index).trim()) {
-          const raw = source.slice(0, index + closing.length);
-          return { type: "math_source", raw, text: raw };
-        }
-        index += closing.length - 1;
-      }
-    },
-  },
-] });
-const tokens = marked.lexer(markdown, { ...marked.defaults, gfm: true });
+const tokens = lexDocumentMarkdown(markdown);
 
 function plain(value) {
   if (Array.isArray(value)) return value.map(plain).join("");

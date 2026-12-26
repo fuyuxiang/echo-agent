@@ -1,7 +1,6 @@
 import { Select } from "@/components/Select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Users, Settings, Search, Pause, Square, Reply, X, AtSign } from "lucide-react";
-import type { ToolCallView } from "@/stores/session-store";
 import { useSessionStore } from "@/stores/session-store";
 import { usePermissionStore } from "@/stores/permission-store";
 import { useQuestionStore } from "@/stores/question-store";
@@ -27,7 +26,7 @@ import { GroupWorkList } from "./GroupWorkList";
 import { GroupTaskNotice } from "./GroupTaskNotice";
 import { GroupResults } from "./GroupResults";
 import { activeRequest, followupReceipt, groupActivity, groupPublicSeq, groupRequests, groupRequestTarget, messageRequestId, publicGroupMessages, requestLabels, requestTitle } from "./group-presentation";
-import { groupMessageView } from "./group-message-view";
+import { groupMessageView, groupToolDetail, type GroupToolSelection } from "./group-message-view";
 import { useGroupStore } from "./group-store";
 import { GroupActionButton } from "./GroupActions";
 import { groupControl, groupSend, groupSettings, groupDecision, groupStatus, groupRecipients, groupSourceAttachments, mentionedMembers, hasAllMemberMention, groupWorkAutoBlocked, latestGroupRequestId, isGroupStopRequest, terminalWork, workLabels, type Group } from "./group-client";
@@ -50,12 +49,14 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
   const [selectedRequest, setSelectedRequest] = useState<string | null>(initial.requestId ?? latestGroupRequestId(group) ?? null);
   const [tab, setTab] = useState<DetailTab>("settings");
   const [detailOpen, setDetailOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState<string | null>(null);
+  const searchOpen = search !== null;
+  const query = search ?? "";
+  const searchTerm = query.trim().toLowerCase();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshingSend, setRefreshingSend] = useState(false);
-  const [tool, setTool] = useState<ToolCallView | null>(null);
+  const [toolSelection, setToolSelection] = useState<GroupToolSelection | null>(null);
   const [newMessages, setNewMessages] = useState(false);
   const [visibleCount, setVisibleCount] = useState(150);
   const draft = useGroupStore(state => state.drafts[group.id] ?? "");
@@ -86,13 +87,13 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
   const implicitOwner = (requestTarget || sourceRequestId) && !targets.length && !reply && !mentionedMembers(draft, members).length ? requests.find(request => request.id === (requestTarget ?? sourceRequestId))?.ownerId : null;
   const recipients = groupRecipients(group, draft, implicitOwner ? [implicitOwner] : targets, reply);
   const messages = useMemo(() => publicGroupMessages(group), [group.messages, group.works]);
-  const filtered = messages.filter(message => !query || message.text.toLowerCase().includes(query.trim().toLowerCase()));
+  const filtered = searchTerm ? messages.filter(message => message.text.toLowerCase().includes(searchTerm)) : messages;
   const conclusions = useMemo(() => new Map(requests.flatMap(request => request.finalMessageId ? [[request.finalMessageId, request] as const] : [])), [requests]);
   const active = group.works.filter(work => !terminalWork(work.status));
   const unchecked = group.works.find(work => work.status === "uncertain" && work.rootId !== focused?.id);
   const activity = groupActivity(focused ? { ...group, works: group.works.filter(work => work.rootId === focused.id) } : group);
   const config = useMemo(() => createMarkdownHostConfig({ cwd: group.cwd, onToast }), [group.cwd, onToast]);
-  const toolViews = useMemo(() => tool ? group.messages.map(message => groupMessageView(message, worksById.get(message.workId ?? ""))) : [], [group.messages, worksById, tool]);
+  const detail = useMemo(() => toolSelection ? groupToolDetail(group, toolSelection) : undefined, [group, toolSelection]);
   const sessions = members.flatMap(member => [member.sessionId, member.discussionSessionId].filter((id): id is string => !!id));
   const permissions = usePermissionStore(state => state.queues), questions = useQuestionStore(state => state.queues);
   // Unrelated token streams must not repaint this group's entire history.
@@ -105,22 +106,30 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
   }, [group.id, targets, discussion, reply, newTopic, newRound, selectedRequest, attachmentSelection]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, [group.id]);
   useEffect(() => { if ((error || loadError) && composeOptions.current) composeOptions.current.scrollTop = 0; }, [error, loadError]);
+  useEffect(() => {
+    if (toolSelection && !detail) setToolSelection(null);
+  }, [detail, toolSelection]);
   const isCurrent = () => mounted.current && useGroupStore.getState().currentId === group.id;
   const refresh = async () => { if (isCurrent()) await useGroupStore.getState().select(group.id); };
   useEffect(() => {
-    if (following.current && !query) useGroupStore.getState().markRead(group.id, groupPublicSeq(group));
     const last = messages[messages.length - 1];
-    const revision = `${groupPublicSeq(group)}:${last?.id}:${last?.text.length}`;
-    if (following.current && !query && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-    else if (previousRevision.current !== revision) setNewMessages(true);
+    const publicSeq = groupPublicSeq(group);
+    const revision = `${publicSeq}:${last?.id}:${last?.text.length}`;
+    if (following.current && !searchTerm) {
+      useGroupStore.getState().markRead(group.id, publicSeq);
+      if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+      setNewMessages(false);
+    } else if (previousRevision.current !== revision) {
+      setNewMessages(true);
+    }
     previousRevision.current = revision;
-  }, [group.revision, messages, query]);
+  }, [group.revision, messages, searchTerm]);
   useEffect(() => {
-    if (!content.current || typeof ResizeObserver === "undefined") return;
+    if (searchTerm || !content.current || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => { if (following.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; });
     observer.observe(content.current);
     return () => observer.disconnect();
-  }, [group.id]);
+  }, [group.id, searchTerm]);
   useEffect(() => {
     if (!detailOpen) return;
     const previousFocus = document.activeElement as HTMLElement | null;
@@ -140,7 +149,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
     return () => { document.removeEventListener("keydown", escape); if (previousFocus?.isConnected) previousFocus.focus(); };
   }, [detailOpen, compactDetail]);
 
-  const showDetail = (next: DetailTab) => { setTool(null); setTab(next); setDetailOpen(true); };
+  const showDetail = (next: DetailTab) => { setToolSelection(null); setTab(next); setDetailOpen(true); };
   const selectTask = (id: string) => { setSelectedRequest(id); setReply(null); setNewTopic(false); setNewRound(false); };
   const selectAttachments = (paths: string[]) => {
     if (!sourceRequestId) return;
@@ -149,7 +158,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
   };
   const showConclusion = (id: string) => {
     setDetailOpen(false);
-    setQuery(""); setVisibleCount(messages.length); following.current = false;
+    setSearch(value => value === null ? null : ""); setVisibleCount(messages.length); following.current = false;
     requestAnimationFrame(() => document.getElementById(`group-message-${id}`)?.scrollIntoView?.({ block: "center", behavior: "smooth" }));
   };
   const control = async (action: Parameters<typeof groupControl>[1], workId?: string) => {
@@ -245,7 +254,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
       <span className="group-card__icon"><Users size={22} /></span>
       <div className="group-chat__heading"><h1>{group.name}</h1><p title={group.goal || group.cwd}>{group.goal || members.map(member => member.name).join(" · ")}</p></div>
       <span className="group-status" data-status={groupStatus(group)}>{pending.length ? "需要你处理" : groupStatus(group)}</span>
-      <button type="button" className="groups-icon" aria-label="搜索群消息" aria-expanded={searchOpen} onClick={() => setSearchOpen(open => !open)}><Search size={17} /></button>
+      <button type="button" className="groups-icon" aria-label="搜索群消息" aria-expanded={searchOpen} onClick={() => setSearch(value => value === null ? "" : null)}><Search size={17} /></button>
       <GroupActionButton group={group} />
       <button type="button" className="groups-icon" aria-label="专家团详情" aria-expanded={detailOpen} onClick={() => { if (detailOpen) setDetailOpen(false); else showDetail("settings"); }}><Settings size={18} /></button>
     </header>
@@ -256,12 +265,12 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
         : focused.finalMessageId && <button type="button" className="groups-text-button" onClick={() => showDetail("results")}>查看成果</button>}
     </section>}
     <div className="group-chat__body"><div className="group-chat__main">
-      {searchOpen && <div className="group-chat__tools"><label className="groups-search"><Search size={14} /><input autoFocus value={query} onChange={event => setQuery(event.target.value)} aria-label="搜索讨论消息" placeholder="搜索讨论消息" /></label><span className="groups-muted">{query ? `${filtered.length} 条匹配消息` : `${members.length} 位成员`}</span><button type="button" className="groups-icon" aria-label="关闭搜索" onClick={() => { setSearchOpen(false); setQuery(""); }}><X size={14} /></button></div>}
-      <div className="group-chat__messages" ref={scroll} onScroll={() => { const el = scroll.current!; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90; if (following.current && !query) { setNewMessages(false); useGroupStore.getState().markRead(group.id, groupPublicSeq(group)); } }}>
+      {searchOpen && <div className="group-chat__tools"><label className="groups-search"><Search size={14} /><input autoFocus value={query} onChange={event => setSearch(event.target.value)} aria-label="搜索讨论消息" placeholder="搜索讨论消息" /></label><span className="groups-muted">{searchTerm ? `${filtered.length} 条匹配消息` : `${members.length} 位成员`}</span><button type="button" className="groups-icon" aria-label="关闭搜索" onClick={() => setSearch(null)}><X size={14} /></button></div>}
+      <div className="group-chat__messages" ref={scroll} onScroll={() => { if (searchTerm) return; const el = scroll.current!; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90; if (following.current) { setNewMessages(false); useGroupStore.getState().markRead(group.id, groupPublicSeq(group)); } }}>
         <div ref={content}>
           {!messages.length && <div className="groups-empty"><Users size={30} /><h2>成员已就位</h2><p>告诉协调员目标，或 @成员。</p><div className="group-suggestions"><button type="button" onClick={() => { setDiscussion(true); useGroupStore.getState().setDraft(group.id, "请先梳理目标，提出建议和需要确认的问题。"); }}>先讨论方案</button></div></div>}
-          {filtered.length > visibleCount && <button type="button" className="groups-back" onClick={() => { const viewport = scroll.current; const height = viewport?.scrollHeight ?? 0; following.current = false; setVisibleCount(count => count + 150); requestAnimationFrame(() => { if (viewport) viewport.scrollTop += viewport.scrollHeight - height; }); }}>加载更早消息（{filtered.length - visibleCount} 条）</button>}
-          {query && !filtered.length && <p className="groups-empty">未找到匹配消息。</p>}
+          {filtered.length > visibleCount && <button type="button" className="groups-back" onClick={() => { const viewport = scroll.current; const height = viewport?.scrollHeight ?? 0; if (!searchTerm) following.current = false; setVisibleCount(count => count + 150); requestAnimationFrame(() => { if (viewport) viewport.scrollTop += viewport.scrollHeight - height; }); }}>加载更早消息（{filtered.length - visibleCount} 条）</button>}
+          {searchTerm && !filtered.length && <p className="groups-empty">未找到匹配消息。</p>}
           {filtered.slice(-visibleCount).map(message => {
             const receipt = followupReceipt(group, message);
             const request = conclusions.get(message.id);
@@ -285,7 +294,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
           {members.map(member => [member.sessionId, member.discussionSessionId].filter((id): id is string => !!id).map(session => <GroupInteractions key={session} member={member.name} session={session} onToast={onToast} />))}
         </div>
       </div>
-      {newMessages && <button type="button" className="group-new-messages" onClick={() => { setQuery(""); following.current = true; setNewMessages(false); if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; useGroupStore.getState().markRead(group.id, groupPublicSeq(group)); }}>查看新消息 ↓</button>}
+      {newMessages && <button type="button" className="group-new-messages" onClick={() => { setSearch(value => value === null ? null : ""); following.current = true; setNewMessages(false); if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; useGroupStore.getState().markRead(group.id, groupPublicSeq(group)); }}>查看新消息 ↓</button>}
       <div className="group-chat__composer">
         <div className="group-chat__compose-options" ref={composeOptions}>
         {!!pending.length && <div className="group-pending-notice" role="status"><span>{pending.length} 位成员需要你处理</span><button type="button" className="groups-text-button" onClick={() => { following.current = true; document.getElementById(`group-interaction-${pending[0]}`)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }}>查看并处理</button></div>}
@@ -338,9 +347,9 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
       </div>
     </div>
     {detailOpen && <><button type="button" className="group-detail-backdrop" aria-label="关闭专家团详情" onClick={() => setDetailOpen(false)} /><aside ref={detailElement} className="group-chat__detail" aria-label="专家团详情" role={compactDetail ? "dialog" : undefined} aria-modal={compactDetail || undefined}>
-      <div className="group-tabs">{([['work', '工作'], ['results', '成果'], ['settings', '群设置']] as const).map(([key, label]) => <button type="button" key={key} aria-pressed={tab === key} onClick={() => { setTool(null); setTab(key); }}>{label}</button>)}<button type="button" className="groups-icon group-detail-close" aria-label="收起专家团详情" onClick={() => setDetailOpen(false)}><X size={15} /></button></div>
-      {tool ? <div className="group-tool-detail"><button type="button" className="groups-back" onClick={() => setTool(null)}>返回专家团详情</button><ToolCallDetailBody tc={tool} executionEnded={Boolean([...toolViews].reverse().find(view => view.parts.some(part => part.kind === "tool_call" && part.toolCall.toolCallId === tool.toolCallId))?.complete)} onOpenPath={path => void openLocalPath(path, { cwd: group.cwd, onToast })} /></div>
-        : tab === "work" ? <><GroupWorkList group={group} requestId={focused?.id} onSelect={selectTask} busy={busy} onOpenTool={value => setTool(value)} onControl={(action, id) => { if (action === "retry") retry(id); else void control(action, id); }} /><details className="group-operation-options"><summary>派发控制</summary><p>暂停后续派发时，正在执行的工作会继续完成。</p><button type="button" className="groups-text-button" disabled={busy || group.archived} onClick={() => void control(group.paused ? "resume" : "pause")}><Pause size={12} />{group.paused ? "继续派发" : "暂停后续派发"}</button>{active.length > 0 && <button type="button" className="groups-text-button" disabled={busy} onClick={() => void control("stop")}><Square size={12} />停止全部</button>}</details></>
+      <div className="group-tabs">{([['work', '工作'], ['results', '成果'], ['settings', '群设置']] as const).map(([key, label]) => <button type="button" key={key} aria-pressed={tab === key} onClick={() => { setToolSelection(null); setTab(key); }}>{label}</button>)}<button type="button" className="groups-icon group-detail-close" aria-label="收起专家团详情" onClick={() => setDetailOpen(false)}><X size={15} /></button></div>
+      {detail ? <div className="group-tool-detail"><button type="button" className="groups-back" onClick={() => setToolSelection(null)}>返回专家团详情</button><ToolCallDetailBody tc={detail.tool} executionEnded={detail.executionEnded} onOpenPath={path => void openLocalPath(path, { cwd: group.cwd, onToast })} /></div>
+        : tab === "work" ? <><GroupWorkList group={group} requestId={focused?.id} onSelect={selectTask} busy={busy} onOpenTool={setToolSelection} onControl={(action, id) => { if (action === "retry") retry(id); else void control(action, id); }} /><details className="group-operation-options"><summary>派发控制</summary><p>暂停后续派发时，正在执行的工作会继续完成。</p><button type="button" className="groups-text-button" disabled={busy || group.archived} onClick={() => void control(group.paused ? "resume" : "pause")}><Pause size={12} />{group.paused ? "继续派发" : "暂停后续派发"}</button>{active.length > 0 && <button type="button" className="groups-text-button" disabled={busy} onClick={() => void control("stop")}><Square size={12} />停止全部</button>}</details></>
         : tab === "results" ? <GroupResults group={group} requests={requests} requestId={focused?.id ?? null} onSelect={selectTask} onConclusion={showConclusion} onError={setError} />
         : <div className="group-members">{members.map(member => { const work = [...group.works].reverse().find(work => work.memberId === member.id && !terminalWork(work.status)); return <section key={member.id}><div className="group-member__head"><span className="group-member__avatar">{Array.from(member.name)[0]}</span><strong>{member.name}</strong>{member.id === group.coordinatorId && <small>协调员</small>}</div><p>{member.role}</p><small>{work ? workLabels[work.status] : "空闲"} · {findModelChoiceLabel(models, member.modelId)}</small><button type="button" className="groups-text-button" onClick={() => { setTargets([member.id]); setDetailOpen(false); }}>@请教此成员</button></section>; })}<DecisionList group={group} onChanged={() => void refresh()} onError={setError} /><SaveTeamButton group={group} onError={setError} /><MemberManager group={group} onChanged={() => void refresh()} onError={setError} /><details className="group-settings-options"><summary>名称、目标、模型与工作区</summary><GroupSettings group={group} models={models} onSaved={refresh} onError={setError} /></details></div>}
       <div className="group-detail-footer"><small title={group.cwd}>{group.cwd}</small></div>

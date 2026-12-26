@@ -57,31 +57,67 @@ export function ProjectSettingsDialog({ project, sharedId, workspace, picker, on
   }));
   const [name, setName] = useState(initial.name);
   const [sharedGoal, setSharedGoal] = useState(initial.sharedGoal);
+  const [savedShared, setSavedShared] = useState<{ name: string; goal: string; expectedRevision: number }>();
+  const [failedLocalDraft, setFailedLocalDraft] = useState<string>();
+  const [activityId] = useState(() => crypto.randomUUID());
   const [instructions, setInstructions] = useState(initial.instructions);
   const [cwd, setCwd] = useState(initial.cwd);
   const [refs, setRefs] = useState(initial.refs);
   const [pickerFor, setPickerFor] = useState<keyof typeof refs>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const dirty = name !== initial.name || sharedGoal !== initial.sharedGoal || instructions !== initial.instructions || cwd !== initial.cwd
-    || JSON.stringify(refs) !== JSON.stringify(initial.refs);
-  const { requestClose, closeDialog } = useUnsavedClose({ dirty, busy, onClose, scopeKey: project.id });
+  const savedName = name.trim();
+  const sharedChanged = Boolean(sharedId) && (sharedGoal !== (savedShared?.goal ?? initial.sharedGoal)
+    || savedName !== (savedShared?.name ?? initial.name));
+  const localDraft = JSON.stringify([savedName, instructions, cwd, refs]);
+  const retryLocalSave = failedLocalDraft === localDraft && !sharedChanged;
+  const partialSave = savedShared !== undefined && failedLocalDraft !== undefined;
+  const dirty = failedLocalDraft !== undefined || sharedChanged || (!sharedId && name !== initial.name)
+    || instructions !== initial.instructions || cwd !== initial.cwd || JSON.stringify(refs) !== JSON.stringify(initial.refs);
+  const { requestClose, closeDialog } = useUnsavedClose({
+    dirty, busy, onClose, scopeKey: project.id,
+    confirmation: partialSave ? {
+      title: "关闭项目设置？",
+      description: "共享设置已保存。本机保存失败，你可以返回项目页重试上次保存。此后在表单里编辑的内容将被舍弃。",
+      confirmLabel: "关闭",
+    } : undefined,
+  });
   const focus = useModalFocus<HTMLDivElement>(true, requestClose);
   const sharedWritable = !sharedId || workspace.snapshot?.role === "admin";
   const labels = { experts: "专家", skills: "技能", connectors: "连接器" };
   const save = async () => {
     if (busy) return;
-    if (!name.trim()) { setError("请填写项目名称"); return; }
+    if (!savedName) { setError("请填写项目名称"); return; }
     setBusy(true); setError("");
     try {
-      const projectCwd = cwd ?? await projectsPrepareWorkspace(project.id);
-      if (sharedId && (sharedGoal !== initial.sharedGoal || name.trim() !== initial.name)) {
-        if (!workspace.snapshot || !sharedWritable || !initial.revision) throw new Error("请由管理员刷新项目后修改共享设置");
-        await workspace.mutate("update", { name: name.trim(), goal: sharedGoal, expectedRevision: initial.revision });
+      if (retryLocalSave) {
+        await useProjectsStore.getState().retryPersist();
+        onClose();
+        return;
       }
-      useProjectsStore.getState().updateConfig(project.id, { name: name.trim(), instructions, cwd: projectCwd, ...refs });
-      useProjectsStore.getState().recordActivity(project.id, { kind: "settings", content: "更新了项目设置" });
-      await flushProjectPersistence(); onClose();
+      const projectCwd = cwd ?? await projectsPrepareWorkspace(project.id);
+      if (sharedChanged) {
+        const snapshot = workspace.snapshot;
+        // A previous attempt can update the server before local persistence fails.
+        // A further edit needs a fresh revision that acknowledges that update.
+        let expectedRevision = initial.revision;
+        if (savedShared) {
+          expectedRevision = snapshot && snapshot.revision > savedShared.expectedRevision
+            && snapshot.name === savedShared.name && (snapshot.goal ?? "") === savedShared.goal
+            ? snapshot.revision : undefined;
+        }
+        if (!snapshot || !sharedWritable || !expectedRevision) throw new Error("请由管理员刷新项目后修改共享设置");
+        const shared = { name: savedName, goal: sharedGoal, expectedRevision };
+        await workspace.mutate("update", shared);
+        setSavedShared(shared);
+      }
+      useProjectsStore.getState().updateConfig(project.id, { name: savedName, instructions, cwd: projectCwd, ...refs });
+      useProjectsStore.getState().recordActivity(project.id, { id: activityId, kind: "settings", content: "更新了项目设置" });
+      await flushProjectPersistence().catch(error => {
+        setFailedLocalDraft(localDraft);
+        throw error;
+      });
+      onClose();
     } catch (e) { setError(String(e).replace(/^Error:\s*/, "")); }
     finally { setBusy(false); }
   };
@@ -108,7 +144,7 @@ export function ProjectSettingsDialog({ project, sharedId, workspace, picker, on
       </section>
       {(project.members.length > 0 || !!project.legacyPlans?.length) && <details className="project-settings-advanced"><summary>历史记录</summary>{project.members.length > 0 && <section><h4>原参与者备注</h4>{project.members.map((note, i) => <p key={i}>{note}</p>)}</section>}{!!project.legacyPlans?.length && <section><h4>原计划记录</h4>{project.legacyPlans.map((plan, i) => <p key={`${plan.id}:${i}`}>{plan.title}</p>)}</section>}</details>}
       </details>
-      {error && <p role="alert" className="project-inline-error">{error}</p>}
-    </div><div className="create-colleague-footer"><button className="pd-btn" disabled={busy} onClick={requestClose}>取消</button><button className="pd-btn pd-btn--primary" disabled={busy} onClick={() => void save()}>{busy ? "保存中…" : "保存设置"}</button></div>
+      {error && <p role="alert" className="project-inline-error">{partialSave && "共享设置已保存，本机设置尚未保存。"}{error}</p>}
+    </div><div className="create-colleague-footer"><button className="pd-btn" disabled={busy} onClick={requestClose}>取消</button><button className="pd-btn pd-btn--primary" disabled={busy} onClick={() => void save()}>{busy ? "保存中…" : partialSave && retryLocalSave ? "重试本机保存" : "保存设置"}</button></div>
   </div></div>{pickerFor && <RefPickerDialog kind={pickerFor} options={picker.options[pickerFor]} selected={refs[pickerFor]} loading={picker.loading} error={picker.error} onCancel={() => setPickerFor(undefined)} onConfirm={items => { setRefs(previous => ({ ...previous, [pickerFor]: items })); setPickerFor(undefined); }} />}{closeDialog}</>;
 }

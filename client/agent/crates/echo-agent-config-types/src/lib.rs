@@ -239,144 +239,28 @@ impl DisplayRefreshSettings {
             && self.extra.is_empty()
     }
 }
+// Consume malformed values completely so a wrong-shaped field cannot discard
+// the entire policy, including valid sibling settings.
 fn de_opt_bool_tolerant<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<bool>, D::Error> {
-    struct V;
-    impl<'de> serde::de::Visitor<'de> for V {
-        type Value = Option<bool>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("bool (wrong types ignored)")
-        }
-        fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
-            Ok(Some(v))
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_some<A: serde::de::Deserializer<'de>>(
-            self,
-            d: A,
-        ) -> Result<Self::Value, A::Error> {
-            d.deserialize_any(V)
-        }
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-    }
-    deserializer.deserialize_any(V)
+    Ok(serde_json::Value::deserialize(deserializer)?.as_bool())
 }
+
 fn de_opt_u32_tolerant<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u32>, D::Error> {
-    struct V;
-    impl<'de> serde::de::Visitor<'de> for V {
-        type Value = Option<u32>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("u32 (wrong types ignored)")
-        }
-        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
-            Ok(u32::try_from(v).ok())
-        }
-        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
-            Ok(u32::try_from(v).ok())
-        }
-        fn visit_u32<E: serde::de::Error>(self, v: u32) -> Result<Self::Value, E> {
-            Ok(Some(v))
-        }
-        fn visit_i32<E: serde::de::Error>(self, v: i32) -> Result<Self::Value, E> {
-            Ok(u32::try_from(v).ok())
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_some<A: serde::de::Deserializer<'de>>(
-            self,
-            d: A,
-        ) -> Result<Self::Value, A::Error> {
-            d.deserialize_any(V)
-        }
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-    }
-    deserializer.deserialize_any(V)
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok()))
 }
+
 fn de_opt_u64_tolerant<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u64>, D::Error> {
-    struct V;
-    impl<'de> serde::de::Visitor<'de> for V {
-        type Value = Option<u64>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("u64 (wrong types ignored)")
-        }
-        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
-            Ok(Some(v))
-        }
-        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
-            Ok(u64::try_from(v).ok())
-        }
-        fn visit_u32<E: serde::de::Error>(self, v: u32) -> Result<Self::Value, E> {
-            Ok(Some(u64::from(v)))
-        }
-        fn visit_i32<E: serde::de::Error>(self, v: i32) -> Result<Self::Value, E> {
-            Ok(u64::try_from(v).ok())
-        }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_some<A: serde::de::Deserializer<'de>>(
-            self,
-            d: A,
-        ) -> Result<Self::Value, A::Error> {
-            d.deserialize_any(V)
-        }
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-    }
-    deserializer.deserialize_any(V)
+    Ok(serde_json::Value::deserialize(deserializer)?.as_u64())
 }
+
 /// Tolerant map: bad whole value → None; per-entry bad values skipped.
 fn de_opt_max_age_by_kind_tolerant<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -1314,6 +1198,22 @@ mod tests {
         let agc = s.worktree_auto_gc.as_ref().expect("object still present");
         assert_eq!(agc.enabled, Some(false));
         assert_eq!(agc.max_age_secs, None);
+        let malformed_collections = r#"{
+            "worktree_auto_gc": {
+                "enabled": false,
+                "max_age_secs": [],
+                "dry_run": true,
+                "include_rebuild": {"future": false}
+            }
+        }"#;
+        let settings: RemoteSettings = serde_json::from_str(malformed_collections).unwrap();
+        let agc = settings
+            .worktree_auto_gc
+            .expect("malformed fields should not drop the policy");
+        assert_eq!(agc.enabled, Some(false));
+        assert_eq!(agc.dry_run, Some(true));
+        assert_eq!(agc.max_age_secs, None);
+        assert_eq!(agc.include_rebuild, None);
         let kind_partial = r#"{
             "worktree_auto_gc": {
                 "max_age_by_kind": {

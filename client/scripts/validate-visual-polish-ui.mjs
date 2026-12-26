@@ -28,6 +28,7 @@ writeFileSync(join(output, "run.json"), JSON.stringify({
 
 function geometry() {
   const rect = r => [r.x, r.y, r.width, r.height].map(value => Math.round(value * 100) / 100);
+  const presentationElement = element => !["STYLE", "SCRIPT", "LINK"].includes(element.tagName);
   const visible = e => {
     // Chromium can retain layout boxes below a closed <details> even though
     // its content is not painted. Never count those implementation details.
@@ -39,10 +40,13 @@ function geometry() {
   };
   const path = e => {
     if (e === document.body) return "body";
-    return path(e.parentElement) + "/" + e.tagName + ":" + [...e.parentElement.children].indexOf(e);
+    // Vite can add a module-proxy script on only one side of the comparison.
+    // Nodes excluded from capture must also stay out of sibling positions.
+    const siblings = [...e.parentElement.children].filter(presentationElement);
+    return path(e.parentElement) + "/" + e.tagName + ":" + siblings.indexOf(e);
   };
   return [...document.body.querySelectorAll("*")].filter(e => e instanceof HTMLElement
-    && !["STYLE", "SCRIPT", "LINK"].includes(e.tagName) && visible(e)).map(e => {
+    && presentationElement(e) && visible(e)).map(e => {
     const text = [...e.childNodes].filter(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim()).flatMap(n => {
       const range = document.createRange(); range.selectNodeContents(n);
       return [...range.getClientRects()].map(rect);

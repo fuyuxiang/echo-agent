@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import mermaid from "mermaid";
+import { Markdown } from "../Markdown";
 import { MarkdownPreMermaid } from "../MarkdownPreMermaid";
 import { normalizeStandaloneMermaidSvg } from "../mermaid-svg";
 
@@ -99,6 +100,86 @@ describe("Mermaid 图表预览", () => {
     rerender(<MarkdownPreMermaid content={graph} />);
     await screen.findByRole("button", { name: "放大预览图表" }, { timeout: 5000 });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("图表源码更新时先撤掉旧预览和下载，新图只使用当前源码", async () => {
+    const preview = vi.fn();
+    const download = vi.fn();
+    const latest = "flowchart TB\nA-->C";
+    const fresh = svg.replace("2400 400", "1200 600");
+    const { rerender } = render(<MarkdownPreMermaid content={graph} onPreviewMermaid={preview} onDownloadMermaid={download} />);
+    expect(await screen.findByRole("button", { name: "下载" })).toBeVisible();
+    type MermaidResult = Awaited<ReturnType<typeof mermaid.render>>;
+    let finish!: (value: MermaidResult) => void;
+    const pending = new Promise<MermaidResult>(resolve => { finish = resolve; });
+    vi.mocked(mermaid.render).mockReturnValueOnce(pending);
+    try {
+      rerender(<MarkdownPreMermaid content={latest} theme="dark" onPreviewMermaid={preview} onDownloadMermaid={download} />);
+      expect(await screen.findByText("正在渲染图表…")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "下载" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "放大" })).not.toBeInTheDocument();
+      await waitFor(() => expect(mermaid.render).toHaveBeenCalledTimes(2));
+    } finally {
+      await act(async () => { finish({ svg: fresh, diagramType: "flowchart-v2" }); });
+    }
+    fireEvent.click(await screen.findByRole("button", { name: "放大" }));
+    fireEvent.click(await screen.findByRole("button", { name: "下载" }));
+    const currentSvg = normalizeStandaloneMermaidSvg(fresh);
+    expect(preview).toHaveBeenCalledExactlyOnceWith(currentSvg, latest);
+    expect(download).toHaveBeenCalledExactlyOnceWith(currentSvg, latest);
+  });
+
+  it("旧图的保存状态和结果不会显示到新图", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const download = vi.fn(() => pending);
+    const latest = "flowchart LR\nA-->C";
+    const { rerender } = render(<MarkdownPreMermaid content={graph} onDownloadMermaid={download} />);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "下载" }));
+      expect(download).toHaveBeenCalledWith(standaloneSvg, graph);
+      rerender(<MarkdownPreMermaid content={latest} onDownloadMermaid={download} />);
+      await waitFor(() => expect(mermaid.render).toHaveBeenCalledTimes(2));
+      expect(await screen.findByTitle("下载 SVG")).toHaveTextContent("下载");
+      expect(screen.getByTitle("下载 SVG")).toBeDisabled();
+    } finally {
+      await act(async () => { finish(); });
+    }
+    expect(screen.queryByText("已提交下载")).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "下载" })).toBeEnabled();
+  });
+
+  it("真实 Markdown 更换主题和图表时仍按顺序等待原生保存", async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    let finish!: (value: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    vi.mocked(invoke).mockReturnValueOnce(pending).mockResolvedValue("/tmp/current-diagram.svg");
+    const latest = "flowchart TB\nA-->C";
+    const fresh = svg.replace("2400 400", "1200 600");
+    const markdown = (code: string) => ["```mermaid", code, "```"].join("\n");
+    const { rerender } = render(<Markdown>{markdown(graph)}</Markdown>);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "下载" }));
+      expect(invoke).toHaveBeenCalledExactlyOnceWith("export_text_file", {
+        suggestedName: "diagram.svg", extension: "svg", content: standaloneSvg,
+      });
+      vi.mocked(mermaid.render).mockResolvedValueOnce({ svg: fresh, diagramType: "flowchart-v2" });
+      rerender(<Markdown theme="dark">{markdown(latest)}</Markdown>);
+      const download = await screen.findByRole("button", { name: "下载" });
+      fireEvent.click(download);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(download).toBeDisabled();
+    } finally {
+      await act(async () => { finish("/tmp/previous-diagram.svg"); });
+    }
+    expect(screen.queryByText(/previous-diagram/)).not.toBeInTheDocument();
+    const download = await screen.findByRole("button", { name: "下载" });
+    expect(download).toBeEnabled();
+    fireEvent.click(download);
+    expect(invoke).toHaveBeenLastCalledWith("export_text_file", {
+      suggestedName: "diagram.svg", extension: "svg", content: normalizeStandaloneMermaidSvg(fresh),
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("已保存：/tmp/current-diagram.svg");
   });
 
   it("为独立 SVG 禁用 HTML 标签并固定中文字体，避免节点文字按不同字体计算宽度", async () => {

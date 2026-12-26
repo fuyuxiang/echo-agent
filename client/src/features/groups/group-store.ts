@@ -19,6 +19,9 @@ export interface GroupDraftOptions { targets: string[]; discussion: boolean; rep
 export type GroupSelectionResult = { group: Group } | { error: string } | undefined;
 interface GroupState {
   groups: Group[]; currentId: string | null; current: Group | null; error: string | null; loading: boolean;
+  selectionError: string | null;
+  snapshotChanges: ReadonlyMap<string, number | "deleted">;
+  directoryGeneration: number;
   drafts: Record<string, string>;
   outbox: Record<string, string>;
   requestId: (id: string, fingerprint: string) => string;
@@ -29,17 +32,34 @@ interface GroupState {
   retryCleanup: () => Promise<void>;
   forget: (id: string, sessionIds?: string[]) => boolean;
   remove: (id: string, stopWork: boolean) => Promise<void>;
-  refresh: () => Promise<void>;
-  select: (id: string | null, options?: { refreshIfPending?: boolean; validate?: (group: Group) => void }) => Promise<GroupSelectionResult>;
+  refresh: (changedIds?: readonly string[]) => Promise<void>;
+  select: (id: string | null, options?: {
+    refreshIfPending?: boolean;
+    assertCurrent?: () => void;
+    validate?: (group: Group) => void;
+  }) => Promise<GroupSelectionResult>;
   setDraft: (id: string, text: string) => void;
   draftOptions: (id: string) => GroupDraftOptions;
   setDraftOptions: (id: string, options: GroupDraftOptions) => void;
 }
+interface SelectionFallback {
+  group: Group;
+  error: string | null;
+  refreshRequested: boolean;
+}
 let listGeneration = 0, selectionGeneration = 0;
-let pendingSelection: { id: string; refreshRequested: boolean } | undefined;
+let pendingSelection: {
+  id: string;
+  refreshRequested: boolean;
+  restore?: SelectionFallback;
+} | undefined;
 const deletedGroups = new Set<string>();
 const pendingCleanup = new Map<string, string[]>();
 let cleanupRunning: Promise<void> | null = null;
+function availableFallback(fallback?: SelectionFallback): SelectionFallback | undefined {
+  return fallback && !deletedGroups.has(fallback.group.id) ? fallback : undefined;
+}
+
 const DRAFTS_KEY = "echoagent.group-drafts.v1";
 const OUTBOX_KEY = "echoagent.group-outbox.v1";
 function submissionFingerprint(value: string): string {
@@ -108,7 +128,8 @@ function restoreGroupDrafts() {
 }
 
 export const useGroupStore = create<GroupState>((set, get) => ({
-  groups: [], currentId: null, current: null, error: null, loading: false, cleanupError: null,
+  groups: [], currentId: null, current: null, error: null, selectionError: null, loading: false, cleanupError: null,
+  snapshotChanges: new Map(), directoryGeneration: 0,
   ...restoreGroupDrafts(),
   requestId: (id, fingerprint) => {
     if (deletedGroups.has(id)) throw new Error("专家团已删除，无法继续发送");
@@ -150,8 +171,18 @@ export const useGroupStore = create<GroupState>((set, get) => ({
     pendingCleanup.set(id, receipt);
     const writes = [writeDurable("echoagent.group-drafts.v1", drafts), writeDurable("echoagent.group-outbox.v1", outbox), writeDurable("echoagent.group-read.v3", readRevisions)];
     const selected = state.currentId === id;
-    if (selected) ++selectionGeneration;
-    set({ groups: state.groups.filter(g => g.id !== id), drafts, outbox, readRevisions, ...(selected ? { currentId: null, current: null, loading: false, error: null } : {}) });
+    const restore = selected && pendingSelection?.id === id ? availableFallback(pendingSelection.restore) : undefined;
+    if (selected) {
+      ++selectionGeneration;
+      pendingSelection = undefined;
+    }
+    const generation = selectionGeneration;
+    const snapshotChanges = new Map(state.snapshotChanges);
+    snapshotChanges.set(id, "deleted");
+    set({ groups: state.groups.filter(g => g.id !== id), drafts, outbox, readRevisions, snapshotChanges,
+      ...(selected ? { currentId: restore?.group.id ?? null, current: restore?.group ?? null, loading: false,
+        selectionError: restore?.error ?? null } : {}) });
+    if (restore?.refreshRequested && generation === selectionGeneration) void get().select(restore.group.id);
     for (const sid of [`group:${id}`, ...sessions]) {
       writes.push(saveDraftAttachments(sid, []));
       touchDraft(sid);
@@ -191,14 +222,27 @@ export const useGroupStore = create<GroupState>((set, get) => ({
     const result = await groupDelete(id, stopWork);
     get().forget(id, result.sessionIds);
   },
-  refresh: async () => {
+  refresh: async (changedIds = []) => {
     const generation = ++listGeneration;
+    const announced = new Set(changedIds.filter(id => !deletedGroups.has(id)));
+    if (announced.size) {
+      // The event carries the affected group independently of the directory reply.
+      set(state => {
+        const snapshotChanges = new Map(state.snapshotChanges);
+        for (const id of announced) snapshotChanges.set(id, generation);
+        return { snapshotChanges };
+      });
+    }
+    let groups: Group[];
     try {
-      const groups = await groupList();
+      groups = await groupList();
       if (!Array.isArray(groups)) throw new Error("专家团列表未返回有效数据，请稍后重试");
-      if (generation !== listGeneration) return;
-      set({ groups: groups.filter(group => !deletedGroups.has(group.id)), error: null });
-    } catch (error) { if (generation === listGeneration) set({ error: String(error).replace(/^Error:\s*/, "") }); }
+    } catch (error) {
+      if (generation === listGeneration) set({ error: String(error).replace(/^Error:\s*/, "") });
+      return;
+    }
+    if (generation !== listGeneration) return;
+    set({ groups: groups.filter(group => !deletedGroups.has(group.id)), error: null, directoryGeneration: generation });
   },
   select: async (id, options) => {
     if (id && deletedGroups.has(id)) return { error: "专家团已删除" };
@@ -206,17 +250,33 @@ export const useGroupStore = create<GroupState>((set, get) => ({
       pendingSelection.refreshRequested = true;
       return;
     }
-    const previousSelection = options?.validate ? get().current : null;
+    const previous = get();
+    const fallback = pendingSelection?.restore;
+    const stableSelection = previous.current ? {
+      group: previous.current,
+      error: previous.selectionError,
+      // Replacing an active read can discard a newer snapshot of the fallback.
+      refreshRequested: pendingSelection?.id === previous.current.id ||
+        Boolean(fallback?.group.id === previous.current.id && fallback.refreshRequested),
+    } : fallback;
+    const restore = options?.validate ? availableFallback(stableSelection) : undefined;
     const generation = ++selectionGeneration;
-    const selection = id ? { id, refreshRequested: false } : undefined;
+    const selection = id ? { id, refreshRequested: false, restore } : undefined;
     pendingSelection = selection;
-    set({ currentId: id, ...(get().current?.id === id ? {} : { current: null }), loading: !!id });
+    set({
+      currentId: id,
+      ...(previous.current?.id === id ? {} : { current: null }),
+      selectionError: id && previous.currentId === id ? previous.selectionError : null,
+      loading: !!id,
+    });
     if (!id) return;
+    let restoreRefreshId: string | undefined;
     try {
       const current = await groupSnapshot(id);
       if (deletedGroups.has(id)) return { error: "专家团已删除" };
       if (generation !== selectionGeneration) return;
       if (!current || current.id !== id || !Array.isArray(current.messages) || !Array.isArray(current.members)) throw new Error("专家团记录未返回有效数据，请稍后重试");
+      options?.assertCurrent?.();
       options?.validate?.(current);
       const previous = get().current;
       current.publicSeq ??= groupPublicSeq(current);
@@ -227,25 +287,35 @@ export const useGroupStore = create<GroupState>((set, get) => ({
           return old && JSON.stringify(old) === JSON.stringify(message) ? old : message;
         });
       }
-      set({ current, loading: false, error: null });
+      set({ current, loading: false, selectionError: null });
       return { group: current };
     } catch (cause) {
       if (deletedGroups.has(id)) return { error: "专家团已删除" };
       if (generation !== selectionGeneration) return;
       const error = String(cause).replace(/^Error:\s*/, "");
-      set({
-        loading: false,
-        error,
-        ...(options?.validate ? { current: previousSelection, currentId: previousSelection?.id ?? null } : {}),
-      });
+      if (options?.validate) {
+        const saved = availableFallback(restore);
+        const restoreId = saved?.group.id;
+        if (saved?.refreshRequested) restoreRefreshId = restoreId;
+        set({
+          loading: false,
+          current: saved?.group ?? null,
+          currentId: restoreId ?? null,
+          selectionError: restoreId === id ? error : saved?.error ?? null,
+        });
+      } else {
+        set({ loading: false, selectionError: error });
+      }
       return { error };
     } finally {
       if (pendingSelection === selection) {
         pendingSelection = undefined;
         // A change during a read may not be in that snapshot. Refresh after
         // the open has a result so live updates cannot supersede the open.
-        if (selection?.refreshRequested && selectionGeneration === generation && get().currentId === id) {
-          void get().select(id, { validate: options?.validate });
+        const refreshId = restoreRefreshId ?? (selection?.refreshRequested ? id : undefined);
+        if (refreshId && selectionGeneration === generation && get().currentId === refreshId) {
+          // Recheck access on live snapshots after the original navigation has completed.
+          void get().select(refreshId, { validate: refreshId === id ? options?.validate : undefined });
         }
       }
     }
@@ -273,6 +343,14 @@ export const useGroupStore = create<GroupState>((set, get) => ({
   },
 }));
 
+function refreshSelectedGroups(state: GroupState, changed?: ReadonlySet<string>) {
+  const fallback = pendingSelection?.restore;
+  if (fallback && (!changed || changed.has(fallback.group.id))) fallback.refreshRequested = true;
+  if (state.currentId && (!changed || changed.has(state.currentId))) {
+    void state.select(state.currentId, { refreshIfPending: true });
+  }
+}
+
 /** Mounted by App, so navigating away does not disconnect group updates. */
 export function useGroupEvents(ready: boolean) {
   useEffect(() => {
@@ -292,8 +370,8 @@ export function useGroupEvents(ready: boolean) {
         timer = undefined;
         if (closed) return;
         const state = useGroupStore.getState();
-        void state.refresh();
-        if (state.currentId && dirty.has(state.currentId)) void state.select(state.currentId, { refreshIfPending: true });
+        void state.refresh([...dirty]);
+        refreshSelectedGroups(state, dirty);
         dirty.clear();
       }, 100);
     }).then(stop => {
@@ -303,7 +381,7 @@ export function useGroupEvents(ready: boolean) {
       // permanently if the native side has no further events to deliver.
       const state = useGroupStore.getState();
       void state.refresh();
-      if (state.currentId) void state.select(state.currentId, { refreshIfPending: true });
+      refreshSelectedGroups(state);
     }).catch(async error => {
       if (closed) return;
       await useGroupStore.getState().refresh();

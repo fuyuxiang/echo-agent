@@ -918,12 +918,16 @@ mod tests {
     #[test]
     fn terminal_runs_inside_the_task_directory_and_reports_a_shell_exit() {
         let fixture = tempfile::tempdir().unwrap();
-        let cwd = fixture.path().canonicalize().unwrap();
-        let mut terminal = start_terminal(cwd.clone(), 90, 27, "/bin/sh".into()).unwrap();
-        // Keep the marker on its own line even when the interactive prompt shares the output line.
+        let workspace = fixture.path().join("workspace-".repeat(10));
+        std::fs::create_dir(&workspace).unwrap();
+        let cwd = workspace.canonicalize().unwrap();
+        // Leave room for the full path in one row, even under a long TMPDIR.
+        let columns = u16::try_from(cwd.as_os_str().as_encoded_bytes().len() + 2).unwrap();
+        let mut terminal = start_terminal(cwd.clone(), columns, 27, "/bin/sh".into()).unwrap();
+        // Put the working directory and completion marker on their own lines.
         terminal
             .input
-            .send(b"pwd\rprintf '\\nworkspace-terminal-check\\n'\rexit 7\r".to_vec())
+            .send(b"printf '\\n%s\\nworkspace-terminal-check\\n' \"$(pwd)\"\rexit 7\r".to_vec())
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
         loop {
@@ -936,11 +940,13 @@ mod tests {
             {
                 let cwd = cwd.to_string_lossy();
                 assert!(
-                    screen.contains(cwd.as_ref())
-                        || snapshot
-                            .scrollback
-                            .iter()
-                            .any(|line| line.contains(cwd.as_ref()))
+                    snapshot
+                        .screen
+                        .lines
+                        .iter()
+                        .chain(&snapshot.scrollback)
+                        .any(|line| line.trim_end() == cwd.as_ref()),
+                    "terminal did not report the exact working directory: {screen}"
                 );
                 break;
             }

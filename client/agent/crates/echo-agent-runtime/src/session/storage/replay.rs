@@ -379,6 +379,23 @@ pub fn stream_replay_updates_at_hinted<F: FnMut(ReplayedUpdate)>(
     hint: ReplayPathHint<'_>,
     mut f: F,
 ) -> std::io::Result<ReplayEmission> {
+    stream_replay_updates_at_hinted_with_metadata(session_id, echo_agent_home, hint, |update, _| {
+        f(update);
+    })
+}
+
+/// Stream the same records while preserving the original EchoAgent metadata.
+/// ACP metadata remains in its typed record. EchoAgent-only transcripts still
+/// return `ReplayEmission::Empty`.
+pub fn stream_replay_updates_at_hinted_with_metadata<F>(
+    session_id: &str,
+    echo_agent_home: &std::path::Path,
+    hint: ReplayPathHint<'_>,
+    mut f: F,
+) -> std::io::Result<ReplayEmission>
+where
+    F: FnMut(ReplayedUpdate, Option<serde_json::Value>),
+{
     let Some(updates_path) = resolve_replay_updates_path(session_id, echo_agent_home, hint)? else {
         return Ok(ReplayEmission::Empty);
     };
@@ -396,16 +413,16 @@ pub fn stream_replay_updates_at_hinted<F: FnMut(ReplayedUpdate)>(
                 let update = strip_context_wrappers(notif.update);
                 if let Some(update) = collapser.push(update) {
                     forwarded = true;
-                    f(ReplayedUpdate::Acp(update, notif.meta));
+                    f(ReplayedUpdate::Acp(update, notif.meta), None);
                 }
             }
-            Ok(SessionUpdate::EchoAgent(notif)) => f(ReplayedUpdate::EchoAgent(notif.update)),
+            Ok(SessionUpdate::EchoAgent(notif)) => f(ReplayedUpdate::EchoAgent(notif.update), notif.meta),
             Err(e) => tracing::debug!(error = %e, "skipping unparseable replay line"),
         }
     }
     for update in collapser.take_pending() {
         forwarded = true;
-        f(ReplayedUpdate::Acp(update, None));
+        f(ReplayedUpdate::Acp(update, None), None);
     }
     Ok(if forwarded {
         ReplayEmission::Emitted

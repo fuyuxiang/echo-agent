@@ -65,6 +65,15 @@ impl PtyChild {
         self.child.try_wait().ok().flatten().is_none()
     }
 
+    /// Read the exit code once the child exits, without blocking.
+    pub fn try_wait(&mut self) -> Result<Option<u32>> {
+        let status = self
+            .child
+            .try_wait()
+            .context("failed to check child exit")?;
+        Ok(status.map(|status| status.exit_code()))
+    }
+
     /// Get the child process ID.
     pub fn pid(&self) -> Option<u32> {
         self.child.process_id()

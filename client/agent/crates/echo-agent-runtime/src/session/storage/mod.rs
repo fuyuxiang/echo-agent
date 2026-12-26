@@ -1158,7 +1158,7 @@ pub use replay::load_updates_for_replay_at;
 pub use replay::{
     PreparedReplay, ReplayEmission, ReplayLookupFallback, ReplayPathHint, ReplayedUpdate,
     load_updates_for_replay, prepare_replay_lines, public_task_reply, replay_would_emit, stream_replay_updates_at,
-    stream_replay_updates_at_hinted,
+    stream_replay_updates_at_hinted, stream_replay_updates_at_hinted_with_metadata,
 };
 pub(crate) use replay::{
     ReplayToolCollapser, filter_delta_replay_lines, line_total_tokens, read_replay_segment,

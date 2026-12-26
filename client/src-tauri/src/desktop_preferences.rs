@@ -56,10 +56,14 @@ fn preferences_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn read_preferences(path: &Path) -> Result<DesktopPreferences, String> {
-    if !path.exists() {
-        return Ok(DesktopPreferences::default());
-    }
-    let payload = crate::shell_fs::read_regular_file_bounded(path, MAX_DESKTOP_PREFERENCES_BYTES)?;
+    let payload =
+        match crate::shell_fs::read_regular_file_bounded_io(path, MAX_DESKTOP_PREFERENCES_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(DesktopPreferences::default());
+            }
+            Err(error) => return Err(format!("读取失败：{error}")),
+        };
     serde_json::from_slice(&payload).map_err(|error| format!("无法解析桌面偏好设置：{error}"))
 }
 
@@ -115,7 +119,7 @@ pub(crate) fn set_automation_enabled(app: &AppHandle, enabled: bool) -> Result<(
 /// Returns true only once per installation and persists that decision before
 /// the native notification is displayed, preventing repeated notices.
 fn take_background_notice_at(path: &Path) -> Result<bool, String> {
-    let mut preferences = read_preferences(path).unwrap_or_default();
+    let mut preferences = read_preferences(path)?;
     if preferences.background_notice_shown {
         return Ok(false);
     }
@@ -241,5 +245,37 @@ mod tests {
         assert!(!take_background_notice_at(&path).unwrap());
         assert!(!read_preferences(&path).unwrap().close_to_tray);
         assert!(read_preferences(&path).unwrap().automation_enabled);
+    }
+    #[test]
+    fn background_notice_keeps_unreadable_preferences() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("desktop-preferences.json");
+        let bytes = b"{ \"closeToTray\": false, \"automationEnabled\": true, ";
+        std::fs::write(&path, bytes).unwrap();
+
+        assert!(take_background_notice_at(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn background_notice_initializes_only_absent_preferences() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("desktop-preferences.json");
+        assert!(take_background_notice_at(&path).unwrap());
+        assert!(read_preferences(&path).unwrap().background_notice_shown);
+        assert!(!take_background_notice_at(&path).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn background_notice_leaves_dangling_link_in_place() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("desktop-preferences.json");
+        let destination = temporary.path().join("not-present.json");
+        std::os::unix::fs::symlink(&destination, &path).unwrap();
+
+        assert!(take_background_notice_at(&path).is_err());
+        assert_eq!(std::fs::read_link(&path).unwrap(), destination);
+        assert!(!destination.exists());
     }
 }

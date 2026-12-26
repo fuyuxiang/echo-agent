@@ -6,6 +6,8 @@
 //! the target path is matched. A deeper `!whitelist` always wins over a
 //! shallower `ignore`, mirroring Git's precedence.
 
+use std::ffi::OsStr;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 /// Default ignore-file basenames consulted by the chain.
@@ -33,12 +35,26 @@ pub fn apply_nested_gitignore(
             break;
         }
         for name in ignore_files {
-            let ignore_path = current.join(name);
-            if !ignore_path.is_file() {
+            if Path::new(name).file_name() != Some(OsStr::new(name)) {
                 continue;
             }
+            let ignore_path = current.join(name);
+            let Ok(file) = crate::shell_fs::open_regular_file_no_follow(&ignore_path) else {
+                continue;
+            };
             let mut builder = ignore::gitignore::GitignoreBuilder::new(current);
-            let _ = builder.add(ignore_path);
+            for (index, line) in BufReader::new(file)
+                .lines()
+                .map_while(Result::ok)
+                .enumerate()
+            {
+                let line = if index == 0 {
+                    line.trim_start_matches('\u{feff}')
+                } else {
+                    &line
+                };
+                let _ = builder.add_line(None, line);
+            }
             if let Ok(matcher) = builder.build() {
                 // Build a path relative to the ignore file's directory so the
                 // matcher can apply its patterns correctly (absolute paths are
@@ -146,6 +162,46 @@ mod tests {
             root,
             &build,
             true,
+            DEFAULT_IGNORE_FILES
+        ));
+    }
+    #[test]
+    fn only_direct_basenames_are_read_as_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let item = root.join("visible.txt");
+        write(&item, "ordinary fixture");
+        let nested_rule = sub.join("rules.ignore");
+        write(&nested_rule, "visible.txt\n");
+        for rule in ["sub/rules.ignore", nested_rule.to_str().unwrap()] {
+            assert!(!apply_nested_gitignore(&root, &item, false, &[rule]));
+        }
+        write(&root.join("rules.ignore"), "\u{feff}visible.txt\r\n");
+        assert!(apply_nested_gitignore(
+            &root,
+            &item,
+            false,
+            &["rules.ignore"]
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_rule_files_are_not_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        let item = root.join("visible.txt");
+        write(&item, "ordinary fixture");
+        let rules = dir.path().join("fixture.ignore");
+        write(&rules, "visible.txt\n");
+        std::os::unix::fs::symlink(&rules, root.join(".ignore")).unwrap();
+        assert!(!apply_nested_gitignore(
+            &root,
+            &item,
+            false,
             DEFAULT_IGNORE_FILES
         ));
     }

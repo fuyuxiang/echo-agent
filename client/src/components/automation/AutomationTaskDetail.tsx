@@ -91,6 +91,9 @@ export function AutomationTaskDetail({
   const selected = selectedId === undefined ? runs[0] : runs.find(run => run.id === selectedId);
   const requestedRunMissing = selectedId !== undefined && !selected;
   const { result, error: resultError, loading, terminalResultLoaded, retry } = useRunPreview(selected);
+  const lastActivityAt = result?.progress?.lastActivityAt;
+  const lastActivity = typeof lastActivityAt === "number" ? new Date(lastActivityAt) : undefined;
+  const hasActivityTime = lastActivity !== undefined && Number.isFinite(lastActivity.getTime());
   const viewableResultId = terminalResultLoaded ? selected?.id : undefined;
   useEffect(() => {
     if (modalOpen || !viewableResultId || !onViewResult) return;
@@ -318,7 +321,7 @@ export function AutomationTaskDetail({
                 <span>已处理 {result.progress.completedTools + result.progress.failedTools}/{result.progress.totalTools} 项操作
                   {result.progress.failedTools > 0 ? ` · ${result.progress.failedTools} 项失败` : ""}</span>
                 {runBusy(selected) && result.progress.activeTool && <span>正在：{result.progress.activeTool}</span>}
-                {runBusy(selected) && result.progress.lastActivityAt && <span>最近进展：<time dateTime={new Date(result.progress.lastActivityAt).toISOString()}>{new Date(result.progress.lastActivityAt).toLocaleTimeString("zh-CN", { hour12: false })}</time></span>}
+                {runBusy(selected) && hasActivityTime && <span>最近进展：<time dateTime={lastActivity.toISOString()}>{lastActivity.toLocaleTimeString("zh-CN", { hour12: false })}</time></span>}
               </div>
             )}
             {runBusy(selected) && selected.sessionId && <p className="atm-task-detail__muted">执行内容自动更新，可查看实时过程。</p>}

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { documentText, normalizeDocument, type DocumentNode } from './document-model';
+import { normalizeDocument, type DocumentNode } from './document-model';
 import { ARTIFACT_CATALOG_EVENT } from './artifact-catalog';
 import type { DocumentExportReceipt } from './document-export';
 
@@ -295,9 +295,15 @@ export async function refreshDocumentEdit(context: DocumentEditContext): Promise
     throw new Error('文档当前无法编辑，请在工作区打开文档并检查状态后重试。');
   }
   if (context.selectedText && document.revision !== context.revision) {
-    const text = documentText(document.document);
-    const offset = text.indexOf(context.selectedText);
-    if (offset < 0 || text.indexOf(context.selectedText, offset + 1) >= 0) {
+    const { documentSelectionText } = await import('./document-editor-schema');
+    // Word preview selections can insert blank lines at table boundaries.
+    // Historical selections can also contain tabs. Compare once in the same
+    // representation so duplicated passages remain ambiguous.
+    const comparable = (text: string) => text.replace(/(?:\r\n?|\n|\t)+/g, '\n');
+    const text = comparable(documentSelectionText(document.document));
+    const selected = comparable(context.selectedText);
+    const offset = text.indexOf(selected);
+    if (offset < 0 || text.indexOf(selected, offset + 1) >= 0) {
       throw new Error('文档已更新，请在文档中重新选择内容后发送。');
     }
   }

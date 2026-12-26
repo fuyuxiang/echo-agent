@@ -7,13 +7,14 @@
  * 根目录取 cwd（会话工作区）。隐藏/构建目录已在后端过滤。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useStore } from "zustand";
 import { listDir, type DirEntry } from "@/lib/agent-client";
 import { detectPreviewKind } from "@/lib/file-kind";
 import { formatFileSize } from "@/lib/file-utils";
 import { ChevronRightIcon } from "@/foundation/components/Icon/icons";
 import { InlineRenameField } from "./InlineRenameField";
 import { FileTypeIcon } from "@/lib/file-type-icon";
-import { useFileTreeSelectionStore } from "@/stores/file-tree-selection-store";
+import { createFileTreeSelectionStore } from "@/stores/file-tree-selection-store";
 import { FixedSizeList, type FixedSizeListHandle } from "@/components/FixedSizeList";
 import { useElementSize } from "@/lib/use-element-size";
 
@@ -151,6 +152,7 @@ export function FileTreeView({
   const onExpandedPathsChangeRef = useRef(onExpandedPathsChange);
 
   const root = rootPath ?? "";
+  const selectionStore = useMemo(createFileTreeSelectionStore, [root]);
   const rootLoaded = loaded.has(root);
 
   useEffect(() => {
@@ -538,6 +540,7 @@ export function FileTreeView({
         depth={depth}
         tabbable={entry.path === tabStopPath}
         expanded={renderedExpanded}
+        selectionStore={selectionStore}
         selectedPath={selectedPath}
         selectedDirectoryPath={selectedDirectoryPath}
         cutPaths={cutPaths}
@@ -644,6 +647,7 @@ function TreeNode({
   depth,
   tabbable,
   expanded,
+  selectionStore,
   selectedPath,
   selectedDirectoryPath,
   cutPaths,
@@ -662,6 +666,7 @@ function TreeNode({
   depth: number;
   tabbable: boolean;
   expanded: Set<string>;
+  selectionStore: ReturnType<typeof createFileTreeSelectionStore>;
   selectedPath?: string;
   selectedDirectoryPath?: string;
   cutPaths?: Set<string>;
@@ -680,7 +685,7 @@ function TreeNode({
   const isExpanded = expanded.has(entry.path);
   const isSingleSelected =
     entry.path === selectedPath || (isDir && entry.path === selectedDirectoryPath);
-  const isMultiSelected = useFileTreeSelectionStore(
+  const isMultiSelected = useStore(selectionStore,
     (s) => s.selectedPaths.has(entry.path) || isSingleSelected,
   );
   const isCut = cutPaths?.has(entry.path) ?? false;
@@ -689,7 +694,7 @@ function TreeNode({
 
   const handleClick = (event: React.MouseEvent) => {
     if (isSymlink) return;
-    const sel = useFileTreeSelectionStore.getState();
+    const sel = selectionStore.getState();
     if (event.shiftKey) {
       if (sel.anchorPath && visiblePaths.length > 0) {
         sel.rangeSelect(visiblePaths, sel.anchorPath, entry.path);
@@ -717,14 +722,14 @@ function TreeNode({
         ? Math.min(visiblePaths.length - 1, index + 1)
         : Math.max(0, index - 1);
       const path = visiblePaths[nextIndex];
-      if (path) useFileTreeSelectionStore.getState().select([path], path);
+      if (path) selectionStore.getState().select([path], path);
       onFocusPath(path);
       return;
     }
     if (event.key === "Home" || event.key === "End") {
       event.preventDefault();
       const path = event.key === "Home" ? visiblePaths[0] : visiblePaths[visiblePaths.length - 1];
-      if (path) useFileTreeSelectionStore.getState().select([path], path);
+      if (path) selectionStore.getState().select([path], path);
       onFocusPath(path);
       return;
     }
@@ -805,7 +810,7 @@ function TreeNode({
           // SP4: file tree → Composer / AgentPane drag bridge. Carry the
           // (possibly multi-select) paths in our own MIME so receivers can
           // round-trip them without touching Tauri events.
-          const sel = useFileTreeSelectionStore.getState().selectedPaths;
+          const sel = selectionStore.getState().selectedPaths;
           const paths = sel.has(entry.path) ? [...sel] : [entry.path];
           event.dataTransfer.setData(
             "application/x-echo-paths",

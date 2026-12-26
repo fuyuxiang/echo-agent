@@ -70,6 +70,7 @@ pub const UI_KEYS: &[&str] = &[
     "echoagent.group-read.v1",
     "echoagent.group-outbox.v1",
     "echoagent.outbox.v1",
+    "echoagent.group-read.v3",
     "echoagent.draft-attachments.v1",
     "echoagent.draft-reply-quotes.v1",
     "echoagent.task-artifacts.v1",
@@ -3035,6 +3036,38 @@ pub fn backup_last_error() -> Result<Option<String>, String> {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn current_group_read_progress_and_legacy_snapshot_survive_restore() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let records = BTreeMap::from([
+            (
+                "echoagent.group-read.v1".into(),
+                r#"{"version":1,"data":{"legacy":4}}"#.into(),
+            ),
+            (
+                "echoagent.group-read.v3".into(),
+                r#"{"version":1,"data":{"current":18}}"#.into(),
+            ),
+        ]);
+        export(
+            source.path(),
+            source.path(),
+            &target.path().join("restore-pending.zip"),
+            records.clone(),
+        )
+        .unwrap();
+        apply_pending_at(target.path(), target.path()).unwrap();
+        let restored = read_restored_ui(target.path()).unwrap().unwrap();
+        assert_eq!(restored.len(), records.len());
+        for (key, raw) in records {
+            let expected: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let actual: serde_json::Value = serde_json::from_str(&restored[&key]).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
     #[test]
     fn overlay_without_automation_files_pauses_existing_target_work() {
         let source = tempfile::tempdir().unwrap();

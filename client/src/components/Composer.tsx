@@ -109,6 +109,7 @@ interface DraftSubmission {
   scopeEpoch: number;
   revision: number;
   localRevision: number;
+  attachmentPaths: string[];
 }
 
 function discardUnsentAttachments(paths: string[]) {
@@ -432,8 +433,9 @@ export function Composer({
   const updateAttachments = (
     next: string[] | ((previous: string[]) => string[]),
   ) => {
-    const value = typeof next === "function" ? next(attachmentsRef.current) : next;
-    if (value.length !== attachmentsRef.current.length || value.some((path, index) => path !== attachmentsRef.current[index])) {
+    const previous = attachmentsRef.current;
+    const value = typeof next === "function" ? next(previous) : next;
+    if (value.length !== previous.length || value.some((path, index) => path !== previous[index])) {
       localRevisionRef.current += 1;
     }
     attachmentsRef.current = value;
@@ -442,7 +444,7 @@ export function Composer({
       if (!retained.has(path)) attachmentSizesRef.current.delete(path);
     }
     setAttachments(value);
-    if (draftScopeRef.current !== undefined) saveDraftAttachments(draftScopeRef.current, value);
+    if (draftScopeRef.current !== undefined) saveDraftAttachments(draftScopeRef.current, value, previous);
   };
 
   /** Resolve missing sizes natively and only return a total for a stable list. */
@@ -1191,6 +1193,7 @@ export function Composer({
       scopeEpoch: scopeEpochRef.current,
       revision: draftScopeRef.current === undefined ? 0 : draftRevision(draftScopeRef.current),
       localRevision: localRevisionRef.current,
+      attachmentPaths: [...attachmentsRef.current],
     };
   };
 
@@ -1205,7 +1208,7 @@ export function Composer({
       // Consume only the submitted version. A new draft may reuse this scope
       // after navigation, even when its text happens to be identical.
       onDraftChange?.("");
-      if (scope !== undefined) saveDraftAttachments(scope, []);
+      if (scope !== undefined) saveDraftAttachments(scope, [], submission.attachmentPaths);
       return;
     }
     if (localRevisionRef.current !== submission.localRevision) return;

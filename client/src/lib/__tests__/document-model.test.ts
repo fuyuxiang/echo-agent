@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { documentText, documentToMarkdown, markdownToDocument, markdownDocumentLimitations, normalizeDocument } from '../document-model';
+import { documentText, markdownToDocument, markdownDocumentLimitations, normalizeDocument } from '../document-model';
 import { importDocxDocument } from '../docx-document';
 
 const xml='<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>家庭作息表</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>时间</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>儿童安排</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>6:30</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>起床</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>';
@@ -10,7 +10,6 @@ describe('editable document model',()=>{
     expect(doc.content?.[1].content?.[0]).toMatchObject({text:'儿童',marks:[{type:'bold'}]});
     expect(doc.content?.[2].content?.[1].content?.[0].content?.[0].content?.[0].text).toBe('6:30');
     expect(documentText(doc)).toContain('6:30\t起床');
-    expect(documentToMarkdown(doc)).toContain('| 6:30 | 起床 |');
   });
   it('keeps nested list order, code and empty paragraphs',()=>{
     const doc=markdownToDocument('- 第一条\n  - 子项\n- 第二条\n\n```text\na < b\n```');
@@ -46,6 +45,27 @@ describe('editable document model',()=>{
   it('reports lossy Markdown features while permitting ordinary content and literal code',()=>{
     expect(markdownDocumentLimitations('# 标题\n\n**正文**\n\n| 列 |\n| --- |\n| 值 |\n\n`$price$`\n\n```text\n![literal](x)\n```')).toEqual([]);
     expect(markdownDocumentLimitations('![架构](https://example.com/a.png)\n\n```mermaid\ngraph LR; A-->B\n```\n\n公式 \\(x+1\\)\n\n<div>内容</div>\n\n[结论](#结论)\n\n- [x] 已完成')).toEqual(expect.arrayContaining(['图片','Mermaid 图表','数学公式','HTML 内容','相对路径、页内或不支持的链接','任务复选框']));
+  });
+  it('distinguishes currency and code from math nested in a table', () => {
+    const currency = '预算 $5，命令 `echo $HOME`。\n\n门票 $5，**午餐** $10。';
+    expect(markdownDocumentLimitations(currency)).toEqual([]);
+    expect(markdownDocumentLimitations('环境变量 $PATH，运行 `echo $HOME`。')).toEqual([]);
+    const table = '| 列 |\n| --- |\n| $**x**+1$ |';
+    expect(markdownDocumentLimitations(table)).toContain('数学公式');
+    expect(markdownDocumentLimitations('公式 $2 + 3 $')).toContain('数学公式');
+    expect(markdownDocumentLimitations('公式 $2\\times 3 $')).toContain('数学公式');
+  });
+  it('keeps formatting around shell variables and recognizes an adjacent formula', () => {
+    const source = '环境变量 $HOME 与 **$PATH** 都会生效，`${USER}` 也可以用。';
+    expect(markdownDocumentLimitations(source)).toEqual([]);
+    const doc = markdownToDocument(source);
+    expect(documentText(doc)).toBe('环境变量 $HOME 与 $PATH 都会生效，${USER} 也可以用。');
+    expect(doc.content?.[0].content).toContainEqual({ type: 'text', text: '$PATH', marks: [{ type: 'bold' }] });
+    const withMath = '变量 ${HOME}，然后计算 $\\frac{x}{2}$。';
+    expect(markdownDocumentLimitations(withMath)).toEqual(['数学公式']);
+    expect(markdownToDocument(withMath).content?.[0].content).toContainEqual({ type: 'text', text: '$\\frac{x}{2}$' });
+    expect(markdownDocumentLimitations('合并变量 $HOME$PATH')).toEqual([]);
+    expect(markdownDocumentLimitations('重量 $x$kg')).toEqual(['数学公式']);
   });
   it('keeps paragraph boundaries within table cells',()=>{
     expect(documentText({type:'tableCell',content:[{type:'paragraph',content:[{type:'text',text:'第一段'}]},{type:'paragraph',content:[{type:'text',text:'第二段'}]}]})).toBe('第一段\n第二段');

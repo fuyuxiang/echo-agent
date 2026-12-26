@@ -83,6 +83,12 @@ describe("QueuePanel", () => {
       expect(screen.getByRole("button", { name: "立即发送" })).toBeDisabled();
       expect(useMessageQueueStore.getState().getQueue("s1")[0].text).toBe("原文");
     } finally { write.mockRestore(); }
+    const queue = useMessageQueueStore.getState();
+    const id = queue.getQueue("s1")[0].id;
+    act(() => {
+      expect(queue.claimNext("s1", "automatic")).toBeNull();
+      expect(queue.claimById("s1", id, "manual")).toBeNull();
+    });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(useMessageQueueStore.getState().getQueue("s1")[0].text).toBe("不能丢的修改");
@@ -305,6 +311,40 @@ describe("QueuePanel", () => {
     expect(useMessageQueueStore.getState().getQueue("s1")[0].text).toBe("原文");
     fireEvent.keyDown(edit, { key: "Enter" });
     expect(useMessageQueueStore.getState().getQueue("s1")[0].text).toBe("中文修改");
+  });
+
+  it("取消编辑释放当前条目，其他会话的认领不受影响", () => {
+    const queue = useMessageQueueStore.getState();
+    queue.enqueue("s1", "当前原文");
+    queue.enqueue("s1", "当前后项");
+    queue.enqueue("s2", "其他会话");
+    render(<QueuePanel sessionId="s1" />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑消息：当前原文" }));
+    const editor = screen.getByRole("textbox");
+    fireEvent.change(editor, { target: { value: "取消这次编辑" } });
+    act(() => {
+      expect(queue.claimNext("s1", "blocked")).toBeNull();
+      expect(queue.claimNext("s2", "another-session")?.text).toBe("其他会话");
+    });
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    act(() => expect(queue.claimNext("s1", "released")?.text).toBe("当前原文"));
+  });
+
+  it("离开未保存的编辑时保留原文并暂停该会话的队列", () => {
+    const queue = useMessageQueueStore.getState();
+    const first = queue.enqueue("s1", "已保存的原文");
+    queue.enqueue("s1", "后续已保存内容");
+    const { unmount } = render(<QueuePanel sessionId="s1" />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑消息：已保存的原文" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "尚未保存的文字" } });
+    unmount();
+    expect(queue.getQueue("s1")).toMatchObject([
+      { text: "已保存的原文", status: "paused" },
+      { text: "后续已保存内容", status: "paused" },
+    ]);
+    expect(queue.setStatus("s1", first, "queued")).toBe(true);
+    expect(queue.claimNext("s1", "manually-resumed")?.text).toBe("已保存的原文");
   });
 
   it("不同会话的发送等待互不阻塞，也不会被旧会话完成事件提前解除", async () => {

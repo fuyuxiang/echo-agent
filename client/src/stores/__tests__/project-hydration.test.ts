@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { projectsLoad, projectsSave } from "@/lib/agent-client";
 import { useSessionsStore } from "@/stores/sessions-store";
-import { hydrateProjectsFromBackend, useProjectsStore, type ProjectMeta } from "../projects-store";
+import { flushProjectPersistence, hydrateProjectsFromBackend, useProjectsStore, type ProjectMeta } from "../projects-store";
 
 vi.mock("@/lib/agent-client", () => ({
   projectsLoad: vi.fn().mockResolvedValue([]),
@@ -17,7 +17,7 @@ function project(id: string, name = id): ProjectMeta {
 
 describe("project hydration concurrency", () => {
   beforeEach(() => {
-    vi.mocked(projectsLoad).mockReset();
+    vi.mocked(projectsLoad).mockReset().mockResolvedValue([]);
     vi.mocked(projectsSave).mockReset().mockResolvedValue(undefined);
     localStorage.clear();
     useProjectsStore.setState({ projects: [project("p1")], persisting: false, persistError: null });
@@ -29,6 +29,9 @@ describe("project hydration concurrency", () => {
     const hydration = hydrateProjectsFromBackend();
     useProjectsStore.getState().rename("p1", "用户刚修改的名称");
     const added = useProjectsStore.getState().add({ name: "启动时新建" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(projectsSave).not.toHaveBeenCalled();
     resolve([project("p1", "磁盘旧名称"), project("backend-only")]);
     await hydration;
     expect(useProjectsStore.getState().projects).toEqual(expect.arrayContaining([
@@ -37,18 +40,79 @@ describe("project hydration concurrency", () => {
       expect.objectContaining({ id: "backend-only" }),
     ]));
     const calls = vi.mocked(projectsSave).mock.calls;
+    for (const [snapshot] of calls) {
+      expect(snapshot).toContainEqual(expect.objectContaining({ id: "backend-only" }));
+    }
     expect(calls[calls.length - 1]?.[0]).toEqual(useProjectsStore.getState().projects);
   });
 
-  it("启动读取期间删除的项目不会被后端旧快照复活", async () => {
-    let resolve!: (projects: ProjectMeta[]) => void;
-    vi.mocked(projectsLoad).mockReturnValue(new Promise((accept) => { resolve = accept; }));
-    const hydration = hydrateProjectsFromBackend();
-    const removal = useProjectsStore.getState().remove("p1");
-    resolve([project("p1"), project("backend-only")]);
-    await hydration;
-    await removal;
-    expect(useProjectsStore.getState().projects.map((item) => item.id)).toEqual(["backend-only"]);
+  it("恢复为空的后端目录不会被旧浏览器缓存回填", async () => {
+    vi.mocked(projectsLoad).mockResolvedValueOnce([]);
+    await hydrateProjectsFromBackend();
+    expect(useProjectsStore.getState().projects).toEqual([]);
+    expect(projectsSave).not.toHaveBeenCalled();
+  });
+
+  it("后端文件确实缺失时迁移旧项目缓存", async () => {
+    vi.mocked(projectsLoad).mockResolvedValueOnce(null);
+    await hydrateProjectsFromBackend();
+    expect(projectsSave).toHaveBeenCalledExactlyOnceWith([project("p1")]);
+  });
+
+  it.each([[false, false], [true, false], [false, true], [true, true]])("读取失败后重试合并本机编辑，先编辑：%s，存储已满：%s", async (editBeforeFailure, storageFull) => {
+    const storage = storageFull ? vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("存储已满", "QuotaExceededError");
+    }) : undefined;
+    try {
+      vi.mocked(projectsLoad).mockRejectedValueOnce(new Error("暂时无法读取项目目录"));
+      const hydration = hydrateProjectsFromBackend();
+      if (editBeforeFailure) useProjectsStore.getState().rename("p1", "本机改名");
+      await expect(hydration).rejects.toThrow("暂时无法读取项目目录");
+      if (!editBeforeFailure) useProjectsStore.getState().rename("p1", "本机改名");
+      await expect(flushProjectPersistence()).rejects.toThrow("暂时无法读取项目目录");
+      expect(projectsSave).not.toHaveBeenCalled();
+      if (storageFull) expect(localStorage.getItem("echoagent.projects.pending-backend-sync")).toBeNull();
+
+      vi.mocked(projectsLoad).mockRejectedValueOnce(new Error("项目目录仍不可读"));
+      await expect(useProjectsStore.getState().retryPersist()).rejects.toThrow("项目目录仍不可读");
+      expect(useProjectsStore.getState().projects[0].name).toBe("本机改名");
+
+      vi.mocked(projectsLoad).mockResolvedValueOnce([
+        { ...project("p1"), instructions: "后端已有指令" }, project("durable-only"),
+      ]);
+      await useProjectsStore.getState().retryPersist();
+      expect(projectsSave).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ id: "p1", name: "本机改名", instructions: "后端已有指令" }),
+        expect.objectContaining({ id: "durable-only" }),
+      ]);
+    } finally {
+      storage?.mockRestore();
+    }
+  });
+
+  it.each([false, true])("启动读取期间先改名再删除，首次移除项目的写入携带清理标记，存储已满：%s", async (storageFull) => {
+    const storage = storageFull ? vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("存储已满", "QuotaExceededError");
+    }) : undefined;
+    try {
+      const initial = [project("p1"), project("p2")];
+      useProjectsStore.setState({ projects: initial });
+      let resolve!: (projects: ProjectMeta[]) => void;
+      vi.mocked(projectsLoad).mockReturnValue(new Promise((accept) => { resolve = accept; }));
+      const hydration = hydrateProjectsFromBackend();
+      useProjectsStore.getState().rename("p2", "已改名");
+      const removal = useProjectsStore.getState().remove("p1");
+      resolve([...initial, project("backend-only")]);
+      await Promise.all([hydration, removal]);
+      const firstRemoval = vi.mocked(projectsSave).mock.calls.find(([snapshot]) =>
+        !snapshot.some(item => (item as ProjectMeta).id === "p1"));
+      expect(firstRemoval?.[2]).toEqual(["p1"]);
+      expect(useProjectsStore.getState().projects).toMatchObject([
+        { id: "p2", name: "已改名" }, { id: "backend-only" },
+      ]);
+    } finally {
+      storage?.mockRestore();
+    }
   });
 
   it("恢复待同步的项目删除后清理本机草稿并保留组织讨论草稿", async () => {
@@ -93,13 +157,11 @@ describe("project hydration concurrency", () => {
     let finish!: () => void;
     vi.mocked(projectsSave).mockImplementationOnce(() => new Promise((accept) => { finish = accept; }));
     const hydration = hydrateProjectsFromBackend();
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(projectsSave).toHaveBeenCalledTimes(1));
     useProjectsStore.getState().add({ name: "同步期间新建" });
     finish();
     await hydration;
-    await Promise.resolve();
-    await Promise.resolve();
+    await flushProjectPersistence();
     const calls = vi.mocked(projectsSave).mock.calls;
     expect(calls[calls.length - 1]?.[0]).toEqual(useProjectsStore.getState().projects);
   });

@@ -755,7 +755,8 @@ Object.assign(window, {
         case "work_backup_link_folder":
           if (args.projectId !== "site" || args.cwd !== "/review/site") throw new Error("Incorrect project or folder");
           return;
-        case "projects_load": return [];
+        case "projects_load":
+        case "projects_load_if_present": return [];
         case "backup_has_deferred_ui":
         case "backup_has_legacy_ui": return false;
         case "filesystem_pick_files":

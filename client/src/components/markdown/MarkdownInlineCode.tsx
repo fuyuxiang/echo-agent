@@ -12,14 +12,15 @@ type Props = {
   openCodeLink?: MarkdownConfig["openCodeLink"];
   openFilePreview?: MarkdownConfig["openFilePreview"];
   requestId?: string;
+  cwd?: string;
   renderPathIcon?: MarkdownConfig["renderInlineCodePathIcon"];
 };
 
 const resolvedTypeCache = new Map<string, PathType>();
 const resolvingPromiseCache = new Map<string, Promise<PathType>>();
 
-function getCacheKey(requestId: string, code: string) {
-  return `${requestId}:${code}`;
+function getCacheKey(requestId: string, cwd: string | undefined, code: string) {
+  return JSON.stringify([requestId, cwd, code]);
 }
 
 function childrenToCode(children: ReactNode): string {
@@ -39,6 +40,7 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
   openCodeLink,
   openFilePreview,
   requestId,
+  cwd,
   renderPathIcon,
 }: Props) {
   const code = useMemo(() => rawCode ?? childrenToCode(children), [rawCode, children]);
@@ -50,41 +52,37 @@ export const MarkdownInlineCode = memo(function MarkdownInlineCode({
   const previewFile = openFilePreview?.(pathDetection.purePath || code);
   const canPreviewFile = Boolean(previewFile);
 
-  const cacheKey = requestId ? getCacheKey(requestId, code) : "";
-  const [resolvedType, setResolvedType] = useState<PathType | undefined>(() => {
-    if (cacheKey) return resolvedTypeCache.get(cacheKey);
-    return undefined;
-  });
+  const cacheKey = requestId ? getCacheKey(requestId, cwd, code) : "";
+  const [resolution, setResolution] = useState<{ key: string; type: PathType }>();
+  const resolvedType = resolution?.key === cacheKey ? resolution.type : resolvedTypeCache.get(cacheKey);
 
   useEffect(() => {
     if (canPreviewFile || !resolveCode || !requestId || !pathDetection.isPath) return;
-    const key = getCacheKey(requestId, code);
-    const cached = resolvedTypeCache.get(key);
+    const cached = resolvedTypeCache.get(cacheKey);
     if (cached !== undefined) {
-      setResolvedType(cached);
+      setResolution({ key: cacheKey, type: cached });
       return;
     }
-    const existing = resolvingPromiseCache.get(key);
-    if (existing) {
-      existing.then(setResolvedType);
-      return;
+
+    let pending = resolvingPromiseCache.get(cacheKey);
+    if (!pending) {
+      pending = Promise.resolve()
+        .then(() => resolveCode(requestId, code))
+        .catch(() => "unknown" as const)
+        .then(type => {
+          resolvedTypeCache.set(cacheKey, type);
+          resolvingPromiseCache.delete(cacheKey);
+          return type;
+        });
+      resolvingPromiseCache.set(cacheKey, pending);
     }
-    const promise = resolveCode(requestId, code)
-      .then((result) => {
-        resolvedTypeCache.set(key, result);
-        resolvingPromiseCache.delete(key);
-        setResolvedType(result);
-        return result;
-      })
-      .catch(() => {
-        const fallback: PathType = "unknown";
-        resolvedTypeCache.set(key, fallback);
-        resolvingPromiseCache.delete(key);
-        setResolvedType(fallback);
-        return fallback;
-      });
-    resolvingPromiseCache.set(key, promise);
-  }, [canPreviewFile, resolveCode, requestId, code, pathDetection.isPath]);
+
+    let subscribed = true;
+    void pending.then(type => {
+      if (subscribed) setResolution({ key: cacheKey, type });
+    });
+    return () => { subscribed = false; };
+  }, [canPreviewFile, resolveCode, requestId, code, pathDetection.isPath, cacheKey]);
 
   // Heuristic highlight when no async resolver is provided but path handler exists
   const heuristicType = pathDetection.isPath ? pathDetection.type : undefined;

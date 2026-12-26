@@ -19,6 +19,18 @@ function shouldSplitUrl(
   href: string,
   linkText: string,
 ): { correctUrl: string; extraText: string } | null {
+  if (/%[\da-f]{2}/i.test(linkText)) {
+    const extraText = linkText.match(/[^\x00-\x7F]+$/u)?.[0];
+    if (!extraText) return null;
+    try {
+      const encodedSuffix = encodeURI(extraText);
+      // Preserve authored percent escapes and strip only the appended prose.
+      if (href.endsWith(encodedSuffix)) return { correctUrl: href.slice(0, -encodedSuffix.length), extraText };
+    } catch {
+      // An unpaired UTF-16 surrogate cannot be encoded as a URI.
+    }
+    return null;
+  }
   let decodedHref = href;
   try {
     decodedHref = decodeURIComponent(href);
@@ -45,11 +57,6 @@ function shouldSplitUrl(
     } catch {
       return { correctUrl: cleanBaseUrl, extraText: extra };
     }
-  }
-
-  if (!hasNonASCII(baseUrl) && hasNonASCII(pathPart)) {
-    // Keep non-ASCII path segments (many real URLs are valid); only strip
-    // trailing glued CJK when link text overruns the href.
   }
 
   if (hasNonASCII(pathPart)) {
@@ -84,13 +91,18 @@ function shouldSplitUrl(
  * out of the <a> into a following text node.
  */
 export function rehypeFixAutolinkBoundary() {
-  return (tree: Root) => {
+  return (tree: Root, file: { toString: () => string }) => {
+    const source = String(file);
     visit(tree, "element", (node: Element, index, parent) => {
       if (node.tagName !== "a" || !parent || index === undefined) return;
+      const offset = node.position?.start.offset;
+      // Authored links, references and angle-bracket links already specify an exact URL.
+      if (offset !== undefined && (source[offset] === "[" || source[offset] === "<")) return;
       const href = node.properties?.href;
       if (typeof href !== "string" || !href) return;
 
-      const splitResult = shouldSplitUrl(href, extractTextContent(node));
+      const label = extractTextContent(node);
+      const splitResult = shouldSplitUrl(href, label);
       if (!splitResult) return;
 
       node.properties = { ...node.properties, href: splitResult.correctUrl };

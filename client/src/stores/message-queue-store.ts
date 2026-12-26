@@ -17,6 +17,7 @@ import { isRetiredQueueRow } from "@/lib/legacy-workspace";
 export type QueueItemStatus = "queued" | "paused" | "sending" | "accepted";
 type EditableQueueItemStatus = "queued" | "paused";
 export type SendingSettlement = "consume" | "retry";
+export type FinishQueueEdit = (abandoned?: boolean) => void;
 
 /** Accepted prompts remain internally owned until completion, but are no longer pending sends. */
 export function isQueueItemInFlight(item: QueueItem): boolean {
@@ -67,6 +68,9 @@ interface QueueState {
     pendingConversationEdit?: PendingConversationEdit, editTarget?: ConversationEditTarget, replyQuotes?: ReplyQuote[]) => string;
   /** 编辑某条文本。 */
   update: (sessionId: string, id: string, text: string, attachments?: string[]) => boolean;
+  /** Keep an open inline editor on the renderer side of the admission boundary. */
+  beginEdit: (sessionId: string, id: string) => FinishQueueEdit | undefined;
+  pauseAutomaticAdvanceForEdit: (sessionId: string) => boolean;
   /** 删除某条。 */
   remove: (sessionId: string, id: string) => boolean;
   /** Move an undispatched edit to its newly created conversation in one write. */
@@ -107,6 +111,19 @@ const newId = () =>
 /** 安全读写:返回队列的可变副本,缺省为空数组。 */
 function queueOf(map: QueueMap, sessionId: string): QueueItem[] {
   return map[sessionId] ?? [];
+}
+
+type QueueEditor = { pausesSession: boolean };
+const openEditors = new Map<string, Map<string, QueueEditor>>();
+const QUEUE_EDITING_PAUSE_MESSAGE = "队列消息正在编辑。请保存或取消编辑，再按顺序恢复发送。";
+
+function nextQueuedIndex(queue: QueueItem[]): number {
+  return queue.findIndex((item) => item.status === "queued" && !item.pendingConversationEdit && !item.editTarget);
+}
+
+function editBlocksClaim(sessionId: string, id: string): boolean {
+  const editors = openEditors.get(sessionId);
+  return !!editors && (editors.has(id) || [...editors.values()].some((editor) => editor.pausesSession));
 }
 
 const OUTBOX_KEY = "echoagent.outbox.v1";
@@ -171,6 +188,34 @@ function commitQueues(queues: QueueMap, set: (state: { queues: QueueMap }) => vo
 
 export const useMessageQueueStore = create<QueueState>((set, get) => ({
   queues: restoredQueues(),
+  beginEdit: (sessionId, id) => {
+    const item = queueOf(get().queues, sessionId).find((row) => row.id === id);
+    if (!item || isQueueItemInFlight(item)) return;
+    const editors = openEditors.get(sessionId) ?? new Map<string, QueueEditor>();
+    if (editors.has(id)) return;
+    const owner = { pausesSession: false };
+    editors.set(id, owner);
+    openEditors.set(sessionId, editors);
+    return (abandoned = false) => {
+      if (editors.get(id) !== owner) return;
+      if (abandoned && queueOf(get().queues, sessionId).some((row) => row.id === id
+        && (row.status === "queued" || owner.pausesSession))) {
+        get().pauseQueued(sessionId, QUEUE_EDITING_PAUSE_MESSAGE);
+      }
+      editors.delete(id);
+      if (editors.size === 0 && openEditors.get(sessionId) === editors) openEditors.delete(sessionId);
+    };
+  },
+  pauseAutomaticAdvanceForEdit: (sessionId) => {
+    const queue = queueOf(get().queues, sessionId);
+    const index = nextQueuedIndex(queue);
+    if (index === -1 || !editBlocksClaim(sessionId, queue[index].id)) return false;
+    const editor = openEditors.get(sessionId)?.get(queue[index].id);
+    // Once this editor pauses continuation, restoring a later row alone cannot bypass it.
+    if (editor) editor.pausesSession = true;
+    get().pauseQueued(sessionId, QUEUE_EDITING_PAUSE_MESSAGE);
+    return true;
+  },
   enqueue: (sessionId, text, attachments = [], documentEdit, status = "queued", pendingConversationEdit, editTarget, replyQuotes) => {
     if (sessionId.startsWith("coding:")) throw new Error("旧版队列已归档");
     if (documentEdit && documentEdit.sessionId !== sessionId) throw new Error("文档修改上下文与任务不一致");
@@ -249,8 +294,8 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     let claimed: QueueItem | null = null;
     set((s) => {
       const q = queueOf(s.queues, sessionId);
-      const idx = q.findIndex((it) => it.status === "queued" && !it.pendingConversationEdit && !it.editTarget);
-      if (idx === -1) return s;
+      const idx = nextQueuedIndex(q);
+      if (idx === -1 || editBlocksClaim(sessionId, q[idx].id)) return s;
       const next = [...q];
       claimed = { ...next[idx], status: "sending", ...(promptId ? { promptId } : {}) };
       next[idx] = claimed;
@@ -265,7 +310,7 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
       const q = queueOf(s.queues, sessionId);
       const idx = q.findIndex((it) => it.id === id && it.status === status && !it.pendingConversationEdit
         && (!it.editTarget || it.recovery !== "uncertain" && it.recovery !== "failed"));
-      if (idx === -1) return s;
+      if (idx === -1 || editBlocksClaim(sessionId, q[idx].id)) return s;
       const next = [...q];
       claimed = { ...next[idx], status: "sending", promptId };
       next[idx] = claimed;

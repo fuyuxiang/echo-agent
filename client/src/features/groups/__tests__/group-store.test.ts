@@ -68,7 +68,7 @@ describe("专家团状态与路由", () => {
     expect(useGroupStore.getState().groups[0].id).toBe("previous");
     expect(useGroupStore.getState().error).toContain("有效数据");
   });
-  beforeEach(() => { vi.resetAllMocks(); useGroupStore.setState({ groups: [], current: null, currentId: null, error: null, drafts: {}, outbox: {} }); });
+  beforeEach(() => { vi.resetAllMocks(); useGroupStore.setState({ groups: [], current: null, currentId: null, error: null, selectionError: null, snapshotChanges: new Map(), drafts: {}, outbox: {} }); });
   it("流式快照沿用未变化的历史消息，避免重复渲染正文", async () => {
     const first = {...group("a"), messages: [{id:"m",seq:1,text:"已完成的历史消息",attachments:[],toolCalls:[],memberId:null,kind:"user",createdAt:0,workId:null,replyTo:null}] as Group["messages"]};
     vi.mocked(groupSnapshot).mockResolvedValueOnce(first).mockResolvedValueOnce(structuredClone(first));
@@ -90,6 +90,83 @@ describe("专家团状态与路由", () => {
     const a = useGroupStore.getState().select("a"), b = useGroupStore.getState().select("b");
     pending[1](group("b")); await b; pending[0](group("a")); await a;
     expect(useGroupStore.getState().current?.id).toBe("b");
+  });
+  it("打开后的补读继续验证访问权限，仅在首次选择时检查导航", async () => {
+    const original = group("refresh-after-open");
+    const updated = { ...original, revision: 2 };
+    let finishOpen!: (snapshot: Group) => void;
+    vi.mocked(groupSnapshot)
+      .mockImplementationOnce(() => new Promise(resolve => { finishOpen = resolve; }))
+      .mockResolvedValueOnce(updated);
+    const assertCurrent = vi.fn();
+    const validate = vi.fn();
+    const store = useGroupStore.getState();
+    const opening = store.select(original.id, { assertCurrent, validate });
+    await store.select(original.id, { refreshIfPending: true });
+    finishOpen(original);
+    expect(await opening).toEqual({ group: original });
+    await waitFor(() => expect(useGroupStore.getState().current).toMatchObject({ revision: 2 }));
+    expect(assertCurrent).toHaveBeenCalledOnce();
+    expect(validate.mock.calls).toEqual([[original], [updated]]);
+  });
+  it.each(["new-group", "original-group"])("并行导航失败后恢复最后已打开的专家团（%s）", async target => {
+    const store = useGroupStore.getState();
+    const initial = group("original-group");
+    vi.mocked(groupSnapshot).mockResolvedValueOnce(initial);
+    await store.select(initial.id);
+    const failures: Array<(reason: Error) => void> = [];
+    vi.mocked(groupSnapshot).mockImplementation(() => new Promise((_, reject) => { failures.push(reject); }));
+    const validate = vi.fn();
+    const earlier = store.select("other-group", { validate });
+    const latest = store.select(target, { validate });
+
+    failures[1](new Error("最新读取失败"));
+    expect(await latest).toEqual({ error: "最新读取失败" });
+    failures[0](new Error("旧读取失败"));
+    expect(await earlier).toBeUndefined();
+
+    const selected = useGroupStore.getState();
+    expect(selected.currentId).toBe(initial.id);
+    expect(selected.current).toBe(initial);
+    expect(selected.selectionError).toBe(target === initial.id ? "最新读取失败" : null);
+  });
+  it.each(["failed", "deleted"] as const)("目标群打开%s时恢复原群并补读等待期间的更新", async outcome => {
+    const original = group(`rollback-${outcome}`);
+    const target = group(`pending-${outcome}`);
+    const latest = { ...original, revision: 2 };
+    let onChanged!: Parameters<typeof onGroupChanged>[0];
+    vi.mocked(onGroupChanged).mockImplementation(async listener => { onChanged = listener; return () => {}; });
+    vi.mocked(invoke).mockResolvedValue([]);
+    vi.mocked(groupList).mockResolvedValue([original, target]);
+    vi.mocked(groupSnapshot).mockResolvedValue(original);
+    renderHook(() => useGroupEvents(true));
+    const store = useGroupStore.getState();
+    await waitFor(() => expect(useGroupStore.getState().groups).toHaveLength(2));
+    await store.select(original.id);
+
+    let finish!: (group: Group) => void;
+    let fail!: (error: Error) => void;
+    vi.mocked(groupSnapshot).mockImplementation(id => id === target.id
+      ? new Promise((resolve, reject) => { finish = resolve; fail = reject; })
+      : Promise.resolve(latest));
+    const opening = store.select(target.id, { validate: vi.fn() });
+    vi.mocked(groupList).mockResolvedValue([latest, target]);
+    onChanged(original.id);
+    await waitFor(() => expect(useGroupStore.getState().groups[0].revision).toBe(2));
+    expect(vi.mocked(groupSnapshot).mock.calls.filter(([id]) => id === original.id)).toHaveLength(1);
+    if (outcome === "deleted") {
+      onChanged(target.id, true);
+      finish(target);
+      expect(await opening).toEqual({ error: "专家团已删除" });
+    } else {
+      fail(new Error("目标读取失败"));
+      expect(await opening).toEqual({ error: "目标读取失败" });
+    }
+
+    await waitFor(() => expect(useGroupStore.getState().current).toMatchObject({ id: original.id, revision: 2 }));
+    expect(useGroupStore.getState().currentId).toBe(original.id);
+    expect(useGroupStore.getState().selectionError).toBeNull();
+    expect(vi.mocked(groupSnapshot).mock.calls.filter(([id]) => id === original.id)).toHaveLength(2);
   });
   it("已删除专家团的迟到导航不取消另一个正在加载的专家团", async () => {
     const store = useGroupStore.getState();
@@ -116,7 +193,41 @@ describe("专家团状态与路由", () => {
   it("刷新失败保留上次成功的专家团记录", async () => {
     vi.mocked(groupSnapshot).mockResolvedValueOnce(group("a")).mockRejectedValueOnce(new Error("暂时离线"));
     await useGroupStore.getState().select("a"); await useGroupStore.getState().select("a");
-    expect(useGroupStore.getState().current?.name).toBe("a"); expect(useGroupStore.getState().error).toContain("暂时离线");
+    expect(useGroupStore.getState().current?.name).toBe("a"); expect(useGroupStore.getState().selectionError).toContain("暂时离线");
+  });
+  it.each(["snapshot", "directory"] as const)("目录与已选记录并发读取时保留记录错误（%s 先返回）", async first => {
+    const store = useGroupStore.getState();
+    const original = group("parallel-selection");
+    const latest = { ...original, revision: 2 };
+    vi.mocked(groupSnapshot).mockResolvedValueOnce(original);
+    await store.select(original.id);
+
+    let finishDirectory!: (groups: Group[]) => void;
+    let failSnapshot!: (error: Error) => void;
+    vi.mocked(groupList).mockImplementationOnce(() => new Promise(resolve => { finishDirectory = resolve; }));
+    vi.mocked(groupSnapshot).mockImplementationOnce(() => new Promise((_, reject) => { failSnapshot = reject; }));
+    const directory = store.refresh();
+    const selection = store.select(original.id);
+    if (first === "snapshot") {
+      failSnapshot(new Error("合成快照读取失败"));
+      await selection;
+      finishDirectory([latest]);
+    } else {
+      finishDirectory([latest]);
+      await directory;
+      failSnapshot(new Error("合成快照读取失败"));
+    }
+    await Promise.all([selection, directory]);
+
+    expect(useGroupStore.getState().current?.revision).toBe(1);
+    expect(useGroupStore.getState().groups[0].revision).toBe(2);
+    expect(useGroupStore.getState().selectionError).toBe("合成快照读取失败");
+    expect(useGroupStore.getState().error).toBeNull();
+
+    vi.mocked(groupSnapshot).mockResolvedValueOnce(latest);
+    await store.select(original.id);
+    expect(useGroupStore.getState().current?.revision).toBe(2);
+    expect(useGroupStore.getState().selectionError).toBeNull();
   });
   it("目录刷新不会把用户带离当前专家团", async () => { useGroupStore.setState({ currentId: "a", current: group("a") }); vi.mocked(groupList).mockResolvedValue([group("b")]); await useGroupStore.getState().refresh(); expect(useGroupStore.getState().currentId).toBe("a"); });
   it("状态不能把等待确认的执行误报为完成", () => { const g = group("a"); g.works = [{ id: "w", status: "uncertain" }] as Group["works"]; expect(groupStatus(g)).toBe("需要检查"); });

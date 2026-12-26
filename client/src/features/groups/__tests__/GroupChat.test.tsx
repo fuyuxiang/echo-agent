@@ -39,6 +39,98 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+function historyReply(id: string, seq: number, text: string): Group["messages"][number] {
+  return { ...group.messages[0], id, seq, text };
+}
+
+it.each(["搜索群消息", "关闭搜索"])("用%s关闭查找后恢复消息和已读进度", async closeLabel => {
+  const current = {
+    ...structuredClone(group),
+    publicSeq: 2,
+    messages: [historyReply("search-match", 1, "查找命中"), historyReply("older-message", 2, "其它历史消息")],
+  };
+  useGroupStore.setState({ current, readRevisions: {} });
+  render(<ProjectGroup />);
+  expect(useGroupStore.getState().readRevisions[group.id]).toBe(2);
+  fireEvent.click(screen.getByRole("button", { name: "搜索群消息" }));
+  const search = screen.getByRole("textbox", { name: "搜索讨论消息" });
+  fireEvent.change(search, { target: { value: "查找命中" } });
+  expect(document.getElementById("group-message-older-message")).not.toBeInTheDocument();
+
+  await act(async () => {
+    useGroupStore.setState({
+      current: { ...current, revision: 2, publicSeq: 3, messages: [...current.messages, historyReply("new-message", 3, "新消息")] },
+    });
+  });
+  expect(useGroupStore.getState().readRevisions[group.id]).toBe(2);
+  expect(screen.getByRole("button", { name: "查看新消息 ↓" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: closeLabel }));
+
+  expect(search).not.toBeInTheDocument();
+  expect(document.getElementById("group-message-older-message")).toBeInTheDocument();
+  expect(document.getElementById("group-message-new-message")).toBeInTheDocument();
+  expect(useGroupStore.getState().readRevisions[group.id]).toBe(3);
+  expect(screen.queryByRole("button", { name: "查看新消息 ↓" })).not.toBeInTheDocument();
+});
+
+it("查找期间加载较早的匹配项不暂停正常消息跟随", async () => {
+  const current = { ...structuredClone(group), publicSeq: 151,
+    messages: Array.from({ length: 151 }, (_, index) => ({
+      ...historyReply(`match-${index}`, index + 1, "查找命中"), kind: "user",
+    })) };
+  useGroupStore.setState({ current, readRevisions: {} });
+  render(<ProjectGroup />);
+  fireEvent.click(screen.getByRole("button", { name: "搜索群消息" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索讨论消息" }), { target: { value: "查找命中" } });
+  fireEvent.click(screen.getByRole("button", { name: "加载更早消息（1 条）" }));
+  expect(document.getElementById("group-message-match-0")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "关闭搜索" }));
+
+  const arrival = { ...historyReply("latest-message", 152, "新的消息"), kind: "user" };
+  await act(async () => { useGroupStore.setState({ current: { ...current, revision: 2, publicSeq: 152,
+    messages: [...current.messages, arrival] } }); });
+  expect(document.getElementById("group-message-latest-message")).toBeInTheDocument();
+  expect(useGroupStore.getState().readRevisions[group.id]).toBe(152);
+  expect(screen.queryByRole("button", { name: "查看新消息 ↓" })).not.toBeInTheDocument();
+});
+
+it("已打开的工具详情随同一工作更新并在记录移除后返回列表", async () => {
+  const work: Group["works"][number] = {
+    id: "work", rootId: "root", parentId: null, continuationOf: null, memberId: "e", prompt: "读取示例",
+    status: "running", discussion: false, sessionId: "native-e", output: "", error: null, createdAt: 1, tokens: 0,
+  };
+  const otherWork = { ...work, id: "other-work", sessionId: "native-c" };
+  const tool = { toolCallId: "same-id", title: "读取原记录", kind: "read_file", status: "in_progress", content: [] };
+  const toolMessage = { ...historyReply("work-message", 2, ""), workId: work.id, toolCalls: [tool] };
+  const otherMessage = {
+    ...historyReply("other-message", 3, ""), workId: otherWork.id,
+    toolCalls: [{ ...tool, title: "另一项工作的同名 ID" }],
+  };
+  const root = { ...historyReply("root", 1, "读取示例"), kind: "user", memberId: null };
+  const current = { ...structuredClone(group), works: [work, otherWork], messages: [root, toolMessage, otherMessage] };
+  useGroupStore.setState({ current });
+  render(<ProjectGroup />);
+  fireEvent.click(screen.getByRole("button", { name: "查看工作" }));
+  fireEvent.click(screen.getByRole("button", { name: /读取原记录/ }));
+  expect(screen.getByRole("heading", { name: "读取原记录" })).toBeInTheDocument();
+
+  const completed = {
+    ...tool, status: "completed",
+    content: [{ type: "content", content: { type: "text", text: "原工作的完成结果" } }],
+  };
+  const latest = { ...current, revision: 2, works: [{ ...work, status: "completed" }, otherWork],
+    messages: [root, { ...toolMessage, toolCalls: [completed] }, otherMessage] };
+  await act(async () => { useGroupStore.setState({ current: latest }); });
+  expect(screen.getByText("原工作的完成结果")).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "另一项工作的同名 ID" })).not.toBeInTheDocument();
+
+  await act(async () => {
+    useGroupStore.setState({ current: { ...latest, revision: 3, works: [otherWork], messages: [root, otherMessage] } });
+  });
+  expect(screen.queryByRole("heading", { name: "读取原记录" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /另一项工作的同名 ID/ })).toBeInTheDocument();
+});
+
 it("恢复派发请求未完成时返回项目，迟到结果不重新打开原专家团", async () => {
   let finish!: () => void;
   vi.mocked(groupControl).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));

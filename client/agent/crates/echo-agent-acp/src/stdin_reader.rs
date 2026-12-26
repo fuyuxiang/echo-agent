@@ -39,7 +39,7 @@
 //! `std::io::stdin()` directly — it has no second stdin reader on these paths
 //! and the extra FFI/`dup` would add risk for no benefit.
 //!
-//! # Escaped-slash normalization (acp 0.6 wire workaround)
+//! # Escaped-slash compatibility
 //!
 //! Every line is forwarded through `normalize_json_line` — see the
 //! crate-private `normalize` module for the contract and its scope.
@@ -61,13 +61,10 @@ const STDIN_LINE_CHANNEL_DEPTH: usize = 64;
 /// returned channel. A final line without a trailing newline is still delivered
 /// before the channel closes.
 ///
-/// Yielded lines are **not guaranteed byte-verbatim**: a line the pinned acp
-/// 0.6 envelope would otherwise drop (a `\/`-escaped `method`, as Foundation
-/// encoders emit) is re-serialized compactly (key order, whitespace, and
-/// number formatting normalized) before forwarding — see the crate-private
-/// `normalize` module. Every line the envelope already accepts, and anything
-/// that fails to parse, passes through byte-identical (trailing terminator
-/// always preserved).
+/// The compatibility fallback re-serializes an escaped-slash line when the
+/// pinned envelope rejects it but the line parses as JSON. Accepted envelopes,
+/// including Foundation-style method spellings, and malformed JSON are
+/// forwarded byte for byte. Line terminators are preserved in either case.
 ///
 /// The channel closes (so [`recv`](mpsc::Receiver::recv) returns `None`) when
 /// stdin reaches EOF, the read fails, or the [`Receiver`](mpsc::Receiver) is

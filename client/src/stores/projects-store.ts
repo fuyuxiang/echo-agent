@@ -4,6 +4,7 @@ import { isRemovedModelId } from "@/lib/retired-models";
 import { PROJECT_DELETED_MESSAGE } from "@/lib/team-project-client";
 import { create } from "zustand";
 import { projectsLoad, projectsSave, type PermissionMode } from "@/lib/agent-client";
+import { finishProjectCatalogRestore, hasEarlierDeferredUiArchive, isProjectCatalogRestoreDeferred, RESTORED_PROJECT_CATALOG_KEY } from "@/lib/backup-client";
 import type { SessionSummary } from "@/lib/types";
 import { useSessionsStore } from "@/stores/sessions-store";
 
@@ -209,8 +210,13 @@ export function projectOwnsSession(project: ProjectMeta, sessionId: string): boo
 const STORAGE_KEY = "echoagent.projects";
 const DIRTY_KEY = "echoagent.projects.pending-backend-sync";
 const DELETIONS_KEY = "echoagent.projects.pending-deletions";
+const HYDRATION_BASE_KEY = "echoagent.projects.hydration-base";
 let persistChain: Promise<void> = Promise.resolve();
 let persistRevision = 0;
+let catalogRead: { base?: ProjectMeta[]; ready: Promise<void> } | undefined;
+let catalogReadFailure: { base?: ProjectMeta[]; pending: boolean; error: unknown } | undefined;
+let hydration: Promise<void> | undefined;
+let pendingProjectDeletions = new Set<string>();
 
 /** Await the current native catalogue before granting newly imported assets. */
 export function flushProjectPersistence(): Promise<void> { return persistChain; }
@@ -281,36 +287,67 @@ function normalize(x: unknown): ProjectMeta | null {
   };
 }
 
-function load(): ProjectMeta[] {
-  if (typeof window === "undefined") return [];
+function loadLocalSnapshot(key: string): ProjectMeta[] | undefined {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return;
     const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr.map(normalize).filter(Boolean) as ProjectMeta[] : [];
+    return Array.isArray(arr) ? arr.map(normalize).filter(Boolean) as ProjectMeta[] : undefined;
+  } catch { return undefined; }
+}
+
+function hasRestoredCatalog(): boolean {
+  if (isProjectCatalogRestoreDeferred()) return true;
+  try { return window.localStorage.getItem(RESTORED_PROJECT_CATALOG_KEY) === "1"; }
+  catch { return false; }
+}
+
+function load(): ProjectMeta[] {
+  if (hasRestoredCatalog() && !loadLocalSnapshot(HYDRATION_BASE_KEY)) return [];
+  if (hasEarlierDeferredUiArchive() && readProjectSyncFlag() !== "1") return [];
+  return loadLocalSnapshot(STORAGE_KEY) ?? [];
+}
+
+function readProjectSyncFlag(): string | null {
+  try { return window.localStorage.getItem(DIRTY_KEY); }
+  catch { return null; }
+}
+
+function saveLocal(list: ProjectMeta[]): boolean {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    return true;
   } catch {
-    return [];
+    return false; // quota / 隐私模式 — 静默降级为仅内存
   }
 }
 
-function saveLocal(list: ProjectMeta[]) {
-  if (typeof window === "undefined") return;
+function clearProjectRecoveryKeys(savedLocal: boolean) {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-  } catch {
-    /* quota / 隐私模式 — 静默降级为仅内存 */
-  }
+    window.localStorage.removeItem(DIRTY_KEY);
+    window.localStorage.removeItem(HYDRATION_BASE_KEY);
+    if (savedLocal) {
+      window.localStorage.removeItem(RESTORED_PROJECT_CATALOG_KEY);
+      finishProjectCatalogRestore();
+    }
+  } catch { /* cache unavailable */ }
 }
 
 function rememberedProjectDeletions(): Set<string> {
+  const ids = new Set(pendingProjectDeletions);
   try {
     const value: unknown = JSON.parse(window.localStorage.getItem(DELETIONS_KEY) ?? "[]");
-    if (Array.isArray(value)) return new Set(value.filter((id): id is string => typeof id === "string"));
+    if (Array.isArray(value)) {
+      for (const id of value) {
+        if (typeof id === "string") ids.add(id);
+      }
+    }
   } catch { /* Proceed with the in-process deletion request. */ }
-  return new Set();
+  return ids;
 }
 
 function saveProjectDeletions(ids: Set<string>) {
+  pendingProjectDeletions = ids;
   try {
     if (ids.size) window.localStorage.setItem(DELETIONS_KEY, JSON.stringify([...ids]));
     else window.localStorage.removeItem(DELETIONS_KEY);
@@ -318,21 +355,39 @@ function saveProjectDeletions(ids: Set<string>) {
 }
 
 function persist(list: ProjectMeta[], detachedSessionId?: string, removedProjectId?: string): Promise<void> {
-  const deletions = rememberedProjectDeletions();
+  const read = catalogRead;
+  const readFailure = catalogReadFailure;
+  const rebaseSource = (read ?? readFailure)?.base;
+  if (readFailure) readFailure.pending = true;
   if (removedProjectId) {
+    const deletions = rememberedProjectDeletions();
     deletions.add(removedProjectId);
     saveProjectDeletions(deletions);
   }
-  const removals = [...deletions].filter(id => !list.some(project => project.id === id));
-  try { window.localStorage.setItem(DIRTY_KEY, "1"); } catch { /* cache unavailable */ }
+  let removals: string[] = [];
+  try {
+    if (rebaseSource && !window.localStorage.getItem(HYDRATION_BASE_KEY)) {
+      window.localStorage.setItem(HYDRATION_BASE_KEY, JSON.stringify(rebaseSource));
+    }
+    window.localStorage.setItem(DIRTY_KEY, "1");
+  } catch { /* cache unavailable */ }
   saveLocal(list);
   const revision = ++persistRevision;
   useProjectsStore.setState({ persisting: true });
   // Serialize snapshots so a slower old write can never overwrite a newer one.
   persistChain = persistChain
     .catch(() => {})
-    .then(() => removals.length ? projectsSave(list, detachedSessionId, removals)
-      : detachedSessionId ? projectsSave(list, detachedSessionId) : projectsSave(list));
+    .then(async () => {
+      if (read) await read.ready;
+      else if (readFailure) throw readFailure.error;
+      const snapshot = read ? useProjectsStore.getState().projects : list;
+      // Writes waiting for hydration can include later edits. Use the deletion
+      // intents that go with that snapshot so its first write journals cleanup.
+      removals = [...rememberedProjectDeletions()].filter(id => !snapshot.some(project => project.id === id));
+      if (removals.length) return projectsSave(snapshot, detachedSessionId, removals);
+      if (detachedSessionId) return projectsSave(snapshot, detachedSessionId);
+      return projectsSave(snapshot);
+    });
   void persistChain.then(() => {
     if (removals.length) {
       const outstanding = rememberedProjectDeletions();
@@ -351,7 +406,7 @@ function persist(list: ProjectMeta[], detachedSessionId?: string, removedProject
       saveProjectDeletions(outstanding);
     }
     if (revision !== persistRevision) return;
-    try { window.localStorage.removeItem(DIRTY_KEY); } catch { /* cache unavailable */ }
+    clearProjectRecoveryKeys(saveLocal(useProjectsStore.getState().projects));
     useProjectsStore.setState({ persisting: false, persistError: null });
   }).catch((error) => {
     if (revision !== persistRevision) return;
@@ -473,7 +528,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
     projects: load(),
     persisting: false,
     persistError: null,
-    retryPersist: () => persist(get().projects),
+    retryPersist: () => catalogReadFailure ? hydrateProjectsFromBackend() : persist(get().projects),
     activeProjectId: null,
     focusProjectDraft: false,
     activeProjectTab: "overview",
@@ -904,67 +959,93 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
   };
 });
 
-/**
- * Reconcile renderer cache with the canonical Rust store once Tauri is ready.
- * A missing backend file triggers a one-time migration from localStorage.
- */
-export async function hydrateProjectsFromBackend(): Promise<void> {
+function rebaseProjects(
+  baseProjects: ProjectMeta[], latest: ProjectMeta[], backend: ProjectMeta[], allowMigration: boolean,
+): ProjectMeta[] {
+  const baseById = new Map(baseProjects.map((project) => [project.id, project]));
+  const localById = new Map(latest.map((project) => [project.id, project]));
+  const backendById = new Map(backend.map((project) => [project.id, project]));
+  const merged: ProjectMeta[] = [];
+  for (const local of latest) {
+    const base = baseById.get(local.id);
+    const stored = backendById.get(local.id);
+    if (!base) { merged.push(local); continue; }
+    if (!stored) {
+      if (JSON.stringify(base) !== JSON.stringify(local) || allowMigration) merged.push(local);
+      continue;
+    }
+    const result = { ...stored } as Record<string, unknown>;
+    const initial = base as unknown as Record<string, unknown>;
+    const updated = local as unknown as Record<string, unknown>;
+    for (const key of new Set([...Object.keys(initial), ...Object.keys(updated)])) {
+      if (key === "sharedProjects" || key === "deletedSharedProjects") continue;
+      if (JSON.stringify(initial[key]) === JSON.stringify(updated[key])) continue;
+      if (key in updated) result[key] = updated[key];
+      else delete result[key];
+    }
+    const sharedProjects = rebaseProjectIdsByAccount(base.sharedProjects, local.sharedProjects, stored.sharedProjects);
+    const deletedSharedProjects = rebaseProjectIdsByAccount(base.deletedSharedProjects, local.deletedSharedProjects, stored.deletedSharedProjects);
+    for (const [account, deleted] of Object.entries(deletedSharedProjects ?? {})) {
+      if (sharedProjects?.[account] === deleted) delete sharedProjects[account];
+    }
+    merged.push({ ...result as unknown as ProjectMeta, sharedProjects, deletedSharedProjects });
+  }
+  for (const stored of backend) {
+    if (!localById.has(stored.id) && !baseById.has(stored.id)) merged.push(stored);
+  }
+  return merged;
+}
+
+/** Reconcile the renderer cache with the authority before writing full snapshots. */
+export function hydrateProjectsFromBackend(): Promise<void> {
+  if (hydration) return hydration;
   const cached = useProjectsStore.getState().projects;
   const revision = persistRevision;
-  let hasPendingSync = false;
-  try { hasPendingSync = window.localStorage.getItem(DIRTY_KEY) === "1"; } catch { /* cache unavailable */ }
-  if (hasPendingSync) {
-    // Use the normal write queue: a startup retry must never finish after and
-    // overwrite a more recent user edit or clear its dirty-cache marker.
-    await persist(cached);
-    return;
-  }
-  const backend = await projectsLoad<ProjectMeta>();
-  const latest = useProjectsStore.getState().projects;
-  const normalized = backend.map(normalize).filter(Boolean) as ProjectMeta[];
-  if (revision !== persistRevision || latest !== cached) {
-    // Startup is asynchronous and the cached project UI is already usable.
-    // Rebase only edits made since the read began, retaining backend-only rows
-    // and fields while honoring new/deleted projects and explicit local edits.
-    const baseById = new Map(cached.map((project) => [project.id, project]));
-    const localById = new Map(latest.map((project) => [project.id, project]));
-    const backendById = new Map(normalized.map((project) => [project.id, project]));
-    const merged: ProjectMeta[] = [];
-    for (const local of latest) {
-      const base = baseById.get(local.id);
-      const stored = backendById.get(local.id);
-      if (!base) { merged.push(local); continue; }
-      if (!stored) {
-        if (JSON.stringify(base) !== JSON.stringify(local) || backend.length === 0) merged.push(local);
-        continue;
-      }
-      const result = { ...stored } as Record<string, unknown>;
-      const initial = base as unknown as Record<string, unknown>;
-      const updated = local as unknown as Record<string, unknown>;
-      for (const key of new Set([...Object.keys(initial), ...Object.keys(updated)])) {
-        if (key === "sharedProjects" || key === "deletedSharedProjects") continue;
-        if (JSON.stringify(initial[key]) === JSON.stringify(updated[key])) continue;
-        if (key in updated) result[key] = updated[key];
-        else delete result[key];
-      }
-      const sharedProjects = rebaseProjectIdsByAccount(base.sharedProjects, local.sharedProjects, stored.sharedProjects);
-      const deletedSharedProjects = rebaseProjectIdsByAccount(base.deletedSharedProjects, local.deletedSharedProjects, stored.deletedSharedProjects);
-      for (const [account, deleted] of Object.entries(deletedSharedProjects ?? {})) {
-        if (sharedProjects?.[account] === deleted) delete sharedProjects[account];
-      }
-      merged.push({ ...result as unknown as ProjectMeta, sharedProjects, deletedSharedProjects });
+  const restored = hasRestoredCatalog();
+  const failedRead = catalogReadFailure;
+  let hasPendingSync = failedRead?.pending || readProjectSyncFlag() === "1";
+  const recoveredBase = hasPendingSync ? (failedRead ? failedRead.base : loadLocalSnapshot(HYDRATION_BASE_KEY)) : undefined;
+  if (restored && !recoveredBase) hasPendingSync = false;
+  const base = recoveredBase ?? cached;
+  const rebaseSource = hasPendingSync ? recoveredBase : base;
+  let needsWrite = false;
+  const ready = (async () => {
+    const backend = await projectsLoad<ProjectMeta>();
+    if (backend !== null && !Array.isArray(backend)) throw new Error("本机项目目录返回的数据无效");
+    const normalized = (backend ?? []).map(normalize).filter(Boolean) as ProjectMeta[];
+    const latest = useProjectsStore.getState().projects;
+    const allowMigration = backend === null && !restored && !hasEarlierDeferredUiArchive();
+    const changedWhileReading = latest !== cached || revision !== persistRevision;
+    let projects = normalized;
+    if (hasPendingSync && !recoveredBase) {
+      // Older dirty snapshots have no edit base. Preserve the explicit
+      // deletions and keep backend projects the cache never saw.
+      const deleted = rememberedProjectDeletions();
+      const localIds = new Set(latest.map(project => project.id));
+      projects = [...latest, ...normalized.filter(project => !localIds.has(project.id) && !deleted.has(project.id))];
+      needsWrite = true;
+    } else if (recoveredBase || changedWhileReading) {
+      projects = rebaseProjects(base, latest, normalized, allowMigration);
+      needsWrite = true;
+    } else if (allowMigration && cached.length > 0) {
+      projects = cached;
+      needsWrite = true;
     }
-    for (const stored of normalized) {
-      if (!localById.has(stored.id) && !baseById.has(stored.id)) merged.push(stored);
-    }
-    useProjectsStore.setState({ projects: merged });
-    await persist(merged);
-    return;
-  }
-  if (backend.length === 0 && cached.length > 0) {
-    await persist(cached);
-    return;
-  }
-  useProjectsStore.setState({ projects: normalized });
-  saveLocal(normalized);
+    useProjectsStore.setState({ projects });
+    if (!needsWrite && revision === persistRevision) clearProjectRecoveryKeys(saveLocal(projects));
+  })();
+  catalogRead = { base: rebaseSource, ready };
+  hydration = ready.then(async () => {
+    catalogRead = undefined;
+    catalogReadFailure = undefined;
+    if (revision !== persistRevision) await flushProjectPersistence();
+    else if (needsWrite) await persist(useProjectsStore.getState().projects);
+  }, (error: unknown) => {
+    catalogRead = undefined;
+    catalogReadFailure = { base: rebaseSource, pending: hasPendingSync || revision !== persistRevision, error };
+    throw error;
+  }).finally(() => {
+    hydration = undefined;
+  });
+  return hydration;
 }

@@ -5444,6 +5444,43 @@ async fn repair_history_command_strips_orphan_and_persists() {
     assert!(h.drain_persistence().is_empty());
 }
 
+#[tokio::test]
+async fn idle_history_repair_preserves_a_pending_turn_capture() {
+    let mut h = TestHarness::with_conversation(vec![
+        ConversationItem::system("sys"),
+        ConversationItem::tool_result("call_ORPHAN", "orphaned"),
+    ]);
+    let _trace = h.handle.begin_prompt_trace("completed-turn");
+    h.handle.begin_turn_capture("completed-turn");
+    h.handle
+        .push_assistant_response(ConversationItem::assistant("captured activity"));
+    assert_eq!(h.handle.get_conversation().await.len(), 3);
+    h.drain_persistence();
+
+    let idle = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let report = h
+        .handle
+        .repair_history(false, Some(idle))
+        .await
+        .expect("history actor remains available")
+        .expect("repair is allowed while idle");
+    assert_eq!(report.stripped_tool_result_ids, vec!["call_ORPHAN"]);
+    assert!(h.drain_persistence().iter().any(|record| matches!(
+        record,
+        PersistenceRecord::ReplaceHistory(items) if items.len() == 2
+    )));
+
+    let capture = h
+        .handle
+        .take_turn_messages("completed-turn".into())
+        .await
+        .expect("pending turn is still available");
+    assert_eq!(capture.messages.len(), 1);
+    assert!(!capture.compaction_occurred);
+    assert!(matches!(&capture.messages[0],
+        ConversationItem::Assistant(message) if message.content.as_ref() == "captured activity"));
+}
+
 /// A repair command processed while the shared turn-active flag is set must
 /// be refused without mutating or persisting anything (the in-actor check
 /// closes the race with a turn starting after the caller's own check).

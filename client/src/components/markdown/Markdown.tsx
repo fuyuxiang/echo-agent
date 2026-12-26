@@ -1,6 +1,8 @@
 import {
   Component,
+  createContext,
   memo,
+  useContext,
   useEffect,
   useMemo,
   useState,
@@ -220,7 +222,7 @@ export function createMarkdownFindReader(config?: MarkdownConfig) {
       && !source.endsWith(" ")) return [source];
     const prepared = preprocessMarkdown(source);
     try {
-      return markdownFindTextNodes(processor.runSync(processor.parse(prepared)) as Root);
+      return markdownFindTextNodes(processor.runSync(processor.parse(prepared), prepared) as Root);
     } catch {
       // The renderer falls back to unmarked text when Markdown parsing fails.
       return [];
@@ -379,6 +381,89 @@ function MarkdownImage({
 
 /* ---------- main renderer ---------- */
 
+const MarkdownCodeBlockContext = createContext<
+  Required<Pick<MarkdownProps, "complete" | "theme">> & Pick<MarkdownProps, "config">
+>({ complete: true, theme: "light" });
+
+// Keep the code block mounted when renderer options or the find query change.
+function MarkdownCodeBlock({
+  children: preChildren,
+  node,
+  ...preProps
+}: {
+  children?: ReactNode;
+  node?: { data?: Record<string, unknown> };
+} & React.HTMLAttributes<HTMLPreElement>) {
+  const { config, complete, theme } = useContext(MarkdownCodeBlockContext);
+  const language = node?.data?.language as string | undefined;
+  const content = node?.data?.content as string | undefined;
+  const meta = node?.data?.meta as string | undefined;
+
+  if (config?.staticRendering) {
+    return <div className="md-code-wrapper" data-export-language={language || undefined}>
+      <div className="md-code-container">
+        {language && <div className="md-code-header"><span className="md-code-lang">{language}</span></div>}
+        <pre className="md-code-pre">{preChildren}</pre>
+      </div>
+    </div>;
+  }
+
+  if (language === "mermaid") {
+    return (
+      <MarkdownPreMermaid
+        content={content}
+        complete={complete}
+        language={language}
+        theme={theme}
+        onDownloadMermaid={config?.onDownloadMermaid}
+        onPreviewMermaid={config?.onPreviewMermaid}
+        codeBlockActions={config?.codeBlockActions}
+        requestId={config?.requestId}
+        onCodeBlockAction={config?.onCodeBlockAction}
+        onApplyCode={config?.onApplyCode}
+        expandThreshold={config?.expandThreshold}
+      >
+        {preChildren}
+      </MarkdownPreMermaid>
+    );
+  }
+
+  if (language === "latex") {
+    return (
+      <MarkdownPre
+        {...preProps}
+        language={language}
+        code={content}
+        meta={meta}
+        pathClickHandler={config?.pathClickHandler}
+        codeBlockActions={config?.codeBlockActions}
+        onApplyCode={config?.onApplyCode}
+        isLatex
+        requestId={config?.requestId}
+        onCodeBlockAction={config?.onCodeBlockAction}
+      >
+        {preChildren}
+      </MarkdownPre>
+    );
+  }
+
+  return (
+    <MarkdownPre
+      {...preProps}
+      language={language}
+      code={content}
+      meta={meta}
+      pathClickHandler={config?.pathClickHandler}
+      codeBlockActions={config?.codeBlockActions}
+      onApplyCode={config?.onApplyCode}
+      requestId={config?.requestId}
+      onCodeBlockAction={config?.onCodeBlockAction}
+    >
+      {preChildren}
+    </MarkdownPre>
+  );
+}
+
 function MarkdownInner({
   children,
   complete = true,
@@ -416,82 +501,7 @@ function MarkdownInner({
 
   const components = useMemo(
     () => ({
-      pre: ({
-        children: preChildren,
-        node,
-        ...preProps
-      }: {
-        children?: ReactNode;
-        node?: { data?: Record<string, unknown> };
-      } & React.HTMLAttributes<HTMLPreElement>) => {
-        const language = node?.data?.language as string | undefined;
-        const content = node?.data?.content as string | undefined;
-        const meta = node?.data?.meta as string | undefined;
-
-        if (config?.staticRendering) {
-          return <div className="md-code-wrapper" data-export-language={language || undefined}>
-            <div className="md-code-container">
-              {language && <div className="md-code-header"><span className="md-code-lang">{language}</span></div>}
-              <pre className="md-code-pre">{preChildren}</pre>
-            </div>
-          </div>;
-        }
-
-        if (language === "mermaid") {
-          return (
-            <MarkdownPreMermaid
-              content={content}
-              complete={complete}
-              language={language}
-              theme={theme}
-              onDownloadMermaid={config?.onDownloadMermaid}
-              onPreviewMermaid={config?.onPreviewMermaid}
-              codeBlockActions={config?.codeBlockActions}
-              requestId={config?.requestId}
-              onCodeBlockAction={config?.onCodeBlockAction}
-              onApplyCode={config?.onApplyCode}
-              expandThreshold={config?.expandThreshold}
-            >
-              {preChildren}
-            </MarkdownPreMermaid>
-          );
-        }
-
-        if (language === "latex") {
-          return (
-            <MarkdownPre
-              {...preProps}
-              language={language}
-              code={content}
-              meta={meta}
-              pathClickHandler={config?.pathClickHandler}
-              codeBlockActions={config?.codeBlockActions}
-              onApplyCode={config?.onApplyCode}
-              isLatex
-              requestId={config?.requestId}
-              onCodeBlockAction={config?.onCodeBlockAction}
-            >
-              {preChildren}
-            </MarkdownPre>
-          );
-        }
-
-        return (
-          <MarkdownPre
-            {...preProps}
-            language={language}
-            code={content}
-            meta={meta}
-            pathClickHandler={config?.pathClickHandler}
-            codeBlockActions={config?.codeBlockActions}
-            onApplyCode={config?.onApplyCode}
-            requestId={config?.requestId}
-            onCodeBlockAction={config?.onCodeBlockAction}
-          >
-            {preChildren}
-          </MarkdownPre>
-        );
-      },
+      pre: MarkdownCodeBlock,
       table: ({
         children: tableChildren,
         ...tableProps
@@ -528,6 +538,7 @@ function MarkdownInner({
             openCodeLink={config?.openCodeLink}
             openFilePreview={config?.staticRendering ? undefined : config?.openFilePreview}
             requestId={config?.requestId}
+            cwd={config?.cwd}
             renderPathIcon={config?.renderInlineCodePathIcon}
             className={className}
             {...codeProps}
@@ -595,8 +606,10 @@ function MarkdownInner({
         <img {...imgProps} src={src} alt={alt ?? ""} />
       ) : <MarkdownImage src={src} alt={alt} config={config} {...imgProps} />,
     }),
-    [config, complete, theme, findQuery],
+    [config, findQuery],
   );
+
+  const codeBlockOptions = useMemo(() => ({ config, complete, theme }), [config, complete, theme]);
 
   const themeClass =
     markdownTheme === "loose" || markdownTheme === "reasoning"
@@ -605,22 +618,24 @@ function MarkdownInner({
 
   return (
     <div className={themeClass} data-md-theme={markdownTheme}>
-      <MarkdownErrorBoundary
-        fallbackText={preprocessed}
-        remarkPlugins={remarkPlugins as unknown[]}
-        rehypePlugins={rehypePlugins as unknown[]}
-        components={components as Record<string, unknown>}
-        urlTransform={urlTransform}
-      >
-        <ReactMarkdown
-          remarkPlugins={remarkPlugins as never}
-          rehypePlugins={rehypePlugins as never}
-          components={components as never}
+      <MarkdownCodeBlockContext.Provider value={codeBlockOptions}>
+        <MarkdownErrorBoundary
+          fallbackText={preprocessed}
+          remarkPlugins={remarkPlugins as unknown[]}
+          rehypePlugins={rehypePlugins as unknown[]}
+          components={components as Record<string, unknown>}
           urlTransform={urlTransform}
         >
-          {preprocessed}
-        </ReactMarkdown>
-      </MarkdownErrorBoundary>
+          <ReactMarkdown
+            remarkPlugins={remarkPlugins as never}
+            rehypePlugins={rehypePlugins as never}
+            components={components as never}
+            urlTransform={urlTransform}
+          >
+            {preprocessed}
+          </ReactMarkdown>
+        </MarkdownErrorBoundary>
+      </MarkdownCodeBlockContext.Provider>
     </div>
   );
 }

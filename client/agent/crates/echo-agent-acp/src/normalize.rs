@@ -1,27 +1,21 @@
-//! Foundation escaped-slash normalization for inbound ACP stdin lines — the
-//! crate's second `agent-client-protocol` v0.6 wire workaround, alongside
-//! [`LineBufferedRead`](crate::LineBufferedRead).
+//! Escaped-slash compatibility for ACP stdin. This originated with the ACP 0.6
+//! borrowed method field. The pinned ACP 0.10.4 accepts the escaped forms that
+//! Foundation emits and receives them byte for byte.
 //!
 //! [`spawn_stdin_line_reader`](crate::spawn_stdin_line_reader) feeds every
-//! line through [`normalize_json_line`]; unhooking that one call site removes
-//! the workaround once the upstream envelope parses `method` as an
-//! owned/`Cow` string.
+//! line through [`normalize_json_line`]. The compatibility fallback attempts
+//! compact re-serialization when the envelope rejects an escaped-slash line.
 //!
 //! Scope: only process-stdin ingress is normalized. Clients that connect
 //! directly to the leader socket bypass this module — fine today, those are
 //! first-party clients whose encoders never emit `\/`.
 //!
-//! Downstream dependency: the leader bridge's replay sniff
-//! (`echo-agent-pager-bin/src/main.rs`, the `trimmed.contains("\"session/new\"")`
-//! checks) matches escaped Foundation input only because this normalization
-//! runs upstream of it.
+//! The Pager reconnect cache interprets the decoded method and keeps the
+//! original `session/load` bytes for replay.
 
-/// Foundation (Xcode) escapes `/` as `\/` by default, and the pinned
-/// `agent-client-protocol` 0.6 envelope parses `method` as a borrowed `&str`
-/// ([`RawIncomingMessage`](agent_client_protocol::RawIncomingMessage)), so any
-/// escape inside `method` fails the whole envelope parse and the line is
-/// silently dropped. Re-serializing through `serde_json` — which never emits
-/// `\/` — makes the method borrowable again.
+/// This fallback re-serializes escaped-slash lines rejected by
+/// [`RawIncomingMessage`](agent_client_protocol::RawIncomingMessage).
+/// Foundation-style methods now pass the upstream check without a rewrite.
 ///
 /// Rewrites touch only lines the crate would otherwise drop: the two-byte `\/`
 /// scan is a cheap prefilter (serde_json / `JSON.stringify` never emit it),
@@ -48,7 +42,7 @@ pub(crate) fn normalize_json_line(line: Vec<u8>) -> Vec<u8> {
         .rposition(|&b| b != b'\n' && b != b'\r')
         .map_or(0, |pos| pos + 1);
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line[..body_len]) else {
-        // Exactly the line class the acp 0.6 envelope will then drop silently.
+        // Keep envelope and malformed input handling in the upstream codec.
         tracing::debug!(
             len = line.len(),
             "unparseable escaped-slash stdin line passed through; acp may drop it"
@@ -62,7 +56,7 @@ pub(crate) fn normalize_json_line(line: Vec<u8>) -> Vec<u8> {
     tracing::debug!(
         len = line.len(),
         normalized_len = normalized.len(),
-        "normalized escaped-slash line for the acp 0.6 envelope"
+        "normalized escaped-slash line for the acp envelope"
     );
     normalized
 }

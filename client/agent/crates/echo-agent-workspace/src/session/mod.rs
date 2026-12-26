@@ -19,7 +19,7 @@ use echo_agent_tool_runtime::WorkspaceViewerContext;
 use echo_agent_tools::notification::AcknowledgedToolNotification;
 use echo_agent_tools::notification::types::ToolNotificationHandle;
 use echo_agent_tools::registry::types::{FinalizedToolset, ToolConfig, ToolServerConfig};
-use parking_lot::RwLock;
+use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -435,7 +435,11 @@ impl WorkspaceSession {
     }
     /// Return the current resolved toolset (snapshot).
     pub fn toolset(&self) -> Arc<FinalizedToolset> {
-        self.inner.read().toolset.clone()
+        self.read_toolset().clone()
+    }
+    /// Keep the current toolset installed while publishing state derived from it.
+    pub(crate) fn read_toolset(&self) -> MappedRwLockReadGuard<'_, Arc<FinalizedToolset>> {
+        RwLockReadGuard::map(self.inner.read(), |inner| &inner.toolset)
     }
     /// Whether the current toolset's `Terminal` resource is the session-owned
     /// backend. `false` means the toolset is externally owned — the local

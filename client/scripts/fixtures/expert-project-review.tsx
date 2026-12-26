@@ -110,7 +110,8 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
   case "org_preview_document":return {content:"核对资料原文"};
   case "projects_prepare_workspace":return `/review/EchoAgent/Projects/${args.projectId}`;
   case "projects_save":return;
-  case "projects_load":return [project];
+  case "projects_load":
+  case "projects_load_if_present":return [project];
   case "project_conversation_snapshot":return {messages:structuredClone(projectMessages.filter(message=>!args.before||message.sequence<args.before)),experts:structuredClone(projectExperts),pendingReplies:0,hasOlder:false};
   case "project_conversation_send":{
    const message = args.message as ProjectChatDraft & {clientRequestId:string};

@@ -3,13 +3,13 @@ import { useMemo, useState } from "react";
 import type { ToolCallView } from "@/stores/session-store";
 import type { Group, GroupWork } from "./group-client";
 import { terminalWork, workLabels, groupWorkAutoBlocked } from "./group-client";
-import { groupMessageView } from "./group-message-view";
+import { groupMessageView, type GroupToolSelection } from "./group-message-view";
 import { groupRequests, requestLabels, resultOnlyWorkIds } from "./group-presentation";
 
 export function GroupWorkList({ group, requestId, onSelect, busy, onControl, onOpenTool }: {
   requestId?: string; onSelect?: (id: string) => void;
   group: Group; busy: boolean; onControl: (action: "retry" | "stop" | "summarize", workId: string) => void;
-  onOpenTool: (tool: ToolCallView) => void;
+  onOpenTool: (selection: GroupToolSelection) => void;
 }) {
   const requests = groupRequests(group);
   const resultOnlyIds = useMemo(() => resultOnlyWorkIds(group), [group.works]);
@@ -49,7 +49,7 @@ export function GroupWorkList({ group, requestId, onSelect, busy, onControl, onO
           {work.error && <p className="groups-error">{work.error}</p>}
           <small>{work.discussion || work.summary || work.resultRepair ? "只读处理" : "协作执行"}{work.tokens ? ` · ${work.tokens.toLocaleString()} Token` : ""}</small>
           {blocked && !resultOnly && <button type="button" className="groups-text-button" disabled={busy || group.archived || group.works.some(item => !terminalWork(item.status))} onClick={() => onControl("retry", work.id)}>检查后继续</button>}
-          {tools.size > 0 && <details className="group-work-records"><summary>执行记录（{tools.size}）</summary>{[...tools.values()].map(tool => <button type="button" className="group-work-tool" key={tool.toolCallId} onClick={() => onOpenTool(tool)}><span>{tool.title}</span><small>{tool.status === "completed" ? "已完成" : tool.status === "failed" ? "失败" : "处理中"}</small></button>)}</details>}
+          {tools.size > 0 && <details className="group-work-records"><summary>执行记录（{tools.size}）</summary>{[...tools.values()].map(tool => <button type="button" className="group-work-tool" key={tool.toolCallId} onClick={() => onOpenTool({ workId: work.id, toolCallId: tool.toolCallId })}><span>{tool.title}</span><small>{tool.status === "completed" ? "已完成" : tool.status === "failed" ? "失败" : "处理中"}</small></button>)}</details>}
           {["failed", "cancelled", "uncertain"].includes(work.status)
             ? <button className="groups-text-button" disabled={busy || group.paused && work.status !== "uncertain" || group.archived} onClick={() => onControl(resultOnly && work.status !== "uncertain" ? "summarize" : "retry", work.id)}>{resultOnly ? work.status === "uncertain" ? "核对并整理结果" : "重新整理结果" : "检查后重试"}</button>
             : !terminalWork(work.status) && <button className="groups-text-button" disabled={busy || work.status === "stopping"} onClick={() => onControl("stop", work.id)}>停止此项工作</button>}

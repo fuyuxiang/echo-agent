@@ -2724,17 +2724,17 @@ pub(crate) fn replay_local_history(
     cwd: &std::path::Path,
 ) -> std::io::Result<()> {
     use echo_agent_runtime::session::storage::{
-        stream_replay_updates_at_hinted, ReplayPathHint, ReplayedUpdate,
+        stream_replay_updates_at_hinted_with_metadata, ReplayPathHint, ReplayedUpdate,
     };
 
-    let _ = stream_replay_updates_at_hinted(
+    let _ = stream_replay_updates_at_hinted_with_metadata(
         session_id,
         &crate::paths::echo_agent_home_dir(),
         ReplayPathHint {
             parent_cwd: Some(cwd),
             ..Default::default()
         },
-        |record| {
+        |record, durable_metadata| {
             let (update, mut meta, durable) = match record {
                 ReplayedUpdate::Acp(update, meta) => (
                     serde_json::to_value(update),
@@ -2748,9 +2748,15 @@ pub(crate) fn replay_local_history(
                 }
             };
             let Ok(update) = update else { return };
+            let kind = update.get("sessionUpdate").and_then(Value::as_str);
+            if durable {
+                meta = local_durable_replay_metadata(
+                    kind.unwrap_or_default(),
+                    durable_metadata.as_ref(),
+                );
+            }
             meta.insert("isReplay".into(), Value::Bool(true));
             if durable {
-                let kind = update.get("sessionUpdate").and_then(Value::as_str);
                 match kind {
                     Some(
                         kind @ ("subagent_spawned" | "subagent_progress" | "subagent_finished"),
@@ -2779,6 +2785,52 @@ pub(crate) fn replay_local_history(
         },
     )?;
     Ok(())
+}
+
+/// Local history can carry display data from the recorded event. Replay source
+/// and live-routing flags are assigned by the current reader.
+fn local_durable_replay_metadata(
+    kind: &str,
+    metadata: Option<&Value>,
+) -> serde_json::Map<String, Value> {
+    let fields: &[&str] = match kind {
+        "subagent_spawned" | "subagent_progress" | "subagent_finished" => &["agentTimestampMs"],
+        "memory_context_used" | "goal_updated" => &["promptId", "eventId"],
+        "turn_completed" => &[
+            "eventId",
+            "agentTimestampMs",
+            "cancelTrigger",
+            "cancellationCategory",
+            "modelStatusCode",
+        ],
+        _ => &[],
+    };
+    let mut projected = serde_json::Map::new();
+    let Some(metadata) = metadata.and_then(Value::as_object) else {
+        return projected;
+    };
+    for &field in fields {
+        let Some(value) = metadata.get(field) else {
+            continue;
+        };
+        let valid = match field {
+            "agentTimestampMs" => value
+                .as_i64()
+                .is_some_and(|value| value.unsigned_abs() <= 8_640_000_000_000_000),
+            "modelStatusCode" => value
+                .as_u64()
+                .is_some_and(|value| (100..=599).contains(&value)),
+            _ => value.as_str().is_some_and(|value| {
+                !value.trim().is_empty()
+                    && value.encode_utf16().take(4097).count() <= 4096
+                    && !value.chars().any(char::is_control)
+            }),
+        };
+        if valid {
+            projected.insert(field.to_owned(), value.clone());
+        }
+    }
+    projected
 }
 
 fn parse_turn_usage_event(
@@ -3108,6 +3160,44 @@ pub(crate) fn emit_permission_closed(app: &AppHandle, notice: PermissionClosedFr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_replay_keeps_only_valid_metadata_for_each_durable_event() {
+        let meta = serde_json::json!({
+            "agentTimestampMs": 1700000000123_i64,
+            "eventId": "persisted-event",
+            "promptId": "original-prompt",
+            "cancelTrigger": "send_now",
+            "cancellationCategory": "user_cancelled",
+            "modelStatusCode": 429,
+            "desktopCatchup": true,
+            "isReplay": false,
+        });
+        let projected = |kind| Value::Object(local_durable_replay_metadata(kind, Some(&meta)));
+        assert_eq!(
+            projected("subagent_finished"),
+            serde_json::json!({"agentTimestampMs":1700000000123_i64})
+        );
+        assert_eq!(
+            projected("memory_context_used"),
+            serde_json::json!({"eventId":"persisted-event", "promptId":"original-prompt"})
+        );
+        assert_eq!(projected("goal_updated"), projected("memory_context_used"));
+        assert_eq!(
+            projected("turn_completed"),
+            serde_json::json!({
+                "agentTimestampMs":1700000000123_i64,
+                "eventId":"persisted-event",
+                "cancelTrigger":"send_now",
+                "cancellationCategory":"user_cancelled",
+                "modelStatusCode":429,
+            })
+        );
+        assert_eq!(projected("unknown"), serde_json::json!({}));
+        let invalid = serde_json::json!({"agentTimestampMs":"invalid", "eventId":"\n", "modelStatusCode":600});
+        assert!(local_durable_replay_metadata("turn_completed", Some(&invalid)).is_empty());
+        assert!(local_durable_replay_metadata("turn_completed", None).is_empty());
+    }
 
     fn permission_option(id: &str, kind: &str) -> PermissionOptionFrontend {
         PermissionOptionFrontend {

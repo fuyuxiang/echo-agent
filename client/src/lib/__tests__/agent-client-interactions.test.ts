@@ -19,6 +19,8 @@ import {
   setPlanMode,
   taskKill,
   tasksList,
+  type PermissionModeSetResult,
+  type PermissionModeStatus,
 } from "../agent-client";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 
@@ -117,32 +119,31 @@ describe("agent interaction command contracts", () => {
     });
   });
 
-  it("returns the permission-mode synchronization result", async () => {
-    invokeMock.mockResolvedValue({
-      sessionId: "session-1",
+  it("preserves the synchronized task mode and the new-task preview while closures are pending", async () => {
+    const defaultStatus = {
+      modeRevision: 3,
       permissionMode: "always-approve",
+      configuredPermissionMode: "always-approve",
+      autoModeAvailable: true,
+      alwaysApproveAvailable: true,
+      locked: false,
+      runtimeSyncState: "offline",
+    } satisfies PermissionModeStatus;
+    const result = {
+      ...defaultStatus,
+      sessionId: "session-1",
+      modeRevision: 8,
+      runtimeSyncState: "synced",
+      runtimeAppliedMode: "always-approve",
+      defaultStatus,
       agentRunning: true,
       runtimeSynced: true,
-      resolvedPending: 2,
-      remainingPending: 0,
-      resolvedPermissions: [
-        { requestId: "permission-1", sessionId: "session-1" },
-        { requestId: "permission-2", sessionId: "session-1" },
-      ],
-    });
-
-    await expect(permissionModeSet("session-1", "always-approve", true, 7)).resolves.toEqual({
-      sessionId: "session-1",
-      permissionMode: "always-approve",
-      agentRunning: true,
-      runtimeSynced: true,
-      resolvedPending: 2,
-      remainingPending: 0,
-      resolvedPermissions: [
-        { requestId: "permission-1", sessionId: "session-1" },
-        { requestId: "permission-2", sessionId: "session-1" },
-      ],
-    });
+      resolvedPending: 0,
+      remainingPending: 2,
+      resolvedPermissions: [],
+    } satisfies PermissionModeSetResult;
+    invokeMock.mockResolvedValue(result);
+    await expect(permissionModeSet("session-1", "always-approve", true, 7)).resolves.toEqual(result);
     expect(invokeMock).toHaveBeenCalledWith("permission_mode_set", {
       sessionId: "session-1",
       mode: "always-approve",
@@ -170,7 +171,7 @@ describe("agent interaction command contracts", () => {
     });
   });
 
-  it("passes the new task's explicit permission draft at creation", async () => {
+  it("preserves the legacy requested-mode field on the session creation wire", async () => {
     invokeMock.mockResolvedValue("session-1");
 
     await expect(agentNewSession("/repo", "model-1", "auto"))

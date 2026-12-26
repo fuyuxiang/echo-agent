@@ -2,9 +2,28 @@ import { invoke } from "@tauri-apps/api/core";
 import { isLegacyWorkspaceKey, legacyWorkspaceStorageKeys, localLegacyWorkspaceUi, OUTBOX_KEY, splitLegacyWorkspaceUi } from "./legacy-workspace";
 
 const PROJECT_SYNC_KEY = "echoagent.projects.pending-backend-sync";
+export const RESTORED_PROJECT_CATALOG_KEY = "echoagent.projects.native-restore";
+const PROJECT_RECOVERY_KEYS = [
+  PROJECT_SYNC_KEY, "echoagent.projects.pending-deletions", "echoagent.projects.hydration-base",
+] as const;
+let deferredProjectCatalog = false;
+let earlierDeferredUiArchive = false;
+
+export function isProjectCatalogRestoreDeferred(): boolean {
+  return deferredProjectCatalog;
+}
+
+export function finishProjectCatalogRestore(): void {
+  deferredProjectCatalog = false;
+}
+
+export function hasEarlierDeferredUiArchive(): boolean {
+  return earlierDeferredUiArchive;
+}
 
 export const BACKUP_UI_KEYS = [
   "echoagent.projects", "echoagent.drafts.v1", "echoagent.side-chats.v1", "echoagent.recovery-session.v1", "echoagent.group-drafts.v1", "echoagent.group-read.v1", "echoagent.group-outbox.v1", "echoagent.outbox.v1",
+  "echoagent.group-read.v3",
   "echoagent.draft-attachments.v1", "echoagent.draft-reply-quotes.v1", "echoagent.task-artifacts.v1", "echo.meeting-drafts.v1", "echo.meeting-drafts.v1.recovery",
   "echoagent.usage", "echoagent.quota", "echoagent.usage-snapshots.v1",
   "echoagent.theme", "echoagent.fontSize",
@@ -43,7 +62,15 @@ async function migrateLocalLegacyUi() {
 async function deferUiRestore(): Promise<"deferred"> {
   // Native project data has already been restored. Never replay a previous
   // renderer cache over it when the user continues into the application.
-  localStorage.removeItem(PROJECT_SYNC_KEY);
+  for (const key of PROJECT_RECOVERY_KEYS) localStorage.removeItem(key);
+  deferredProjectCatalog = true;
+  try {
+    localStorage.setItem(RESTORED_PROJECT_CATALOG_KEY, "1");
+  } catch (error) {
+    if (!(error instanceof DOMException) || error.name !== "QuotaExceededError") throw error;
+    // The native archive also carries the deferral across a restart when
+    // the renderer has no room for the marker.
+  }
   await invoke("backup_defer_restored_ui");
   return "deferred";
 }
@@ -51,7 +78,13 @@ async function deferUiRestore(): Promise<"deferred"> {
 /** Must run before importing stores: module initialization reads persisted drafts. */
 export async function restoreUiBeforeBootstrap(): Promise<"deferred" | void> {
   if (!("__TAURI_INTERNALS__" in window)) return;
+  deferredProjectCatalog = false;
+  earlierDeferredUiArchive = false;
   const restored = await invoke<Record<string, string> | null>("backup_restored_ui");
+  if (restored === null && localStorage.getItem("echoagent.projects") !== null
+    && localStorage.getItem(RESTORED_PROJECT_CATALOG_KEY) === null) {
+    earlierDeferredUiArchive = await hasDeferredUiArchive().catch(() => false) === true;
+  }
   try {
     await migrateLocalLegacyUi();
   } catch {
@@ -70,7 +103,7 @@ export async function restoreUiBeforeBootstrap(): Promise<"deferred" | void> {
   } catch {
     return deferUiRestore();
   }
-  const keys = [...BACKUP_UI_KEYS, PROJECT_SYNC_KEY];
+  const keys = [...BACKUP_UI_KEYS, ...PROJECT_RECOVERY_KEYS, RESTORED_PROJECT_CATALOG_KEY];
   const previous = new Map(keys.map((key) => [key, localStorage.getItem(key)]));
   try {
     // Release the old storage first. Applying one key at a time over an old
@@ -79,6 +112,11 @@ export async function restoreUiBeforeBootstrap(): Promise<"deferred" | void> {
     for (const key of BACKUP_UI_KEYS) {
       const value = key === OUTBOX_KEY ? outbox : restored[key];
       if (value != null) localStorage.setItem(key, value);
+    }
+    if (restored["echoagent.projects"] !== undefined) {
+      // A restart before project hydration must distinguish this restored
+      // cache from one left behind by a different, earlier deferred restore.
+      localStorage.setItem(RESTORED_PROJECT_CATALOG_KEY, "applied");
     }
     await invoke("backup_acknowledge_ui");
   } catch (error) {

@@ -1061,6 +1061,21 @@ fn floor_boundary_at_500_chars() {
     assert!(is_degenerate_summary(&"y".repeat(499)));
     assert!(!is_degenerate_summary(&"y".repeat(500)));
 }
+
+#[test]
+fn desktop_summary_gate_rejects_padding_without_changing_the_carrier() {
+    for indent in [" ", "\t"] {
+        let padded = format!("{}人", indent.repeat(499));
+        for raw in [
+            padded.clone(),
+            format!("<summary>\n\n{padded}\n</summary>"),
+            format!("<summary>\n\n{padded}"),
+        ] {
+            assert!(format_compact_summary_content(&raw).contains(&padded));
+            assert!(is_degenerate_summary(&raw));
+        }
+    }
+}
 #[test]
 fn analysis_wrapping_empty_summary_rejected() {
     let raw = format!(
@@ -1717,6 +1732,54 @@ fn wrap_user_query_preserves_multiline() {
     let result = wrap_user_query("line 1\nline 2");
     assert_eq!(result, "<user_query>\nline 1\nline 2\n</user_query>");
 }
+#[tokio::test]
+async fn desktop_compaction_preserves_quoted_summary_constraints_and_carrier_order() {
+    let history = vec![
+        ConversationItem::user("original task"),
+        ConversationItem::assistant("recent reply"),
+    ];
+    let state_context = CompactionStateContext::build(&history, CompactionInputs::default()).await;
+    let constraint = "Only preserve this specific file.";
+    let assemble = |compaction_summary, summary_before_recent, summary_count| {
+        build_compacted_history(CompactedHistoryInput {
+            system_message: ConversationItem::system("system"),
+            user_message_prefix: "prefix".into(),
+            agents_md_reminder: None,
+            state_context: &state_context,
+            compaction_summary,
+            system_reminder: None,
+            transcript_hint: Some("\nTranscript hint".to_owned()),
+            summary_before_recent,
+            summary_count,
+        })
+    };
+
+    let raw = format!(
+        "1. Example `<analysis>`\n2. {constraint}\n3. Examples `</analysis>` and `<summary>`"
+    );
+    let current = assemble(raw.clone(), false, 1);
+    let other_caller = assemble(raw, true, 7);
+    assert_eq!(
+        serde_json::to_vec(&current).unwrap(),
+        serde_json::to_vec(&other_caller).unwrap()
+    );
+    assert_eq!(current[current.len() - 2].text_content(), "recent reply");
+    let summary = current.last().unwrap().text_content();
+    assert!(summary.contains(constraint));
+    assert!(summary.ends_with("Transcript hint"));
+    assert!(!summary.contains("<analysis>"));
+
+    let raw = format!(
+        "<analysis>\nDiscard the preliminary draft.\n<summary>\n1. {constraint}\n2. Example `</analysis>`\n3. {}\n</summary>",
+        "carry forward. ".repeat(60)
+    );
+    assert!(!echo_agent_compaction::is_degenerate_summary(&raw));
+    let current = assemble(raw, false, 1);
+    let summary = current.last().unwrap().text_content();
+    assert!(summary.contains(constraint));
+    assert!(!summary.contains("Discard the preliminary draft."));
+}
+
 #[tokio::test]
 async fn build_compacted_history_full_scenario() {
     let conversation = vec![

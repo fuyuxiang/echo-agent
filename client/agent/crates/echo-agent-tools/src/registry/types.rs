@@ -1,8 +1,8 @@
 use crate::{
     computer::types::{AsyncFileSystem, TerminalBackend},
     implementations::{
-        echo_agent_build, echo_agent_build_concise, echo_agent_build_hashline, opencode,
-        skills::types::SkillInfo,
+        echo_agent_build, echo_agent_build::scheduler::types::SchedulerHandle,
+        echo_agent_build_concise, echo_agent_build_hashline, opencode, skills::types::SkillInfo,
     },
     notification::ToolNotificationHandle,
     persistence::ResourcesPersistence,
@@ -250,8 +250,7 @@ pub struct SessionContext {
     /// Parent's scheduler handle. When `Some`, the session reuses the parent's
     /// scheduler actor instead of spawning its own, so scheduled tasks survive
     /// subagent exit.
-    pub parent_scheduler_handle:
-        Option<crate::implementations::echo_agent_build::scheduler::types::SchedulerHandle>,
+    pub parent_scheduler_handle: Option<SchedulerHandle>,
     /// Available skills for the Skill tool and description templates.
     pub skills: Vec<SkillInfo>,
     /// File path for persisting Resources state across restarts.
@@ -477,6 +476,7 @@ pub struct FinalizedToolset {
     reminders: Vec<Box<dyn Reminder + Send + Sync>>,
     pub resources: SharedResources,
     resources_persistence: Arc<ResourcesPersistence>,
+    scheduler: Option<SchedulerHandle>,
     scheduler_cancel: Option<tokio_util::sync::CancellationToken>,
     /// Shared local registry for in-process dispatch.
     /// Contains only config-enabled tools. Can be shared with ToolHarness.
@@ -1275,20 +1275,19 @@ impl ToolRegistryBuilder {
         }
         let renderer_arc = Arc::new(renderer.clone());
         resources.insert(renderer);
-        let (scheduler_cmd_rx, scheduler_cancel_token) =
+        let (scheduler, scheduler_cmd_rx, scheduler_cancel_token) =
             if let Some(parent_handle) = ctx.parent_scheduler_handle {
-                resources.insert(parent_handle);
-                (None, None)
+                (parent_handle, None, None)
             } else {
                 let (scheduler_cmd_tx, scheduler_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
                 let cancel_token = tokio_util::sync::CancellationToken::new();
-                resources.insert(
-                    crate::implementations::echo_agent_build::scheduler::types::SchedulerHandle(
-                        scheduler_cmd_tx,
-                    ),
-                );
-                (Some(scheduler_cmd_rx), Some(cancel_token))
+                (
+                    SchedulerHandle(scheduler_cmd_tx),
+                    Some(scheduler_cmd_rx),
+                    Some(cancel_token),
+                )
             };
+        resources.insert(scheduler.clone());
         let shared_resources = resources.into_shared();
         if let (Some(cmd_rx), Some(cancel_token)) = (scheduler_cmd_rx, &scheduler_cancel_token) {
             let actor =
@@ -1309,6 +1308,7 @@ impl ToolRegistryBuilder {
             reminders: active_reminders,
             resources: shared_resources,
             resources_persistence: persistence,
+            scheduler: Some(scheduler),
             scheduler_cancel: scheduler_cancel_token,
             local_registry,
             renderer: renderer_arc,
@@ -1374,6 +1374,7 @@ impl FinalizedToolset {
                 crate::types::resources::Resources::default(),
             )),
             resources_persistence: Arc::new(ResourcesPersistence::noop()),
+            scheduler: None,
             scheduler_cancel: None,
             local_registry: echo_agent_computer_hub_sdk::LocalRegistry::new(),
             renderer: Arc::new(TemplateRenderer::new(
@@ -1386,6 +1387,10 @@ impl FinalizedToolset {
     }
     pub fn local_registry(&self) -> &echo_agent_computer_hub_sdk::LocalRegistry {
         &self.local_registry
+    }
+    /// The scheduler selected during finalization, including an inherited channel.
+    pub fn scheduler(&self) -> Option<&SchedulerHandle> {
+        self.scheduler.as_ref()
     }
     /// Whether the server must await this tool's in-process cancellation cleanup.
     pub fn cooperative_cancellation(&self, tool_name: &str) -> bool {

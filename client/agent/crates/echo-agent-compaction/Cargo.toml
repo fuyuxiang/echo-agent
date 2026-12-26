@@ -8,6 +8,7 @@ description = "Shared, transport-agnostic compaction engine for EchoAgent chat a
 [dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+pulldown-cmark = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time", "macros"] }

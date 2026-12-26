@@ -511,9 +511,13 @@ fn import_files(
 }
 
 pub(crate) fn read_from(path: &std::path::Path) -> Result<Vec<Value>, String> {
+    read_catalog_file(path).map(Option::unwrap_or_default)
+}
+
+fn read_catalog_file(path: &std::path::Path) -> Result<Option<Vec<Value>>, String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("读取项目数据失败：{error}")),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -566,7 +570,7 @@ pub(crate) fn read_from(path: &std::path::Path) -> Result<Vec<Value>, String> {
             }
         }
     }
-    Ok(projects)
+    Ok(Some(projects))
 }
 
 pub(crate) fn write_to(path: &std::path::Path, projects: &[Value]) -> Result<(), String> {
@@ -581,23 +585,32 @@ pub(crate) fn write_to(path: &std::path::Path, projects: &[Value]) -> Result<(),
 
 #[tauri::command]
 pub fn projects_load() -> Result<Vec<Value>, String> {
+    projects_load_if_present().map(Option::unwrap_or_default)
+}
+
+#[tauri::command]
+pub fn projects_load_if_present() -> Result<Option<Vec<Value>>, String> {
     load_project_catalog(true)
 }
 
 pub(crate) fn read_project_catalog() -> Result<Vec<Value>, String> {
-    load_project_catalog(false)
+    load_project_catalog(false).map(Option::unwrap_or_default)
 }
 
-fn load_project_catalog(reconcile_removals: bool) -> Result<Vec<Value>, String> {
+fn load_project_catalog(reconcile_removals: bool) -> Result<Option<Vec<Value>>, String> {
     let _guard = access()
         .lock()
         .map_err(|_| "项目存储锁已损坏".to_string())?;
-    let mut projects = read_from(&store_path())?;
+    let mut projects = read_catalog_file(&store_path())?;
     if reconcile_removals {
-        finish_project_removals(&crate::paths::echo_agent_home_dir(), &projects);
+        finish_project_removals(
+            &crate::paths::echo_agent_home_dir(),
+            projects.as_deref().unwrap_or_default(),
+        );
     }
-    let metadata = crate::meta::read_state();
-    add_unlisted_conversations(&mut projects, &metadata);
+    if let Some(projects) = &mut projects {
+        add_unlisted_conversations(projects, &crate::meta::read_state());
+    }
     Ok(projects)
 }
 
@@ -1661,6 +1674,17 @@ mod tests {
         validate, validate_selected_assets, write_to, MAX_BYTES,
     };
     use serde_json::json;
+
+    #[test]
+    fn missing_project_catalog_is_distinct_from_a_saved_empty_catalog() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("echoagent-projects.json");
+
+        assert_eq!(super::read_catalog_file(&path).unwrap(), None);
+        write_to(&path, &[]).unwrap();
+        assert_eq!(super::read_catalog_file(&path).unwrap(), Some(Vec::new()));
+        assert!(read_from(&path).unwrap().is_empty());
+    }
 
     #[test]
     fn a_stale_project_snapshot_preserves_an_unseen_assistant_link() {

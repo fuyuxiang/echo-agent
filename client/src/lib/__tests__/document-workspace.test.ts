@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getSchema } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import { TableKit } from '@tiptap/extension-table';
+import TextAlign from '@tiptap/extension-text-align';
 import { DocumentSession, documentEditFromPrompt, documentEditPrompt, forgetDocumentSessions, refreshDocumentEdit, type EditableDocument } from '../document-workspace';
-import type { DocumentNode } from '../document-model';
+import { markdownToDocument, type DocumentNode } from '../document-model';
 const native=vi.hoisted(()=>({invoke:vi.fn()}));
 vi.mock('@tauri-apps/api/core',()=>({invoke:native.invoke}));
 const text=(value:string):DocumentNode=>({type:'doc',content:[{type:'paragraph',content:[{type:'text',text:value}]}]});
@@ -34,6 +38,35 @@ it('restores a document instruction from history and validates the selected pass
   server = { ...server, revision: 3, exportedRevision: 3, document: text('选区已经被改写') };
   await expect(refreshDocumentEdit(context)).rejects.toThrow('重新选择');
   forgetDocumentSessions('s');
+});
+it.each([
+  ['table cells in the editor', '| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |', undefined],
+  ['table cells in Word preview', '| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |', '甲\n\n乙\n\n丙\n\n丁'],
+  ['older table serialization', '| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |', '甲\t乙\n丙\t丁'],
+  ['hard line break', '第一行  \n第二行', undefined],
+])('keeps a unique selection across %s after an unrelated revision', async (_kind, markdown, captured) => {
+  const schema = getSchema([
+    StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }),
+    TableKit.configure({ table: { resizable: false, allowTableNodeSelection: true } }),
+    TextAlign.configure({ types: ['heading', 'paragraph'] }),
+  ]);
+  const selected = markdownToDocument(markdown);
+  const doc = schema.nodeFromJSON(selected);
+  const selectedText = captured ?? doc.textBetween(0, doc.content.size, '\n');
+  expect(selectedText.length).toBeGreaterThan(0);
+  const context = { sessionId: 's', path: server.path, title: server.title, revision: 1, selectedText };
+  server = { ...server, revision: 2, exportedRevision: 2, document: {
+    type: 'doc', content: [...selected.content!, ...text('无关的新增段落').content!],
+  } };
+  try {
+    await expect(refreshDocumentEdit(context)).resolves.toMatchObject({ revision: 2, selectedText });
+    server = { ...server, revision: 3, exportedRevision: 3, document: {
+      type: 'doc', content: [...selected.content!, ...selected.content!],
+    } };
+    await expect(refreshDocumentEdit(context)).rejects.toThrow('重新选择');
+  } finally {
+    forgetDocumentSessions('s');
+  }
 });
 async function open(){const session=new DocumentSession('s',server.path);await vi.waitFor(()=>expect(session.snapshot().record?.revision).toBe(1));return session;}
 describe('document save and recovery workflow',()=>{

@@ -143,6 +143,75 @@ describe("统一扩展管理的真实页面交互", () => {
     expect(onUse).toHaveBeenLastCalledWith(project);
   });
 
+  it("专家安装已保存而会话刷新失败时，可在已安装项上重试技能刷新", async () => {
+    const installed = { ...softwareExpert, builtinStatus: "installed" };
+    api.agentsList.mockResolvedValueOnce([softwareExpert]).mockResolvedValue([installed]);
+    api.setBuiltinInstalled.mockRejectedValueOnce(new Error("技能配置已保存，但现有会话刷新失败，请重试刷新"));
+    render(<AssistantsPanel />);
+
+    const openExpert = await screen.findByRole("button", { name: `查看专家 ${softwareExpert.name} 详情` });
+    fireEvent.click(openExpert);
+    let dialog = screen.getByRole("dialog", { name: softwareExpert.name });
+    fireEvent.click(within(dialog).getByRole("button", { name: "安装" }));
+    expect(await within(dialog).findByText("已安装")).toBeVisible();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("现有会话刷新失败");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭专家详情" }));
+    expect(screen.getByRole("button", { name: `重试刷新 ${softwareExpert.name} 的技能` })).toBeEnabled();
+    fireEvent.click(openExpert);
+    dialog = screen.getByRole("dialog", { name: softwareExpert.name });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("现有会话刷新失败");
+    fireEvent.click(within(dialog).getByRole("button", { name: "重试刷新技能" }));
+
+    await waitFor(() => expect(api.internalReload).toHaveBeenCalledWith("skills"));
+    expect(api.setBuiltinInstalled).toHaveBeenCalledExactlyOnceWith("expert", softwareExpert.name, true);
+    await waitFor(() => expect(within(dialog).queryByRole("alert")).toBeNull());
+    expect(within(dialog).getByText("已安装")).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "重试刷新技能" })).toBeNull();
+  });
+
+  it("另一个专家安装被拒绝后保留已安装专家的刷新重试", async () => {
+    const other = {
+      ...softwareExpert, name: "汇报 PPT 制作", builtinId: "presentation-production",
+      identity: "builtin:presentation-production", path: "/catalog/slides.md",
+    };
+    const installed = { ...softwareExpert, builtinStatus: "installed" as const };
+    api.agentsList.mockResolvedValueOnce([softwareExpert, other]).mockResolvedValue([installed, other]);
+    api.setBuiltinInstalled.mockRejectedValueOnce(new Error("现有会话刷新失败"))
+      .mockRejectedValueOnce(new Error("组织策略不允许安装技能"));
+    render(<AssistantsPanel />);
+
+    fireEvent.click(await screen.findByRole("button", { name: `安装专家 ${softwareExpert.name}` }));
+    const retry = await screen.findByRole("button", { name: `重试刷新 ${softwareExpert.name} 的技能` });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: `安装专家 ${other.name}` }));
+    expect(await screen.findByText(/组织策略不允许安装技能/)).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: `重试刷新 ${softwareExpert.name} 的技能` })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: `重试刷新 ${softwareExpert.name} 的技能` }));
+
+    await waitFor(() => expect(screen.queryByText(/现有会话刷新失败/)).toBeNull());
+    expect(screen.getByText(/组织策略不允许安装技能/)).toBeVisible();
+    expect(api.internalReload).toHaveBeenCalledExactlyOnceWith("skills");
+    expect(api.setBuiltinInstalled).toHaveBeenCalledTimes(2);
+  });
+
+  it("重新进入专家页，可只刷新运行时技能而不再次安装", async () => {
+    const expertWithSkills = { ...softwareExpert, skills: ["bundled:document-inspection"] };
+    api.agentsList.mockResolvedValueOnce([expertWithSkills])
+      .mockResolvedValue([{ ...expertWithSkills, builtinStatus: "installed" }]);
+    api.setBuiltinInstalled.mockRejectedValueOnce(new Error("现有会话刷新失败"));
+    const { unmount } = render(<AssistantsPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: `安装专家 ${expertWithSkills.name}` }));
+    expect(await screen.findByRole("button", { name: `重试刷新 ${expertWithSkills.name} 的技能` })).toBeInTheDocument();
+    unmount();
+
+    render(<AssistantsPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: `专家 ${expertWithSkills.name}更多操作` }));
+    fireEvent.click(screen.getByRole("menuitem", { name: `刷新 ${expertWithSkills.name} 的技能` }));
+    await waitFor(() => expect(api.internalReload).toHaveBeenCalledExactlyOnceWith("skills"));
+    expect(api.setBuiltinInstalled).toHaveBeenCalledExactlyOnceWith("expert", expertWithSkills.name, true);
+  });
+
   it("专家卡片可对话，通过更多菜单编辑，删除仍需确认", async () => {
     const onUse = vi.fn();
     render(<AssistantsPanel onUseAssistant={onUse} />);

@@ -38,6 +38,31 @@ it("Rust and renderer serialize the same backup UI allowlist", async () => {
   expect([...section.matchAll(/"([^"]+)"/g)].map((match) => match[1])).toEqual([...BACKUP_UI_KEYS]);
 });
 
+it("exports current group read progress from the real collaboration store", async () => {
+  vi.resetModules();
+  const { useGroupStore } = await import("@/features/groups/group-store");
+  useGroupStore.getState().markRead("backup-synthetic-group", 18);
+  const saved = localStorage.getItem("echoagent.group-read.v3");
+  expect(JSON.parse(saved!).data).toEqual({ "backup-synthetic-group": 18 });
+
+  await exportBackup();
+  expect(invoke).toHaveBeenCalledWith("backup_export", { uiState: { "echoagent.group-read.v3": saved } });
+});
+
+it("restores group read progress before the collaboration store initializes", async () => {
+  const current = JSON.stringify({ version: 1, data: { "old-local-group": 99 } });
+  const restored = JSON.stringify({ version: 1, data: { "backup-synthetic-group": 18 } });
+  const legacy = JSON.stringify({ version: 1, data: { "legacy-group": 42 } });
+  localStorage.setItem("echoagent.group-read.v3", current);
+  invoke.mockResolvedValueOnce({ "echoagent.group-read.v1": legacy, "echoagent.group-read.v3": restored });
+  await restoreUiBeforeBootstrap();
+  expect(invoke).toHaveBeenLastCalledWith("backup_acknowledge_ui");
+  vi.resetModules();
+  const { useGroupStore } = await import("@/features/groups/group-store");
+  expect(useGroupStore.getState().readRevisions).toEqual({ "backup-synthetic-group": 18 });
+  expect(localStorage.getItem("echoagent.group-read.v1")).toBe(legacy);
+});
+
 const queueSnapshot = (owners: Record<string, unknown[]>) => JSON.stringify({ version: 1, data: owners });
 
 it("replaces the full restored snapshot and clears drafts absent from the backup", async () => {
@@ -104,6 +129,81 @@ it("defers a pending restore when the legacy archive write fails", async () => {
   expect(localStorage.getItem(draft)).toBe("本机旧草稿");
   expect(localStorage.getItem("echoagent.drafts.v1")).toBe("本机会话草稿");
   expect(invoke).toHaveBeenLastCalledWith("backup_defer_restored_ui");
+});
+
+it("does not import the pre-restore project cache when a deferred restore has no catalogue", async () => {
+  localStorage.setItem("echoagent.projects", JSON.stringify([{ id: "previous", name: "恢复前的项目" }]));
+  localStorage.setItem("echoagent.projects.pending-backend-sync", "1");
+  localStorage.setItem("echoagent.projects.pending-deletions", JSON.stringify(["restored-project"]));
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "backup_restored_ui") return { "echo-coding-plan-v1:backup": "备份旧草稿" };
+    if (command === "backup_archive_legacy_ui") throw new Error("archive unavailable");
+    if (command === "backup_defer_restored_ui") return undefined;
+    if (command === "projects_load_if_present") return null;
+    throw new Error(`Unexpected IPC: ${command}`);
+  });
+  await expect(restoreUiBeforeBootstrap()).resolves.toBe("deferred");
+  const { hydrateProjectsFromBackend, useProjectsStore } = await import("@/stores/projects-store");
+  expect(useProjectsStore.getState().projects).toEqual([]);
+  await hydrateProjectsFromBackend();
+  expect(useProjectsStore.getState().projects).toEqual([]);
+  expect(localStorage.getItem("echoagent.projects.pending-deletions")).toBeNull();
+  expect(invoke.mock.calls.map(([command]) => command)).not.toContain("projects_save");
+});
+
+it("migrates projects from a successfully applied UI-only backup when there is no catalogue", async () => {
+  vi.resetModules();
+  const projects = [{ id: "restored", name: "备份项目", createdAt: "2025-01-01" }];
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "backup_restored_ui") return { "echoagent.projects": JSON.stringify(projects) };
+    if (command === "projects_load_if_present") return null;
+    if (command === "backup_acknowledge_ui" || command === "projects_save") return undefined;
+    throw new Error(`Unexpected IPC: ${command}`);
+  });
+  await restoreUiBeforeBootstrap();
+  // The current restore is already acknowledged, but an older deferred
+  // archive still exists when the next renderer starts.
+  vi.resetModules();
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "backup_has_deferred_ui") return true;
+    if (command === "backup_restored_ui" || command === "projects_load_if_present") return null;
+    if (command === "projects_save") return undefined;
+    throw new Error(`Unexpected IPC: ${command}`);
+  });
+  await (await import("../backup-client")).restoreUiBeforeBootstrap();
+  const { hydrateProjectsFromBackend, useProjectsStore } = await import("@/stores/projects-store");
+  await hydrateProjectsFromBackend();
+  const cached = useProjectsStore.getState().projects;
+  expect(cached).toMatchObject(projects);
+  expect(invoke).toHaveBeenCalledWith("projects_save", { projects: cached });
+});
+
+it("defers under full storage and respects the native archive after restarting", async () => {
+  localStorage.setItem("echoagent.projects", JSON.stringify([{ id: "old", name: "旧浏览器目录" }]));
+  const persist = Storage.prototype.setItem;
+  const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (value === "restored draft" || key === "echoagent.projects.native-restore") {
+      throw new DOMException("full", "QuotaExceededError");
+    }
+    persist.call(this, key, value);
+  });
+  invoke.mockResolvedValueOnce({ "echoagent.drafts.v1": "restored draft" });
+  await expect(restoreUiBeforeBootstrap()).resolves.toBe("deferred");
+  expect(invoke).toHaveBeenLastCalledWith("backup_defer_restored_ui");
+  expect(localStorage.getItem("echoagent.projects.native-restore")).toBeNull();
+  storage.mockRestore();
+
+  vi.resetModules();
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "backup_has_deferred_ui") return true;
+    if (command === "backup_restored_ui" || command === "projects_load_if_present") return null;
+    throw new Error(`Unexpected IPC: ${command}`);
+  });
+  await (await import("../backup-client")).restoreUiBeforeBootstrap();
+  const { hydrateProjectsFromBackend, useProjectsStore } = await import("@/stores/projects-store");
+  await hydrateProjectsFromBackend();
+  expect(useProjectsStore.getState().projects).toEqual([]);
+  expect(invoke.mock.calls.map(([command]) => command)).not.toContain("projects_save");
 });
 
 it("archives a plan on upgrade and releases its storage before restoring active drafts", async () => {

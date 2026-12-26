@@ -1,15 +1,13 @@
 import { Select } from "@/components/Select";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import { TableKit } from '@tiptap/extension-table';
-import TextAlign from '@tiptap/extension-text-align';
 import { Bold, Italic, Underline, List, ListOrdered, AlignLeft, AlignCenter, AlignRight, Undo2, Redo2, Table2, Download, History, Sparkles, Pencil, Check, Copy, Plus, Trash2, RotateCw } from 'lucide-react';
 import { DocumentCanvas } from './DocumentCanvas';
 import { FilePreview } from './FilePreview';
 import { ActionMenu } from './ActionMenu';
 import { documentSession, type DocumentEditContext, type DocumentSnapshot } from '@/lib/document-workspace';
 import { markdownToDocument, markdownDocumentLimitations, normalizeDocument, documentText } from '@/lib/document-model';
+import { documentEditorExtensions, editorSelectionText } from '@/lib/document-editor-schema';
 import { importDocxDocument } from '@/lib/docx-document';
 import { readZipFromBase64, makeDocZipReader } from '@/lib/zip-reader';
 import { copyShareText } from '@/lib/share';
@@ -98,12 +96,12 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   },[path,content,markdown]);
   const model=sourceMissing ? record?.document : state.draft ?? initial?.document;
   const editor=useEditor({
-    extensions:[StarterKit.configure({heading:{levels:[1,2,3]},link:{openOnClick:false}}),TableKit.configure({table:{resizable:false,allowTableNodeSelection:true}}),TextAlign.configure({types:['heading','paragraph']})],
+    extensions:documentEditorExtensions(),
     content:model ?? {type:'doc',content:[{type:'paragraph'}]},
     editable:false,
     editorProps:{attributes:{class:'document-paper document-editor', 'aria-label':'文档编辑区',role:'textbox','aria-multiline':'true'}},
     onUpdate:({editor:current})=>{if(!current.isEditable || !session.snapshot().record)return;try {session.edit(normalizeDocument(current.getJSON()));}catch(error){const previous=session.snapshot().draft;if(previous)current.commands.setContent(previous,{emitUpdate:false});onToast?.(String(error));}},
-    onSelectionUpdate:({editor:current})=>{selection.current=current.state.doc.textBetween(current.state.selection.from,current.state.selection.to,'\n').slice(0,8000);transaction(value=>value+1);},
+    onSelectionUpdate:({editor:current})=>{selection.current=editorSelectionText(current.state.doc,current.state.selection.from,current.state.selection.to).slice(0,8000);transaction(value=>value+1);},
     onTransaction:()=>transaction(value=>value+1),
   },[session]);
   useLayoutEffect(()=>{editor?.setEditable(active && editingDocument && Boolean(record) && !locked, false);},[editor,active,editingDocument,record?.id,locked]);

@@ -26,8 +26,10 @@ vi.mock("../Sidebar", () => ({ Sidebar: ({ onSelect, onNavigate, onOpenSearch }:
 </> }));
 vi.mock("../ChatView", () => ({ ChatView: ({ notice }: { notice?: ReactNode }) => <div>真实会话已加载{notice}</div> }));
 vi.mock("@/features/groups/GroupChat", () => ({
-  GroupChat: ({ onBack, backLabel }: { onBack: () => void; backLabel: string }) =>
-    <div>专家团工作区<button onClick={onBack}>{backLabel}</button></div>,
+  GroupChat: ({ group, onBack, backLabel, loadError }: {
+    group: { name: string }; onBack: () => void; backLabel: string; loadError?: string | null;
+  }) => <div>专家团工作区<span>{group.name}</span>{loadError && <p role="alert">{loadError}</p>}
+    <button onClick={onBack}>{backLabel}</button></div>,
 }));
 vi.mock("../PlaceholderPage", () => ({ PlaceholderPage: ({ label }: { label: string }) => <span>{label}页面</span> }));
 const sessionCatalog = vi.hoisted(() => vi.fn<() => Promise<import("@/lib/types").SessionSummary[]>>());
@@ -64,7 +66,7 @@ beforeAll(async () => { await import("../SettingsPanel"); });
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear();
   vi.mocked(listen).mockImplementation(async () => () => {});
-  useGroupStore.setState({ groups: [], currentId: null, current: null, error: null });
+  useGroupStore.setState({ groups: [], currentId: null, current: null, error: null, selectionError: null, snapshotChanges: new Map() });
   useSessionsStore.setState(useSessionsStore.getInitialState()); useSessionStore.setState(useSessionStore.getInitialState());
   useProjectsStore.setState({ ...useProjectsStore.getInitialState(), projects: [] });
   vi.mocked(client.agentInit).mockResolvedValue({ ok: true, cwd: '/workspace', auth } as never);
@@ -140,7 +142,8 @@ describe('catalog search navigation', () => {
     const search = await screen.findByRole('dialog', { name: '搜索会话' });
     fireEvent.click(within(search).getByRole('button', { name: '另一个任务 /workspace' }));
     await waitFor(() => expect(recoverSession).toHaveBeenCalledWith(targetId, '/workspace'));
-    expect(within(search).getByRole('status')).toHaveTextContent('正在打开');
+    expect(within(search).getByRole('status')).toHaveTextContent('会话已打开，正在恢复历史');
+    expect(within(search).getByRole('button', { name: '关闭搜索并进入会话' })).toBeEnabled();
     await act(async () => { rejectLoad(new Error('读取会话失败')); });
     expect(within(search).getByRole('alert')).toHaveTextContent('读取会话失败');
     expect(search).toBeInTheDocument();
@@ -150,6 +153,78 @@ describe('catalog search navigation', () => {
     expect(targetAttempts).toBe(2);
     expect(useSessionsStore.getState().currentSessionId).toBe(targetId);
     expect(useSessionStore.getState().error).toBeNull();
+  });
+
+  it.each(["success", "failure"])("关闭搜索会取消尚未确认会话归属的选择 %s", async outcome => {
+    await start();
+    const targetId = "pending-search-target";
+    act(() => useSessionsStore.getState().upsert({
+      sessionId: targetId, title: "待确认任务", cwd: "/workspace", currentModelId: "model-a",
+    }));
+    let resolveOwner!: (owner: null) => void;
+    let rejectOwner!: (error: Error) => void;
+    const owner = new Promise<null>((resolve, reject) => { resolveOwner = resolve; rejectOwner = reject; });
+    const ipc = vi.mocked(invoke);
+    const defaultInvoke = ipc.getMockImplementation();
+    ipc.mockImplementation(async (command, args) => {
+      if (command === "group_owner" && args && "sessionId" in args && args.sessionId === targetId) return owner;
+      return defaultInvoke?.(command, args);
+    });
+
+    const open = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "打开搜索" }));
+      return screen.findByRole("dialog", { name: "搜索会话" });
+    };
+    const first = await open();
+    fireEvent.click(within(first).getByRole("button", { name: "待确认任务 /workspace" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("group_owner", { sessionId: targetId }));
+    expect(within(first).getByRole("status")).toHaveTextContent("正在打开");
+    expect(useSessionsStore.getState().currentSessionId).toBe("source");
+    fireEvent.click(within(first).getByRole("button", { name: "取消打开" }));
+    const reopened = await open();
+
+    await act(async () => {
+      if (outcome === "success") resolveOwner(null);
+      else rejectOwner(new Error("旧查询归属失败"));
+    });
+    expect(screen.getByRole("dialog", { name: "搜索会话" })).toBe(reopened);
+    expect(screen.queryByText(/旧查询归属失败/)).not.toBeInTheDocument();
+    expect(within(reopened).queryByRole("alert")).not.toBeInTheDocument();
+    expect(useSessionsStore.getState().currentSessionId).toBe("source");
+    expect(client.agentRecoverSession).not.toHaveBeenCalledWith(targetId, "/workspace");
+  });
+
+  it("关闭搜索后，迟到的专家团快照不会切换当前页面或选中专家团", async () => {
+    await start();
+    const targetId = "pending-group-search-target";
+    const group = groupFixture("pending-search-group");
+    act(() => useSessionsStore.getState().upsert({
+      sessionId: targetId, title: "协作任务", cwd: "/workspace", currentModelId: "model-a",
+    }));
+    let finishSnapshot!: (group: Group) => void;
+    const snapshot = new Promise<Group>(resolve => { finishSnapshot = resolve; });
+    prepareGroup(group, () => snapshot);
+    const ipc = vi.mocked(invoke);
+    const defaultInvoke = ipc.getMockImplementation();
+    ipc.mockImplementation(async (command, args) => {
+      if (command === "group_owner" && args && "sessionId" in args && args.sessionId === targetId) return group.id;
+      return defaultInvoke?.(command, args);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "打开搜索" }));
+    const search = await screen.findByRole("dialog", { name: "搜索会话" });
+    try {
+      fireEvent.click(within(search).getByRole("button", { name: "协作任务 /workspace" }));
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith("group_snapshot", { groupId: group.id }));
+      expect(within(search).getByRole("status")).toHaveTextContent("正在打开");
+      fireEvent.keyDown(within(search).getByRole("textbox"), { key: "Escape" });
+      expect(search).not.toBeInTheDocument();
+    } finally {
+      await act(async () => { finishSnapshot(group); });
+    }
+    expect(screen.queryByText("专家团工作区")).not.toBeInTheDocument();
+    expect(useGroupStore.getState().currentId).toBeNull();
+    expect(useSessionsStore.getState().currentSessionId).toBe("source");
   });
 
   it("通过搜索快捷键打开任务列表，方向键和 Esc 可用", async () => {
@@ -190,6 +265,42 @@ describe('desktop tray group navigation', () => {
     expect(useProjectsStore.getState().activeProjectId).toBe("shared:project");
     fireEvent.click(screen.getByRole("button", { name: "返回项目" }));
     expect(await screen.findByText("项目页面")).toBeVisible();
+  });
+
+  it("返回项目后，未完成的打开不会在后台恢复原专家团", async () => {
+    const original = groupFixture("return-to-project-original");
+    const target = groupFixture("return-to-project-pending");
+    let emitChange!: (id: string) => void;
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "group://changed") emitChange = id => handler({ payload: { groupId: id } } as never);
+      return () => {};
+    });
+    await start();
+    let finishTarget!: (error: Error) => void;
+    const pending = new Promise<Group>((_, reject) => { finishTarget = reject; });
+    let latest = original;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "group_list") return [latest, target];
+      if (command === "group_snapshot") return args && "groupId" in args && args.groupId === original.id ? latest : pending;
+      return [];
+    });
+    await act(async () => { await openGroup(original); });
+    expect(await screen.findByText(original.name)).toBeVisible();
+    const originalReads = () => vi.mocked(invoke).mock.calls.filter(([command, args]) =>
+      command === "group_snapshot" && args && "groupId" in args && args.groupId === original.id).length;
+    const before = originalReads();
+    let opening!: Promise<void>;
+    act(() => { opening = openGroup(target); });
+    const cancelled = expect(opening).rejects.toBeInstanceOf(TrayActionCancelled);
+    latest = { ...original, revision: 2 };
+    act(() => emitChange(original.id));
+    await waitFor(() => expect(useGroupStore.getState().groups.find(group => group.id === original.id)?.revision).toBe(2));
+    fireEvent.click(await screen.findByRole("button", { name: "返回项目" }));
+    expect(await screen.findByText("项目页面")).toBeVisible();
+    await act(async () => { finishTarget(new Error("目标专家团暂时无法打开")); await cancelled; });
+    expect(screen.getByText("项目页面")).toBeVisible();
+    expect(useGroupStore.getState().currentId).toBeNull();
+    expect(originalReads()).toBe(before);
   });
 
   it('preserves a newer page selection when the group snapshot finishes late', async () => {
@@ -234,6 +345,41 @@ describe('desktop tray group navigation', () => {
     expect(screen.getByText('真实会话已加载')).toBeInTheDocument();
     await act(async () => { await openGroup(group); });
     await screen.findByText('专家团工作区');
+  });
+
+  it.each(['directory', 'snapshot'])('正常打开另一协作时不显示目录读取错误（%s 先返回）', async first => {
+    await start();
+    const original = groupFixture('原来的专家团');
+    const target = groupFixture('已正常打开的专家团');
+    prepareGroup(original, async () => original);
+    await act(async () => { await openGroup(original); });
+    expect(await screen.findByText(original.name)).toBeVisible();
+    act(() => useGroupStore.setState({ groups: [original, target] }));
+    let finishSnapshot!: (group: Group) => void;
+    let failDirectory!: (error: Error) => void;
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === 'group_snapshot') return new Promise(resolve => { finishSnapshot = resolve; });
+      if (command === 'group_list') return new Promise((_, reject) => { failDirectory = reject; });
+      return null;
+    });
+    await act(async () => {
+      const opening = openGroup(target);
+      const refreshing = useGroupStore.getState().refresh();
+      await waitFor(() => expect(finishSnapshot).toBeTypeOf('function'));
+      if (first === 'directory') {
+        failDirectory(new Error('合成目录读取失败'));
+        await refreshing;
+        finishSnapshot(target);
+      } else {
+        finishSnapshot(target);
+        await opening;
+        failDirectory(new Error('合成目录读取失败'));
+      }
+      await Promise.all([opening, refreshing]);
+    });
+    expect(await screen.findByText(target.name)).toBeVisible();
+    expect(useGroupStore.getState().error).toBe('合成目录读取失败');
+    expect(screen.queryByText('合成目录读取失败')).not.toBeInTheDocument();
   });
 
   it('consumes a stale standalone group action without opening any collaboration', async () => {

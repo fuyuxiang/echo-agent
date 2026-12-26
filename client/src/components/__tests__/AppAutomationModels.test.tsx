@@ -2048,8 +2048,9 @@ describe("自动化会话模型同步", () => {
       fireEvent.click(within(search).getByRole("button", { name: /旧任务/ }));
       // The search dialog stays open until replay succeeds. Dismiss it to
       // edit the draft while the native replay is still pending.
-      expect(within(search).getByText("正在打开…")).toBeVisible();
-      fireEvent.click(within(search).getByRole("button", { name: "关闭" }));
+      const enterSession = await within(search).findByRole("button", { name: "关闭搜索并进入会话" });
+      expect(within(search).getByRole("status")).toHaveTextContent("可关闭搜索，先写草稿");
+      fireEvent.click(enterSession);
     }
 
     const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
@@ -2568,6 +2569,78 @@ describe("队列发送与原生接收确认", () => {
     act(() => handlers.onComplete?.({ sessionId: "auto-1", promptId, stopReason: "end_turn" }));
     expect(useMessageQueueStore.getState().getQueue("auto-1")).toHaveLength(0);
     expect(client.agentSendNow).toHaveBeenCalledOnce();
+  });
+
+  it("前一轮完成时保留正在编辑的第一条消息，恢复后只发送已保存内容", async () => {
+    const promptId = await sendReplacement(true);
+    act(() => {
+      admit(promptId);
+      useMessageQueueStore.getState().enqueue("auto-1", "另一个跟进");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "编辑消息：下一条" }));
+    const editor = screen.getByRole("textbox");
+    fireEvent.change(editor, { target: { value: "本次编辑后的内容" } });
+    await act(async () => handlers.onComplete?.({ sessionId: "auto-1", promptId, stopReason: "end_turn" }));
+
+    expect(client.agentSend).not.toHaveBeenCalled();
+    expect(editor).toBeVisible();
+    expect(editor).toHaveValue("本次编辑后的内容");
+    expect(useMessageQueueStore.getState().getQueue("auto-1")).toMatchObject([
+      { text: "下一条", status: "paused" },
+      { text: "另一个跟进", status: "paused" },
+    ]);
+
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(client.agentSend).not.toHaveBeenCalled();
+    const edited = screen.getByRole("button", { name: "编辑消息：本次编辑后的内容" }).closest("[role=listitem]")!;
+    fireEvent.click(within(edited as HTMLElement).getByRole("button", { name: "恢复" }));
+    fireEvent.click(within(edited as HTMLElement).getByRole("button", { name: "立即发送" }));
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalledOnce());
+    expect(vi.mocked(client.agentSend).mock.calls[0][1]).toBe("本次编辑后的内容");
+  });
+
+  it.each([false, true])("队首编辑保存失败时，编辑器阻止发送原文和越过队首（重排 %s）", async (reorder) => {
+    const promptId = await sendReplacement(true);
+    act(() => {
+      admit(promptId);
+      useMessageQueueStore.getState().enqueue("auto-1", "另一个跟进");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "编辑消息：下一条" }));
+    const editor = screen.getByRole("textbox");
+    const edited = "这段编辑暂时无法保存";
+    fireEvent.change(editor, { target: { value: edited } });
+    await act(async () => handlers.onComplete?.({ sessionId: "auto-1", promptId, stopReason: "end_turn" }));
+    expect(client.agentSend).not.toHaveBeenCalled();
+
+    const setItem = Storage.prototype.setItem;
+    const failedSave = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key === "echoagent.outbox.v1" && value.includes(edited)) throw new DOMException("quota", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    const later = within(screen.getByRole("button", { name: "编辑消息：另一个跟进" }).closest<HTMLElement>("[role=listitem]")!);
+    try {
+      fireEvent.blur(editor);
+      expect(screen.getByText(/^队列修改未能保存/)).toHaveAttribute("role", "alert");
+      fireEvent.click(later.getByRole("button", { name: "恢复" }));
+      if (reorder) fireEvent.click(later.getByRole("button", { name: "上移" }));
+      await act(async () => fireEvent.click(later.getByRole("button", { name: "立即发送" })));
+      expect(editor).toHaveValue(edited);
+      expect(client.agentSend).not.toHaveBeenCalled();
+      expect(useMessageQueueStore.getState().claimNext("auto-1", "next-completion")).toBeNull();
+      const queue = [
+        { text: "下一条", status: "paused" },
+        { text: "另一个跟进", status: "queued" },
+      ];
+      expect(useMessageQueueStore.getState().getQueue("auto-1")).toMatchObject(reorder ? queue.reverse() : queue);
+    } finally {
+      failedSave.mockRestore();
+    }
+
+    fireEvent.keyDown(editor, { key: "Escape" });
+    fireEvent.click(later.getByRole("button", { name: "立即发送" }));
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalledOnce());
+    expect(vi.mocked(client.agentSend).mock.calls[0][1]).toBe("另一个跟进");
+    expect(useMessageQueueStore.getState().getQueue("auto-1").find(item => item.text === "下一条")).toMatchObject({ status: "paused" });
   });
 
   it("剩余消息继续显示，当前轮结束之前不会自动续发，下一条接收后也会隐藏", async () => {

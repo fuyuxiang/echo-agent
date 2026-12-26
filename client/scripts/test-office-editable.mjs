@@ -19,6 +19,45 @@ async function run(format,model=document,markdown,name='current'){
   const status=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('close',resolve);});
   return {output,status,errors};
 }
+async function checkSplitUtf8() {
+  const output = join(directory, 'split-utf8.docx');
+  const markdown = '开始 汉字 结束';
+  const request = Buffer.from(JSON.stringify({ format: 'docx', title: '回归', markdown }));
+  const split = request.indexOf(Buffer.from('汉')) + 1;
+  // Wait until the worker consumes the first chunk before sending the rest.
+  // Consecutive writes alone can be coalesced by the OS.
+  const prelude = `
+    const iterator = process.stdin[Symbol.asyncIterator];
+    process.stdin[Symbol.asyncIterator] = async function* () {
+      let first = true;
+      for await (const chunk of iterator.call(this)) {
+        if (first) {
+          first = false;
+          process.send('stdin-started');
+        }
+        yield chunk;
+      }
+    };
+  `;
+  const child = spawn(staged, ['--import', 'data:text/javascript,' + encodeURIComponent(prelude),
+    worker, output, font], { stdio: ['pipe', 'ignore', 'pipe', 'ipc'], timeout: 30_000 });
+  let errors = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+    child.stdin.once('error', reject);
+  });
+  child.once('message', () => child.stdin.end(request.subarray(split)));
+  child.stdin.write(request.subarray(0, split));
+  assert.equal(await closed, 0, errors);
+  const zip = await JSZip.loadAsync(await readFile(output));
+  const xml = await zip.file('word/document.xml').async('string');
+  assert(xml.includes(markdown), 'Word must preserve UTF-8 split across stdin chunks');
+  const sidecar = JSON.parse(await readFile(output + '.document.json', 'utf8'));
+  const paragraph = sidecar.content.find(block => block.type === 'paragraph');
+  assert.equal(paragraph?.content[0].text, markdown);
+}
 function pdfRuns(document){
   const maps=new Map();const decode=stream=>new TextDecoder().decode(decodePDFRawStream(stream).decode());const text=[];
   for(const page of document.getPages()){
@@ -32,6 +71,23 @@ function pdfRuns(document){
 }
 const pdfText=document=>pdfRuns(document).map(run=>run.text).join('\n');
 try{
+  await checkSplitUtf8();
+  const currency = await run('docx', undefined, '预算 $5，命令 `echo $HOME`。\n\n门票 $5，**午餐** $10。', 'currency');
+  assert.equal(currency.status, 0, currency.errors);
+  const currencySource = JSON.parse(await readFile(currency.output + '.document.json', 'utf8'));
+  const marks = currencySource.content.flatMap(block => block.content ?? []);
+  assert(marks.some(node => node.text === 'echo $HOME' && node.marks?.some(mark => mark.type === 'code')));
+  assert(marks.some(node => node.text === '午餐' && node.marks?.some(mark => mark.type === 'bold')));
+  const variables = await run('docx', undefined, '环境变量 $HOME 与 **$PATH** 都会生效，运行 `echo $HOME`。', 'variable');
+  assert.equal(variables.status, 0, variables.errors);
+  const variablesSource = JSON.parse(await readFile(variables.output + '.document.json', 'utf8'));
+  const variableRuns = variablesSource.content.flatMap(block => block.content ?? []);
+  assert(variableRuns.some(node => node.text === 'echo $HOME' && node.marks?.some(mark => mark.type === 'code')));
+  assert(variableRuns.some(node => node.text === '$PATH' && node.marks?.some(mark => mark.type === 'bold')));
+  const variableZip = await JSZip.loadAsync(await readFile(variables.output));
+  const variableXml = await variableZip.file('word/document.xml').async('string');
+  assert(variableXml.split('</w:r>').some(run => run.includes('<w:b/>') && run.includes('>$PATH</w:t>')));
+  assert(!variableXml.includes('**'), 'Word must render bold environment variables without Markdown delimiters');
   const word=await run('docx');assert.equal(word.status,0,word.errors);assert((await stat(word.output)).size>1000);
   const zip=await JSZip.loadAsync(await readFile(word.output));const xml=await zip.file('word/document.xml').async('string');
   for(const value of ['当前修订稿','人工加粗的内容','7:30','准备早餐','8:00','送学'])assert(xml.includes(value),'DOCX lost '+value);

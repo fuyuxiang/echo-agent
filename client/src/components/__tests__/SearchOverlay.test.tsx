@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SearchOverlay } from "../SearchOverlay";
@@ -55,12 +56,35 @@ describe("SearchOverlay", () => {
     fireEvent.click(await screen.findByRole("button", { name: /\u8fdc\u7a0b\u547d\u4e2d/ }));
 
     await waitFor(() => expect(agentFindSessionSummary).toHaveBeenCalledWith("remote"));
-    expect(onSelect).toHaveBeenCalledWith("remote", "/workspace");
+    expect(onSelect).toHaveBeenCalledWith("remote", "/workspace", expect.any(AbortSignal), expect.any(Function));
     expect(useSessionsStore.getState().independent[0]).toMatchObject({
       title: "完整标题",
       currentModelId: "model-a",
     });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("首次可操作的搜索结果打开失败后保留加载提示和重试入口", async () => {
+    useSessionsStore.getState().setIndependent([{ sessionId: "first-result", title: "交付摘要", cwd: "/workspace" }]);
+    let reject!: (error: Error) => void;
+    const pending = new Promise<void>((_, fail) => { reject = fail; });
+    const onSelect = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined);
+    const onClose = vi.fn();
+    function InitialMount() {
+      useLayoutEffect(() => {
+        screen.getByRole("button", { name: "交付摘要 /workspace" }).click();
+      }, []);
+      return <SearchOverlay open onClose={onClose} onSelect={onSelect} />;
+    }
+    render(<InitialMount />);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("first-result", "/workspace", expect.any(AbortSignal), expect.any(Function));
+    const status = screen.queryByRole("status");
+    await act(async () => { reject(new Error("读取摘要失败")); });
+    expect(status).toHaveTextContent("正在打开");
+    expect(screen.getByRole("alert")).toHaveTextContent("读取摘要失败");
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "重试打开" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
   it("取消任务跳转后保留搜索并允许重新选择，不显示失败提示", async () => {
@@ -109,7 +133,7 @@ describe("SearchOverlay", () => {
     await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(screen.getByRole("button",{name:"同名任务 /two"})).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(onSelect).toHaveBeenCalledWith("two","/two");
+    expect(onSelect).toHaveBeenCalledWith("two", "/two", expect.any(AbortSignal), expect.any(Function));
   });
 
   it("全文返回替换本地重复记录时保留所选任务的键盘焦点", async () => {
@@ -127,7 +151,7 @@ describe("SearchOverlay", () => {
     const result=screen.getByText("正文命中内容").closest("button");
     expect(result).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(onSelect).toHaveBeenCalledWith("focused","/workspace");
+    expect(onSelect).toHaveBeenCalledWith("focused", "/workspace", expect.any(AbortSignal), expect.any(Function));
   });
 
   it("FTS 失败显示错误与重试，不伪装成空结果", async () => {
@@ -185,7 +209,7 @@ describe("SearchOverlay", () => {
       expect(screen.getByText("打开失败：会话不可读")).toBeInTheDocument();
       expect(onSelect).toHaveBeenCalledOnce();
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重试打开" })); });
-      expect(onSelect).toHaveBeenLastCalledWith("local", "/review");
+      expect(onSelect).toHaveBeenLastCalledWith("local", "/review", expect.any(AbortSignal), expect.any(Function));
       expect(onClose).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });
@@ -297,7 +321,7 @@ describe("SearchOverlay", () => {
     await userEvent.click(hit.closest("button")!);
     expect(sessionSearchPage).toHaveBeenNthCalledWith(1, "验收", 0, 30);
     expect(sessionSearchPage).toHaveBeenNthCalledWith(2, "验收", 30, 30);
-    expect(onSelect).toHaveBeenCalledWith("active", "/home");
+    expect(onSelect).toHaveBeenCalledWith("active", "/home", expect.any(AbortSignal), expect.any(Function));
     expect(screen.queryByText("历史任务 0")).toBeNull();
   });
 

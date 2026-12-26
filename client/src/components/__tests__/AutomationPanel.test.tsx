@@ -1595,6 +1595,26 @@ describe("定时任务会话、结果与控制闭环", () => {
     expect(automationsRun).not.toHaveBeenCalled();
   });
 
+  it.each([0, 1_700_000_000_123, Number.MAX_SAFE_INTEGER])("活动时间 %s 不阻断结果和运行操作", async (timestamp) => {
+    const task = beginRunnableEditor(); useAutomationEditorStore.getState().close();
+    snapshot.records = [{ id: "active-time", automationId: task.id, automationName: task.name,
+      status: "running", startedAt: "2026-10-01T00:00:00Z", archived: false, sessionId: "active-time-session" }];
+    vi.mocked(automationRunResult).mockResolvedValue({ text: "正在汇总结果", truncated: false,
+      progress: { totalTools: 2, completedTools: 1, failedTools: 0, activeTool: "汇总", lastActivityAt: timestamp } });
+    render(<AutomationPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: task.name }));
+
+    expect(await screen.findByText("正在汇总结果")).toBeVisible();
+    expect(screen.getByRole("button", { name: "停止本次运行" })).toBeEnabled();
+    const progress = screen.getByRole("status", { name: "本次执行进度" });
+    expect(progress).toHaveTextContent("已处理 1/2 项操作");
+    if (timestamp === Number.MAX_SAFE_INTEGER) {
+      expect(progress.querySelector("time")).toBeNull();
+    } else {
+      expect(progress.querySelector("time")).toHaveAttribute("datetime", new Date(timestamp).toISOString());
+    }
+  });
+
   it("停止排队轮次只调用该记录的停止接口，不修改未来计划", async () => {
     const task = beginRunnableEditor(); useAutomationEditorStore.getState().close();
     snapshot.records = [{ id: "queued-one", automationId: task.id, automationName: task.name, status: "queued", startedAt: "2026-10-01T00:00:00Z", archived: false }];

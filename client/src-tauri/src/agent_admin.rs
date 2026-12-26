@@ -2392,6 +2392,9 @@ pub async fn internal_reload(
     state: State<'_, HarnessState>,
     kind: String,
 ) -> Result<(), String> {
+    if kind == "skills" {
+        return crate::desktop_capabilities::reload_skills(&state).await;
+    }
     let tx = state
         .tx
         .lock()

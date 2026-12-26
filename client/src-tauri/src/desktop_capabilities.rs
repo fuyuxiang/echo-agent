@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use echo_agent_tools::implementations::skills::discovery::desktop_skill_catalog;
@@ -6,9 +7,11 @@ use echo_agent_tools::util::desktop_capabilities::{self as catalog, Installation
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
-use crate::harness::{skills::refresh_live_skills, state::HarnessState};
+use crate::harness::{skills::refresh_skills_with_tx, state::HarnessState};
 
 static INSTALLATION_UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SKILL_INSTALLATION_REVISION: AtomicU64 = AtomicU64::new(0);
+static ACKNOWLEDGED_SKILL_INSTALLATION: AtomicU64 = AtomicU64::new(0);
 static CATALOG_ERROR: OnceLock<String> = OnceLock::new();
 static PREVIOUS_RESOURCE_ROOT: OnceLock<PathBuf> = OnceLock::new();
 const MANIFEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/desktop-capabilities.json"));
@@ -202,8 +205,10 @@ pub(crate) fn update(kind: BuiltinKind, name: &str, installed: bool) -> Result<b
     lock.lock_exclusive()
         .map_err(|error| format!("锁定内置安装状态失败：{error}"))?;
     let mut current = installations()?;
+    let mut changed = current.contains(&relative) != installed;
     current.set(relative, installed);
-    let mut refresh_skills = matches!(kind, BuiltinKind::Skill);
+    let is_skill = matches!(kind, BuiltinKind::Skill);
+    let mut refresh_skills = is_skill && changed;
     if installed {
         for name in linked_skills {
             let name = name.strip_prefix("bundled:").unwrap_or(name);
@@ -215,16 +220,23 @@ pub(crate) fn update(kind: BuiltinKind, name: &str, installed: bool) -> Result<b
                 catalog::catalog_path(Path::new(&skill.path)).ok_or("关联技能路径无效")?;
             if !current.contains(&relative) {
                 current.set(relative, true);
+                changed = true;
                 refresh_skills = true;
             }
         }
-        if refresh_skills {
+        if is_skill || refresh_skills {
             crate::harness::policy::require_feature("skills")?;
             crate::harness::policy::require_skill_upload()?;
         }
     }
-    let bytes = current.encode().map_err(|error| error.to_string())?;
-    crate::paths::write_private_file(installation_file, &bytes)?;
+    if changed {
+        let bytes = current.encode().map_err(|error| error.to_string())?;
+        crate::paths::write_private_file(installation_file, &bytes)?;
+    }
+    // The blocking transaction owns this update even if the IPC caller leaves.
+    if refresh_skills {
+        SKILL_INSTALLATION_REVISION.fetch_add(1, Ordering::SeqCst);
+    }
     Ok(refresh_skills)
 }
 
@@ -236,13 +248,43 @@ pub(crate) async fn desktop_builtin_set_installed(
     installed: bool,
 ) -> Result<(), String> {
     let _guard = INSTALLATION_UPDATE.lock().await;
-    let refresh = tauri::async_runtime::spawn_blocking(move || update(kind, &name, installed))
+    tauri::async_runtime::spawn_blocking(move || update(kind, &name, installed))
         .await
         .map_err(|error| format!("更新内置安装状态失败：{error}"))??;
-    if refresh {
-        refresh_live_skills(&state).await?;
+    let revision = SKILL_INSTALLATION_REVISION.load(Ordering::SeqCst);
+    if revision == ACKNOWLEDGED_SKILL_INSTALLATION.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let sender = state.tx.lock().unwrap().clone();
+    if let Some(sender) = sender {
+        refresh_and_acknowledge(&state, &sender, revision).await?;
     }
     Ok(())
+}
+
+pub(crate) async fn reload_skills(state: &HarnessState) -> Result<(), String> {
+    let _guard = INSTALLATION_UPDATE.lock().await;
+    let revision = SKILL_INSTALLATION_REVISION.load(Ordering::SeqCst);
+    let sender = state
+        .tx
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("agent not initialized")?;
+    refresh_and_acknowledge(state, &sender, revision).await
+}
+
+async fn refresh_and_acknowledge(
+    state: &HarnessState,
+    sender: &echo_agent_acp::AcpAgentTx,
+    revision: u64,
+) -> Result<(), String> {
+    refresh_skills_with_tx(sender).await?;
+    state
+        .with_current_runtime(sender, || {
+            ACKNOWLEDGED_SKILL_INSTALLATION.store(revision, Ordering::SeqCst);
+        })
+        .ok_or_else(|| "技能配置已保存，但运行时已切换，请重试刷新".to_string())
 }
 
 #[cfg(test)]

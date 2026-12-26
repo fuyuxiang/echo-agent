@@ -1409,6 +1409,7 @@ pub fn run() {
             legacy_workspace::legacy_workspace_sessions,
             // durable local project metadata (renderer localStorage is only a cache)
             projects::projects_load,
+            projects::projects_load_if_present,
             projects::projects_prepare_workspace,
             projects::projects_save,
             projects::project_assets_import,

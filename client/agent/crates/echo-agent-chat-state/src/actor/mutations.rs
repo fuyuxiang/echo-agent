@@ -142,13 +142,10 @@ impl ChatStateActor {
         &mut self,
         dry_run: bool,
     ) -> crate::compaction_utils::HistoryRepairReport {
-        if dry_run {
-            let mut copy = self.state.conversation.clone();
-            return crate::compaction_utils::repair_history(&mut copy);
-        }
-        let mut items = std::mem::take(&mut self.state.conversation);
+        // Keep the original history available to capture the pending turn tail.
+        let mut items = self.state.conversation.clone();
         let report = crate::compaction_utils::repair_history(&mut items);
-        if report.changed() {
+        if !dry_run && report.changed() {
             tracing::warn!(
                 duplicates_removed = report.duplicates_removed,
                 stripped_tool_result_ids = ?report.stripped_tool_result_ids,
@@ -157,9 +154,6 @@ impl ChatStateActor {
             );
             // Full replace: persists atomically and re-bases token estimates.
             self.replace_conversation(items, false);
-        } else {
-            // Nothing changed — put the conversation back untouched.
-            self.state.conversation = items;
         }
         report
     }

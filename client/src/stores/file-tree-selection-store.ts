@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { createStore } from "zustand";
 
 interface FileTreeSelectionState {
   selectedPaths: Set<string>;
@@ -13,7 +13,7 @@ interface FileTreeSelectionState {
   setAnchor(path: string | null): void;
 }
 
-export const useFileTreeSelectionStore = create<FileTreeSelectionState>(
+export const createFileTreeSelectionStore = () => createStore<FileTreeSelectionState>(
   (set) => ({
     selectedPaths: new Set<string>(),
     anchorPath: null,

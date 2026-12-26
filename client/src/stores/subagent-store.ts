@@ -75,41 +75,39 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
     set((s) => {
       const sessionMap = s.bySession[e.sessionId] ?? {};
       const prev = sessionMap[e.subagentId];
-      // A late/replayed spawn or progress event must enrich a terminal record,
-      // never regress it back to "running". This also makes duplicate replay
-      // bursts idempotent when a session was already live in memory.
-      const prevIsTerminal = prev != null && prev.status !== "running";
-      const incomingStatus = e.status ?? prev?.status ?? "running";
-      const status = prevIsTerminal && e.phase !== "finished"
-        ? prev.status
-        : incomingStatus;
+      // Late spawn or progress events can fill gaps in a finished record.
+      // The finish owns any fields it already supplied, including zero counts.
+      const terminal = prev && prev.status !== "running" && e.phase !== "finished" ? prev : undefined;
+      const preferred = terminal ?? e;
+      const fallback = terminal ? e : prev;
       const next: SubagentRuntime = {
         id: e.subagentId,
-        childSessionId: e.childSessionId ?? prev?.childSessionId,
-        parentPromptId: e.parentPromptId ?? prev?.parentPromptId,
-        description: e.description ?? prev?.description ?? "",
-        subagentType: e.subagentType ?? prev?.subagentType,
-        model: e.model ?? prev?.model,
-        persona: e.persona ?? prev?.persona,
-        role: e.role ?? prev?.role,
-        effectiveContextSource: e.effectiveContextSource ?? prev?.effectiveContextSource,
-        contextNormalized: e.contextNormalized ?? prev?.contextNormalized,
-        capabilityMode: e.capabilityMode ?? prev?.capabilityMode,
-        resumedFrom: e.resumedFrom ?? prev?.resumedFrom,
-        workflowRunId: e.workflowRunId ?? prev?.workflowRunId,
-        status,
-        durationMs: e.durationMs ?? prev?.durationMs,
-        turnCount: e.turnCount ?? prev?.turnCount,
-        toolCallCount: e.toolCallCount ?? prev?.toolCallCount,
-        tokensUsed: e.tokensUsed ?? prev?.tokensUsed,
-        contextWindowTokens: e.contextWindowTokens ?? prev?.contextWindowTokens,
-        contextUsagePct: e.contextUsagePct ?? prev?.contextUsagePct,
-        toolsUsed: e.toolsUsed ?? prev?.toolsUsed,
-        errorCount: e.errorCount ?? prev?.errorCount,
-        error: e.error ?? prev?.error,
-        output: e.output ?? prev?.output,
-        occurredAt: e.occurredAt ?? prev?.occurredAt,
-        isReplay: e.isReplay ?? prev?.isReplay,
+        childSessionId: preferred.childSessionId ?? fallback?.childSessionId,
+        parentPromptId: preferred.parentPromptId ?? fallback?.parentPromptId,
+        description: (terminal?.description || e.description) ?? prev?.description ?? "",
+        subagentType: preferred.subagentType ?? fallback?.subagentType,
+        model: preferred.model ?? fallback?.model,
+        persona: preferred.persona ?? fallback?.persona,
+        role: preferred.role ?? fallback?.role,
+        effectiveContextSource: preferred.effectiveContextSource ?? fallback?.effectiveContextSource,
+        contextNormalized: preferred.contextNormalized ?? fallback?.contextNormalized,
+        capabilityMode: preferred.capabilityMode ?? fallback?.capabilityMode,
+        resumedFrom: preferred.resumedFrom ?? fallback?.resumedFrom,
+        workflowRunId: preferred.workflowRunId ?? fallback?.workflowRunId,
+        status: preferred.status ?? fallback?.status ?? "running",
+        durationMs: preferred.durationMs ?? fallback?.durationMs,
+        turnCount: preferred.turnCount ?? fallback?.turnCount,
+        toolCallCount: preferred.toolCallCount ?? fallback?.toolCallCount,
+        tokensUsed: preferred.tokensUsed ?? fallback?.tokensUsed,
+        contextWindowTokens: preferred.contextWindowTokens ?? fallback?.contextWindowTokens,
+        contextUsagePct: preferred.contextUsagePct ?? fallback?.contextUsagePct,
+        toolsUsed: preferred.toolsUsed ?? fallback?.toolsUsed,
+        errorCount: preferred.errorCount ?? fallback?.errorCount,
+        error: preferred.error ?? fallback?.error,
+        output: preferred.output ?? fallback?.output,
+        occurredAt: preferred.occurredAt ?? fallback?.occurredAt,
+        // Native live events omit this flag. Their source is still known.
+        isReplay: preferred.isReplay === true,
       };
       return {
         bySession: {

@@ -307,19 +307,16 @@ fn valid_severity(value: &str) -> bool {
 }
 
 fn validate_entry(entry: &NotificationEntry) -> Result<(), String> {
+    // Older versions stored titles and bodies before per-message length caps.
+    // New entries are normalized on append, and the whole inbox remains bounded.
     if entry.at.chars().count() > MAX_TIMESTAMP_CHARS
         || entry.at.chars().any(char::is_control)
         || chrono::DateTime::parse_from_rfc3339(&entry.at).is_err()
         || entry.title.trim().is_empty()
-        || entry.title.chars().count() > MAX_TITLE_CHARS
-        || entry.title.len() > MAX_TITLE_BYTES
         || entry.title.chars().any(char::is_control)
         || entry.body.as_deref().is_some_and(|body| {
-            body.chars().count() > MAX_BODY_CHARS
-                || body.len() > MAX_BODY_BYTES
-                || body.chars().any(|character| {
-                    character.is_control() && character != '\n' && character != '\t'
-                })
+            body.chars()
+                .any(|character| character.is_control() && character != '\n' && character != '\t')
         })
         || entry.session_id.as_deref().is_some_and(|id| {
             id.chars().count() > MAX_SESSION_ID_CHARS
@@ -381,8 +378,11 @@ pub fn read_store() -> Result<NotificationStore, String> {
 /// Atomic write.
 fn write_store_at(path: &Path, store: &NotificationStore) -> Result<(), String> {
     validate_notification_store(store)?;
-    let body =
+    let mut body =
         serde_json::to_vec_pretty(store).map_err(|error| format!("序列化通知记录失败：{error}"))?;
+    if body.len() as u64 > MAX_NOTIFICATION_STORE_BYTES {
+        body = serde_json::to_vec(store).map_err(|error| format!("序列化通知记录失败：{error}"))?;
+    }
     if body.len() as u64 > MAX_NOTIFICATION_STORE_BYTES {
         return Err(format!(
             "通知记录超过大小限制（{} KiB），未写入磁盘",
@@ -2199,5 +2199,95 @@ mod tests {
             store.entries[0].dedupe_key.as_deref(),
             Some("automation-terminal:record")
         );
+    }
+
+    #[test]
+    fn long_legacy_notification_survives_read_mark_and_append() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("notifications.json");
+        let title = "旧".repeat(171);
+        let body = "文".repeat(1_195);
+        let legacy = serde_json::to_vec_pretty(&serde_json::json!({"entries": [{
+            "id": 42, "kind": "folderTrust", "at": "2026-09-01T00:00:00Z",
+            "title": title, "body": body, "sessionId": "legacy-session", "severity": "warn",
+            "read": false,
+        }]}))
+        .unwrap();
+        std::fs::write(&path, &legacy).unwrap();
+        assert_eq!(read_store_at(&path).unwrap().entries[0].title, title);
+        assert_eq!(std::fs::read(&path).unwrap(), legacy);
+
+        update_store_at(&path, |store| {
+            store.entries[0].read = true;
+            Ok(())
+        })
+        .unwrap();
+        let new_id = append_once_at(
+            &path,
+            NotificationKind::Info,
+            &title,
+            Some(&body),
+            None,
+            None,
+            None,
+            "info",
+            None,
+        )
+        .unwrap();
+
+        let rows = read_store_at(&path).unwrap().entries;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, 42);
+        assert!(rows[0].read);
+        assert_eq!(rows[0].title, title);
+        assert_eq!(rows[0].body.as_deref(), Some(body.as_str()));
+        assert_eq!(rows[0].session_id.as_deref(), Some("legacy-session"));
+        assert_eq!(rows[0].severity, "warn");
+        assert_eq!(rows[1].id, new_id);
+        assert_eq!(rows[1].title, "旧".repeat(170));
+        assert_eq!(rows[1].body.as_deref(), Some("文".repeat(1_194).as_str()));
+    }
+
+    #[test]
+    fn near_limit_legacy_inbox_marks_read_without_erasing_text() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("notifications.json");
+        let mut entry = serde_json::json!({"entries": [{
+            "id": 42, "kind": "info", "at": "2026-09-01T00:00:00Z", "title": "old",
+            "body": "", "sessionId": null, "severity": "info", "read": false,
+        }]});
+        let overhead = serde_json::to_vec_pretty(&entry).unwrap().len();
+        let body = "b".repeat(MAX_NOTIFICATION_STORE_BYTES as usize - overhead - 20);
+        entry["entries"][0]["body"] = serde_json::json!(body);
+        let legacy = serde_json::to_vec_pretty(&entry).unwrap();
+        std::fs::write(&path, &legacy).unwrap();
+
+        update_store_at(&path, |store| {
+            store.entries[0].read = true;
+            assert!(
+                serde_json::to_vec_pretty(store).unwrap().len() as u64
+                    > MAX_NOTIFICATION_STORE_BYTES
+            );
+            Ok(())
+        })
+        .unwrap();
+        let marked = std::fs::read(&path).unwrap();
+        let saved = read_store_at(&path).unwrap();
+        assert!(saved.entries[0].read);
+        assert_eq!(saved.entries[0].body.as_deref(), Some(body.as_str()));
+
+        let result = append_once_at(
+            &path,
+            NotificationKind::Info,
+            "新通知",
+            Some(&"c".repeat(256)),
+            None,
+            None,
+            None,
+            "info",
+            None,
+        );
+        assert!(result.unwrap_err().contains("超过大小限制"));
+        assert_eq!(std::fs::read(&path).unwrap(), marked);
     }
 }

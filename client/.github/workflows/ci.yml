@@ -401,9 +401,9 @@ jobs:
       - name: Run isolated Rust unit and integration tests
         if: ${{ !cancelled() && steps.verify_runtime.outcome == 'success' }}
         run: node scripts/test-rust-desktop.mjs
-      - name: Verify the vendored protoc locator
+      - name: Verify the vendored protoc locator and token arithmetic
         if: ${{ !cancelled() && steps.verify_runtime.outcome == 'success' }}
-        run: cargo test --locked --manifest-path agent/Cargo.toml -p echo-agent-proto-build --lib
+        run: cargo test --locked --manifest-path agent/Cargo.toml -p echo-agent-proto-build -p echo-agent-token-estimation --lib
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
       - name: Run isolated memory library unit tests

@@ -5,11 +5,11 @@
  * 支持编辑/删除/上移下移/暂停/恢复/立即发送。流式结束后由 App 自动续发
  * 下一条 active 项(本面板的「立即发送」是手动触发)。
  */
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, ListOrdered } from "lucide-react";
 import { useAppDialog } from "./AppDialog";
 import { ReplyQuotes } from "./ReplyQuotes";
-import { useMessageQueueStore, type QueueItem } from "@/stores/message-queue-store";
+import { useMessageQueueStore, type FinishQueueEdit, type QueueItem } from "@/stores/message-queue-store";
 import { attachmentBasename } from "@/lib/user-message";
 import {
   ChevronLeftIcon,
@@ -58,6 +58,7 @@ export function QueuePanel({
   const reorder = useMessageQueueStore((s) => s.reorder);
   const setStatus = useMessageQueueStore((s) => s.setStatus);
   const update = useMessageQueueStore((s) => s.update);
+  const beginEdit = useMessageQueueStore((s) => s.beginEdit);
   const { requestConfirmation, dialog } = useAppDialog(sessionId);
   const [sendingBySession, setSendingBySession] = useState<Record<string, string>>({});
   const sendingId = sendingBySession[sessionId] ?? null;
@@ -130,6 +131,7 @@ export function QueuePanel({
               } else { mutate(() => setStatus(sessionId, item.id, item.status === "paused" ? "queued" : "paused")); }
             }}
             onCommitEdit={(text) => mutate(() => update(sessionId, item.id, text))}
+            onBeginEdit={() => beginEdit(sessionId, item.id)}
             sendDescriptionId={conversationEdit ? undefined : immediateSendHintId}
             sendLabel={
               sendingId === item.id
@@ -186,6 +188,7 @@ interface QueueRowProps {
   onDown: () => void;
   onTogglePause: () => void;
   onCommitEdit: (text: string) => boolean;
+  onBeginEdit: () => FinishQueueEdit | undefined;
   onSendNow: () => void | Promise<void>;
   sendLabel: string;
   sendTitle: string;
@@ -204,6 +207,7 @@ function QueueRow({
   onDown,
   onTogglePause,
   onCommitEdit,
+  onBeginEdit,
   onSendNow,
   sendLabel,
   sendTitle,
@@ -212,13 +216,24 @@ function QueueRow({
 }: QueueRowProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.text);
+  const finish = useRef<FinishQueueEdit>();
+  const dirty = useRef(false);
   const paused = item.status === "paused";
   const sending = item.status === "sending" || sendingEdit;
 
+  useEffect(() => () => finish.current?.(dirty.current), []);
+
+  const closeEdit = () => {
+    finish.current?.();
+    finish.current = undefined;
+    setEditing(false);
+  };
+
   const commit = () => {
+    if (!finish.current) return;
     const t = draft.trim();
     const saved = t || item.attachments?.length || item.replyQuotes?.length ? onCommitEdit(t) : onRemove();
-    if (saved) setEditing(false);
+    if (saved) closeEdit();
   };
 
   return (
@@ -236,7 +251,10 @@ function QueueRow({
           className="queue-row__edit"
           value={draft}
           autoFocus
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            dirty.current = e.target.value !== item.text;
+            setDraft(e.target.value);
+          }}
           onBlur={commit}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -245,7 +263,7 @@ function QueueRow({
               commit();
             } else if (e.key === "Escape") {
               setDraft(item.text);
-              setEditing(false);
+              closeEdit();
             }
           }}
         />
@@ -259,6 +277,10 @@ function QueueRow({
             disabled={sending}
             onClick={() => {
               if (sending) return;
+              const release = onBeginEdit();
+              if (!release) return;
+              finish.current = release;
+              dirty.current = false;
               setDraft(item.text);
               setEditing(true);
             }}
