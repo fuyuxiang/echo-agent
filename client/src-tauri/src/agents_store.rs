@@ -1435,18 +1435,34 @@ mod tests {
     #[test]
     fn registry_capacity_failure_precedes_any_expert_file_commit() {
         let home = tempfile::tempdir().unwrap();
-        let registry = Mutex::new(HashSet::from(["Known".to_string()]));
+        let registry = Mutex::new(HashSet::new());
+        let original =
+            agents_template("Known".into(), "test".into(), "original".into(), None, None).unwrap();
+        let known = save_agent_with_registry_at(home.path(), "Known", original, None, &registry, 1)
+            .unwrap();
         let raw =
             agents_template("New".into(), "test".into(), "unsaved".into(), None, None).unwrap();
         let error =
             save_agent_with_registry_at(home.path(), "New", raw, None, &registry, 1).unwrap_err();
-        assert!(error.contains("已有配置未修改"));
-        assert!(scan_dir(home.path(), "user").unwrap().is_empty());
+        assert!(error.contains("本次运行最多加载 1 个本地专家"), "{error}");
+        assert_eq!(scan_dir(home.path(), "user").unwrap().len(), 1);
+        let path = Path::new(&known.path);
+        assert_eq!(read_agent_file(path).unwrap(), known.raw);
         assert!(!home.path().join("new.md").exists());
-        assert_eq!(registry.lock().unwrap().len(), 1);
         let raw =
             agents_template("Known".into(), "test".into(), "saved".into(), None, None).unwrap();
-        assert!(save_agent_with_registry_at(home.path(), "Known", raw, None, &registry, 1).is_ok());
+        let updated = save_agent_with_registry_at(
+            home.path(),
+            "Known",
+            raw.clone(),
+            Some((path, &known.raw)),
+            &registry,
+            1,
+        )
+        .unwrap();
+        assert_eq!(updated.identity, known.identity);
+        assert_eq!(read_agent_file(path).unwrap(), raw);
+        assert_eq!(registry.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -1735,16 +1751,29 @@ mod tests {
             .unwrap();
         }
         let registry = Mutex::new(HashSet::new());
-        let raw =
-            agents_template("agent-0256".into(), "test".into(), "new".into(), None, None).unwrap();
-        assert!(
-            save_agent_with_registry_at(dir.path(), "agent-0256", raw, None, &registry, 512)
-                .unwrap_err()
-                .contains("已存在")
-        );
-        let raw = agents_template("new".into(), "test".into(), "new".into(), None, None).unwrap();
-        assert!(save_agent_with_registry_at(dir.path(), "new", raw, None, &registry, 512).is_err());
+        let existing_name = format!("agent-{MAX_AGENT_FILES:04}");
+        for name in [existing_name.as_str(), "new"] {
+            let raw =
+                agents_template(name.into(), "test".into(), "new".into(), None, None).unwrap();
+            let error = save_agent_with_registry_at(
+                dir.path(),
+                name,
+                raw,
+                None,
+                &registry,
+                MAX_TRUSTED_LOCAL_AGENTS,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains(&format!("最多保存 {MAX_AGENT_FILES} 个本地专家")),
+                "{error}"
+            );
+        }
+        let experts = scan_dir_all(dir.path(), "test").unwrap();
+        assert_eq!(experts.len(), MAX_AGENT_FILES + 1);
+        assert_eq!(markdown_body(&experts.last().unwrap().raw), "body");
         assert!(!dir.path().join("new.md").exists());
+        assert!(registry.lock().unwrap().is_empty());
     }
 
     #[test]

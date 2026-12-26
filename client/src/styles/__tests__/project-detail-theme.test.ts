@@ -13,12 +13,13 @@ function rule(css: string, selector: string): string {
 }
 
 describe("current project workspace theme", () => {
-  it("uses the selected tab emphasis and task status surfaces", () => {
-    expect(rule(workspace, ".project-workspace .pd-tab-btn--on")).toContain("var(--echo-text-strong)");
-    expect(rule(hub, ".project-hub .pd-tab-btn--on")).toContain("var(--project-brand)");
-    expect(rule(hub, ".project-hub .pd-tab-btn--on span")).toContain("var(--echo-brand-soft)");
-    expect(workspace).toMatch(/\.project-status\[data-state="(?:running|review)"\]/);
-    expect(workspace).toContain("var(--echo-status-warning");
+  it("uses brand emphasis for expanded project panels and status colors for tasks", () => {
+    const expanded = rule(hub, ".project-hub .project-details-trigger[aria-expanded=true],.project-hub .project-details-trigger:hover");
+    expect(expanded).toContain("color:var(--project-brand)");
+    expect(expanded).toContain("background:var(--echo-brand-soft)");
+    const review = rule(workspace, '.project-status[data-state="review"]');
+    expect(review).toContain("color:var(--echo-status-warning)");
+    expect(review).toContain("background:var(--echo-status-warning-soft)");
   });
 
   it("uses the primary control palette for project dialogs and the shared composer", () => {

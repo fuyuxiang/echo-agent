@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { GroupChat } from "../GroupChat";
 import { GroupActionsHost } from "../GroupActions";
 import { useGroupStore } from "../group-store";
@@ -24,10 +24,10 @@ function ProjectCollaboration() {
   return <>{current && <GroupChat group={current} models={[]} onToast={() => {}} onOpenSettings={() => {}}
     onBack={() => void useGroupStore.getState().select(null)} />}<GroupActionsHost /></>;
 }
-const mount = () => render(<ProjectCollaboration />);
+const mount = () => act(async () => { render(<ProjectCollaboration />); });
 
 it("项目协作重命名失败留在弹窗，重试后保留当前记录", async () => {
-  mount();
+  await mount();
   fireEvent.click(screen.getByRole("button",{name:"管理专家团 生命周期验证组"}));
   fireEvent.click(screen.getByRole("menuitem",{name:"重命名"}));
   const dialog=screen.getByRole("dialog");
@@ -42,7 +42,7 @@ it("项目协作重命名失败留在弹窗，重试后保留当前记录", asyn
 });
 
 it("项目协作归档可撤销，撤销仅恢复记录", async () => {
-  mount();
+  await mount();
   fireEvent.click(screen.getByRole("button",{name:"管理专家团 生命周期验证组"}));
   fireEvent.click(screen.getByRole("menuitem",{name:"归档专家团"}));
   await screen.findByRole("button",{name:"撤销"});
@@ -56,7 +56,7 @@ it("删除失败保留群聊和草稿，重试成功后清理当前选择及持�
   const id="删除失败可重试组"; records=[makeGroup(id)];
   useGroupStore.setState({groups:structuredClone(records),current:structuredClone(records[0]),currentId:id,drafts:{[id]:"正文",[`options:${id}`]:"{}"},outbox:{[id]:"待发送"},readRevisions:{[id]:2}});
   vi.mocked(groupDelete).mockRejectedValueOnce(new Error("尚未确认停止"));
-  mount();
+  await mount();
   fireEvent.click(screen.getByRole("button",{name:`管理专家团 ${id}`}));
   fireEvent.click(screen.getByRole("menuitem",{name:"删除专家团…"}));
   const dialog=screen.getByRole("alertdialog");
@@ -74,8 +74,8 @@ it("删除失败保留群聊和草稿，重试成功后清理当前选择及持�
   expect(JSON.parse(localStorage.getItem("echoagent.group-drafts.v1")!).data[id]).toBeUndefined();
 });
 
-it("菜单支持键盘导航，Escape 返回入口且不会触发全局快捷键", () => {
-  mount();
+it("菜单支持键盘导航，Escape 返回入口且不会触发全局快捷键", async () => {
+  await mount();
   const trigger=screen.getByRole("button",{name:"管理专家团 生命周期验证组"});
   const globalEscape=vi.fn();document.addEventListener("keydown",globalEscape);
   try {
@@ -90,8 +90,8 @@ it("菜单支持键盘导航，Escape 返回入口且不会触发全局快捷键
   } finally {document.removeEventListener("keydown",globalEscape);}
 });
 
-it("再次点击项目协作菜单会关闭并归还焦点", () => {
-  mount();
+it("再次点击项目协作菜单会关闭并归还焦点", async () => {
+  await mount();
   const trigger = screen.getByRole("button", { name: "管理专家团 生命周期验证组" });
   fireEvent.click(trigger);
   expect(trigger).toHaveAttribute("aria-controls", screen.getByRole("menu").id);
