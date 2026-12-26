@@ -242,6 +242,12 @@ try {
         exit 1
     }
 
+    # Load the Security module bundled with this PowerShell host by explicit path.
+    # If PSModulePath is inherited from a PowerShell 7 session, Windows
+    # PowerShell 5.1 resolves Get-AuthenticodeSignature to the Core-only 7.x
+    # Microsoft.PowerShell.Security module and fails to autoload it.
+    Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+
     $authenticode = Get-AuthenticodeSignature -LiteralPath $defaultInstaller
     if ($authenticode.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
         if ($AllowUnsignedPlatform) {
