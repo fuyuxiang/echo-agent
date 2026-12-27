@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ExecutionProcess } from "../ExecutionProcess";
 import { MessageItem } from "../MessageItem";
@@ -35,6 +35,34 @@ describe("unified compact process presentation", () => {
     expect(screen.getByText("分析详情").closest("details")).toHaveAttribute("open");
     expect(screen.getByRole("button", { name: "读取文件 /project/资料.md" })).toBeVisible();
     selection.removeAllRanges();
+  });
+
+  it("keeps long streaming analysis as selectable text until it settles and the selection is cleared", async () => {
+    const text = `**输入校验**\n\n${"核对原始资料。".repeat(420)}`;
+    const view = (parts: MessagePart[]) => <ThemeProvider><ExecutionProcess active parts={parts} /></ThemeProvider>;
+    const { container, rerender } = render(view([{ ...thought, text }]));
+    fireEvent.click(screen.getByRole("button", { name: /展开过程$/ }));
+
+    const body = container.querySelector(".execution-process__reasoning-body")!;
+    expect(body.textContent).toBe(text);
+    expect(body.querySelector("strong")).toBeNull();
+
+    const extended = `${text}\n\n- 核对完毕`;
+    rerender(view([{ ...thought, text: extended }]));
+    await waitFor(() => expect(body.textContent).toBe(extended));
+    const selection = document.getSelection()!;
+    const range = document.createRange();
+    range.selectNodeContents(body.firstChild!);
+    selection.addRange(range);
+
+    rerender(view([{ ...thought, text: extended }, tool]));
+    expect(body.querySelector("strong")).toBeNull();
+    expect(selection.toString()).toBe(extended);
+
+    selection.removeAllRanges();
+    fireEvent(document, new Event("selectionchange"));
+    expect(body.querySelector("strong")).toHaveTextContent("输入校验");
+    expect(body.querySelector("li")).toHaveTextContent("核对完毕");
   });
 
   it("uses one heading per real stage, including a single stage", () => {

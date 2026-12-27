@@ -120,6 +120,16 @@ pub(crate) fn map_sampling_err_to_acp(err: SamplingError) -> acp::Error {
             OVERLOADED_USER_MESSAGE,
         );
     }
+    let (gateway_code, status) = match &err {
+        SamplingError::Api {
+            error_code, status, ..
+        } => (error_code.as_ref(), Some(status.as_u16())),
+        SamplingError::StreamError { code, .. } => (code.as_ref(), None),
+        _ => (None, None),
+    };
+    if let Some(data) = gateway_stream_error_data(err.to_string(), status, gateway_code) {
+        return acp::Error::internal_error().data(data);
+    }
     match err {
         SamplingError::Auth { message, .. } => acp::Error::auth_required().data(message),
         SamplingError::InvalidConfiguration(msg) => acp::Error::invalid_params().data(msg),
@@ -226,6 +236,26 @@ pub(crate) fn error_data_with_status(
     }
 }
 
+/// Keep the gateway's stream failure code through live delivery and session replay.
+pub(crate) fn gateway_stream_error_data(
+    message: String,
+    http_status: Option<u16>,
+    code: Option<&ApiErrorCode>,
+) -> Option<serde_json::Value> {
+    let code = code
+        .filter(|code| code.is_gateway_stream_failure())?
+        .as_str();
+    let mut data = serde_json::json!({
+        "message": message,
+        "error_kind": "gateway_stream_failure",
+        "error_code": code,
+    });
+    if let Some(status) = http_status {
+        data["http_status"] = serde_json::json!(status);
+    }
+    Some(data)
+}
+
 /// Include a stable error kind for terminal failures with dedicated client handling.
 pub(crate) fn terminal_error_data(
     message: String,
@@ -258,6 +288,17 @@ pub fn stop_reason_for_turn_error(err: &acp::Error) -> &'static str {
 }
 
 fn error_message_from_data(data: &serde_json::Value) -> serde_json::Value {
+    if data.get("error_kind").and_then(|value| value.as_str()) == Some("gateway_stream_failure") {
+        return serde_json::Value::String(
+            serde_json::json!({
+                "message": data["message"],
+                "error_kind": data["error_kind"],
+                "error_code": data["error_code"],
+                "http_status": data["http_status"],
+            })
+            .to_string(),
+        );
+    }
     let interrupted = echo_agent_sampler::SamplingErrorKind::ChatStreamInterrupted.as_str();
     if data.get("error_kind").and_then(|value| value.as_str()) == Some(interrupted) {
         // Both the live notification and durable replay carry string details.
@@ -366,6 +407,23 @@ pub(crate) fn prompt_complete_fields(
 mod tests {
     use super::*;
     use reqwest::StatusCode;
+
+    #[test]
+    fn gateway_sse_error_keeps_its_code_in_the_durable_result() {
+        let message = r#"{"error":{"type":"echo_proxy_error","code":"echo_upstream_idle_timeout","message":"upstream was idle"}}"#;
+        let error = map_sampling_err_to_acp(try_parse_stream_error(message).unwrap());
+        let (stop, detail) = prompt_complete_fields(&Err(error));
+        assert_eq!(stop, "error");
+        let detail: serde_json::Value = serde_json::from_str(detail.as_str().unwrap()).unwrap();
+        assert_eq!(detail["error_kind"], "gateway_stream_failure");
+        assert_eq!(detail["error_code"], "echo_upstream_idle_timeout");
+        assert!(
+            detail["message"]
+                .as_str()
+                .unwrap()
+                .contains("upstream was idle")
+        );
+    }
 
     #[test]
     fn chat_stream_interruption_keeps_its_kind_in_the_durable_result() {

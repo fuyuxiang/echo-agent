@@ -1,7 +1,7 @@
 import type { AutomationStatus } from "@/lib/automation-client";
 import { ComputerExecutionDetails } from "./ComputerExecutionDetails";
 import { computerTaskLabel, computerTaskRunning } from "@/lib/computer-task";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Markdown, type MarkdownConfig } from "./markdown/index";
 import { ToolCallCard, ToolCallDetailBody } from "./ToolCallCard";
@@ -62,6 +62,9 @@ interface ExecutionProcessProps {
 }
 
 type ReasoningPart = Extract<MessagePart, { kind: "thought" }>;
+const MAX_LIVE_REASONING_MARKDOWN_LENGTH = 2_048;
+const LIVE_REASONING_REFRESH_MS = 80;
+
 type ToolPart = Extract<MessagePart, { kind: "tool_call" }>;
 type ProcessRow =
   | { kind: "thought"; parts: ReasoningPart[]; index: number }
@@ -97,20 +100,59 @@ function ReasoningDisclosure({ parts, active, direct = false, markdownConfig, th
   const [choice, setChoice] = useState(savedChoice ?? { open: direct });
   const open = direct || choice.open;
   const wasDirect = useRef(direct);
+  const plainTextRef = useRef<HTMLDivElement>(null);
+  const [formatLongReasoning, setFormatLongReasoning] = useState(!active);
+  const [liveText, setLiveText] = useState<string>();
+  const latestText = useRef("");
+  const text = open ? parts.map(part => part.text).join("\n\n") : "";
+  // ReactMarkdown reparses the entire source on each update. Keep that work
+  // off the streaming path for long analysis, then format the settled text once.
+  const showPlainText = text.length > MAX_LIVE_REASONING_MARKDOWN_LENGTH && (active || !formatLongReasoning);
+  const streamingPlainText = showPlainText && active;
   useLayoutEffect(() => {
     if (wasDirect.current && !direct) onChange({ open: true });
     wasDirect.current = direct;
   }, [direct, onChange]);
+  useLayoutEffect(() => { latestText.current = text; }, [text]);
+  useEffect(() => {
+    if (!streamingPlainText) {
+      setLiveText(undefined);
+      return;
+    }
+    // Reflowing a long text node on every chunk can still delay input in WebKit.
+    const refresh = () => {
+      const next = latestText.current;
+      startTransition(() => setLiveText(next));
+    };
+    refresh();
+    const timer = window.setInterval(refresh, LIVE_REASONING_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [streamingPlainText]);
+  useEffect(() => {
+    if (active || !open) {
+      setFormatLongReasoning(!active);
+      return;
+    }
+    const plainText = plainTextRef.current;
+    if (!showPlainText || !plainText) return;
+    const document = plainText.ownerDocument;
+    const formatWhenUnselected = () => {
+      if (!hasRecordSelection(plainText)) startTransition(() => setFormatLongReasoning(true));
+    };
+    formatWhenUnselected();
+    document.addEventListener("selectionchange", formatWhenUnselected);
+    return () => document.removeEventListener("selectionchange", formatWhenUnselected);
+  }, [active, open, showPlainText]);
   const change = (next: ReasoningDisclosureChoice) => {
     setChoice(next);
     onChange(next);
   };
-  const text = parts.map(part => part.text).join("\n\n");
   return <details className={`execution-process__reasoning${direct ? " execution-process__reasoning--direct" : ""}`} open={open}>
     <summary hidden={direct} onClick={event => { event.preventDefault(); change({ open: !open }); }}>{!direct && "分析详情"}</summary>
     {open && <div className="execution-process__reasoning-body">
-      <Markdown complete={!active} markdownTheme="reasoning" theme={theme}
-        config={markdownConfig}>{text}</Markdown>
+      {showPlainText ? <div ref={plainTextRef} className="markdown-body md-font-size-fixed execution-process__reasoning-stream"
+        data-md-theme="reasoning">{streamingPlainText ? liveText ?? text : text}</div>
+        : <Markdown complete={!active} markdownTheme="reasoning" theme={theme} config={markdownConfig}>{text}</Markdown>}
     </div>}
   </details>;
 }

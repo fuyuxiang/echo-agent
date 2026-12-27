@@ -54,6 +54,28 @@ describe("compact process and actionable result notices", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(onRetry).toHaveBeenCalledExactlyOnceWith("retry");
   });
+  it("重连只提示进行中，超时终态保留已收到的内容并可手动重试", () => {
+    const onRetry = vi.fn();
+    const message: ChatMessage = {
+      id: "mock-stream", role: "assistant", complete: false,
+      parts: [{ kind: "text", text: "已收到的正文" }],
+      modelRetry: { attempt: 1, maxRetries: 2, kind: "chat_stream_interrupted" },
+    };
+    const { rerender } = render(<ThemeProvider><MessageItem message={message} streaming onRetry={onRetry} /></ThemeProvider>);
+    expect(screen.getByRole("status")).toHaveTextContent("正在重连");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试本轮" })).toBeNull();
+    const agentResult = JSON.stringify({ error_kind: "gateway_stream_failure", error_code: "echo_upstream_idle_timeout", message: "mock SSE idle" });
+    rerender(<ThemeProvider><MessageItem message={{ ...message, complete: true, stopReason: "error", agentResult }}
+      streaming={false} onRetry={onRetry} /></ThemeProvider>);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("本轮回复未完成");
+    expect(alert).toHaveTextContent("模型长时间没有发送新内容。已保留收到的内容。");
+    expect(screen.getByText("已收到的正文")).toBeVisible();
+    expect(screen.queryByText(/正在重连/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重试本轮" }));
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith("retry");
+  });
   it("额度错误只有一条明确提示，查看原因可展开原始记录", async () => {
     const settings = vi.fn();
     render(<ThemeProvider><MessageItem message={{ ...failed, parts: [], stopReason: "error", agentResult: "quota exhausted" }} streaming={false} onOpenModelSettings={settings} /></ThemeProvider>);

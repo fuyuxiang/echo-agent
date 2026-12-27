@@ -1,7 +1,7 @@
 import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import { partitionAssistantParts } from "./execution-process";
 import { findToolRecoveries } from "./tool-recovery";
-import { isModelQuotaExhausted, isModelStreamInterrupted } from "./error-format";
+import { isModelQuotaExhausted, modelStreamFailureReason } from "./error-format";
 import { executionToolStates } from "./tool-execution-state";
 
 export interface ExecutionNotice {
@@ -12,6 +12,7 @@ export interface ExecutionNotice {
   tools: ToolCallView[];
   pendingTool?: ToolCallView;
   modelSettings?: boolean;
+  modelStreamFailure?: boolean;
   securitySettings?: boolean;
 }
 
@@ -43,14 +44,13 @@ const deliveryLabels: Record<Delivery | "computer", { action: string; failed: st
   computer: { action: "电脑操作", failed: "电脑操作失败", pending: "电脑操作结果待确认" },
 };
 
-function runtimeFailureTitle(reason: string | undefined, category: string | undefined, detail: string, interrupted: boolean): string {
+function runtimeFailureTitle(reason: string | undefined, category: string | undefined, detail: string): string {
   if (reason === "rate_limit" || reason === "rate_limited") return "模型请求受限";
   if (category === "HookDenied") return "操作被安全规则阻止";
   if (reason === "max_tokens") return "回复达到长度上限";
   if (reason === "max_turns" || category === "max_turns_reached") return "本轮已达到执行轮数上限";
   if (category === "action_stationarity") return "本轮因持续无进展而停止";
   if (reason === "refusal" || reason === "content_filter") return "模型未能处理本次请求";
-  if (interrupted) return "模型回复中断";
   if (/disconnect|connection|network|timeout|timed out|连接|网络|超时/.test(detail)) return "连接中断，本轮未能继续";
   return "本轮未能继续";
 }
@@ -129,10 +129,16 @@ export function getExecutionNotice(message: ChatMessage, active = false, runtime
     // success state. Detailed native errors remain in the process disclosure.
     const detail = `${runtimeError ?? ""} ${message.agentResult ?? ""}`.toLowerCase();
     const quota = isModelQuotaExhausted(detail);
-    const interrupted = isModelStreamInterrupted(runtimeError ?? "")
-      || isModelStreamInterrupted(message.agentResult ?? "");
+    const streamReason = reason === "error" && !quota && category !== "HookDenied"
+      && (modelStreamFailureReason(message.agentResult ?? "") ?? modelStreamFailureReason(runtimeError ?? ""));
+    if (streamReason) {
+      const retained = message.parts.some(part => part.kind === "thought" || part.kind === "text")
+        ? "已保留收到的内容。" : "";
+      return { kind: "runtime", tone: "error", title: "本轮回复未完成",
+        description: `${streamReason}${retained}${impact ?? ""}`, tools: affected, pendingTool, modelStreamFailure: true };
+    }
     const unavailable = reason === "error" && [502, 503, 504].includes(message.modelStatusCode ?? 0);
-    const title = quota ? "模型额度已用尽" : unavailable ? "模型服务暂不可用" : runtimeFailureTitle(reason, category, detail, interrupted);
+    const title = quota ? "模型额度已用尽" : unavailable ? "模型服务暂不可用" : runtimeFailureTitle(reason, category, detail);
     const description = unavailable && !quota ? `${impact ?? ""}原请求已保留，可稍后在当前任务继续。` : impact;
     return { kind: "runtime", tone: "error", title, description, tools: affected, pendingTool,
       ...(quota ? { modelSettings: true } : {}) };

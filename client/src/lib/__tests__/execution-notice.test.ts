@@ -126,7 +126,8 @@ describe("execution notices are about observable impact", () => {
   it("恢复历史后仍识别模型回复中断", () => {
     const agentResult = JSON.stringify({ error_kind: "chat_stream_interrupted", message: "error decoding response body" });
     expect(getExecutionNotice(message([], { stopReason: "error", agentResult }))).toMatchObject({
-      title: "模型回复中断",
+      title: "本轮回复未完成",
+      description: "模型连接在回复完成前中断。已保留收到的内容。",
     });
     expect(getExecutionNotice(message([], { agentResult }))).toBeNull();
   });
@@ -139,7 +140,7 @@ describe("execution notices are about observable impact", () => {
     { stopReason: "rate_limit", cancellationCategory: "HookDenied", detail: "network timeout", title: "模型请求受限" },
     { stopReason: "max_tokens", cancellationCategory: "HookDenied", detail: "network timeout", title: "操作被安全规则阻止" },
     { stopReason: "max_tokens", cancellationCategory: "max_turns_reached", detail: "network timeout", title: "回复达到长度上限" },
-    { stopReason: "error", detail: "模型回复中断，network timeout", title: "模型回复中断" },
+    { stopReason: "error", detail: "模型回复中断，network timeout", title: "本轮回复未完成" },
     { stopReason: "error", detail: "network timeout", title: "连接中断，本轮未能继续" },
   ])("按现有优先级显示 $title", ({ stopReason, cancellationCategory, detail, title, modelSettings }) => {
     const notice = getExecutionNotice(message([], { stopReason, cancellationCategory }), false, detail);

@@ -239,6 +239,18 @@ impl ApiErrorCode {
         }
     }
 
+    pub fn is_gateway_stream_failure(&self) -> bool {
+        matches!(
+            self.as_str(),
+            "echo_upstream_first_byte_timeout"
+                | "echo_upstream_idle_timeout"
+                | "echo_upstream_stream_deadline"
+                | "echo_upstream_stream_closed"
+                | "echo_upstream_stream_error"
+                | "echo_upstream_invalid_sse"
+        )
+    }
+
     pub fn as_str(&self) -> &str {
         match self {
             Self::InvalidImage => INVALID_IMAGE_ERROR_CODE,

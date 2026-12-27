@@ -1043,13 +1043,22 @@ fn emit_retrying(
     backoff: Duration,
 ) {
     let info = SamplingErrorInfo::from(err);
+    let kind = if info
+        .error_code
+        .as_ref()
+        .is_some_and(|code| code.is_gateway_stream_failure())
+    {
+        SamplingErrorKind::ChatStreamInterrupted
+    } else {
+        info.kind
+    };
     let _ = event_tx.send(SamplingEvent::Retrying {
         request_id: request_id.clone(),
         attempt,
         max_retries,
         status_code: info.status_code,
         backoff,
-        kind: info.kind,
+        kind,
         reason: err.to_string(),
         doom_loop_triggers: info.doom_loop_triggers,
         doom_loop_aborted_at_chunk: info.doom_loop_aborted_at_chunk,

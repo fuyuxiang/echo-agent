@@ -1291,13 +1291,19 @@ impl SessionActor {
             },
         ))
         .await;
-        Err(
-            acp::Error::internal_error().data(crate::sampling::error::terminal_error_data(
+        let data = crate::sampling::error::gateway_stream_error_data(
+            detailed_message.clone(),
+            error.status_code,
+            error.error_code.as_ref(),
+        )
+        .unwrap_or_else(|| {
+            crate::sampling::error::terminal_error_data(
                 detailed_message,
                 error.status_code,
                 error.kind,
-            )),
-        )
+            )
+        });
+        Err(acp::Error::internal_error().data(data))
     }
     /// Drive one turn through the sampler, pacing a subagent's 429s via `budget`.
     pub(crate) async fn run_turn_via_sampler(

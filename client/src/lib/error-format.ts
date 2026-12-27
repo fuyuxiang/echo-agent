@@ -33,6 +33,7 @@ export function isMissingModelAuth(error: unknown): boolean {
 interface AgentErrorData {
   message?: string;
   error_kind?: string;
+  error_code?: string;
   errorKind?: string;
   promptUsage?: PromptUsage;
   [key: string]: unknown;
@@ -58,8 +59,34 @@ export function isModelStreamInterrupted(message: string): boolean {
     || hasChatStreamInterruptionKind(tryParseAgentError(message)?.data);
 }
 
-export function formatModelStreamInterruption(message: string): string | null {
-  return isModelStreamInterrupted(message) ? STREAM_INTERRUPTED_MESSAGE : null;
+const gatewayStreamReasons: Readonly<Partial<Record<string, string>>> = {
+  echo_upstream_first_byte_timeout: "等待模型开始响应超时。",
+  echo_upstream_idle_timeout: "模型长时间没有发送新内容。",
+  echo_upstream_stream_deadline: "模型请求达到最长运行时间。",
+  echo_upstream_stream_closed: "模型连接提前关闭。",
+  echo_upstream_stream_error: "接收模型回复时连接中断。",
+  echo_upstream_invalid_sse: "模型返回的流式事件过大。",
+};
+
+export function modelStreamFailureReason(raw: string): string | undefined {
+  const data = tryParseAgentError(raw)?.data;
+  const code = data?.error_code;
+  if (data?.error_kind === "gateway_stream_failure" && code && Object.prototype.hasOwnProperty.call(gatewayStreamReasons, code)) {
+    return gatewayStreamReasons[code];
+  }
+  if (/No response from model for \d+s|inference idle timeout after \d+s/i.test(raw)) {
+    return "模型长时间没有发送新内容。";
+  }
+  if (isModelStreamInterrupted(raw)) return "模型连接在回复完成前中断。";
+}
+
+export function modelStreamFailureDetail(raw: string): string {
+  const data = tryParseAgentError(raw)?.data;
+  if (data?.error_kind === "gateway_stream_failure" && data.error_code && data.message) {
+    return `${data.message}（${data.error_code}）`;
+  }
+  if (hasChatStreamInterruptionKind(data) && data?.message) return data.message;
+  return raw;
 }
 
 function isIncompatibleModelResponse(message: string): boolean {
@@ -204,6 +231,8 @@ export function formatAgentError(raw: string): string | null {
   if (hasChatStreamInterruptionKind(parsed?.data) || raw.includes(LEGACY_UNTERMINATED_CHAT_STREAM)) {
     return STREAM_INTERRUPTED_MESSAGE;
   }
+  const streamReason = modelStreamFailureReason(raw);
+  if (streamReason) return `本轮回复未完成。${streamReason}`;
   const lowerRaw = raw.toLowerCase();
   if (lowerRaw.includes("response truncated by max_tokens")) {
     return "回复已达到模型的输出长度上限。可在当前任务中接着处理，或将请求拆成较小的步骤。";

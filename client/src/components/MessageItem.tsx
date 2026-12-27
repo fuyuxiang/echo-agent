@@ -49,7 +49,7 @@ import { canReexecuteTurn, getExecutionNotice } from "@/lib/execution-notice";
 import { executionToolStates } from "@/lib/tool-execution-state";
 import { computerTaskRunning } from "@/lib/computer-task";
 import { formatMessageTime } from "@/lib/message-time";
-import { friendlyError } from "@/lib/error-format";
+import { friendlyError, modelStreamFailureDetail } from "@/lib/error-format";
 import {
   messageRetryKind,
   messageRetryLabel,
@@ -357,7 +357,8 @@ export const MessageItem = memo(function MessageItem({
     || outcome?.kind === "empty" && automationStatus?.task?.scope ? null : outcome;
   const detailTool = notice?.pendingTool ?? notice?.tools[0];
   const canOpenToolDetails = Boolean(detailTool && onOpenTool);
-  const executionResult = [...new Set([message.agentResult, runtimeError].filter(Boolean))].join("\n") || undefined;
+  const failureDetails = [message.agentResult, runtimeError].flatMap(detail => detail ? [modelStreamFailureDetail(detail)] : []);
+  const executionResult = [...new Set(failureDetails)].join("\n") || undefined;
   const NoticeIcon = notice?.tone === "neutral" ? Info : CircleAlert;
   const hasToolWork = message.parts.some((part) => part.kind === "tool_call");
   // Never replay a failed or uncertain tool call from an error notice.
@@ -456,7 +457,8 @@ export const MessageItem = memo(function MessageItem({
   const generatingInProcess = generatingAnswer && hasExecutionProcess && !waitingReason
     && automationStatus?.task?.phase !== "waiting_user" && !computerTaskRunning(automationStatus);
   const retryKind = messageRetryKind(message);
-  const retryLabel = messageRetryLabel(retryKind, retrying);
+  const retryLabel = notice?.modelStreamFailure && retryKind === "retry" && !retrying
+    ? "重试本轮" : messageRetryLabel(retryKind, retrying);
   const copyMainLabel = copied ? "已复制" : "复制纯文本";
   const speechLabel = speaking ? "停止朗读" : "朗读回复";
 

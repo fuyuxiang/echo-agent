@@ -6,12 +6,15 @@ import type { ChatMessage } from "@/stores/session-store";
 const REQUEST_DURATION_MS = 1_500;
 
 export function modelRetryLabel(retry: NonNullable<ChatMessage["modelRetry"]>, now: number) {
+  const reconnecting = retry.kind === "chat_stream_interrupted" || (retry.kind === "http" && !retry.statusCode);
   const reason = retry.statusCode === 429 ? "模型请求受限"
-    : retry.statusCode && retry.statusCode >= 500 ? "模型服务暂不可用"
-      : retry.kind === "idle_timeout" ? "模型响应超时" : "模型响应异常";
+    : reconnecting ? retry.statusCode === 504 ? "模型响应超时" : "模型连接中断"
+      : retry.statusCode && retry.statusCode >= 500 ? "模型服务暂不可用"
+        : retry.kind === "idle_timeout" ? "模型响应超时" : "模型响应异常";
   const seconds = Math.ceil(((retry.nextAttemptAt ?? now) - now) / 1000);
   const attempt = retry.maxRetries ? `${retry.attempt}/${retry.maxRetries}` : `第 ${retry.attempt} 次`;
-  return `${reason} · ${seconds > 0 ? `${seconds} 秒后重试` : "正在重试"}（${attempt}）`;
+  const action = reconnecting ? "重连" : "重试";
+  return `${reason} · ${seconds > 0 ? `${seconds} 秒后${action}` : `正在${action}`}（${attempt}）`;
 }
 
 /**

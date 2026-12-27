@@ -31,7 +31,6 @@ import { documentVerificationFromRawOutput, officeReceiptFromRawOutput, type Doc
 import { knowledgeToolContent } from "@/lib/knowledge-tool-output";
 import { liveInfoToolContent } from "@/lib/live-info-tool-output";
 import { readMessageTimestamp } from "@/lib/message-time";
-import { formatModelStreamInterruption } from "@/lib/error-format";
 import { settleQueuedPrompt, useMessageQueueStore } from "./message-queue-store";
 
 /**
@@ -632,10 +631,7 @@ function completeStreamingAssistant(
       && completion.cancelTrigger !== "send_now"
       && (completion.stopReason !== "end_turn" || completion.cancellationCategory),
   );
-  const detail = completion.agentResult;
-  const agentResult = detail && completion.stopReason === "error"
-    ? formatModelStreamInterruption(detail) ?? detail
-    : detail;
+  const agentResult = completion.agentResult;
   const terminalMetadata = {
     ...(completion.promptId ? { promptId: completion.promptId } : {}),
     ...(completion.stopReason ? { stopReason: completion.stopReason } : {}),
@@ -1447,7 +1443,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     // otherwise a failed cancel request or an early turn-error notification
     // would incorrectly kill a stream that is still owned by the agent.
     setError: (error, runtimeContext) => set({
-      error: error ? formatModelStreamInterruption(error) ?? error : error,
+      error,
       runtimeErrorContext: error ? runtimeContext ?? null : null,
     }),
 

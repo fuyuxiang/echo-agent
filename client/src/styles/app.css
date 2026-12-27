@@ -2301,6 +2301,8 @@ body:has([aria-modal="true"]) .global-tooltip:not(.global-tooltip--dialog) {
   transform: rotate(90deg);
 }
 .execution-process__reasoning-body {
+  /* The transcript sets the width. Avoid measuring long text for ancestor grid tracks. */
+  contain: inline-size;
   margin: 2px 0 6px 6px;
   padding: 2px 0 2px 12px;
   border-left: 2px solid var(--echo-border-subtle, var(--echo-border-default));
@@ -2310,6 +2312,11 @@ body:has([aria-modal="true"]) .global-tooltip:not(.global-tooltip--dialog) {
 }
 .execution-process__reasoning-body .markdown-body[data-md-theme="reasoning"] {
   color: color-mix(in srgb, var(--echo-text-tertiary) 82%, var(--echo-text-strong));
+}
+.execution-process__reasoning-stream {
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 .execution-process__terminal-detail {
   margin: 6px 4px;

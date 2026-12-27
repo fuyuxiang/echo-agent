@@ -1375,7 +1375,7 @@ describe("session-store transcripts", () => {
     [true, "error decoding response body"],
     [false, "Messages API stream ended before message_stop"],
     [true, "Messages API stream ended before message_stop"],
-  ] as const)("实时或重放的断流终态保留正文及中文错误提示（重放 %s，%s）", (isReplay, message) => {
+  ] as const)("实时或重放的断流终态保留正文和原始原因（重放 %s，%s）", (isReplay, message) => {
     const store = useSessionStore.getState();
     store.setSession("A");
     store.startStreaming("A", "interrupted-prompt");
@@ -1391,7 +1391,7 @@ describe("session-store transcripts", () => {
     expect(useSessionStore.getState().messages[0]).toMatchObject({
       complete: true,
       stopReason: "error",
-      agentResult: "模型回复中断。已有内容已保留，可在当前任务继续。",
+      agentResult: JSON.stringify({ error_kind: "chat_stream_interrupted", message }),
       parts: [{ kind: "text", text: "已经收到的正文" }],
     });
   });
