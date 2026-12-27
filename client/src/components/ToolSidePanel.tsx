@@ -119,6 +119,7 @@ interface ToolSidePanelProps {
   mode: ToolSidePanelMode;
   toolCall?: ToolCallView | null;
   artifacts: SessionArtifact[];
+  missingArtifactIds?: ReadonlySet<string>;
   onSaveProjectArtifact?: SaveProjectArtifact;
   shareInProjectGroup?: boolean;
   previewPath?: string | null;
@@ -175,6 +176,7 @@ export function ToolSidePanel({
   mode,
   toolCall,
   artifacts,
+  missingArtifactIds,
   previewPath,
   previewRequestId,
   browserRequest,
@@ -393,6 +395,22 @@ export function ToolSidePanel({
     onArtifactSelect: handleArtifactSelect,
     onFileSelect: handleFileSelect,
   });
+  const { tabs: workspaceTabs, closeTab: closeWorkspaceTab } = tabsApi;
+  const dismissMissingPreview = useCallback((id?: string) => {
+    if (!id || !missingArtifactIds?.has(id)) return false;
+    // Word and Markdown can still have an editable draft recoverable by the workbench.
+    const kind = detectPreviewKind(id);
+    return kind !== "docx" && kind !== "markdown";
+  }, [missingArtifactIds]);
+  useEffect(() => {
+    for (const tab of workspaceTabs) {
+      if (tab.kind === "artifact" && dismissMissingPreview(tab.artifactId)) closeWorkspaceTab(tab.id);
+    }
+    if (view === "artifacts" && dismissMissingPreview(selectedArtifactId)) {
+      handleArtifactSelect();
+      if (open && artifactPreviewOnly) handleViewChange("start");
+    }
+  }, [dismissMissingPreview, workspaceTabs, closeWorkspaceTab, view, selectedArtifactId, handleArtifactSelect, open, artifactPreviewOnly, handleViewChange]);
   const [browserState, setBrowserState] = useState<BrowserTabState | undefined>(() => owner ? browserTabsBySession.get(owner) : undefined);
   const publishedPageKeys = useRef(new Set<string>());
   const [savedPages, setSavedPages] = useState(() => {
@@ -752,6 +770,8 @@ export function ToolSidePanel({
     : view === "sideChat" ? sideChatTabs.find(tab => tab.sideChatThreadId === sideChatThreadId)?.id : tabsApi.activeTabId;
   const activeContentTab = showingContent || changesView ? contentTabs.find(tab => tab.id === activeId) : undefined;
   const previewOnly = !showToolDetail && view === "artifacts" && artifactPreviewOnly;
+  const recoveringDocument = view === "artifacts" && selectedArtifactId
+    && missingArtifactIds?.has(selectedArtifactId) && !dismissMissingPreview(selectedArtifactId);
   const currentSurface: UnifiedTab | undefined = activeContentTab || previewOnly ? undefined : {
     id: showToolDetail ? "surface:detail" : `surface:${view}`, kind: "tool",
     label: showToolDetail ? "操作详情" : surfaceLabels[view], viewWhenActive: view,
@@ -928,14 +948,17 @@ export function ToolSidePanel({
           {showToolDetail && (toolCall ? <ToolCallDetailBody tc={toolCall} executionEnded={toolMessage ? !toolMessageActive : false} executionState={toolState}
             onOpenPath={path => onSelectArtifact({ id: path, path, kind: toolCall.kind, title: toolCall.title, toolCallId: toolCall.toolCallId, status: toolCall.status })} />
             : <p className="tool-side-panel__empty">选择操作查看详情</p>)}
-          {!showToolDetail && !runtimeView && (!previewOnly || selectedArtifactId) && (view === "fileTree" || view === "artifacts" || view === "changes")
+          {!showToolDetail && !runtimeView && (!previewOnly || selectedArtifactId)
+            && !(view === "artifacts" && dismissMissingPreview(selectedArtifactId))
+            && (view === "fileTree" || view === "artifacts" || view === "changes")
             && (!listView || split || !showList) && <MainContent key={sessionId}
               onSaveProjectArtifact={onSaveProjectArtifact} shareInProjectGroup={shareInProjectGroup}
               workspaceAvailable={workspaceAvailable}
               onEditDocument={onEditDocument && (context => { revealChat(); onEditDocument(context); })}
               onUseContext={useContextInChat}
               documentAgentDisabled={documentAgentDisabled} onEditModeChange={setDocumentEditing} onOpenArtifact={onSelectArtifact}
-              view={view} artifacts={artifacts} sessionId={sessionId} cwd={cwd} previewPath={activeContentTab?.kind === "artifact" ? activeContentTab.subtitle : previewPath}
+              view={view} artifacts={artifacts} sessionId={sessionId} cwd={cwd}
+              previewPath={recoveringDocument ? selectedArtifactId : activeContentTab?.kind === "artifact" ? activeContentTab.subtitle : previewPath}
               active={open} selectedArtifactId={selectedArtifactId} selectedFilePath={selectedFilePath}
               onArtifactSelect={a => { const tc = findToolCall?.(a.toolCallId); if (tc) onSelectTool(tc); else onToast?.("关联工具记录已不可用，可继续预览文件内容"); }}
               onOpenOs={path => openLocalPath(path, { cwd, type: "file", onToast, revealFile: false })} onToast={onToast} />}

@@ -11,6 +11,7 @@ import { usePermissionStore } from "@/stores/permission-store";
 import type { SessionControl } from "@/lib/session-control";
 import type { Plan } from "@/lib/types";
 import { documentEditPrompt } from "@/lib/document-workspace";
+import { getWorkspacePresentation, saveWorkspacePresentation, workspacePresentationKey } from "@/lib/workspace-presentation";
 
 const automationState = vi.hoisted(() => ({ status: null as import("@/lib/automation-client").AutomationStatus | null,
   approvals: [] as import("@/lib/automation-client").AutomationApproval[], error: null as string | null }));
@@ -1666,6 +1667,58 @@ it("本轮观察到的脚本产物作为正常交付物展示", async () => {
   expect(screen.queryByText(/待核实|未取得工具写入回执/)).toBeNull();
 });
 
+it("replays a Word delivery without listing or reopening its deleted temporary file", async () => {
+  const sessionId = "word-delivery";
+  const cwd = "/bound";
+  const draft = cwd + "/draft_autumn.txt";
+  const notes = cwd + "/notes.txt";
+  const word = cwd + "/秋天的作文.docx";
+  const write = (path: string) => ({
+    kind: "tool_call",
+    toolCall: { toolCallId: path, kind: "edit", title: `Write \`${path}\``, status: "completed",
+      content: [{ type: "diff", diff: { path, newText: "正文" } }] },
+  });
+  storeState = { ...storeState, sessionId, streaming: false, error: null, plan: null, messages: [
+    { id: "user", role: "user", promptId: "p", complete: true, parts: [{ kind: "text", text: "请生成 Word" }] },
+    { id: "reply", role: "assistant", promptId: "p", complete: true, replayed: true, parts: [
+      write(draft), write(notes),
+      { kind: "tool_call", toolCall: { toolCallId: "cleanup", kind: "execute", title: "Run cleanup",
+        status: "completed", rawInput: { command: "rm draft_autumn.txt && ls -la" }, content: [] } },
+      { kind: "text", text: "已生成文件。" },
+    ] },
+  ] };
+  artifactMocks.load.mockResolvedValue([]);
+  artifactMocks.changes.mockResolvedValueOnce([{ id: word, path: word, title: "秋天的作文.docx", kind: "observed_output",
+    toolCallId: "output:p", promptId: "p", status: "completed", verifiedOutput: true, size: 9421 }]);
+  const owner = workspacePresentationKey(sessionId, cwd);
+  saveWorkspacePresentation(owner, "open", true);
+  saveWorkspacePresentation(owner, "view", "artifacts");
+  saveWorkspacePresentation(owner, "selection", { artifact: draft, list: false, scroll: 0 });
+  saveWorkspacePresentation(owner, "tabs", [{ id: "artifact:" + draft, kind: "artifact", artifactId: draft,
+    label: "draft_autumn.txt", subtitle: draft, viewWhenActive: "artifacts", ownerKey: owner }]);
+  const ipc = vi.fn(async (command: string, args?: { path?: string }) => {
+    if (command === "path_stat") return args?.path === draft ? { exists: false, kind: "missing" } : { exists: true, kind: "file" };
+    return undefined;
+  });
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: ipc });
+  try {
+    render(<ThemeProvider><ChatView {...baseProps} cwd={cwd} /></ThemeProvider>);
+    await screen.findByRole("button", { name: "预览 秋天的作文.docx" });
+    await screen.findByRole("button", { name: "预览 notes.txt" });
+    expect(screen.queryByRole("button", { name: "预览 draft_autumn.txt" })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("tab", { name: "draft_autumn.txt" })).not.toBeInTheDocument();
+      expect(getWorkspacePresentation(owner, "tabs")).not.toContainEqual(expect.objectContaining({ artifactId: draft }));
+      expect(getWorkspacePresentation<{ artifact?: string }>(owner, "selection")?.artifact).toBeUndefined();
+    });
+    expect(ipc).not.toHaveBeenCalledWith("read_text_file", expect.objectContaining({ path: draft }), undefined);
+    const menu = await openConversationArtifacts();
+    expect(menu.queryByRole("menuitem", { name: /^draft_autumn\.txt/ })).not.toBeInTheDocument();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("在任务进度中读取和导出会话计划，同名工作区交付件仍能预览和定位", async () => {
   const sessionId = "01a2ab52-9992-75f2-a560-2c53e64beb59";
   const cwd = String.raw`C:\Work`;
@@ -1688,6 +1741,7 @@ it("在任务进度中读取和导出会话计划，同名工作区交付件仍�
   artifactMocks.changes.mockReset().mockResolvedValue([]);
   const ipc = vi.fn(async (command: string) => {
     if (command === "session_plan_document") return content;
+    if (command === "path_stat") return { exists: true, kind: "file" };
     if (command === "read_text_file") return "这是交付版本";
     if (command === "document_export") {
       artifactMocks.load.mockResolvedValue([{ id: exported, path: exported, title: "执行计划",
@@ -1698,7 +1752,7 @@ it("在任务进度中读取和导出会话计划，同名工作区交付件仍�
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke: ipc });
   try {
     render(<ThemeProvider><ChatView {...baseProps} cwd={cwd} /></ThemeProvider>);
-    const cards = within(screen.getByRole("group", { name: "本次交付的文件" }));
+    const cards = within(await screen.findByRole("group", { name: "本次交付的文件" }));
     fireEvent.click(cards.getByRole("button", { name: "预览 plan.md" }));
     expect(await screen.findByText("这是交付版本")).toBeVisible();
     fireEvent.click(cards.getByRole("button", { name: "更多文件操作" }));

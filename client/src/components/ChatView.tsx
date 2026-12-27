@@ -26,6 +26,7 @@ import {
 } from "@/lib/session-artifacts";
 import { artifactFileKey, sessionPlanOwner } from "@/lib/artifact-file-key";
 import { ARTIFACT_CATALOG_EVENT, loadSessionDocumentArtifacts, loadTaskArtifacts, loadObservedOutputs } from "@/lib/artifact-catalog";
+import { useSessionArtifactAvailability } from "@/lib/use-session-artifact-availability";
 import { groupDeliveries } from "./DeliveryCards";
 import { AnswerSelectionActions } from "./AnswerSelectionActions";
 import { MessageItem } from "./MessageItem";
@@ -827,11 +828,15 @@ export function ChatView({
     window.addEventListener(ARTIFACT_CATALOG_EVENT, load);
     return () => { active = false; window.removeEventListener(ARTIFACT_CATALOG_EVENT, load); };
   }, [sessionId, modelLoading, streaming, completedReply, onToast]);
-  const { artifacts, hasSessionPlan } = useMemo(() => {
+  const { artifacts: collectedArtifacts, hasSessionPlan } = useMemo(() => {
     const registered = exportArtifacts?.sessionId === sessionId ? exportArtifacts.items : [];
-    const justExported = previewRequest?.sessionId === sessionId && previewRequest.artifact?.verifiedOutput ? [previewRequest.artifact] : [];
+    const justExported = previewRequest?.sessionId === sessionId && previewRequest.artifact?.kind === "document_export" &&
+      previewRequest.artifact.verifiedOutput ? [previewRequest.artifact] : [];
     return collectSessionOutputs(messages, cwd, [...restoredArtifacts, ...registered, ...justExported], sessionId ?? undefined);
   }, [messages, exportArtifacts, restoredArtifacts, sessionId, cwd, previewRequest]);
+  const { artifacts, missingArtifactIds } = useSessionArtifactAvailability(
+    collectedArtifacts, workspaceOwner, cwd, !modelLoading && !streaming && !sendNowPending,
+  );
   const hasVisiblePlan = hasSessionPlan || Boolean(plan && (plan.entries.length > 0 || planRevisionDirty)
     || planApproval?.sessionId === sessionId && planApproval);
   const deliverables = useMemo(() => {
@@ -2029,9 +2034,10 @@ export function ChatView({
         mode={panelMode}
         toolCall={activeTool}
         artifacts={artifacts}
+        missingArtifactIds={missingArtifactIds}
         onSaveProjectArtifact={onSaveProjectArtifact}
         shareInProjectGroup={projectGroup?.canShare}
-        previewPath={previewPath}
+        previewPath={previewPath && !missingArtifactIds.has(artifactFileKey(previewPath, cwd)) ? previewPath : null}
         previewRequestId={previewRequest?.sequence}
         browserRequest={browserRequest?.sessionId === sessionId ? browserRequest : undefined}
         browserPanel={browserPanel}
