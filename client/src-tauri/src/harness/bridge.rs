@@ -2988,7 +2988,9 @@ fn automatic_allow_once(
     if explicit_approval {
         return None;
     }
-    options.iter().find(|option| option.option_id == "allow-once" && option.kind == "allow")
+    options
+        .iter()
+        .find(|option| option.option_id == "allow-once" && option.kind == "allow")
 }
 
 fn is_builtin_live_info_permission(call: &acp::ToolCallUpdate) -> bool {
@@ -3238,18 +3240,46 @@ mod tests {
         std::fs::write(&existing, "original").unwrap();
         let new_output = root.join("deliveries/report.docx");
         assert!(is_new_assistant_output(&root, &new_output, None));
-        assert!(is_new_assistant_output(&root, &new_output, Some(&Value::Bool(false))));
-        assert!(!is_new_assistant_output(&root, &new_output, Some(&Value::Bool(true))));
+        assert!(is_new_assistant_output(
+            &root,
+            &new_output,
+            Some(&Value::Bool(false))
+        ));
+        assert!(!is_new_assistant_output(
+            &root,
+            &new_output,
+            Some(&Value::Bool(true))
+        ));
         assert!(!is_new_assistant_output(&root, &existing, None));
-        assert!(!is_new_assistant_output(&root, &root.join(".config/report.docx"), None));
-        assert!(!is_new_assistant_output(&root, &root.join("../report.docx"), None));
-        assert!(!is_new_assistant_output(&root, &outside.join("report.docx"), None));
+        assert!(!is_new_assistant_output(
+            &root,
+            &root.join(".config/report.docx"),
+            None
+        ));
+        assert!(!is_new_assistant_output(
+            &root,
+            &root.join("../report.docx"),
+            None
+        ));
+        assert!(!is_new_assistant_output(
+            &root,
+            &outside.join("report.docx"),
+            None
+        ));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, root.join("redirect")).unwrap();
             std::os::unix::fs::symlink(root.join("missing"), root.join("broken")).unwrap();
-            assert!(!is_new_assistant_output(&root, &root.join("redirect/nested/report.docx"), None));
-            assert!(!is_new_assistant_output(&root, &root.join("broken/report.docx"), None));
+            assert!(!is_new_assistant_output(
+                &root,
+                &root.join("redirect/nested/report.docx"),
+                None
+            ));
+            assert!(!is_new_assistant_output(
+                &root,
+                &root.join("broken/report.docx"),
+                None
+            ));
         }
     }
 

@@ -76,7 +76,7 @@ it.each(["搜索群消息", "关闭搜索"])("用%s关闭查找后恢复消息�
 it("查找期间加载较早的匹配项不暂停正常消息跟随", async () => {
   const current = { ...structuredClone(group), publicSeq: 151,
     messages: Array.from({ length: 151 }, (_, index) => ({
-      ...historyReply(`match-${index}`, index + 1, "查找命中"), kind: "user",
+      ...historyReply(`match-${index}`, index + 1, "查找命中"), kind: "reference",
     })) };
   useGroupStore.setState({ current, readRevisions: {} });
   render(<ProjectGroup />);

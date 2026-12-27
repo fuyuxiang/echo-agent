@@ -36,6 +36,7 @@ fn fixture(discussion: bool) -> (Group, String) {
         source_team_id: None,
         coordinator_id: member.id.clone(),
         permission_mode: "ask".into(),
+        permission_revision: 0,
         members: vec![member],
         messages: vec![],
         works: vec![],

@@ -58,7 +58,8 @@ pub(crate) fn permission_scope_for_session(session: &str) -> Option<String> {
 }
 pub(crate) fn permission_snapshot_for_session(session: &str) -> Option<(String, u64)> {
     let group = permission_scope_for_session(session)?;
-    db().and_then(|store| store.permission_snapshot(&group)).ok()
+    db().and_then(|store| store.permission_snapshot(&group))
+        .ok()
 }
 fn session_owner(session: &str) -> Option<Owner> {
     let cache = OWNERS.get_or_init(Default::default);

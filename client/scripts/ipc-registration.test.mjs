@@ -78,8 +78,14 @@ function scanCommands() {
 }
 
 function missingCommands(calls, registered) {
-  return calls.flatMap(({ file, command }) => registered.has(command) ? [] : [`${file}: ${command}`]);
+  return calls.flatMap(({ file, command }) => registered.has(command)
+    ? [] : [`${file.replaceAll("\\", "/")}: ${command}`]);
 }
+
+it("reports IPC paths consistently on Windows and POSIX", () => {
+  const call = { file: "src\\lib\\project-reminders.ts", command: "desktop_project_remind" };
+  expect(missingCommands([call], new Set())).toEqual(["src/lib/project-reminders.ts: desktop_project_remind"]);
+});
 
 it("checks direct and statically enumerable frontend Tauri commands against the host", { timeout: 30_000 }, () => {
   const host = readFileSync("src-tauri/src/lib.rs", "utf8");

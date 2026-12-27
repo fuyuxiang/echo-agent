@@ -1189,8 +1189,15 @@ pub async fn permission_mode_set(
     }
     let app = window.app_handle();
     if let Some(group_id) = crate::groups::permission_scope_for_session(&session_id) {
-        return crate::groups::set_permission_mode(app, &state, &permissions, &group_id, &mode, expected_revision)
-            .await;
+        return crate::groups::set_permission_mode(
+            app,
+            &state,
+            &permissions,
+            &group_id,
+            &mode,
+            expected_revision,
+        )
+        .await;
     }
     let _transition_guard = permission_transition_lock().lock().await;
     // Only sessions admitted into this Runtime generation may be mutated.

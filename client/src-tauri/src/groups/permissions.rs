@@ -176,7 +176,6 @@ fn require_current_revision(current: u64, expected: Option<u64>) -> Result<(), S
 
 #[tauri::command]
 pub async fn group_permission_mode_set(
-    app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, HarnessState>,
     permissions: State<'_, Permissions>,
@@ -186,7 +185,15 @@ pub async fn group_permission_mode_set(
     expected_revision: Option<u64>,
 ) -> Result<PermissionModeSetResult, String> {
     config::require_permission_confirmation(window.label(), &mode, confirmed_full_access)?;
-    set_permission_mode(&app, &state, &permissions, &group_id, &mode, expected_revision).await
+    set_permission_mode(
+        window.app_handle(),
+        &state,
+        &permissions,
+        &group_id,
+        &mode,
+        expected_revision,
+    )
+    .await
 }
 
 pub(crate) async fn set_permission_mode(
@@ -324,9 +331,17 @@ mod tests {
             confirmed_revision
         );
 
-        transition(&store, &group.id, None, &[], "auto", "ask", confirmed_revision)
-            .await
-            .unwrap();
+        transition(
+            &store,
+            &group.id,
+            None,
+            &[],
+            "auto",
+            "ask",
+            confirmed_revision,
+        )
+        .await
+        .unwrap();
         let (_, revision) = store.permission_snapshot(&group.id).unwrap();
         transition(&store, &group.id, None, &[], "ask", "auto", revision)
             .await

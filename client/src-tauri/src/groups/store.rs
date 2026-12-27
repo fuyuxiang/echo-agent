@@ -321,8 +321,7 @@ impl Store {
     }
     /// Approval checks must not hydrate the group's entire message/work log.
     pub fn permission_snapshot(&self, id: &str) -> Result<(String, u64), String> {
-        self
-            .connect()?
+        self.connect()?
             .query_row(
                 "SELECT COALESCE(json_extract(data,'$.permissionMode'), 'ask'),
                         COALESCE(json_extract(data,'$.permissionRevision'), 0)

@@ -10,21 +10,24 @@
   const draftKey = `${config.nonce}:draft`;
   const expected = "恢复后保留草稿：中文、空格与附件说明";
   const step = config.step;
+  const previousFault = config.steps[step - 1];
   if (step === 0) localStorage.setItem(draftKey, expected);
   if (step === 0 && config.testWindowGeometry) {
     await invoke("fixture_window_geometry", { nonce: config.nonce });
   }
   const draft = localStorage.getItem(draftKey);
-  if (draft !== expected) throw new Error("草稿未能跨界面/宿主重建保留");
+  if (draft !== expected) {
+    throw new Error(`步骤 ${step}（${previousFault ?? "boot"}）草稿未保留，状态为${draft === null ? "缺失" : "内容不符"}`);
+  }
   document.getElementById("draft").value = draft;
   let status;
-  const expectedPhase = step === 0 || config.steps[step - 1] === "restart" ? "ready" : "restored";
+  const expectedPhase = step === 0 || previousFault === "restart" ? "ready" : "restored";
   for (let retry = 0; retry < 100; retry++) {
     await new Promise(resolve => setTimeout(resolve, 100));
     status = await invoke("desktop_recovery_status");
     if (status.phase === expectedPhase) break;
   }
-  if (status.phase !== expectedPhase) throw new Error(`步骤 ${step}（${config.steps[step - 1] || "boot"}）界面状态不正确：预期 ${expectedPhase}，实际 ${JSON.stringify(status)}`);
+  if (status.phase !== expectedPhase) throw new Error(`步骤 ${step}（${previousFault ?? "boot"}）界面状态不正确：预期 ${expectedPhase}，实际 ${JSON.stringify(status)}`);
   await invoke("fixture_report", { value: { step, draft, document: crypto.randomUUID(), status } });
   if (step >= config.steps.length) { await invoke("fixture_finish"); return; }
   document.getElementById("status").textContent = `正在验证 ${config.steps[step]}，草稿已保存`;
