@@ -171,6 +171,73 @@ try {
     return tab;
   };
   page = await openPage({ viewport: { width: 1120, height: 850 } });
+  await page.goto(`${base}?presentation-edit=1&file=${encodeURIComponent('图文演示.pptx')}`);
+  await page.waitForFunction(() => document.querySelector('.office-workbench__stage iframe')
+    ?.contentDocument?.querySelector('[data-slide-editable]'));
+  const glyphs = await page.evaluate(() => {
+    const frame = document.querySelector('.office-workbench__stage iframe');
+    const doc = frame.contentDocument;
+    const title = Array.from(doc.querySelectorAll('[data-slide-editable]'))
+      .find(paragraph => paragraph.textContent === '春天 · 万物生长');
+    const frameBox = frame.getBoundingClientRect();
+    const scaleX = frameBox.width / frame.clientWidth;
+    const scaleY = frameBox.height / frame.clientHeight;
+    const walker = doc.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const offset = node.textContent.indexOf('万物生长');
+      if (offset < 0) continue;
+      const range = doc.createRange();
+      range.setStart(node, offset);
+      range.setEnd(node, offset + '万物生长'.length);
+      const rect = range.getBoundingClientRect();
+      return {
+        left: frameBox.x + rect.left * scaleX,
+        right: frameBox.x + rect.right * scaleX,
+        y: frameBox.y + (rect.bottom + rect.top) * scaleY / 2,
+      };
+    }
+    throw new Error('找不到真实渲染的选区');
+  });
+  const input = await page.context().newCDPSession(page);
+  const start = glyphs.left + 0.5;
+  const end = glyphs.right - 0.5;
+  await input.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: start, y: glyphs.y });
+  await input.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed', x: start, y: glyphs.y, button: 'left', buttons: 1, clickCount: 1,
+  });
+  for (let step = 1; step <= 8; step++) {
+    await input.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved', x: start + (end - start) * step / 8, y: glyphs.y, button: 'left', buttons: 1,
+    });
+  }
+  await input.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased', x: end, y: glyphs.y, button: 'left', buttons: 0, clickCount: 1,
+  });
+  await input.detach();
+  await page.getByRole('button', { name: '帮我修改', exact: true }).click();
+  await page.getByRole('textbox', { name: '修改意见', exact: true }).fill('换成新芽初生');
+  await page.getByRole('button', { name: '应用选区修改', exact: true }).click();
+  const requested = await page.evaluate(() => window.officeReview.edits);
+  assert.deepEqual(requested, [{
+    selection: { kind: 'slide', part: 'ppt/slides/slide1.xml', paragraph: 0, from: 5, to: 9, text: '万物生长' },
+    instruction: '换成新芽初生',
+  }]);
+  await page.mouse.dblclick(glyphs.left + 5, glyphs.y);
+  const manual = page.getByRole('textbox', { name: '幻灯片文字', exact: true });
+  assert.equal(await manual.inputValue(), '春天 · 万物生长');
+  await manual.fill('春天 · 新芽初生');
+  await page.evaluate(() => { window.officeReview.rejectManual = true; });
+  await page.getByRole('button', { name: '保存文字', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: '原件已变化' }).waitFor();
+  assert.equal(await manual.inputValue(), '春天 · 新芽初生', '保存失败应保留输入');
+  await page.evaluate(() => { window.officeReview.rejectManual = false; });
+  await page.getByRole('button', { name: '保存文字', exact: true }).click();
+  await manual.waitFor({ state: 'hidden' });
+  assert.deepEqual(await page.evaluate(() => window.officeReview.edits.at(-1)), {
+    selection: { kind: 'slide', part: 'ppt/slides/slide1.xml', paragraph: 0, from: 0, to: 9, text: '春天 · 万物生长' },
+    replacement: '春天 · 新芽初生',
+  });
+  console.log('PPT selection and manual editing passed');
   await page.goto(base);await page.locator('.office-workbench__stage .office-page[data-page-rendered=true]').waitFor({timeout:60000});
   console.log('PPT loaded',await page.locator('.office-workbench__page-count').innerText());
   // OFFICE_REVIEW_SOURCE_DIR may supply a single slide or a landscape PDF.

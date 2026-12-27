@@ -8,7 +8,7 @@ import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, us
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import type { ToolCallView } from "@/stores/session-store";
 import type { SessionArtifact } from "@/lib/session-artifacts";
-import { authorizeDocumentArtifact, isTaskArtifact } from "@/lib/artifact-catalog";
+import { ARTIFACT_CATALOG_EVENT, authorizeDocumentArtifact, isTaskArtifact } from "@/lib/artifact-catalog";
 import type { SaveProjectArtifact } from "./DeliveryCards";
 import type { FileChange } from "@/lib/file-changes";
 import { aggregateFileChanges } from "@/lib/file-changes";
@@ -52,7 +52,7 @@ import type { ModelOption } from "./ModelSelector";
 import { useAppDialog } from "./AppDialog";
 import { normalizeWorkspacePath, relativeToWorkspace } from "@/lib/windows-path";
 import { InlineDocumentFeedback, type DocumentEditContext, type OpenDocument } from "@/lib/document-workspace";
-import type { FilePreviewEdit } from "@/lib/file-preview-edit";
+import { replaceSlidePreviewText, type FilePreviewEdit } from "@/lib/file-preview-edit";
 const DocumentWorkbench = lazy(() => import("./DocumentWorkbench"));
 import {
   EchoPinIcon,
@@ -1336,20 +1336,28 @@ function ArtifactFilePreview({
   const reloadPreview = () => { setState({ type: "loading" }); setRetry(value => value + 1); };
   const sendFile = inlineFeedback?.sendFile;
   const editableKind = kind === "markdown" || kind === "text" || kind === "code" || kind === "pptx" || (kind === "sheet" && /\.xlsx$/i.test(path));
+  const refreshAfterEdit = async () => {
+    try {
+      const content = await loadPreviewContent(path, cwd, kind);
+      setState(current => current === state ? { type: "ready", content } : current);
+      onToast?.("修改已保存");
+    } catch {
+      onToast?.("修改已保存，读取最新内容失败，请重新读取文件");
+    }
+  };
   const fileEdit: FilePreviewEdit | undefined = state.type === "ready" && workspaceAvailable && sendFile && editableKind
     && !state.content.endsWith("\n\n…(已截断，仅预览前部分内容)") ? {
       active,
       disabled: Boolean(inlineFeedback?.disabled),
       submit: async (selection, instruction) => {
         await sendFile(path, state.content, selection, instruction);
-        try {
-          const content = await loadPreviewContent(path, cwd, kind);
-          setState(current => current === state ? { type: "ready", content } : current);
-          onToast?.("修改已保存");
-        } catch {
-          onToast?.("修改已保存，读取最新内容失败，请重新读取文件");
-        }
+        await refreshAfterEdit();
       },
+      replaceSlideText: kind === "pptx" && sessionId ? async (selection, replacement) => {
+        const receipt = await replaceSlidePreviewText(sessionId, path, state.content, selection, replacement);
+        if (receipt.export) window.dispatchEvent(new CustomEvent(ARTIFACT_CATALOG_EVENT, { detail: { sessionId, source: "document-export" } }));
+        await refreshAfterEdit();
+      } : undefined,
     } : undefined;
   return (
     <div className={`artifact-file-preview${office ? " artifact-file-preview--office" : ""}`}>

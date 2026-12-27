@@ -3,9 +3,10 @@ import { createRoot } from 'react-dom/client';
 import { FolderOpen, ExternalLink } from 'lucide-react';
 import OfficeWorkbench from '../../src/components/office/OfficeWorkbench';
 import { AttachmentPreview } from '../../src/components/AttachmentPreview';
+import type { FilePreviewSelection } from '../../src/lib/file-preview-edit';
 import '../../src/styles/index.css';
 const files = ['春天.pptx', '春日计划.docx', '经营数据.xlsx', '春天.pdf', '图文演示.pptx', '分页长文.docx', '混合纸张.pdf', '超大合并.xlsx', '超宽图表.docx'];
-const review = { fileReads: 0 };
+const review = { fileReads: 0, edits: [] as { selection: FilePreviewSelection; replacement?: string; instruction?: string }[], rejectManual: false };
 async function readFixture(filename: string, signal?: AbortSignal) {
   const response = await fetch(`/__office-fixture/${encodeURIComponent(filename)}`, { signal });
   if (!response.ok) throw new Error('Missing fixture');
@@ -25,6 +26,7 @@ function App() {
   const [content, setContent] = useState(''); const [reload, setReload] = useState(0);
   const [attachmentOpen, setAttachmentOpen] = useState(true);
   const attachment = query.get('attachment') === '1';
+  const presentationEdit = query.get('presentation-edit') === '1';
   const theme = query.get('theme') || 'light';
   document.documentElement.dataset.theme = theme;
   useEffect(() => {
@@ -39,6 +41,14 @@ function App() {
   return <div className="app" data-theme={theme} style={{ height: '100%', width: '100%', display: 'flex', flexDirection: 'column', padding: 14, gap: 0, background: 'var(--echo-bg-secondary)' }}>
     <div role="tablist" aria-label="打开的文档" style={{ display: 'flex', flexShrink: 0, alignItems: 'center', gap: 4, padding: '0 8px 10px', overflow: 'auto' }}>{files.map(file => <button key={file} role="tab" aria-selected={filename === file} onClick={() => setFilename(file)} style={{ padding: '8px 13px', border: '1px solid var(--echo-border-default)', borderRadius: 7, background: filename === file ? 'var(--echo-bg-primary)' : 'transparent', color: 'var(--echo-text-strong)', whiteSpace: 'nowrap', fontSize: 12 }}>{file}</button>)}</div>
     <div style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{content ? <OfficeWorkbench key={`${filename}:${reload}`} filename={filename} content={content} onReload={() => setReload(v => v + 1)}
+      fileEdit={presentationEdit ? {
+        active: true, disabled: false,
+        submit: async (selection, instruction) => { review.edits.push({ selection, instruction }); },
+        replaceSlideText: async (selection, replacement) => {
+          if (review.rejectManual) throw new Error('原件已变化，请重新读取文件');
+          review.edits.push({ selection, replacement });
+        },
+      } : undefined}
       fileActions={[
         { label: '在文件夹中显示', icon: FolderOpen, onSelect: () => {} },
         { label: '用系统应用打开', icon: ExternalLink, onSelect: () => {} },

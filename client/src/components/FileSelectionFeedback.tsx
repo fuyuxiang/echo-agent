@@ -1,13 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Check, Sparkles, X } from "lucide-react";
+import { Check, Pencil, Sparkles, X } from "lucide-react";
 import type { FilePreviewEdit, FilePreviewSelection } from "@/lib/file-preview-edit";
 import { friendlyError } from "@/lib/error-format";
 
-export function FileEditAction({ edit, selection, onDraftChange }: {
+export function FileEditAction({ edit, selection, onDraftChange, onManualEdit }: {
   edit: FilePreviewEdit;
   selection: FilePreviewSelection;
   onDraftChange?: (open: boolean) => void;
+  onManualEdit?: () => void;
 }) {
   const [instruction, setInstruction] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -45,8 +46,12 @@ export function FileEditAction({ edit, selection, onDraftChange }: {
     event.stopPropagation();
     close();
   }}>
-    {instruction === null ? <button type="button" disabled={edit.disabled} onMouseDown={event => event.preventDefault()}
-      onClick={() => { setInstruction(""); onDraftChange?.(true); }}><Sparkles size={15} aria-hidden />帮我修改</button>
+    {instruction === null ? <div className="file-selection-action__choices">
+      <button type="button" disabled={edit.disabled} onMouseDown={event => event.preventDefault()}
+        onClick={() => { setInstruction(""); onDraftChange?.(true); }}><Sparkles size={15} aria-hidden />帮我修改</button>
+      {onManualEdit && <button type="button" onMouseDown={event => event.preventDefault()}
+        onClick={onManualEdit}><Pencil size={15} aria-hidden />手动改字</button>}
+    </div>
       : <div className="file-selection-action__editor">
         {error && <p className="document-feedback__failure" role="alert">{error}</p>}
         <form onSubmit={submit}>
@@ -67,12 +72,21 @@ export function FileEditAction({ edit, selection, onDraftChange }: {
   </div>;
 }
 
-export function FileSelectionFeedback({ surface, edit, resolveSelection }: {
+export function FileSelectionFeedback({ surface, edit, resolveSelection, frame, onManualEdit, selectedRange, onClearSelection }: {
   surface: RefObject<HTMLElement>;
   edit: FilePreviewEdit | undefined;
   resolveSelection: (range: Range) => FilePreviewSelection | null;
+  frame?: HTMLIFrameElement;
+  onManualEdit?: (selection: FilePreviewSelection) => void;
+  selectedRange?: Range;
+  onClearSelection?: () => void;
 }) {
-  const [target, setTarget] = useState<{ selection: FilePreviewSelection; range: Range } | null>(null);
+  const [nativeTarget, setTarget] = useState<{ selection: FilePreviewSelection; range: Range } | null>(null);
+  const target = useMemo(() => {
+    if (!selectedRange) return nativeTarget;
+    const selection = resolveSelection(selectedRange);
+    return selection && selection.text.trim() && selection.text.length <= 8000 ? { selection, range: selectedRange } : null;
+  }, [nativeTarget, resolveSelection, selectedRange]);
   const draft = useRef(false);
   const overlay = useRef<HTMLDivElement>(null);
   const enabled = Boolean(edit?.active);
@@ -82,12 +96,12 @@ export function FileSelectionFeedback({ surface, edit, resolveSelection }: {
     const doc = root.ownerDocument;
     const win = doc.defaultView;
     if (!win) return;
-    let frame = 0;
+    let frameRequest = 0;
     let pointer: number | null = null;
     const read = () => {
-      if (pointer !== null || draft.current || overlay.current?.contains(doc.activeElement)) return;
-      win.cancelAnimationFrame(frame);
-      frame = win.requestAnimationFrame(() => {
+      if (pointer !== null || draft.current || overlay.current?.contains(overlay.current.ownerDocument.activeElement)) return;
+      win.cancelAnimationFrame(frameRequest);
+      frameRequest = win.requestAnimationFrame(() => {
         if (pointer !== null || draft.current) return;
         const selection = doc.getSelection();
         const range = selection?.rangeCount === 1 && !selection.isCollapsed ? selection.getRangeAt(0) : null;
@@ -99,6 +113,7 @@ export function FileSelectionFeedback({ surface, edit, resolveSelection }: {
     const down = (event: PointerEvent) => {
       if (draft.current || overlay.current?.contains(event.target as Node)) return;
       setTarget(null);
+      onClearSelection?.();
       if (event.button === 0 && event.isPrimary && root.contains(event.target as Node)) pointer = event.pointerId;
     };
     const up = (event: PointerEvent) => {
@@ -106,7 +121,12 @@ export function FileSelectionFeedback({ surface, edit, resolveSelection }: {
       pointer = null;
       read();
     };
-    const cancel = () => { pointer = null; if (!draft.current) setTarget(null); };
+    const cancel = () => {
+      pointer = null;
+      if (draft.current) return;
+      setTarget(null);
+      onClearSelection?.();
+    };
     const focusAction = (event: KeyboardEvent) => {
       const button = overlay.current?.querySelector("button:not(:disabled)");
       if (!button || event.key !== "Tab" || event.shiftKey || draft.current) return;
@@ -117,28 +137,35 @@ export function FileSelectionFeedback({ surface, edit, resolveSelection }: {
     doc.addEventListener("pointerdown", down, true);
     doc.addEventListener("pointerup", up, true);
     doc.addEventListener("pointercancel", cancel, true);
+    frame?.ownerDocument.addEventListener("pointerdown", down, true);
     root.addEventListener("keydown", focusAction);
     read();
     return () => {
-      win.cancelAnimationFrame(frame);
+      win.cancelAnimationFrame(frameRequest);
       doc.removeEventListener("selectionchange", read);
       doc.removeEventListener("pointerdown", down, true);
       doc.removeEventListener("pointerup", up, true);
       doc.removeEventListener("pointercancel", cancel, true);
+      frame?.ownerDocument.removeEventListener("pointerdown", down, true);
       root.removeEventListener("keydown", focusAction);
     };
-  }, [enabled, resolveSelection, surface]);
+  }, [enabled, resolveSelection, surface, frame, onClearSelection]);
 
   useLayoutEffect(() => {
     const root = surface.current;
     const popup = overlay.current;
     const doc = root?.ownerDocument;
-    const win = doc?.defaultView;
+    const win = (frame?.ownerDocument ?? doc)?.defaultView;
     if (!target || !root || !popup || !win) return;
     const position = () => {
-      const clipped = root.closest(".office-workbench__viewport,.artifact-file-preview");
-      const area = clipped?.getBoundingClientRect() ?? root.getBoundingClientRect();
-      const fragments = Array.from(target.range.getClientRects());
+      const anchor = frame ?? root;
+      const clipped = anchor.closest(".office-workbench__viewport,.artifact-file-preview");
+      const area = clipped?.getBoundingClientRect() ?? anchor.getBoundingClientRect();
+      const offset = frame?.getBoundingClientRect();
+      const scaleX = offset && frame?.clientWidth ? offset.width / frame.clientWidth : 1;
+      const scaleY = offset && frame?.clientHeight ? offset.height / frame.clientHeight : 1;
+      const fragments = Array.from(target.range.getClientRects(), rect => offset
+        ? new DOMRect(rect.x * scaleX + offset.x, rect.y * scaleY + offset.y, rect.width * scaleX, rect.height * scaleY) : rect);
       const rect = fragments.reverse().find(rect => rect.width > 0 && rect.height > 0 && rect.bottom > area.top && rect.top < area.bottom);
       if (!rect) { popup.style.visibility = "hidden"; return; }
       const gap = 8;
@@ -155,6 +182,8 @@ export function FileSelectionFeedback({ surface, edit, resolveSelection }: {
     position();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
     observer?.observe(popup);
+    if (frame) observer?.observe(frame);
+    if (frame?.parentElement) observer?.observe(frame.parentElement);
     win.addEventListener("scroll", position, true);
     win.addEventListener("resize", position);
     return () => {
@@ -162,18 +191,25 @@ export function FileSelectionFeedback({ surface, edit, resolveSelection }: {
       win.removeEventListener("scroll", position, true);
       win.removeEventListener("resize", position);
     };
-  }, [surface, target]);
+  }, [surface, target, frame]);
 
   const root = surface.current;
   if (!target || !root || !edit?.active) return null;
+  const anchor = frame ?? root;
   return createPortal(<div className="document-feedback file-selection-feedback" ref={overlay}>
-    <FileEditAction edit={edit} selection={target.selection} onDraftChange={open => {
+    <FileEditAction edit={edit} selection={target.selection} onManualEdit={onManualEdit ? () => {
+      onManualEdit(target.selection);
+      root.ownerDocument.getSelection()?.removeAllRanges();
+      setTarget(null);
+      onClearSelection?.();
+    } : undefined} onDraftChange={open => {
       draft.current = open;
       if (!open) {
         setTarget(null);
+        onClearSelection?.();
         root.ownerDocument.getSelection()?.removeAllRanges();
         root.focus({ preventScroll: true });
       }
     }} />
-  </div>, root.closest(".office-workbench--expanded") ?? root.ownerDocument.body);
+  </div>, anchor.closest(".office-workbench--expanded") ?? anchor.ownerDocument.body);
 }

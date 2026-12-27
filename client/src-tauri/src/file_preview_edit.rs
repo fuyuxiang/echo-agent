@@ -233,6 +233,7 @@ fn replace_source(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn file_preview_rewrite(
     app: AppHandle,
     session_id: String,
@@ -241,11 +242,17 @@ pub async fn file_preview_rewrite(
     selection: PreviewSelection,
     instruction: String,
     model_id: Option<String>,
+    replacement: Option<String>,
 ) -> Result<PreviewEditReceipt, String> {
     let _slot = ASSISTED_EDITS
         .try_acquire()
         .map_err(|_| "已有其他文件正在修改，请稍后再试")?;
-    let instruction = assisted_edit::instruction_text(&instruction)?;
+    let manual = replacement.as_deref();
+    if manual.is_some_and(|text| text.encode_utf16().count() > 8000)
+        || (manual.is_some() && !instruction.is_empty())
+    {
+        return Err("请分段修改较长的幻灯片文字".into());
+    }
     let target = resolve(&app, &session_id, &path)?;
     selection.check_extension(&target)?;
     let lock = document_lock(&target)?;
@@ -263,56 +270,33 @@ pub async fn file_preview_rewrite(
         }
         bytes
     };
-    let mut input = json!({
-        "instruction": instruction,
-        "filename": target.file_name().unwrap_or_default().to_string_lossy(),
-    });
-    let parts = if office.is_some() {
-        selection.office_edit(&original, None)?.0
+    let updated = if let Some(replacement) = manual {
+        let PreviewSelection::Slide {
+            part,
+            paragraph,
+            from,
+            to,
+            text,
+        } = &selection
+        else {
+            return Err("当前仅支持手动修改幻灯片文字".into());
+        };
+        if text.encode_utf16().count() > 8000 {
+            return Err("请分段修改较长的幻灯片文字".into());
+        }
+        ooxml::replace_slide_text(&original, part, *paragraph, *from, *to, text, replacement)?
     } else {
-        let source = source_text(&original)?;
-        let range = selection.source_range(source)?;
-        let mut start = range.start.saturating_sub(3500);
-        while !source.is_char_boundary(start) {
-            start += 1;
-        }
-        let mut end = (range.end + 3500).min(source.len());
-        while !source.is_char_boundary(end) {
-            end -= 1;
-        }
-        input["before"] = json!(&source[start..range.start]);
-        input["after"] = json!(&source[range.end..end]);
-        vec![source[range].to_owned()]
-    };
-    if parts.len() > 160
-        || parts.iter().map(String::len).sum::<usize>() > 36 * 1024
-        || parts.iter().all(|text| text.trim().is_empty())
-    {
-        return Err("请选择一段较短的可编辑文字".into());
-    }
-    input["selectedTextParts"] = json!(&parts);
-    let direct = if office.is_some() {
-        assisted_edit::direct_format_response(&input["selectedTextParts"], instruction)
-    } else {
-        if matches!(&selection, PreviewSelection::Text { .. })
-            && assisted_edit::formatting_only(instruction).is_some()
-        {
-            return Err("纯文本文件无法保存字形格式，可改写文字或另存为支持格式的文件".into());
-        }
-        None
-    };
-    let response = match direct {
-        Some(response) => response,
-        None => {
-            request_assisted_edit(&app, &session_id, model_id, &selection.rules(), input).await?
-        }
-    };
-    let edit = assisted_edit::parse_response(&response, parts.len())?;
-    let updated = if office.is_some() {
-        selection.office_edit(&original, Some(&edit))?.1
-    } else {
-        let source = source_text(&original)?;
-        replace_source(source, selection.source_range(source)?, edit)?
+        let instruction = assisted_edit::instruction_text(&instruction)?;
+        rewrite_with_model(
+            &app,
+            &session_id,
+            model_id,
+            &target,
+            &selection,
+            &original,
+            instruction,
+        )
+        .await?
     };
     let updated = updated.ok_or("这次没有改动内容，可调整要求后重试")?;
     if updated.len() as u64 > limit {
@@ -341,6 +325,67 @@ pub async fn file_preview_rewrite(
     };
     crate::shell_fs::write_file_atomically_if(&target, &updated, verify_source)?;
     Ok(PreviewEditReceipt { export })
+}
+
+async fn rewrite_with_model(
+    app: &AppHandle,
+    session_id: &str,
+    model_id: Option<String>,
+    target: &Path,
+    selection: &PreviewSelection,
+    original: &[u8],
+    instruction: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let office = selection.office_format().is_some();
+    let mut input = json!({
+        "instruction": instruction,
+        "filename": target.file_name().unwrap_or_default().to_string_lossy(),
+    });
+    let parts = if office {
+        selection.office_edit(original, None)?.0
+    } else {
+        let source = source_text(original)?;
+        let range = selection.source_range(source)?;
+        let mut start = range.start.saturating_sub(3500);
+        while !source.is_char_boundary(start) {
+            start += 1;
+        }
+        let mut end = (range.end + 3500).min(source.len());
+        while !source.is_char_boundary(end) {
+            end -= 1;
+        }
+        input["before"] = json!(&source[start..range.start]);
+        input["after"] = json!(&source[range.end..end]);
+        vec![source[range].to_owned()]
+    };
+    if parts.len() > 160
+        || parts.iter().map(String::len).sum::<usize>() > 36 * 1024
+        || parts.iter().all(|text| text.trim().is_empty())
+    {
+        return Err("请选择一段较短的可编辑文字".into());
+    }
+    input["selectedTextParts"] = json!(&parts);
+    let direct = if office {
+        assisted_edit::direct_format_response(&input["selectedTextParts"], instruction)
+    } else {
+        if matches!(selection, PreviewSelection::Text { .. })
+            && assisted_edit::formatting_only(instruction).is_some()
+        {
+            return Err("纯文本文件无法保存字形格式，可改写文字或另存为支持格式的文件".into());
+        }
+        None
+    };
+    let response = match direct {
+        Some(response) => response,
+        None => request_assisted_edit(app, session_id, model_id, &selection.rules(), input).await?,
+    };
+    let edit = assisted_edit::parse_response(&response, parts.len())?;
+    if office {
+        Ok(selection.office_edit(original, Some(&edit))?.1)
+    } else {
+        let source = source_text(original)?;
+        replace_source(source, selection.source_range(source)?, edit)
+    }
 }
 
 #[cfg(test)]

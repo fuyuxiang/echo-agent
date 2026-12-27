@@ -311,7 +311,11 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     {manualZoom !== null && !EDITOR_ZOOM_LEVELS.includes(zoomPercent) && <option value={zoomPercent}>{zoomPercent}%</option>}
   </Select>;
   const fileMenu = <FilePreviewMenu fileKey={path ?? filename}
-    actions={[...fileActions, ...(!customView || onReload ? [{ label: compactHeader ? '重新读取文件' : '重新读取文档', icon: RotateCw, onSelect: reload, disabled: reloadDisabled }] : [])]}
+    actions={[
+      ...fileActions,
+      ...(slideText?.length ? [{ label: selectSlideText ? '返回幻灯片选字' : '在文字列表中修改', icon: FileText, onSelect: () => setSelectSlideText(value => !value) }] : []),
+      ...(!customView || onReload ? [{ label: compactHeader ? '重新读取文件' : '重新读取文档', icon: RotateCw, onSelect: reload, disabled: reloadDisabled }] : []),
+    ]}
     layer={embedded ? 'calc(var(--echo-layer-dialog-local) + 3)' : expanded ? 'var(--echo-layer-dialog-popover)' : undefined} />;
   const workbench = <div ref={root} tabIndex={-1} className={`office-workbench office-workbench--${kind}${customView ? ' office-workbench--editing' : ''}${expanded ? ' office-workbench--expanded' : ''}${embedded ? ' office-workbench--embedded' : ''}`} aria-label={`${title} 文档工作台`} role={expanded ? 'dialog' : 'region'} aria-modal={expanded ? true : undefined}
     onKeyDown={event => {
@@ -335,8 +339,6 @@ export default function OfficeWorkbench({ filename, content, path, active = true
         <span className="office-workbench__separator" /><button type="button" aria-label="搜索文档" title="搜索文档" aria-pressed={searchOpen} onClick={() => { setSearchOpen(value => !value); setNavigation(true); }}><Search size={16} /></button>
         {!controls && !hideCopyControl && <button type="button" aria-label="复制文档文本" title="复制文本" disabled={!model || copyStatus === 'copying'} onClick={() => void copy()}><Copy size={16} /></button>}</>}
       {controls && <div className="office-workbench__controls">{controls}</div>}
-      {Boolean(slideText?.length) && <button type="button" aria-pressed={selectSlideText} aria-controls={selectSlideText ? slideTextId : undefined}
-        onClick={() => setSelectSlideText(value => !value)}><FileText size={15} aria-hidden />选择幻灯片文字</button>}
       <span className="office-workbench__toolbar-spacer" />
       <span className="office-workbench__copy-status" role="status">{copyStatus === 'copying' ? '正在复制…' : copyStatus === 'copied' ? '已复制文本' : copyStatus === 'failed' ? '复制失败，请重试' : ''}</span>
       {!showFileHeader && <>{editorZoom}{compactHeader && fileMenu}{fullscreenButton}</>}
@@ -358,7 +360,8 @@ export default function OfficeWorkbench({ filename, content, path, active = true
           : model.kind === 'sheet' && model.sheets ? <SpreadsheetCanvas key={page} sheet={model.sheets[page]} zoom={zoom} target={cellTarget} fileEdit={sheetEdit} />
           : metadata ? <div className={`office-workbench__stage${selectSlideText && slideText?.length ? ' office-workbench__stage--text' : ''}`} style={compactMargins ? { paddingInline: 0 } : undefined}>
             {selectSlideText && slideText?.length && fileEdit ? <SlideTextSelection text={slideText} edit={fileEdit} id={slideTextId} /> : null}
-            <OfficePage model={model} index={page} width={pageWidth} height={pageHeight} onEscape={() => setExpanded(false)} onSelectionText={onSelectionText} />
+            <OfficePage model={model} index={page} width={pageWidth} height={pageHeight} onEscape={() => setExpanded(false)} onSelectionText={onSelectionText}
+              fileEdit={selectSlideText ? undefined : fileEdit} />
           </div> : null}
       </main>
     </div>

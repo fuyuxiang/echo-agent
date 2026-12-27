@@ -2,26 +2,37 @@ import { invoke } from "@tauri-apps/api/core";
 import type { DocumentExportReceipt } from "./document-export";
 
 type SourceRange = { from: number; to: number; text: string };
+export type SlidePreviewSelection = { kind: "slide"; part: string; paragraph: number } & SourceRange;
 export type FilePreviewSelection =
   | ({ kind: "markdown" | "text" | "code" } & SourceRange)
   | { kind: "sheet"; sheet: string; address: string; text: string }
-  | ({ kind: "slide"; part: string; paragraph: number } & SourceRange);
+  | SlidePreviewSelection;
 
 export interface FilePreviewEdit {
   active: boolean;
   disabled: boolean;
   submit: (selection: FilePreviewSelection, instruction: string) => Promise<void>;
+  replaceSlideText?: (selection: SlidePreviewSelection, replacement: string) => Promise<void>;
 }
 
-export async function rewritePreviewFile(sessionId: string, path: string, content: string, selection: FilePreviewSelection, instruction: string, modelId?: string) {
+async function editPreviewFile(sessionId: string, path: string, content: string, selection: FilePreviewSelection,
+  instruction: string, modelId: string | null, replacement: string | null) {
   const bytes = selection.kind === "sheet" || selection.kind === "slide"
     ? Uint8Array.from(atob(content.slice(content.indexOf(",") + 1)), char => char.charCodeAt(0))
     : new TextEncoder().encode(content);
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   const expectedSha256 = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
   return invoke<{ export: DocumentExportReceipt | null }>("file_preview_rewrite", {
-    sessionId, path, expectedSha256, selection, instruction, modelId: modelId ?? null,
+    sessionId, path, expectedSha256, selection, instruction, modelId, replacement,
   });
+}
+
+export function rewritePreviewFile(sessionId: string, path: string, content: string, selection: FilePreviewSelection, instruction: string, modelId?: string) {
+  return editPreviewFile(sessionId, path, content, selection, instruction, modelId ?? null, null);
+}
+
+export function replaceSlidePreviewText(sessionId: string, path: string, content: string, selection: SlidePreviewSelection, replacement: string) {
+  return editPreviewFile(sessionId, path, content, selection, "", null, replacement);
 }
 
 export function textRange(root: HTMLElement, range: Range): SourceRange {

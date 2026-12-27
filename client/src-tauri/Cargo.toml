@@ -59,6 +59,7 @@ uuid = { version = "1", features = ["v7"] }
 tempfile = "3"
 # statusMatch patterns in connector cli.json files (CLI connector auth).
 regex = "1"
+similar = "2.7"
 # Workspace traversal and nested ignore rules shared by file browsing.
 ignore = "0.4"
 globset = "0.4"

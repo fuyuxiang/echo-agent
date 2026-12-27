@@ -12,6 +12,7 @@ export interface SlideText {
   part: string;
   paragraph: number;
   text: string;
+  renderKey?: string;
 }
 export interface OfficePage { label: string; width: number; height: number; text: string; slideText?: SlideText[]; }
 export interface PageVisual { svg?: string; html?: string; width: number; height: number; }

@@ -600,6 +600,7 @@ struct SlideRun<'a, 's> {
     node: Node<'a, 's>,
     range: Range<usize>,
     selected: String,
+    line: usize,
 }
 
 fn slide_runs<'a, 's>(
@@ -609,11 +610,15 @@ fn slide_runs<'a, 's>(
     expected: &str,
 ) -> Result<Vec<SlideRun<'a, 's>>, String> {
     let mut offset = 0;
+    let mut line = 0;
     let mut paragraphs_text = String::new();
     let mut selected = Vec::new();
     for run in paragraph.children() {
         if is_drawing(run, "br") {
             paragraphs_text.push('\n');
+            if offset >= from {
+                line += 1;
+            }
             offset += 1;
         } else if is_drawing(run, "r") {
             let text = child(run, "t").and_then(|node| node.text()).unwrap_or("");
@@ -625,6 +630,7 @@ fn slide_runs<'a, 's>(
                     node: run,
                     range: start_byte..end_byte,
                     selected: text[start_byte..end_byte].into(),
+                    line,
                 });
             }
             paragraphs_text.push_str(text);
@@ -688,6 +694,120 @@ pub(super) fn presentation(
     expected: &str,
     edit: Option<&ReplacementResponse>,
 ) -> Result<(Vec<String>, Option<Vec<u8>>), String> {
+    edit_presentation(
+        bytes,
+        part,
+        paragraph,
+        from,
+        to,
+        expected,
+        edit.map(SlideEdit::Assisted),
+    )
+}
+
+enum SlideEdit<'a> {
+    Assisted(&'a ReplacementResponse),
+    Manual(&'a str),
+}
+
+pub(super) fn replace_slide_text(
+    bytes: &[u8],
+    part: &str,
+    paragraph: usize,
+    from: usize,
+    to: usize,
+    expected: &str,
+    replacement: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    Ok(edit_presentation(
+        bytes,
+        part,
+        paragraph,
+        from,
+        to,
+        expected,
+        Some(SlideEdit::Manual(replacement)),
+    )?
+    .1)
+}
+
+// Keep unchanged characters in their existing text runs. New characters take
+// the style of the replaced run, or the nearest run at an insertion boundary.
+fn manual_slide_replacements(
+    runs: &[SlideRun<'_, '_>],
+    expected: &str,
+    replacement: &str,
+) -> Result<Vec<String>, String> {
+    use similar::{capture_diff_slices_deadline, Algorithm, DiffTag};
+    use std::time::{Duration, Instant};
+
+    if replacement
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+        || replacement.bytes().filter(|&ch| ch == b'\n').count()
+            != expected.bytes().filter(|&ch| ch == b'\n').count()
+    {
+        return Err("手动改字需保留这段文字原有的换行".into());
+    }
+    let mut output = vec![String::new(); runs.len()];
+    let deadline = Instant::now() + Duration::from_millis(75);
+    for (line, (before, after)) in expected
+        .split('\n')
+        .zip(replacement.split('\n'))
+        .enumerate()
+    {
+        if before == after {
+            for (index, run) in runs.iter().enumerate().filter(|(_, run)| run.line == line) {
+                output[index].clone_from(&run.selected);
+            }
+            continue;
+        }
+        let owners: Vec<usize> = runs
+            .iter()
+            .enumerate()
+            .filter(|(_, run)| run.line == line)
+            .flat_map(|(index, run)| run.selected.chars().map(move |_| index))
+            .collect();
+        if owners.is_empty() {
+            return Err("空行内没有可修改文字，请选择已有文字".into());
+        }
+        let before: Vec<char> = before.chars().collect();
+        let after: Vec<char> = after.chars().collect();
+        if owners.len() != before.len() {
+            return Err(INVALID.into());
+        }
+        for operation in
+            capture_diff_slices_deadline(Algorithm::Myers, &before, &after, Some(deadline))
+        {
+            let old = operation.old_range();
+            let new = operation.new_range();
+            match operation.tag() {
+                DiffTag::Equal | DiffTag::Replace => {
+                    let replaced = &owners[old];
+                    for (index, ch) in after[new].iter().enumerate() {
+                        output[replaced[index.min(replaced.len() - 1)]].push(*ch);
+                    }
+                }
+                DiffTag::Insert => {
+                    let owner = owners[old.start.saturating_sub(1)];
+                    output[owner].extend(after[new].iter().copied());
+                }
+                DiffTag::Delete => {}
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn edit_presentation(
+    bytes: &[u8],
+    part: &str,
+    paragraph: usize,
+    from: usize,
+    to: usize,
+    expected: &str,
+    edit: Option<SlideEdit<'_>>,
+) -> Result<(Vec<String>, Option<Vec<u8>>), String> {
     if !part
         .strip_prefix("ppt/slides/")
         .is_some_and(|name| !name.contains('/') && name.ends_with(".xml"))
@@ -713,26 +833,44 @@ pub(super) fn presentation(
     let Some(edit) = edit else {
         return Ok((originals, None));
     };
+    let manual = matches!(edit, SlideEdit::Manual(_));
+    let formatting;
+    let replacements;
+    match edit {
+        SlideEdit::Assisted(edit) => {
+            formatting = Some(&edit.formatting);
+            replacements = edit.replacements.clone();
+        }
+        SlideEdit::Manual(value) => {
+            formatting = None;
+            replacements = manual_slide_replacements(&runs, expected, value)?;
+        }
+    }
+    if replacements.len() != runs.len() {
+        return Err(INVALID.into());
+    }
     let mut changes = Vec::new();
-    for (run, new) in runs.into_iter().zip(&edit.replacements) {
-        check_office_text(&run.selected, new, false)?;
+    for (run, new) in runs.into_iter().zip(&replacements) {
+        if !manual {
+            check_office_text(&run.selected, new, false)?;
+        }
         let source = child(run.node, "t").and_then(|n| n.text()).unwrap_or("");
-        let format = edit.formatting.changes().next().is_some();
         let before = &source[..run.range.start];
         let after = &source[run.range.end..];
-        let output = if format && !new.is_empty() {
+        let format = formatting.filter(|f| f.changes().next().is_some() && !new.is_empty());
+        let output = if let Some(format) = format {
             let mut runs = String::new();
             if !before.is_empty() {
                 runs.push_str(&ppt_run(&xml, run.node, before, None)?);
             }
-            runs.push_str(&ppt_run(&xml, run.node, new, Some(&edit.formatting))?);
+            runs.push_str(&ppt_run(&xml, run.node, new, Some(format))?);
             if !after.is_empty() {
                 runs.push_str(&ppt_run(&xml, run.node, after, None)?);
             }
             runs
         } else if run.selected != *new {
             let value = format!("{before}{new}{after}");
-            if value.is_empty() {
+            if value.is_empty() && !manual {
                 String::new()
             } else {
                 ppt_run(&xml, run.node, &value, None)?
@@ -853,5 +991,46 @@ mod tests {
             read_xml(&mut file, "ppt/slides/slide2.xml").unwrap(),
             "<slide/>"
         );
+    }
+
+    #[test]
+    fn manual_slide_text_keeps_unchanged_runs_line_breaks_and_other_package_parts() {
+        let slide = "ppt/slides/slide1.xml";
+        let before = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:spTree><p:sp><p:spPr><a:xfrm rot="5400000"><a:off x="130" y="280"/><a:ext cx="5000" cy="2000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr wrap="none"/><a:p><a:pPr algn="ctr"/><a:r><a:rPr b="1"/><a:t>前甲</a:t></a:r><a:r><a:rPr i="1"/><a:t>保留🌱</a:t></a:r><a:r><a:rPr sz="1800"/><a:t>乙尾</a:t></a:r><a:br/><a:r><a:rPr u="sng"/><a:t>下一行</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:sld>"#;
+        let unchanged = [
+            ("ppt/slides/slide2.xml", "<other-slide/>"),
+            ("ppt/slides/_rels/slide1.xml.rels", "<relationships/>"),
+            ("ppt/theme/theme1.xml", "<theme/>"),
+            ("ppt/media/image1.svg", "<svg/>"),
+        ];
+        let bytes = package(
+            &[(slide, before)]
+                .into_iter()
+                .chain(unchanged)
+                .collect::<Vec<_>>(),
+        );
+        let selected = "前甲保留🌱乙尾\n下一行";
+        let end = selected.encode_utf16().count();
+        let updated = replace_slide_text(
+            &bytes,
+            slide,
+            0,
+            0,
+            end,
+            selected,
+            "前新加保留🌱丙尾\n下一行",
+        )
+        .unwrap()
+        .unwrap();
+        let mut file = archive(&updated).unwrap();
+        assert_eq!(
+            read_xml(&mut file, slide).unwrap(),
+            before.replace("前甲", "前新加").replace("乙尾", "丙尾")
+        );
+        for (part, original) in unchanged {
+            assert_eq!(read_xml(&mut file, part).unwrap(), original);
+        }
+        assert!(replace_slide_text(&bytes, slide, 0, 0, end, selected, "删除换行").is_err());
+        assert!(replace_slide_text(&bytes, slide, 0, 0, end, "过期选区", selected).is_err());
     }
 }

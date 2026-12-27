@@ -46,3 +46,5 @@
   background:var(--echo-bg-primary); color:var(--echo-text-strong); user-select:text;
 }
 .office-slide-text p { margin:4px 0; padding:4px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.office-page__slide-input { position:absolute; inset:0; user-select:none; }
+.office-page__selection { position:absolute; background:#4d75e65c; pointer-events:none; }

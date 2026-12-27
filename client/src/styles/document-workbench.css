@@ -123,7 +123,8 @@
   position:fixed;
   z-index:var(--echo-layer-dialog-popover);
 }
-.file-selection-action > button,.file-selection-action form > button {
+.file-selection-action__choices { display:flex; flex-wrap:wrap; gap:4px; }
+.file-selection-action__choices > button,.file-selection-action form > button {
   display:inline-flex; align-items:center; gap:6px; flex:none; min-height:30px;
   padding:4px 8px; border:0; border-radius:6px; background:transparent;
   color:var(--echo-text-strong); font:inherit; cursor:pointer;
@@ -132,6 +133,22 @@
 .file-selection-action button:disabled { opacity:.45; cursor:default; }
 .file-selection-action button:focus-visible { outline:2px solid var(--echo-focus-ring); outline-offset:-2px; }
 .file-selection-action__editor > [role=status] { display:block; padding:4px 8px; }
+
+.presentation-text-editor { position:fixed; z-index:var(--echo-layer-popover); display:grid; gap:6px; padding:8px; }
+.presentation-text-editor textarea {
+  width:100%; min-width:0; box-sizing:border-box; resize:vertical; font:inherit;
+  padding:6px 8px; border:1px solid var(--echo-border-default); border-radius:5px;
+  background:var(--echo-bg-primary); color:var(--echo-text-strong);
+}
+.presentation-text-editor__actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; }
+.presentation-text-editor__actions > button {
+  display:inline-flex; align-items:center; gap:4px; padding:4px 6px; font:inherit;
+  border:0; border-radius:5px; color:var(--echo-text-medium); background:transparent;
+}
+.presentation-text-editor__actions > button:hover:not(:disabled) { background:var(--echo-bg-hover); }
+.presentation-text-editor__actions > button:disabled { opacity:.45; }
+.presentation-text-editor__actions > button[type=submit] { color:var(--echo-text-link); }
+.office-workbench--expanded .presentation-text-editor { z-index:var(--echo-layer-dialog-popover); }
 .office-sheet__formula > input[readonly] { flex:1; }
 .office-sheet__formula > .file-selection-action { position:relative; margin-inline-end:4px; }
 .office-sheet__formula .file-selection-action__editor {

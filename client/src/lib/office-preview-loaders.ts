@@ -3,6 +3,7 @@ import type { Cell, CellValue, Color, Font, Borders, Fill, Style } from 'exceljs
 import { columnLabel, spreadsheetNumberFormat, officeArchive, officeBytes, officeKind, pdfRenderSize, throwIfAborted, xmlNodes, xmlPart } from './office-preview';
 import type { OfficePreview, OfficePage, SpreadsheetSheet, SheetCell, PageVisual } from './office-preview';
 import { spreadsheetPreviewBudget } from './spreadsheet-preview-budget';
+import { readSlideText } from './presentation-preview-text';
 
 export const DOCUMENT_FRAME_CSP = "default-src 'none'; img-src data: blob:; font-src data: blob:; style-src 'unsafe-inline'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 export function documentFrame(html: string, styles = ''): string {
@@ -42,15 +43,7 @@ async function loadPresentation(bytes: Uint8Array, files: Record<string, Uint8Ar
     const name = new URL(target, 'https://office.invalid/ppt/').pathname.slice(1);
     const xml = xmlPart(files, name);
     const lines = xml ? xmlNodes(xml, 'p').map(p => xmlNodes(p, 't').map(t => t.textContent ?? '').join('')).filter(Boolean) : [];
-    const drawing = (node: Element) => node.namespaceURI === 'http://schemas.openxmlformats.org/drawingml/2006/main'
-      || node.namespaceURI === 'http://purl.oclc.org/ooxml/drawingml/main';
-    const slideText = xml && /^ppt\/slides\/[^/]+\.xml$/.test(name) ? xmlNodes(xml, 'p').filter(drawing).flatMap((node, paragraph) => {
-      const children = Array.from(node.children).filter(drawing);
-      if (children.some(child => child.localName === 'fld')) return [];
-      const text = children.map(child => child.localName === 'br' ? '\n' : child.localName === 'r'
-        ? Array.from(child.children).find(element => drawing(element) && element.localName === 't')?.textContent ?? '' : '').join('');
-      return text.trim() ? [{ part: name, paragraph, text }] : [];
-    }) : [];
+    const slideText = xml ? readSlideText(xml, name) : [];
     return { label: lines[0]?.slice(0, 60) || `幻灯片 ${index + 1}`, width, height, text: lines.join('\n'), slideText };
   });
   const cache = new Map<number, PageVisual>();

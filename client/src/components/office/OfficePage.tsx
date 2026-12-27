@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { OfficePreview, PageVisual } from '@/lib/office-preview';
 import { useDevicePixelRatio } from '@/lib/use-device-pixel-ratio';
+import type { FilePreviewEdit } from '@/lib/file-preview-edit';
+import PresentationSlidePage from './PresentationSlidePage';
 
 // Main pages start immediately. Bound work in the thumbnail rail even when
 // several pages enter the prefetch area together or the display scale changes.
@@ -20,8 +22,9 @@ function scheduleThumbnail(paint: () => Promise<void>) {
   return () => queuedThumbnails.delete(start);
 }
 
-export default function OfficePage({ model, index, width, height, thumbnail = false, onEscape, onSelectionText }: {
+export default function OfficePage({ model, index, width, height, thumbnail = false, onEscape, onSelectionText, fileEdit }: {
   model: OfficePreview; index: number; width: number; height?: number; thumbnail?: boolean; onEscape?: () => void; onSelectionText?: (text: string) => void;
+  fileEdit?: FilePreviewEdit;
 }) {
   const devicePixelRatio = useDevicePixelRatio(model.kind === 'pdf');
   const pdfWidth = model.kind === 'pdf' ? width : undefined;
@@ -31,6 +34,7 @@ export default function OfficePage({ model, index, width, height, thumbnail = fa
   const request = useMemo(() => ({ model, index, pdfWidth, pdfScale }), [model, index, pdfWidth, pdfScale]);
   const [state, setState] = useState<{ request: typeof request; visual?: PageVisual; source?: string; error?: string } | null>(null);
   const [painted, setPainted] = useState<typeof request | null>(null);
+  const [unavailableFrame, setUnavailableFrame] = useState<typeof request | null>(null);
   const ready = painted === request;
   const selectionCallback = useRef(onSelectionText); selectionCallback.current = onSelectionText;
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -63,6 +67,7 @@ export default function OfficePage({ model, index, width, height, thumbnail = fa
     return () => { cancelQueued?.(); controller.abort(); if (url) URL.revokeObjectURL(url); };
   }, [request, thumbnail]);
   const current = state?.request === request ? state : null;
+  const slideText = !thumbnail && fileEdit && model.kind === 'pptx' ? model.pages[index]?.slideText : undefined;
   const metadata = current?.visual ?? model.pages[index];
   const ratio = metadata ? metadata.height / metadata.width : 9 / 16;
   // Center failures in the visible stage, even for exceptionally tall or wide pages.
@@ -70,6 +75,10 @@ export default function OfficePage({ model, index, width, height, thumbnail = fa
   return <div className={`office-page office-page--${model.kind}${thumbnail ? ' office-page--thumbnail' : ''}`} style={size} data-page-index={index} data-page-rendered={Boolean(ready && current?.visual)}>
     {current?.error ? <span className="office-page__error" role={thumbnail ? undefined : 'alert'}>{thumbnail ? '无法预览' : current.error}</span> : <>
       {model.kind === 'pdf' ? <canvas ref={canvas} style={{ visibility: ready ? undefined : 'hidden' }} role={thumbnail ? undefined : 'img'} aria-label={thumbnail ? undefined : `第 ${index + 1} 页 PDF`} />
+        : current?.visual?.svg && slideText?.length && fileEdit && unavailableFrame !== request ? <PresentationSlidePage visual={current.visual} width={width} text={slideText} edit={fileEdit}
+          label={`幻灯片 ${index + 1}：${model.pages[index].label}`} onEscape={onEscape}
+          onReady={() => { if (owner.current === request) setPainted(request); }}
+          onError={() => { if (owner.current === request) setUnavailableFrame(request); }} />
         : current?.source ? <img src={current.source} alt={thumbnail ? '' : `幻灯片 ${index + 1}：${model.pages[index].label}`} draggable={false}
           onLoad={() => { if (owner.current === request) setPainted(request); }} onError={() => { if (owner.current === request) setState({ request, error: '页面图像无法显示，请重新读取文件' }); }} />
         : current?.visual?.html ? <iframe srcDoc={current.visual.html} title={thumbnail ? `第 ${index + 1} 页缩略图` : `第 ${index + 1} 页 Word`} sandbox="allow-same-origin" tabIndex={-1}
