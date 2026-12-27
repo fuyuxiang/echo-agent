@@ -442,23 +442,33 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [projectView, setProjectView] = useState<ProjectViewSelection | null>(null);
   useEffect(() => {
     let active = true;
-    const subscription = listen<{
-      id: string; projectId: string; modelId: string; occurredAt: number;
+    type UsagePayload = {
+      id: string; modelId: string; occurredAt: number;
       usage: Parameters<typeof recordTurnUsage>[1]["usage"];
-    }>("project-conversation://usage", ({ payload }) => {
+    };
+    const record = (payload: UsagePayload, sessionId: string, projectId?: string) => {
       if (!active) return;
       const config = loadQuotaConfig();
       const next = recordTurnUsage(loadUsage(), {
-        sessionId: `project-discussion:${payload.projectId}`,
+        sessionId,
         promptId: payload.id,
         usage: payload.usage,
         occurredAt: payload.occurredAt,
         fallbackModelId: payload.modelId,
-        projectId: payload.projectId,
+        projectId,
       }, config ?? undefined);
       publishQuotaAlert(next, config);
-    }).catch(() => undefined);
-    return () => { active = false; void subscription.then(unlisten => unlisten?.()).catch(() => {}); };
+    };
+    const subscriptions = [
+      listen<UsagePayload & { projectId: string }>("project-conversation://usage", ({ payload }) =>
+        record(payload, `project-discussion:${payload.projectId}`, payload.projectId)).catch(() => undefined),
+      listen<UsagePayload & { sessionId: string }>("document-workspace://usage", ({ payload }) =>
+        record(payload, payload.sessionId)).catch(() => undefined),
+    ];
+    return () => {
+      active = false;
+      subscriptions.forEach(subscription => { void subscription.then(unlisten => unlisten?.()).catch(() => {}); });
+    };
   }, []);
   const [capabilityVisit, setCapabilityVisit] = useState<{
     destination: ComposerCapabilityDestination;

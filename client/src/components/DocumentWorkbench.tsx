@@ -1,13 +1,15 @@
 import { Select } from "@/components/Select";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
-import { Bold, Italic, Underline, List, ListOrdered, AlignLeft, AlignCenter, AlignRight, Undo2, Redo2, Table2, Download, History, Sparkles, Pencil, Check, Copy, Plus, Trash2, RotateCw } from 'lucide-react';
+import { Bold, Italic, Underline, List, ListOrdered, AlignLeft, AlignCenter, AlignRight, Undo2, Redo2, Table2, Download, History, Sparkles, Pencil, Check, Copy, Plus, Trash2, RotateCw, FileText, Type } from 'lucide-react';
 import { DocumentCanvas } from './DocumentCanvas';
+import { DocumentSelectionFeedback, type DocumentFeedbackFailure, type DocumentSelection } from './DocumentSelectionFeedback';
 import { FilePreview } from './FilePreview';
 import { ActionMenu } from './ActionMenu';
-import { documentSession, type DocumentEditContext, type DocumentSnapshot } from '@/lib/document-workspace';
+import { documentSession, InlineDocumentFeedback, PendingDocumentFeedback, type DocumentEditContext, type DocumentSnapshot } from '@/lib/document-workspace';
+import { friendlyError } from '@/lib/error-format';
 import { markdownToDocument, markdownDocumentLimitations, normalizeDocument, documentText } from '@/lib/document-model';
-import { documentEditorExtensions, editorSelectionText } from '@/lib/document-editor-schema';
+import { documentEditorExtensions, editorSelectionText, matchesDocumentComment } from '@/lib/document-editor-schema';
 import { importDocxDocument } from '@/lib/docx-document';
 import { readZipFromBase64, makeDocZipReader } from '@/lib/zip-reader';
 import { copyShareText } from '@/lib/share';
@@ -58,7 +60,11 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   const session=useMemo(()=>documentSession(sessionId,path,recoverMissingOnly),[sessionId,path,recoverMissingOnly]);
   const state=useSyncExternalStore(session.subscribe,session.snapshot,session.snapshot);
   const [editing,setEditing]=useState(false),[busy,setBusy]=useState(false),[showHistory,setShowHistory]=useState(false);
+  const [showFormat,setShowFormat]=useState(false),[showOriginal,setShowOriginal]=useState(false);
   const [stalePreview,setStalePreview]=useState(false);
+  const [agentHighlight,setAgentHighlight]=useState<{from:number;to:number}|null>(null);
+  const pendingFeedback=useContext(PendingDocumentFeedback);
+  const inlineFeedback=useContext(InlineDocumentFeedback);
   const [,transaction]=useState(0);
   const selection=useRef('');
   const viewEpoch=useRef(0);
@@ -73,16 +79,20 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   const sourceMissing=recoverMissingOnly || state.opened?.sourceMissing===true;
   useLayoutEffect(()=>{onSourceMissingChange?.(sourceMissing);},[onSourceMissingChange,sourceMissing]);
   const record=sourceMissing ? (state.failure==='read'?null:state.opened?.document) : state.record;
-  const editingDocument=editing && !sourceMissing;
+  const request=inlineFeedback?.request;
+  const inlineRequest=request && request.context.path===record?.path ? request : null;
+  const applying=Boolean(inlineRequest && inlineFeedback?.running);
+  const feedbackDisabled=inlineFeedback ? inlineFeedback.disabled : agentDisabled;
+  const editingDocument=!sourceMissing && (markdown ? editing : Boolean(record) && !showOriginal && !record?.externalChange);
   const seenRevision = useRef(sourceRevision);
   useEffect(() => {
-    if (seenRevision.current === sourceRevision || !active || locked || editingDocument ||
+    if (seenRevision.current === sourceRevision || !active || locked ||
         state.hasUnsavedChanges || state.phase === 'conflict' || state.phase === 'loading') return;
     seenRevision.current = sourceRevision;
     // Existing editable drafts use the normal external-change/conflict path.
     if (record) void session.refresh();
     else onReload?.();
-  }, [active, locked, editingDocument, record, state.hasUnsavedChanges, state.phase, onReload, sourceRevision, session]);
+  }, [active, locked, record, state.hasUnsavedChanges, state.phase, onReload, sourceRevision, session]);
   const initial=useMemo(()=>{
     if (content===undefined) return null;
     try {
@@ -100,15 +110,31 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
     content:model ?? {type:'doc',content:[{type:'paragraph'}]},
     editable:false,
     editorProps:{attributes:{class:'document-paper document-editor', 'aria-label':'文档编辑区',role:'textbox','aria-multiline':'true'}},
-    onUpdate:({editor:current})=>{if(!current.isEditable || !session.snapshot().record)return;try {session.edit(normalizeDocument(current.getJSON()));}catch(error){const previous=session.snapshot().draft;if(previous)current.commands.setContent(previous,{emitUpdate:false});onToast?.(String(error));}},
+    onUpdate:({editor:current})=>{if(!current.isEditable || !session.snapshot().record)return;setAgentHighlight(null);try {session.edit(normalizeDocument(current.getJSON()));}catch(error){const previous=session.snapshot().draft;if(previous)current.commands.setContent(previous,{emitUpdate:false});onToast?.(String(error));}},
     onSelectionUpdate:({editor:current})=>{selection.current=editorSelectionText(current.state.doc,current.state.selection.from,current.state.selection.to).slice(0,8000);transaction(value=>value+1);},
     onTransaction:()=>transaction(value=>value+1),
   },[session]);
-  useLayoutEffect(()=>{editor?.setEditable(active && editingDocument && Boolean(record) && !locked, false);},[editor,active,editingDocument,record?.id,locked]);
+  const writable=active && editingDocument && Boolean(record) && !locked && !applying && (markdown || state.phase!=='conflict');
+  useLayoutEffect(()=>{editor?.setEditable(writable, false);},[editor,writable]);
+  const displayedRevision=useRef<{session:typeof session; revision:number} | null>(null);
   useEffect(()=>{
     if(!editor || !state.draft)return;
-    if(JSON.stringify(normalizeDocument(editor.getJSON()))!==JSON.stringify(state.draft)) editor.commands.setContent(state.draft,{emitUpdate:false});
-  },[editor,state.draft]);
+    const previous=displayedRevision.current;
+    if (record) displayedRevision.current={session,revision:record.revision};
+    if(JSON.stringify(normalizeDocument(editor.getJSON()))===JSON.stringify(state.draft))return;
+    const next=editor.schema.nodeFromJSON(state.draft);
+    const previousContent=editor.state.doc.content;
+    const start=previousContent.findDiffStart(next.content);
+    const end=previousContent.findDiffEnd(next.content);
+    editor.commands.setContent(next,{emitUpdate:false});
+    setAgentHighlight(!markdown && previous?.session===session && record?.actor==='Agent 修改' &&
+      record.revision>previous.revision && start!==null && end && end.b>start ? {from:start,to:end.b} : null);
+  },[editor,markdown,record,session,state.draft]);
+  useEffect(()=>{
+    if(!agentHighlight)return;
+    const timer=setTimeout(()=>setAgentHighlight(null),1500);
+    return ()=>clearTimeout(timer);
+  },[agentHighlight]);
   useEffect(()=>{onEditModeChange?.(active && editingDocument);return()=>onEditModeChange?.(false);},[active,editingDocument,onEditModeChange]);
   useEffect(()=>{
     if(!active)return;
@@ -121,12 +147,12 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   },[active,session,sessionId,state.record?.path]);
   // DocumentSession owns durable saves. Only the initiating view may navigate,
   // inject composer context, or report a transient result after they finish.
-  const run=async(action:(isCurrent:()=>boolean)=>Promise<unknown>)=>{
+  const run=async(action:(isCurrent:()=>boolean)=>Promise<unknown>,reportError=(error:unknown)=>onToast?.(String(error).replace(/^Error:\s*/,'')))=>{
     if(!active)return;
     const epoch=viewEpoch.current,isCurrent=()=>actions.mounted && viewEpoch.current===epoch;
     actions.pending++;
     setBusy(true);
-    try{await action(isCurrent);}catch(error){if(isCurrent())onToast?.(String(error).replace(/^Error:\s*/,''));}
+    try{await action(isCurrent);}catch(error){if(isCurrent())reportError(error);}
     finally{actions.pending--;if(actions.mounted)setBusy(actions.pending>0);}
   };
   const openExport=(receipt:DocumentExportReceipt, documentTitle:string, navigate:boolean)=>{
@@ -161,6 +187,46 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
     onAskAgent?.({sessionId,path:record.path,title:record.title,revision:record.revision,selectedText:selection.current});
     setEditing(false);
   });
+  const submitFeedback=async (selected:DocumentSelection,instruction:string,syncAfterRevision?:number) => {
+    let failure: DocumentFeedbackFailure | undefined;
+    let submittedRevision: number | undefined;
+    await run(async isCurrent=>{
+      if (syncAfterRevision!==undefined) {
+        await session.refresh();
+        const latest=session.snapshot().record;
+        if (!latest || latest.revision<=syncAfterRevision) throw new Error('修改后的版本暂不可读');
+        await session.publish();
+        return;
+      }
+      await session.flush();
+      if (!isCurrent() || !(inlineFeedback || onAskAgent)) return;
+      const snapshot=session.snapshot();
+      const current=snapshot.record;
+      if (!current || current.externalChange || snapshot.opened?.sourceMissing) throw new Error('文档已变化，请重新打开文档后再添加意见');
+      const {selectedText,...anchor}=selected;
+      if (!matchesDocumentComment(current.document,anchor,selectedText)) throw new Error('选中的文字已变化，请重新选择后再提交');
+      submittedRevision=current.revision;
+      const context:DocumentEditContext={sessionId,path:current.path,title:current.title,revision:current.revision,selectedText,comment:{...anchor,instruction}};
+      editor?.commands.setTextSelection(selected.to);
+      if (inlineFeedback) {
+        setAgentHighlight(null);
+        try {
+          if (!await inlineFeedback.send(context,instruction)) throw new Error('当前无法提交修改，请重试');
+        } finally {
+          await session.refresh();
+        }
+      } else {
+        onAskAgent?.(context);
+      }
+    },error=>{
+      // The native edit commits a version before it publishes the Word file.
+      // Once that version exists, retry publication without repeating the rewrite.
+      const savedDraft=String(error).replace(/^Error:\s*/,'').startsWith('修改已保存到版本历史，暂时无法更新原 Word 文件');
+      const syncRevision=syncAfterRevision ?? (savedDraft ? submittedRevision : undefined);
+      failure=syncRevision===undefined ? {message:friendlyError(error)} : {message:'文字已修改，Word 文件尚未同步',syncAfterRevision:syncRevision};
+    });
+    return failure;
+  };
   const status=sourceMissing ? `原件缺失 · 已恢复编辑稿${record ? ` · 版本 ${record.revision}` : ''}` : documentStatus(state);
   const retryRead=state.failure==='read'||!state.record;
   const editingWorkspaceUnavailable=!record && state.phase==='error';
@@ -185,12 +251,13 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
         <ActionMenu busy={locked||state.phase==='conflict'} label="导出文档" menuLabel="文档导出格式" menuZIndex="var(--echo-layer-dialog-popover)" trigger={<Download size={15}/>}>
           {({close})=><>{(['docx','pdf'] as const).map(format=><button type="button" role="menuitem" disabled={locked||state.phase==='conflict'} className="topbar-actions__item" key={format} onClick={()=>{close(true);void exportDocument(format);}}>另存为 {format==='docx'?'Word':'PDF'}</button>)}</>}
         </ActionMenu>
-        <button type="button" aria-label="文档版本历史" aria-expanded={showHistory} onClick={()=>setShowHistory(value=>!value)}><History size={15}/></button>
+        <button type="button" aria-label="文档修改历史" aria-expanded={showHistory} onClick={()=>setShowHistory(value=>!value)}><History size={15}/></button>
       </> : <button type="button" disabled={locked||state.phase==='loading'||editingWorkspaceUnavailable||Boolean(initial?.limitations.length)||stalePreview||!state.opened} aria-describedby={initial?.limitations.length?limitationsId:undefined} onClick={()=>void createCopy()}><Pencil size={14}/>{state.operation==='copy'?'正在创建副本…':'创建可编辑副本'}</button>}
       <button type="button" aria-label="复制文本" onClick={()=>{if(!active)return;const epoch=viewEpoch.current;void copyShareText(markdown&&!record&&content!==undefined?content:documentText(model)).then(ok=>{if(actions.mounted && viewEpoch.current===epoch)onToast?.(ok?'已复制文件内容':'复制失败');});}}><Copy size={14}/></button>
     </div>
   );
   const workbenchNotices = <>
+    {!markdown && !sourceMissing && state.operation==='restore' && <p role="status" className="document-workbench__hint">正在恢复历史版本…</p>}
     {sourceMissing && <div className="document-workbench__notice">
       <p>当前显示已保存的编辑稿。可另存为 Word 或 PDF，原路径不会被写入。</p>
       {onReload && <button type="button" disabled={locked} onClick={onReload}>重新检查原件</button>}
@@ -214,12 +281,19 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
     </div>}
     {showHistory && record && <div className="document-workbench__history" aria-label="文档版本列表">
       <p>{sourceMissing?'原件缺失时可查看历史版本记录。':'恢复历史会创建新版本，当前版本仍会保留。'}</p>
-      {[...record.history].reverse().map(version=><div key={version.revision}><span>版本 {version.revision} · {version.actor} · {new Date(version.savedAt).toLocaleTimeString()}</span>{!sourceMissing && <button type="button" disabled={locked||state.phase==='conflict'} onClick={()=>void run(()=>session.restore(version.revision))}>恢复此版本</button>}</div>)}
-      {!record.history.length && <p>{sourceMissing?'暂无历史版本。':'首次修改后会在这里保留历史版本。'}</p>}
+      {[record,...[...record.history].reverse()].map(version=>{
+        const current=version.revision===record.revision;
+        const time=new Date(version.savedAt);
+        return <div key={version.revision} aria-current={current?'true':undefined}>
+          <span className="document-workbench__version"><strong>版本 {version.revision}{current?' · 当前版本':''}</strong>
+            <span>{version.actor} · <time dateTime={time.toISOString()}>{time.toLocaleString()}</time></span></span>
+          {!current && !sourceMissing && <button type="button" disabled={locked||applying||state.phase==='conflict'} onClick={()=>void run(()=>session.restore(version.revision))}>恢复此版本</button>}
+        </div>;
+      })}
     </div>}
   </>;
   const editingCanvas = <>
-    {editingDocument && editor && <fieldset disabled={locked} className="document-workbench__format" role="toolbar" aria-label="文档格式">
+    {editingDocument && editor && (markdown || showFormat) && <fieldset disabled={!writable} className="document-workbench__format" role="toolbar" aria-label="文档格式">
       <Select density="compact" aria-label="段落样式" value={editor.isActive('heading',{level:1})?'1':editor.isActive('heading',{level:2})?'2':editor.isActive('heading',{level:3})?'3':'0'} onChange={event=>{const level=Number(event.target.value);if(level)editor.chain().focus().toggleHeading({level:level as 1|2|3}).run();else editor.chain().focus().setParagraph().run();}}><option value="0">正文</option><option value="1">标题 1</option><option value="2">标题 2</option><option value="3">标题 3</option></Select>
       {[
         ['加粗',Bold,()=>editor.chain().focus().toggleBold().run(),editor.isActive('bold')],
@@ -238,24 +312,41 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
         {({close})=><>{[['在下方添加行',()=>editor.chain().focus().addRowAfter().run()],['在右侧添加列',()=>editor.chain().focus().addColumnAfter().run()],['删除当前行',()=>editor.chain().focus().deleteRow().run()],['删除当前列',()=>editor.chain().focus().deleteColumn().run()],['删除整个表格',()=>editor.chain().focus().deleteTable().run()]].map(([label,action])=><button type="button" role="menuitem" className="topbar-actions__item" key={String(label)} onClick={()=>{close();(action as ()=>void)();}}>{String(label).startsWith('删除')?<Trash2 size={14}/>:<Plus size={14}/>}{String(label)}</button>)}</>}
       </ActionMenu>}
     </fieldset>}
-    <div className="document-workbench__canvas" onMouseUp={()=>{if(!editingDocument){const selected=window.getSelection();selection.current=selected?.anchorNode && selected.focusNode && selected.rangeCount && selected.getRangeAt(0).commonAncestorContainer.parentElement?.closest('.document-workbench__canvas')?selected.toString().slice(0,8000):'';transaction(value=>value+1);}}}>
+    <div className="document-workbench__canvas" aria-busy={applying || undefined} onMouseUp={()=>{if(!editingDocument){const selected=window.getSelection();selection.current=selected?.anchorNode && selected.focusNode && selected.rangeCount && selected.getRangeAt(0).commonAncestorContainer.parentElement?.closest('.document-workbench__canvas')?selected.toString().slice(0,8000):'';transaction(value=>value+1);}}}>
       {editingDocument?<EditorContent editor={editor}/>:markdown&&!record&&content!==undefined?<FilePreview filename={path.split(/[\\/]/).pop() ?? path} content={content}/>:<DocumentCanvas document={model}/>}
     </div>
-    <small className="document-workbench__footnote">{markdown&&!state.record?(editingWorkspaceUnavailable?'当前显示 Markdown 原文。':'按 Markdown 原文阅读，创建可编辑副本不会修改原文件。'):'内容与基础格式实时呈现。Word 的分页和复杂排版以导出文件为准。'}</small>
+    {!markdown && editingDocument && editor && record && <DocumentSelectionFeedback editor={editor} active={active}
+      documentId={record.path} revision={record.revision} highlight={agentHighlight}
+      submittingDirectly={Boolean(inlineFeedback)} request={applying ? inlineRequest?.context : null}
+      canComment={Boolean((inlineFeedback || onAskAgent) && !feedbackDisabled && !pendingFeedback?.comment && writable)} onSubmit={submitFeedback} />}
+    {(markdown || sourceMissing) && <small className="document-workbench__footnote">{markdown&&!state.record?(editingWorkspaceUnavailable?'当前显示 Markdown 原文。':'按 Markdown 原文阅读，创建可编辑副本不会修改原文件。'):'内容与基础格式实时呈现。Word 的分页和复杂排版以导出文件为准。'}</small>}
   </>;
   if (!markdown && content !== undefined && !sourceMissing) {
     const pendingDraft = state.hasUnsavedChanges || Boolean(record && record.revision !== record.exportedRevision);
+    const fileActions: FilePreviewAction[] = [...(previewActions ?? [])];
+    if (record) {
+      if (!record.externalChange) fileActions.push({ label: showOriginal ? '返回可编辑文稿' : '查看原始版式', icon: FileText,
+        disabled: locked, onSelect: () => setShowOriginal(value => !value) });
+      if (editingDocument) fileActions.push({ label: showFormat ? '隐藏格式工具' : '显示格式工具', icon: Type, onSelect: () => setShowFormat(value => !value) });
+      fileActions.push({ label: '文档修改历史', icon: History, onSelect: () => setShowHistory(value => !value) },
+        { label: '另存为 Word', icon: Download, disabled: locked || state.phase==='conflict', onSelect: () => void exportDocument('docx') },
+        { label: '另存为 PDF', icon: Download, disabled: locked || state.phase==='conflict', onSelect: () => void exportDocument('pdf') });
+    } else {
+      fileActions.push({ label: '创建可编辑副本', icon: Pencil,
+        disabled: locked || state.phase==='loading' || editingWorkspaceUnavailable || Boolean(initial?.limitations.length) || stalePreview || !state.opened,
+        onSelect: () => void createCopy() });
+    }
     return <section className="document-workbench document-workbench--unified" aria-label="文档工作区">
       <OfficeWorkbench filename={path.split(/[\\/]/).pop() ?? path} path={path} content={content} active={active} compactHeader={compactHeader}
-        controls={workbenchActions} notices={workbenchNotices} fileActions={previewActions} onReload={onReload}
-        reloadDisabled={locked || editingDocument || state.hasUnsavedChanges}
+        notices={workbenchNotices} fileActions={fileActions} onReload={onReload} hideCopyControl
+        reloadDisabled={locked || applying || state.hasUnsavedChanges}
         sourceRevision={`${record?.fileSha256 ?? ''}:${state.opened?.fileSha256 ?? ''}`}
         loadContent={async () => {
           const data = await invoke<string>('read_file_base64', { path: state.opened?.path ?? path, maxBytes: 8 * 1024 * 1024 });
           return typeof data === 'string' && data ? `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${data}` : content;
         }}
         fallback={<DocumentCanvas document={model}/>} onSelectionText={text=>{selection.current=text.slice(0,8000);transaction(value=>value+1);}}
-      >{editingDocument || pendingDraft ? editingCanvas : undefined}</OfficeWorkbench>
+      >{editingDocument || !showOriginal && pendingDraft ? editingCanvas : undefined}</OfficeWorkbench>
     </section>;
   }
   return <section className="document-workbench" aria-label="文档工作区">

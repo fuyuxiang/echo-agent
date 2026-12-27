@@ -655,7 +655,7 @@ export const MessageItem = memo(function MessageItem({
             )}
           {assistantChat && response?.length ? <div className="assistant-chat__bubble">{response}</div> : response}
           {deliveryFiles && onOpenArtifact &&
-            <DeliveryCards files={deliveryFiles} cwd={cwd} onOpen={onOpenArtifact} onToast={onToast}
+            <DeliveryCards files={deliveryFiles} cwd={cwd} sessionId={sessionId} onOpen={onOpenArtifact} onToast={onToast}
               onSaveProject={onSaveProjectArtifact} shareInProjectGroup={shareInProjectGroup} />}
           {generatingAnswer && !generatingInProcess && (
             <LoadingRow startedAt={message.startedAt} writing showElapsed={!assistantChat} modelRetry={message.modelRetry} />

@@ -39,6 +39,21 @@ it('restores a document instruction from history and validates the selected pass
   await expect(refreshDocumentEdit(context)).rejects.toThrow('重新选择');
   forgetDocumentSessions('s');
 });
+it('keeps a document opinion attached to its original occurrence through queueing and retry', async () => {
+  server.document = markdownToDocument('原稿\n\n原稿');
+  const context = { sessionId: 's', path: server.path, title: server.title, revision: 1, selectedText: '原稿',
+    comment: { instruction: '润色这段', from: 5, to: 7, block: 2 } };
+  const prompt = documentEditPrompt(context, '润色这段');
+  expect(prompt.match(/润色这段/g)).toHaveLength(2); // Instruction plus its serialized draft metadata.
+  expect(documentEditFromPrompt('s', prompt)).toEqual(context);
+  await expect(refreshDocumentEdit(context)).resolves.toEqual(context);
+  server = { ...server, revision: 2, exportedRevision: 2, document: markdownToDocument('原稿\n\n前面插入了一段') };
+  try {
+    await expect(refreshDocumentEdit(context)).rejects.toThrow('重新选择内容');
+  } finally {
+    forgetDocumentSessions('s');
+  }
+});
 it.each([
   ['table cells in the editor', '| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |', undefined],
   ['table cells in Word preview', '| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |', '甲\n\n乙\n\n丙\n\n丁'],

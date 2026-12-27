@@ -14,6 +14,8 @@ use tauri_plugin_dialog::DialogExt;
 const TEXT_PREVIEW_MAX_BYTES: usize = 256 * 1024;
 #[path = "binary_preview_limits.rs"]
 pub(crate) mod binary_preview_limits;
+#[path = "file_applications.rs"]
+mod file_applications;
 const DIRECTORY_LIST_MAX_ENTRIES: usize = 2_000;
 const TEXT_WRITE_MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_AUTHORIZED_ROOTS: usize = 512;
@@ -1006,6 +1008,45 @@ pub async fn open_path(
     let resolved = resolve_path(&path, cwd.as_deref());
     let authorized = access.is_authorized(&resolved, false)?;
     open::that(&authorized).map_err(|e| format!("打开路径失败：{e}"))
+}
+
+fn authorized_open_file(
+    access: &FilesystemAccess,
+    path: &str,
+    cwd: Option<&str>,
+) -> Result<PathBuf, String> {
+    let path = access.is_authorized(&resolve_path(path, cwd), false)?;
+    if !path.is_file() {
+        return Err("请选择可打开的本地文件".into());
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+pub async fn file_open_applications(
+    access: State<'_, FilesystemAccess>,
+    path: String,
+    cwd: Option<String>,
+) -> Result<Vec<file_applications::FileApplication>, String> {
+    let path = authorized_open_file(&access, &path, cwd.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || file_applications::list(&path))
+        .await
+        .map_err(|error| format!("无法读取系统应用列表：{error}"))?
+}
+
+#[tauri::command]
+pub async fn open_file_with_application(
+    access: State<'_, FilesystemAccess>,
+    path: String,
+    cwd: Option<String>,
+    application_id: String,
+) -> Result<(), String> {
+    let path = authorized_open_file(&access, &path, cwd.as_deref())?;
+    // Recheck the current association in native code. A renderer-supplied
+    // identifier never authorizes launching an arbitrary executable.
+    tauri::async_runtime::spawn_blocking(move || file_applications::open(&path, &application_id))
+        .await
+        .map_err(|error| format!("打开文件失败：{error}"))?
 }
 
 /// Reveal a path in the system file manager (select file when possible).

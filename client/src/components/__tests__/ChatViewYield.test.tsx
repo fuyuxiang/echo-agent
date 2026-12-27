@@ -1756,7 +1756,7 @@ it("在任务进度中读取和导出会话计划，同名工作区交付件仍�
     fireEvent.click(cards.getByRole("button", { name: "预览 plan.md" }));
     expect(await screen.findByText("这是交付版本")).toBeVisible();
     fireEvent.click(cards.getByRole("button", { name: "更多文件操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "显示所在位置" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "打开文件夹" }));
     expect(ipc).toHaveBeenCalledWith("reveal_in_folder", { path: output, cwd }, undefined);
     expect(ipc).toHaveBeenCalledWith("read_text_file", expect.objectContaining({ path: output }), undefined);
 

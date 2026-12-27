@@ -1,10 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
-import { ExternalLink, FolderOpen, MessagesSquare, Save } from "lucide-react";
+import { Copy, FolderOpen, MessagesSquare, PanelRightOpen, Save } from "lucide-react";
+import { FileOpenMenu } from "./FileOpenMenu";
 import { FilePreviewMenu } from "./FilePreviewMenu";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { formatFileSize } from "@/lib/file-utils";
 import { openLocalPath } from "@/lib/markdown-host";
-import { artifactFileKey } from "@/lib/artifact-file-key";
+import { artifactFileKey, artifactFilePath } from "@/lib/artifact-file-key";
+import { extOf } from "@/lib/drop-utils";
+import { copyShareText } from "@/lib/share";
 import type { ChatMessage } from "@/stores/session-store";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 
@@ -36,8 +39,8 @@ export function groupDeliveries(files: readonly SessionArtifact[], messages: rea
 
 export type SaveProjectArtifact = (file: SessionArtifact, shareInGroup?: boolean) => void;
 
-export function DeliveryCards({ files, cwd, onOpen, onToast, onSaveProject, shareInProjectGroup }: {
-  files: SessionArtifact[]; cwd?: string; onOpen: (file: SessionArtifact) => void; onToast?: (message: string) => void;
+export function DeliveryCards({ files, cwd, sessionId, onOpen, onToast, onSaveProject, shareInProjectGroup }: {
+  files: SessionArtifact[]; cwd?: string; sessionId?: string; onOpen: (file: SessionArtifact) => void; onToast?: (message: string) => void;
   onSaveProject?: SaveProjectArtifact; shareInProjectGroup?: boolean;
 }) {
   const hasProblems = files.some(f => f.pendingVerification);
@@ -58,21 +61,35 @@ export function DeliveryCards({ files, cwd, onOpen, onToast, onSaveProject, shar
           </button> : null}
         </div>;
       }
+      const openPreview = () => onOpen(file);
       return <div className="delivery-file" key={file.id}>
-        <button type="button" className="delivery-file__open" title={path} aria-label={"预览 " + name} onClick={() => onOpen(file)}>
-          <FileTypeIcon name={name} kind="file" size={21} />
-          <span>{name}</span>
-          {file.size != null && <small>{formatFileSize(file.size)}</small>}
+        <button type="button" className="delivery-file__identity" title={path} aria-label={"预览 " + name} onClick={openPreview}>
+          <span className="delivery-file__icon" data-extension={extOf(name).toLowerCase()}>
+            <FileTypeIcon name={name} kind="file" size={20} />
+          </span>
+          <span className="delivery-file__details">
+            <span className="delivery-file__name">{name}</span>
+            {file.size != null && <small>{formatFileSize(file.size)}</small>}
+          </span>
         </button>
-        <FilePreviewMenu fileKey={file.id} actions={[
-          ...(onSaveProject ? [{ label: "保存到项目", icon: Save, onSelect: () => onSaveProject(file) }] : []),
-          ...(onSaveProject && shareInProjectGroup ? [{ label: "分享到项目群", icon: MessagesSquare, onSelect: () => onSaveProject(file, true) }] : []),
-          { label: "用系统应用打开", icon: ExternalLink, onSelect: () => void openLocalPath(path, { cwd, onToast, revealFile: false }) },
-          { label: "另存为", icon: Save, onSelect: () => void invoke<string | null>("save_artifact_copy", { path, cwd: cwd ?? null })
-            .then(saved => { if (saved) onToast?.("已另存为 " + saved); })
-            .catch(error => onToast?.("另存失败：" + String(error))) },
-          { label: "显示所在位置", icon: FolderOpen, onSelect: () => void openLocalPath(path, { cwd, onToast, revealOnly: true }) },
-        ]} />
+        <div className="delivery-file__actions">
+          <div className="delivery-file__open-control">
+            <button type="button" className="delivery-file__open" aria-label={"打开 " + name} onClick={openPreview}>
+              <PanelRightOpen size={16} aria-hidden="true" /><span>打开</span>
+            </button>
+            <FileOpenMenu file={file} name={name} cwd={cwd} sessionId={sessionId} onPreview={openPreview} onToast={onToast} />
+          </div>
+          <FilePreviewMenu fileKey={file.id} variant="delivery" actions={[
+            { label: "打开文件夹", icon: FolderOpen, onSelect: () => void openLocalPath(path, { cwd, onToast, revealOnly: true }) },
+            { label: "另存为", icon: Save, onSelect: () => void invoke<string | null>("save_artifact_copy", { path, cwd: cwd ?? null })
+              .then(saved => { if (saved) onToast?.("已另存为 " + saved); })
+              .catch(error => onToast?.("另存失败：" + String(error))) },
+            { label: "复制路径", icon: Copy, onSelect: () => void copyShareText(artifactFilePath(path, cwd))
+              .then(ok => onToast?.(ok ? "已复制文件路径" : "复制失败，请检查剪贴板权限")) },
+            ...(onSaveProject ? [{ label: "保存到项目", icon: Save, onSelect: () => onSaveProject(file) }] : []),
+            ...(onSaveProject && shareInProjectGroup ? [{ label: "分享到项目群", icon: MessagesSquare, onSelect: () => onSaveProject(file, true) }] : []),
+          ]} />
+        </div>
       </div>;
     })}
   </div>;

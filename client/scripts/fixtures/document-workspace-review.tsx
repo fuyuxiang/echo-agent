@@ -5,13 +5,14 @@ import { PDFDocument } from 'pdf-lib';
 import '../../src/styles/index.css';
 import {ToolSidePanel} from '../../src/components/ToolSidePanel';
 import {markdownToDocument} from '../../src/lib/document-model';
-import type {EditableDocument,DocumentEditContext} from '../../src/lib/document-workspace';
+import type {EditableDocument,DocumentEditContext,InlineDocumentRequest} from '../../src/lib/document-workspace';
+import * as documentWorkspace from '../../src/lib/document-workspace';
 import type {SessionArtifact} from '../../src/lib/session-artifacts';
 import type {DocumentNode} from '../../src/lib/document-model';
 document.documentElement.setAttribute("data-theme",new URLSearchParams(location.search).get("theme") ?? "light");
 const scenario=new URLSearchParams(location.search).get('scenario');
 const missing=scenario==='missing-source';
-const path=missing?'/review/缺少原件.docx':scenario?.startsWith('markdown')?'/review/文档说明.md':'/review/家庭亲子作息表.docx';
+const path=missing?'/review/缺少原件.docx':scenario?.startsWith('markdown')?'/review/文档说明.md':scenario==='inline'?'/review/选区修改.docx':'/review/家庭亲子作息表.docx';
 let markdownContent=scenario==='markdown-simple'?'# 可编辑说明\n\n**保留格式**与普通段落。':'# 原文阅读\n\n![架构示意](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGHkAAAAASUVORK5CYII=)\n\n公式 $x^2+1$\n\n```mermaid\ngraph LR; A-->B\n```';
 const initial:EditableDocument={id:'review-doc',sessionId:'document-review',path,title:'家庭亲子作息表',revision:1,exportedRevision:1,fileSha256:'a'.repeat(64),byteSize:100,document:markdownToDocument('# 家庭亲子作息表\n\n让每天的安排清晰、从容。\n\n| 时间 | 儿童安排 | 家长安排 |\n| --- | --- | --- |\n| 6:30 | 起床、洗漱 | 准备早餐 |\n| 7:00 | 早餐、整理书包 | 陪伴用餐 |'),history:[],actor:'生成文档',savedAt:Date.now()};
 const records:Record<string,EditableDocument>=JSON.parse(localStorage.getItem('document-review-records') ?? '{}');
@@ -21,6 +22,8 @@ const calls:{command:string;args:any}[]=[];
 const commit=()=>localStorage.setItem('document-review-records',JSON.stringify(records));
 const clone=<T,>(value:T):T=>JSON.parse(JSON.stringify(value));
 const fileHash=(revision:number)=>revision.toString(16).padStart(64,'0');
+const feedbackContext = documentWorkspace.PendingDocumentFeedback ?? React.createContext<DocumentEditContext|null>(null);
+const inlineContext = documentWorkspace.InlineDocumentFeedback ?? React.createContext<React.ContextType<typeof documentWorkspace.InlineDocumentFeedback>>(null);
 // The preview consumes actual DOCX bytes, independently of the editor's JSON.
 // Keep enough formatting here to detect stale publication and lossy routing.
 function wordBlocks(nodes:DocumentNode[]=[]):Array<Paragraph|Table> {
@@ -28,9 +31,13 @@ function wordBlocks(nodes:DocumentNode[]=[]):Array<Paragraph|Table> {
   return nodes.map(node=>node.type==='table'?new Table({width:{size:100,type:WidthType.PERCENTAGE},rows:(node.content??[]).map(row=>new TableRow({children:(row.content??[]).map(cell=>new TableCell({children:wordBlocks(cell.content) as Paragraph[]}))}))}):new Paragraph({children:runs(node)}));
 }
 const review={calls,records,replaceMarkdown:(text:string)=>{markdownContent=text;},delayRestore:false,delayCopy:false,delayDraftSave:false,failPublication:false,failDraftSave:false,failOpen:false,
-  releaseRestore:null as null|(()=>void),releaseCopy:null as null|(()=>void),releaseDraftSave:null as null|(()=>void),agentUpdate:(path:string,text:string)=>{
+  finishFeedback:null as null|((text:string|null)=>void),
+  releaseRestore:null as null|(()=>void),releaseCopy:null as null|(()=>void),releaseDraftSave:null as null|(()=>void),agentUpdate:(path:string,text:string,selectedText?:string,published=true)=>{
   const record=records[path];record.history.push({revision:record.revision,document:clone(record.document),actor:record.actor,savedAt:record.savedAt});
-  record.document=JSON.parse(JSON.stringify(record.document).replaceAll('6:30',text).replaceAll('7:00',text));record.revision++;record.exportedRevision=record.revision;record.fileSha256=fileHash(record.revision);record.actor='Agent 修改';record.savedAt=Date.now();commit();
+  const encoded=JSON.stringify(record.document);
+  record.document=JSON.parse(selectedText ? encoded.replace(selectedText, text) : encoded.replaceAll('6:30',text).replaceAll('7:00',text));record.revision++;
+  if(published){record.exportedRevision=record.revision;record.fileSha256=fileHash(record.revision);}
+  record.actor='Agent 修改';record.savedAt=Date.now();commit();
 }};
 Object.assign(window,{documentReview:review,__TAURI_INTERNALS__:{transformCallback:()=>1,unregisterCallback:()=>{},invoke:async(command:string,args:any={})=>{
   calls.push({command,args});
@@ -101,13 +108,34 @@ Object.assign(window,{documentReview:review,__TAURI_INTERNALS__:{transformCallba
 function Review(){
   const [artifact,setArtifact]=useState<SessionArtifact>({id:path,path,kind:missing?'document_export':'file',title:'家庭亲子作息表',toolCallId:missing?`document-export:${initial.fileSha256}`:'',status:'completed'});
   const [context,setContext]=useState<DocumentEditContext|null>(null);
+  const [inlineRequest,setInlineRequest]=useState<InlineDocumentRequest|null>(null);
+  const [running,setRunning]=useState(false);
   const [toast,setToast]=useState('');
   const [panelOpen,setPanelOpen]=useState(true);
   return <div className="app" style={{height:'100%',display:'flex',flexDirection:'row'}}>
-    <main className="app__main" style={{position:'relative'}}><div className="chatview"><div className="chatview__main" style={{padding:32}}><h2>文档修订任务</h2><p>检查作息安排，并继续调整文档。</p>{context&&<div role="status" data-testid="document-context">正在修改：{context.title}<textarea aria-label="修改要求" placeholder="描述你希望调整的内容"/></div>}{toast&&<div role="status">{toast}</div>}</div>
+    <main className="app__main" style={{position:'relative'}}><div className="chatview"><div className="chatview__main" style={{padding:32}}><h2>文档修订任务</h2><p>检查作息安排，并继续调整文档。</p>{context&&<div role="status" data-testid="document-context">正在修改：{context.title}{context.comment ? <button type="button" onClick={()=>{
+      review.agentUpdate(context.path,'8:00',context.selectedText);setContext(null);
+    }}>发送 1 条修改意见</button> : <textarea aria-label="修改要求" placeholder="描述你希望调整的内容"/>}</div>}{toast&&<div role="status">{toast}</div>}</div>
     {!panelOpen&&<button type="button" onClick={()=>setPanelOpen(true)}>打开文档工作区</button>}
-    <ToolSidePanel open={panelOpen} mode="artifacts" artifacts={[artifact]} previewPath={artifact.path} previewRequestId={1} cwd="/review" sessionId="document-review"
-      onClose={()=>setPanelOpen(false)} onSelectTool={()=>{}} onSelectArtifact={next=>{setArtifact(next);setPanelOpen(true);}} onOpenArtifacts={()=>{}} onToast={setToast} onEditDocument={next=>{setContext(next);setPanelOpen(false);Object.assign(window,{documentEditContext:next});}}/>
+    <feedbackContext.Provider value={context}>
+      <inlineContext.Provider value={scenario==='inline' ? { request:inlineRequest, running, send:async (edit,instruction) => {
+        calls.push({command:'inline_document_feedback',args:{edit,instruction}});
+        setInlineRequest({context:edit});setRunning(true);
+        return await new Promise<boolean>((resolve,reject)=>{
+          review.finishFeedback=text=>{
+            review.finishFeedback=null;
+            setInlineRequest(null);setRunning(false);
+            if(text===null){reject(new Error('模型连接中断，请重试'));return;}
+            review.agentUpdate(edit.path,text,edit.selectedText,!review.failPublication);
+            if(review.failPublication){reject(new Error('修改已保存到版本历史，暂时无法更新原 Word 文件：磁盘暂时不可写'));return;}
+            resolve(true);
+          };
+        });
+      } } : null}>
+      <ToolSidePanel open={panelOpen} mode="artifacts" artifacts={[artifact]} previewPath={artifact.path} previewRequestId={1} cwd="/review" sessionId="document-review"
+        onClose={()=>setPanelOpen(false)} onSelectTool={()=>{}} onSelectArtifact={next=>{setArtifact(next);setPanelOpen(true);}} onOpenArtifacts={()=>{}} onToast={setToast} onEditDocument={next=>{setContext(next);if(!next.comment)setPanelOpen(false);Object.assign(window,{documentEditContext:next});}}/>
+      </inlineContext.Provider>
+    </feedbackContext.Provider>
     </div></main></div>;
 }
 createRoot(document.getElementById('root')!).render(<Review/>);

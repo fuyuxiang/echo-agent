@@ -8,14 +8,18 @@ export interface FilePreviewAction {
   onSelect: () => void;
 }
 
-export function FilePreviewMenu({ fileKey, actions, layer }: {
+export function FilePreviewMenu({ fileKey, actions, layer, variant = "preview" }: {
   fileKey: string;
   actions: readonly FilePreviewAction[];
   layer?: string;
+  variant?: "preview" | "delivery";
 }) {
   if (actions.length === 0) return null;
   return <ActionMenu label="更多文件操作" menuLabel="文件操作" resetKey={fileKey}
-    menuZIndex={layer} triggerClassName="file-preview__more" trigger={<MoreHorizontal size={18} aria-hidden="true" />}>
+    menuZIndex={layer}
+    menuClassName={variant === "preview" ? undefined : "topbar-actions__menu delivery-file-menu"}
+    triggerClassName={variant === "delivery" ? "file-preview__more delivery-file__more" : "file-preview__more"}
+    trigger={<MoreHorizontal size={18} aria-hidden="true" />}>
     {({ close }) => actions.map(({ label, icon: Icon, disabled, onSelect }) =>
       <button key={label} type="button" role="menuitem" className="topbar-actions__item" disabled={disabled}
         onClick={() => { close(true); onSelect(); }}>

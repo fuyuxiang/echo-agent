@@ -173,6 +173,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.18.4"
 x11rb = { version = "0.13.2", features = ["xtest"] }
 
 [dev-dependencies]

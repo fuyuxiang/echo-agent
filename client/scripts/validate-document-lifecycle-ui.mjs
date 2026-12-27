@@ -38,12 +38,30 @@ try {
       assert.equal(await create.isEnabled(), true, 'Reopening must release the completed action lock');
       await page.evaluate(() => { window.documentReview.delayCopy = false; });
       await create.click();
-      await page.getByRole('button', { name: '编辑', exact: true }).waitFor();
-      await page.getByRole('button', { name: '编辑', exact: true }).click();
+      const editor = page.getByRole('textbox', { name: '文档编辑区', exact: true });
+      await editor.waitFor();
       await page.evaluate(() => { window.documentReview.delayDraftSave = true; });
       const retained = '关闭面板期间仍需保存的用户修改';
-      await page.getByRole('textbox', { name: '文档编辑区', exact: true }).fill(retained);
-      await page.getByRole('button', { name: '让 Agent 修改', exact: true }).click();
+      const selectParagraph = async paragraph => {
+        await paragraph.click();
+        await paragraph.evaluate(element => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          document.dispatchEvent(new Event('selectionchange'));
+        });
+      };
+      await selectParagraph(editor.locator('p').filter({hasText:'普通段落'}));
+      await page.keyboard.insertText(retained);
+      const addComment = async () => {
+        await selectParagraph(editor.locator('p').filter({hasText:retained}));
+        await page.getByRole('button', { name: '帮我修改', exact: true }).click();
+        await page.getByRole('textbox', { name: '修改意见', exact: true }).fill('润色选中的文字');
+        await page.getByRole('button', { name: '添加修改意见', exact: true }).click();
+      };
+      await addComment();
       await page.waitForFunction(() => typeof window.documentReview.releaseDraftSave === 'function');
       await page.getByRole('button', { name: '收起工作区', exact: true }).click();
       await page.evaluate(() => window.documentReview.releaseDraftSave());
@@ -51,16 +69,19 @@ try {
       assert.equal(await page.getByTestId('document-context').count(), 0, 'A closed view must not inject Agent context after saving');
       assert.equal(await page.locator('.tool-side-panel').isVisible(), false);
       await page.getByRole('button', { name: '打开文档工作区', exact: true }).click();
-      assert.equal(await page.getByRole('button', { name: '让 Agent 修改', exact: true }).isEnabled(), true);
-      assert.equal(await page.getByRole('textbox', { name: '文档编辑区', exact: true }).textContent(), retained);
-      await page.getByRole('button', { name: '让 Agent 修改', exact: true }).click();
+      assert.equal(await editor.locator('p').filter({hasText:retained}).textContent(), retained);
+      await addComment();
       await page.getByTestId('document-context').waitFor();
       const received = await page.evaluate(() => window.documentEditContext);
       assert.equal(received.path, copyPath); assert(received.revision >= 2);
+      assert.equal(received.selectedText, retained);
       assert.deepEqual(errors, []);
       await page.screenshot({ path: join(output, `agent-context-${theme}-${font}.png`) });
       report.cases.push({ theme, font, lateCopyRegistered: true, lateNavigationSuppressed: true,
         hiddenDraftSaved: true, lateAgentContextSuppressed: true, reopenedActionsAvailable: true, currentAgentContext: received });
+    } catch (error) {
+      await page.screenshot({path: join(output, `failure-${theme}-${font}.png`)});
+      throw error;
     } finally { await context.close(); }
   }
   report.passed = true;

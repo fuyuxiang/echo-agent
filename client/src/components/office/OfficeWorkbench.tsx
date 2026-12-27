@@ -9,6 +9,7 @@ import { useDevicePixelRatio } from '@/lib/use-device-pixel-ratio';
 import { useModalFocus } from '@/lib/use-modal-focus';
 import type { FilePreviewCopyHandler } from '../FilePreview';
 import { FilePreviewMenu, type FilePreviewAction } from '../FilePreviewMenu';
+import { Select } from '../Select';
 import OfficePage from './OfficePage';
 import SpreadsheetCanvas from './SpreadsheetCanvas';
 
@@ -16,6 +17,7 @@ export interface OfficeWorkbenchProps {
   filename: string; content: string; path?: string; active?: boolean;
   fileActions?: readonly FilePreviewAction[]; controls?: ReactNode; notices?: ReactNode; children?: ReactNode; embedded?: boolean;
   compactHeader?: boolean;
+  hideCopyControl?: boolean;
   onCopyText?: FilePreviewCopyHandler; onReload?: () => void; sourceRevision?: string | number;
   reloadDisabled?: boolean;
   loadContent?: () => Promise<string>; fallback?: ReactNode; onSelectionText?: (text: string) => void;
@@ -24,6 +26,8 @@ interface Match { page: number; excerpt: string; cell?: string; }
 const SEARCH_RESULT_LIMIT = 500;
 
 const PAGE_MARGIN = 24;
+const EDITOR_PAPER_WIDTH = 816;
+const EDITOR_ZOOM_LEVELS = [50, 75, 100, 125, 150, 200];
 function pagedLayout(kind: Exclude<OfficeKind, 'sheet'>, page: OfficePreview['pages'][number], width: number, height: number, dpr: number) {
   const availableHeight = height - 2 * PAGE_MARGIN;
   const fit = Math.max(0.1, Math.min(1, (width - 2 * PAGE_MARGIN) / page.width, kind === 'pptx' ? availableHeight / page.height : 1));
@@ -78,7 +82,7 @@ function PageThumbnail({ model, index, selected, onSelect }: { model: OfficePrev
   </button>;
 }
 
-export default function OfficeWorkbench({ filename, content, path, active = true, fileActions = [], controls, notices, children, onCopyText, onReload, sourceRevision, loadContent, fallback, onSelectionText, embedded = false, compactHeader = false, reloadDisabled = false }: OfficeWorkbenchProps) {
+export default function OfficeWorkbench({ filename, content, path, active = true, fileActions = [], controls, notices, children, onCopyText, onReload, sourceRevision, loadContent, fallback, onSelectionText, embedded = false, compactHeader = false, reloadDisabled = false, hideCopyControl = false }: OfficeWorkbenchProps) {
   const kind = officeKind(filename) ?? 'docx';
   const [refresh, setRefresh] = useState(0);
   const customView = children != null;
@@ -216,7 +220,10 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     paged = fitWidth === outerWidth && height === outerHeight
       ? outer : pagedLayout(kind, metadata, fitWidth, height, devicePixelRatio);
   }
-  const zoom = manualZoom ?? paged?.zoom ?? (kind === 'sheet' ? sheetFit : 1);
+  const editorFit = Math.max(0.1, Math.min(1, (dimensions.width - 2 * PAGE_MARGIN) / EDITOR_PAPER_WIDTH));
+  const zoom = manualZoom ?? (customView ? editorFit : paged?.zoom ?? (kind === 'sheet' ? sheetFit : 1));
+  const editorPaperStyle = { '--document-paper-width': `${EDITOR_PAPER_WIDTH}px`, '--document-paper-zoom': zoom,
+    '--document-badge-zoom': 1 / zoom } as React.CSSProperties;
   const pageWidth = paged?.pageWidth ?? (metadata ? metadata.width * zoom : 0);
   const pageHeight = paged?.pageHeight ?? (metadata ? metadata.height * zoom : 0);
   const compactMargins = paged && pageWidth <= dimensions.width && pageWidth + 2 * PAGE_MARGIN > dimensions.width;
@@ -253,37 +260,49 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     changePage(index);
     closeNarrowNavigation();
   };
-  const fullscreenButton = <button ref={expandButton} type="button" aria-label={expanded ? '退出全屏预览' : '全屏预览'} data-modal-initial-focus={expanded || undefined} onClick={() => setExpanded(value => !value)}>
-    {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+  const fullscreenButton = <button ref={expandButton} type="button" aria-label={expanded ? customView ? '返回对话' : '退出全屏预览' : '全屏预览'} data-modal-initial-focus={expanded || undefined} onClick={() => setExpanded(value => !value)}>
+    {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}{expanded && customView && '返回对话'}
   </button>;
+  const zoomPercent = Math.round(zoom * 100);
+  const editorZoom = customView && <Select className="office-workbench__editor-zoom" density="compact" aria-label="文档缩放"
+    value={manualZoom === null ? 'fit' : String(zoomPercent)}
+    onChange={event => {
+      if (event.target.value === 'fit') setManualZoom(null);
+      else changeZoom(Number(event.target.value) / 100);
+    }}>
+    <option value="fit">{manualZoom === null ? `适合宽度 · ${zoomPercent}%` : '适合宽度'}</option>
+    {EDITOR_ZOOM_LEVELS.map(percent => <option key={percent} value={percent}>{percent}%</option>)}
+    {manualZoom !== null && !EDITOR_ZOOM_LEVELS.includes(zoomPercent) && <option value={zoomPercent}>{zoomPercent}%</option>}
+  </Select>;
   const fileMenu = <FilePreviewMenu fileKey={path ?? filename}
     actions={[...fileActions, ...(!customView || onReload ? [{ label: '重新读取文档', icon: RotateCw, onSelect: reload, disabled: reloadDisabled }] : [])]}
     layer={embedded ? 'calc(var(--echo-layer-dialog-local) + 3)' : expanded ? 'var(--echo-layer-dialog-popover)' : undefined} />;
-  const workbench = <div ref={root} tabIndex={-1} className={`office-workbench office-workbench--${kind}${expanded ? ' office-workbench--expanded' : ''}${embedded ? ' office-workbench--embedded' : ''}`} aria-label={`${title} 文档工作台`} role={expanded ? 'dialog' : 'region'} aria-modal={expanded ? true : undefined}
+  const workbench = <div ref={root} tabIndex={-1} className={`office-workbench office-workbench--${kind}${customView ? ' office-workbench--editing' : ''}${expanded ? ' office-workbench--expanded' : ''}${embedded ? ' office-workbench--embedded' : ''}`} aria-label={`${title} 文档工作台`} role={expanded ? 'dialog' : 'region'} aria-modal={expanded ? true : undefined}
     onKeyDown={event => {
       if (event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable="true"]')) return;
       if (event.key === 'PageDown' || event.key === 'PageUp') { event.preventDefault(); changePage(page + (event.key === 'PageDown' ? 1 : -1)); }
     }}>
     {showFileHeader && <header className="office-workbench__header">
       <span className="office-workbench__file-icon"><Icon size={19} aria-hidden /></span>
-      <div className="office-workbench__file"><strong title={path || filename}>{title}</strong><span>{OFFICE_LABELS[kind]}{controls ? '' : ' · 只读预览'}</span></div>
+      <div className="office-workbench__file"><strong title={path || filename}>{title}</strong>{!customView && <span>{OFFICE_LABELS[kind]}{controls ? '' : ' · 只读预览'}</span>}</div>
       <div className="office-workbench__file-actions">
+        {editorZoom}
         {fileMenu}
         {fullscreenButton}
       </div>
     </header>}
-    <div className={`office-workbench__toolbar${controls && !customView ? ' office-workbench__toolbar--document' : ''}`} role="toolbar" aria-label="文档查看工具">
+    {(!customView || !showFileHeader) && <div className={`office-workbench__toolbar${controls && !customView ? ' office-workbench__toolbar--document' : ''}`} role="toolbar" aria-label="文档查看工具">
       {!customView && <><button ref={navigationToggle} type="button" aria-label={kind === 'sheet' ? '切换工作表导航' : '切换页面缩略图'} title={kind === 'sheet' ? '工作表导航' : '页面缩略图'} aria-pressed={Boolean(showNavigation)} aria-controls={showNavigation ? navigationId : undefined} onClick={() => setNavigation(v => !v)}><PanelLeft size={17} /></button><span className="office-workbench__separator" />
         <button type="button" aria-label={kind === 'sheet' ? '上一个工作表' : '上一页'} disabled={!total || page === 0} onClick={() => changePage(page - 1)}><ChevronLeft size={17} /></button>
         <span className="office-workbench__page-count" aria-live="polite">{total ? `${page + 1} / ${total}` : '—'}</span>
         <button type="button" aria-label={kind === 'sheet' ? '下一个工作表' : '下一页'} disabled={!total || page + 1 >= total} onClick={() => changePage(page + 1)}><ChevronRight size={17} /></button>
         <span className="office-workbench__separator" /><button type="button" aria-label="搜索文档" title="搜索文档" aria-pressed={searchOpen} onClick={() => { setSearchOpen(value => !value); setNavigation(true); }}><Search size={16} /></button>
-        {!controls && <button type="button" aria-label="复制文档文本" title="复制文本" disabled={!model || copyStatus === 'copying'} onClick={() => void copy()}><Copy size={16} /></button>}</>}
+        {!controls && !hideCopyControl && <button type="button" aria-label="复制文档文本" title="复制文本" disabled={!model || copyStatus === 'copying'} onClick={() => void copy()}><Copy size={16} /></button>}</>}
       {controls && <div className="office-workbench__controls">{controls}</div>}
       <span className="office-workbench__toolbar-spacer" />
       <span className="office-workbench__copy-status" role="status">{copyStatus === 'copying' ? '正在复制…' : copyStatus === 'copied' ? '已复制文本' : copyStatus === 'failed' ? '复制失败，请重试' : ''}</span>
-      {!showFileHeader && <>{compactHeader && fileMenu}{fullscreenButton}</>}
-    </div>
+      {!showFileHeader && <>{editorZoom}{compactHeader && fileMenu}{fullscreenButton}</>}
+    </div>}
     {notices && <div className="office-workbench__notices">{notices}</div>}
     <div className="office-workbench__body">
       {showNavigation && <aside id={navigationId} className="office-workbench__navigation" aria-label={kind === 'sheet' ? '工作表导航' : '文档页面导航'}>
@@ -296,18 +315,18 @@ export default function OfficeWorkbench({ filename, content, path, active = true
         </div>
       </aside>}
       <main className={`office-workbench__viewport${stableGutter ? ' office-workbench__viewport--stable-gutter' : ''}`} ref={viewport} aria-label="文档画布">
-        {customView ? <div className="office-workbench__custom">{children}</div> : error ? <div className="office-workbench__empty" role="alert"><FileText size={30} /><strong>暂时无法显示版式预览</strong><p>{error}</p><button type="button" onClick={reload}>重试预览</button>{fallback && <details><summary>查看可读取的内容</summary>{fallback}</details>}</div>
+        {customView ? <div className="office-workbench__custom" style={editorPaperStyle}>{children}</div> : error ? <div className="office-workbench__empty" role="alert"><FileText size={30} /><strong>暂时无法显示版式预览</strong><p>{error}</p><button type="button" onClick={reload}>重试预览</button>{fallback && <details><summary>查看可读取的内容</summary>{fallback}</details>}</div>
           : !model ? <div className="office-workbench__empty" role="status"><span className="office-workbench__spinner" /><strong>正在打开{OFFICE_LABELS[kind]}…</strong><p>正在读取页面与原始格式</p></div>
           : model.kind === 'sheet' && model.sheets ? <SpreadsheetCanvas key={page} sheet={model.sheets[page]} zoom={zoom} target={sheetTarget?.page === page ? sheetTarget : undefined} />
           : metadata ? <div className="office-workbench__stage" style={compactMargins ? { paddingInline: 0 } : undefined}><OfficePage model={model} index={page} width={pageWidth} height={pageHeight} onEscape={() => setExpanded(false)} onSelectionText={onSelectionText} /></div> : null}
       </main>
     </div>
     {model?.kind === 'sheet' && <div className="office-workbench__sheet-tabs" role="tablist" aria-label="工作表">{model.pages.map((sheet, i) => <button type="button" key={i} role="tab" aria-selected={page === i} onClick={() => changePage(i)}>{sheet.label}</button>)}</div>}
-    <footer className="office-workbench__footer">
-      <span className="office-workbench__document-status" title={model?.notes.join(' ')}>{model?.notes.length ? model.notes[0] : customView ? '编辑文稿' : total ? `${total} ${kind === 'sheet' ? '个工作表' : '页'}${kind === 'pptx' ? ` · ${Math.abs((metadata?.width ?? 1280) / (metadata?.height ?? 720) - 16/9) < .02 ? '16:9' : Math.abs((metadata?.width ?? 1280) / (metadata?.height ?? 720) - 4/3) < .02 ? '4:3' : '自定义画布'}` : ''}` : OFFICE_LABELS[kind]}</span>
-      {!customView && total > 0 && <label className="office-workbench__page-jump"><span>{kind === 'sheet' ? '工作表' : '页码'}</span><input type="number" aria-label={kind === 'sheet' ? '跳转到工作表' : '跳转到页码'} min={1} max={total} value={page + 1} onChange={e => { const n = Number(e.target.value); if (Number.isInteger(n) && n > 0) changePage(n - 1); }} /><span>/ {total}</span></label>}
-      <div className="office-workbench__zoom"><button type="button" aria-label="缩小文档" disabled={customView || zoom <= 0.1} onClick={() => changeZoom(zoom - 0.1)}><Minus size={14} /></button><input type="range" aria-label="文档缩放" min={10} max={250} step={5} disabled={customView} value={Math.round(zoom * 100)} onChange={e => changeZoom(Number(e.target.value) / 100)} /><button type="button" aria-label="放大文档" disabled={customView || zoom >= 2.5} onClick={() => changeZoom(zoom + 0.1)}><Plus size={14} /></button><span>{Math.round(zoom * 100)}%</span><button type="button" aria-label={kind === 'pptx' ? '适合窗口' : kind === 'sheet' ? '实际大小' : '适合宽度'} title={kind === 'pptx' ? '适合窗口' : kind === 'sheet' ? '实际大小' : '适合宽度'} disabled={customView} onClick={() => setManualZoom(null)}><Scan size={15} /></button></div>
-    </footer>
+    {!customView && <footer className="office-workbench__footer">
+      <span className="office-workbench__document-status" title={model?.notes.join(' ')}>{model?.notes.length ? model.notes[0] : total ? `${total} ${kind === 'sheet' ? '个工作表' : '页'}${kind === 'pptx' ? ` · ${Math.abs((metadata?.width ?? 1280) / (metadata?.height ?? 720) - 16/9) < .02 ? '16:9' : Math.abs((metadata?.width ?? 1280) / (metadata?.height ?? 720) - 4/3) < .02 ? '4:3' : '自定义画布'}` : ''}` : OFFICE_LABELS[kind]}</span>
+      {total > 0 && <label className="office-workbench__page-jump"><span>{kind === 'sheet' ? '工作表' : '页码'}</span><input type="number" aria-label={kind === 'sheet' ? '跳转到工作表' : '跳转到页码'} min={1} max={total} value={page + 1} onChange={e => { const n = Number(e.target.value); if (Number.isInteger(n) && n > 0) changePage(n - 1); }} /><span>/ {total}</span></label>}
+      <div className="office-workbench__zoom"><button type="button" aria-label="缩小文档" disabled={zoom <= 0.1} onClick={() => changeZoom(zoom - 0.1)}><Minus size={14} /></button><input type="range" aria-label="文档缩放" min={10} max={250} step={5} value={Math.round(zoom * 100)} onChange={e => changeZoom(Number(e.target.value) / 100)} /><button type="button" aria-label="放大文档" disabled={zoom >= 2.5} onClick={() => changeZoom(zoom + 0.1)}><Plus size={14} /></button><span>{Math.round(zoom * 100)}%</span><button type="button" aria-label={kind === 'pptx' ? '适合窗口' : kind === 'sheet' ? '实际大小' : '适合宽度'} title={kind === 'pptx' ? '适合窗口' : kind === 'sheet' ? '实际大小' : '适合宽度'} onClick={() => setManualZoom(null)}><Scan size={15} /></button></div>
+    </footer>}
   </div>;
   return <WorkbenchSurface expanded={expanded}>{workbench}</WorkbenchSurface>;
 }

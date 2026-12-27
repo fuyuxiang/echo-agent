@@ -21,3 +21,9 @@ export function documentSelectionText(document: DocumentNode): string {
   const doc = getSchema(documentEditorExtensions()).nodeFromJSON(document);
   return editorSelectionText(doc);
 }
+
+export function matchesDocumentComment(document: DocumentNode, anchor: { from: number; to: number; block: number }, quote: string): boolean {
+  const doc = getSchema(documentEditorExtensions()).nodeFromJSON(document);
+  return anchor.from >= 1 && anchor.to > anchor.from && anchor.to <= doc.content.size &&
+    doc.resolve(anchor.from).index(0) + 1 === anchor.block && editorSelectionText(doc, anchor.from, anchor.to) === quote;
+}

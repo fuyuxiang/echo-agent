@@ -28,3 +28,5 @@ mod shell_fs {
 }
 #[path = "../../src-tauri/src/document_store.rs"]
 mod document_store;
+#[path = "../../src-tauri/src/document_assisted_edit.rs"]
+mod document_assisted_edit;

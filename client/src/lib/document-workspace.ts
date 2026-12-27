@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { createContext } from 'react';
 import { normalizeDocument, type DocumentNode } from './document-model';
 import { ARTIFACT_CATALOG_EVENT } from './artifact-catalog';
 import type { DocumentExportReceipt } from './document-export';
@@ -13,7 +14,42 @@ export interface OpenDocument {
   document: EditableDocument | null; path: string; fileSha256: string; byteSize: number;
   sourceMissing?: boolean;
 }
-export interface DocumentEditContext { sessionId: string; path: string; title: string; revision: number; selectedText: string }
+export interface DocumentComment {
+  instruction: string;
+  from: number;
+  to: number;
+  block: number;
+}
+export interface DocumentEditContext {
+  sessionId: string;
+  path: string;
+  title: string;
+  revision: number;
+  selectedText: string;
+  comment?: DocumentComment;
+}
+export const PendingDocumentFeedback = createContext<DocumentEditContext | null>(null);
+export interface InlineDocumentRequest {
+  context: DocumentEditContext;
+}
+export const InlineDocumentFeedback = createContext<{
+  send: (context: DocumentEditContext, instruction: string) => Promise<boolean>;
+  request: InlineDocumentRequest | null;
+  running: boolean;
+  disabled?: boolean;
+} | null>(null);
+
+export async function rewriteDocument(context: DocumentEditContext, instruction: string, modelId?: string): Promise<EditableDocument> {
+  const comment = context.comment;
+  return invoke<EditableDocument>('document_workspace_rewrite', {
+    sessionId: context.sessionId,
+    path: context.path,
+    expectedRevision: context.revision,
+    selection: comment ? { from: comment.from, to: comment.to, text: context.selectedText } : null,
+    instruction,
+    modelId: modelId ?? null,
+  });
+}
 export interface DocumentSnapshot {
   opened: OpenDocument | null; record: EditableDocument | null; draft: DocumentNode | null;
   hasUnsavedChanges: boolean;
@@ -268,7 +304,10 @@ export function documentSession(sessionId:string,path:string,recoverMissingOnly=
 const documentEditInstructions = '请使用 echoagent-office 的 office_document_read 读取最新可编辑稿，再使用 office_document_update 修订原文档。保留未要求修改的内容、表格和格式；使用读取到的 expectedRevision，遇到版本冲突先重新读取并尊重用户的新修改。不要用 shell 或重新生成另一份文件替代本次修订。';
 
 export function documentEditPrompt(context:DocumentEditContext,instruction:string) {
-  return `${instruction}\n\n当前修改的文档：${context.title}\n文档路径：${context.path}\n发起修改时版本：${context.revision}\n${context.selectedText?`用户选中的内容：\n${context.selectedText}\n`:''}${documentEditInstructions}`;
+  const comment = context.comment;
+  const request = comment && instruction.trim() !== comment.instruction
+    ? [comment.instruction, instruction.trim()].filter(Boolean).join('\n\n') : instruction;
+  return `${request}\n\n当前修改的文档：${context.title}\n文档路径：${context.path}\n发起修改时版本：${context.revision}\n${comment ? `修改意见定位：${JSON.stringify(comment)}\n请只在文档顶层第 ${comment.block} 块起始的选区内按意见修改。\n` : ''}${context.selectedText?`用户选中的内容：\n${context.selectedText}\n`:''}${documentEditInstructions}`;
 }
 
 /** Older messages store the document context in the original Runtime prompt. */
@@ -278,10 +317,20 @@ export function documentEditFromPrompt(sessionId: string, prompt: string | undef
   const heading = '\n\n当前修改的文档：';
   let start = context.lastIndexOf(heading);
   while (start >= 0) {
-    const fields = /^\n\n当前修改的文档：([^\n]*)\n文档路径：([^\n]+)\n发起修改时版本：(\d+)\n(?:用户选中的内容：\n([\s\S]+)\n)?$/.exec(context.slice(start));
+    const fields = /^\n\n当前修改的文档：([^\n]*)\n文档路径：([^\n]+)\n发起修改时版本：(\d+)\n(?:修改意见定位：([^\n]+)\n请只在文档顶层第 \d+ 块起始的选区内按意见修改。\n)?(?:用户选中的内容：\n([\s\S]+)\n)?$/.exec(context.slice(start));
     const revision = Number(fields?.[3]);
     if (fields && Number.isSafeInteger(revision) && revision > 0) {
-      return { sessionId, title: fields[1], path: fields[2], revision, selectedText: fields[4] ?? '' };
+      let comment: DocumentComment | undefined;
+      if (fields[4]) {
+        try {
+          const value: DocumentComment = JSON.parse(fields[4]);
+          if (!value || typeof value.instruction !== 'string' || !value.instruction.trim() || value.instruction.length > 2000 ||
+              !Number.isSafeInteger(value.from) || !Number.isSafeInteger(value.to) || !Number.isSafeInteger(value.block) ||
+              value.from < 1 || value.to <= value.from || value.block < 1 || !fields[5]) return;
+          comment = value;
+        } catch { return; }
+      }
+      return { sessionId, title: fields[1], path: fields[2], revision, selectedText: fields[5] ?? '', ...(comment && { comment }) };
     }
     start = start === 0 ? -1 : context.lastIndexOf(heading, start - 1);
   }
@@ -294,7 +343,12 @@ export async function refreshDocumentEdit(context: DocumentEditContext): Promise
   if (!document || opened.sourceMissing || document.externalChange) {
     throw new Error('文档当前无法编辑，请在工作区打开文档并检查状态后重试。');
   }
-  if (context.selectedText && document.revision !== context.revision) {
+  if (context.comment) {
+    const { matchesDocumentComment } = await import('./document-editor-schema');
+    if (!matchesDocumentComment(document.document, context.comment, context.selectedText)) {
+      throw new Error('文档意见对应的文字已变化，请重新选择内容后发送。');
+    }
+  } else if (context.selectedText && document.revision !== context.revision) {
     const { documentSelectionText } = await import('./document-editor-schema');
     // Word preview selections can insert blank lines at table boundaries.
     // Historical selections can also contain tabs. Compare once in the same

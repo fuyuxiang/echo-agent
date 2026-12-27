@@ -6,7 +6,10 @@ import type { DocumentExportReceipt } from "@/lib/document-export";
 
 const mocks = vi.hoisted(() => ({ session: vi.fn(), register: vi.fn(), invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("@/lib/document-workspace", () => ({ documentSession: mocks.session }));
+vi.mock("@/lib/document-workspace", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/document-workspace")>(),
+  documentSession: mocks.session,
+}));
 vi.mock("@/lib/artifact-catalog", async importOriginal => ({
   ...await importOriginal<typeof import("@/lib/artifact-catalog")>(),
   registerDocumentArtifact: mocks.register,

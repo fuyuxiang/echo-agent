@@ -1,11 +1,12 @@
 import type { AssistantChatUpdate, AssistantLegacyMessage } from "@/lib/assistant-client";
-import { documentEditFromPrompt, documentEditPrompt, documentSession, type DocumentEditContext } from "@/lib/document-workspace";
+import { documentEditFromPrompt, documentEditPrompt, documentSession, InlineDocumentFeedback, PendingDocumentFeedback, refreshDocumentEdit, rewriteDocument, type DocumentEditContext, type InlineDocumentRequest } from "@/lib/document-workspace";
+import { manualSendQuotaError } from "@/lib/usage-quota";
 import { openSessionWorkspaceFolder, useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
 import { SessionWorkspaceDirectory } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
-import { ArrowDown, MessagesSquare, Play, X } from "lucide-react";
+import { ArrowDown, MessageSquarePlus, MessagesSquare, Play, X } from "lucide-react";
 import { TasksPanel } from "./TasksPanel";
 import { executionSource, resolveExecutionTurn, turnPresentation, validPromptIndex } from "@/lib/execution-turn";
 import { useSessionStore, type ChatMessage, type ToolCallView } from "@/stores/session-store";
@@ -773,7 +774,10 @@ export function ChatView({
 
   const [documentEdit, setDocumentEdit] = useState<DocumentEditContext | null>(null);
   const activeDocumentEdit = documentEdit?.sessionId === sessionId ? documentEdit : null;
-  useEffect(() => { setDocumentEdit(null); }, [sessionId]);
+  const [inlineDocumentRequest, setInlineDocumentRequest] = useState<InlineDocumentRequest | null>(null);
+  const [rewritingDocument, setRewritingDocument] = useState(false);
+  const submittingDocument = useRef(false);
+  useEffect(() => { setDocumentEdit(null); setInlineDocumentRequest(null); }, [sessionId]);
 
   // ---- Phase 2/3: tool detail + artifacts side panel ----
   const panelOpen = workspaceView !== null;
@@ -943,18 +947,46 @@ export function ChatView({
     if (accepted !== false && useSessionStore.getState().sessionId === sessionId) goToLatest();
     return accepted;
   };
+  const documentAgentDisabled = !workspace.available || !workspace.canSend || workspace.busy || taskRunning ||
+    Boolean(sendNowPending || control || cancellationPending || awaitingQuestion || awaitingDecision || awaitingPlan ||
+      !apiReady || modelLoading || draftOnly || replacingTurn || continuationPending);
+  const inlineDocumentDisabled = !workspace.available || !workspace.canSend || workspace.busy || !apiReady || modelLoading || draftOnly;
+  const sendInlineDocumentFeedback = async (context: DocumentEditContext, instruction: string) => {
+    if (inlineDocumentDisabled || submittingDocument.current || useSessionStore.getState().sessionId !== context.sessionId) return false;
+    const quotaError = manualSendQuotaError();
+    if (quotaError) throw new Error(quotaError);
+    submittingDocument.current = true;
+    setInlineDocumentRequest({ context });
+    setRewritingDocument(true);
+    try {
+      const edited = await rewriteDocument(context, instruction, modelId);
+      if (edited.revision === context.revision) throw new Error("这次没有改动文字，可调整要求后重试");
+      return true;
+    } finally {
+      setInlineDocumentRequest(null);
+      submittingDocument.current = false;
+      setRewritingDocument(false);
+    }
+  };
   const sendComposerMessage = async (text: string, attachments: string[] = [], replyQuotes?: ReplyQuote[]) => {
     let promptText: string | undefined;
     if (activeDocumentEdit) {
-      await documentSession(activeDocumentEdit.sessionId, activeDocumentEdit.path).flush();
+      let context = activeDocumentEdit;
+      if (context.comment) {
+        const instruction = context.comment.instruction;
+        context = await refreshDocumentEdit(context);
+        text = text.trim() || instruction;
+      } else {
+        await documentSession(context.sessionId, context.path).flush();
+      }
       if (useSessionStore.getState().sessionId !== activeDocumentEdit.sessionId) return false;
-      promptText = documentEditPrompt(activeDocumentEdit, text || "请参考引用内容。");
+      promptText = documentEditPrompt(context, text || "请参考引用内容。");
     }
     const accepted = replyQuotes?.length
       ? await sendAndFollow(onSend, text, attachments, undefined, promptText, undefined, undefined, replyQuotes)
       : promptText === undefined ? await sendAndFollow(onSend, text, attachments)
         : await sendAndFollow(onSend, text, attachments, undefined, promptText);
-    if (accepted !== false && activeDocumentEdit) setDocumentEdit(null);
+    if (accepted !== false && activeDocumentEdit) setDocumentEdit(current => current === activeDocumentEdit ? null : current);
     return accepted;
   };
   const submitWithReplyQuotes = async (submit: (quotes?: ReplyQuote[]) => boolean | void | Promise<boolean | void>) => {
@@ -1896,7 +1928,7 @@ export function ChatView({
               onSendConversationEdit={!inlineSendDisabled && onPrepareRetry && onRetrySend ? resumeEditedMessage : undefined}
             />
           )}
-          {activeDocumentEdit && <div className="chatview__document-context">
+          {activeDocumentEdit && !activeDocumentEdit.comment && <div className="chatview__document-context">
             <span title={activeDocumentEdit.path}>正在修改：{activeDocumentEdit.title}{activeDocumentEdit.selectedText ? " · 已选中部分内容" : " · 全文"}</span>
             <button type="button" onClick={() => { handleSelectArtifact({id:activeDocumentEdit.path,path:activeDocumentEdit.path,kind:"file",title:activeDocumentEdit.title,toolCallId:"",status:"completed"}); }}>查看文档</button>
             <button type="button" aria-label="取消文档修改上下文" onClick={() => setDocumentEdit(null)}>取消</button>
@@ -1954,7 +1986,7 @@ export function ChatView({
                       if (latest.sessionId !== sessionId || cancelRequests.current.has(sessionId)
                         || latest.control || latest.error) return false;
                       if (!latest.streaming) return sendComposerMessage(text, attachments, quotes);
-                      useMessageQueueStore.getState().enqueue(sessionId, text, attachments, activeDocumentEdit, "queued", undefined, undefined, quotes);
+                      useMessageQueueStore.getState().enqueue(sessionId, text.trim() ? text : activeDocumentEdit.comment?.instruction ?? text, attachments, activeDocumentEdit, "queued", undefined, undefined, quotes);
                       setDocumentEdit(null);
                     })();
                     if (quotes?.length) useMessageQueueStore.getState().enqueue(sessionId, text, attachments, undefined, "queued", undefined, undefined, quotes);
@@ -1976,9 +2008,17 @@ export function ChatView({
             onToast={onToast}
             draft={draft}
             draftKey={sessionId ?? undefined}
-            draftAttachmentControls={draftReplyQuotes?.length ? <ReplyQuotes key={`reply-quotes:${sessionId}`}
-              quotes={draftReplyQuotes} onRemove={removeReplyQuote} /> : undefined}
-            allowContextOnly={hasReplyQuotes}
+            draftAttachmentControls={<>
+              {activeDocumentEdit?.comment && <div className="chatview__document-feedback" role="group" aria-label="待发送的文档修改意见">
+                <button type="button" title={activeDocumentEdit.comment.instruction} onClick={() => handleSelectArtifact({
+                  id: activeDocumentEdit.path, path: activeDocumentEdit.path, kind: "file", title: activeDocumentEdit.title, toolCallId: "", status: "completed",
+                })}><MessageSquarePlus size={14} aria-hidden />1 条修改意见</button>
+                <button type="button" aria-label="移除修改意见" onClick={() => setDocumentEdit(null)}><X size={14} aria-hidden /></button>
+              </div>}
+              {draftReplyQuotes?.length ? <ReplyQuotes key={`reply-quotes:${sessionId}`}
+                quotes={draftReplyQuotes} onRemove={removeReplyQuote} /> : null}
+            </>}
+            allowContextOnly={hasReplyQuotes || Boolean(activeDocumentEdit?.comment)}
             prediction={assistantChat ? undefined : prediction}
             onDismissPrediction={dismissPrediction}
             onDraftChange={
@@ -2006,8 +2046,15 @@ export function ChatView({
       {projectGroup?.panel && <div className={`chatview__project-group${groupDrawer ? " chatview__project-group--drawer" : ""}`}>
         {projectGroup.panel(groupDrawer)}
       </div>}
+      <PendingDocumentFeedback.Provider value={activeDocumentEdit}>
+      <InlineDocumentFeedback.Provider value={{
+        send: sendInlineDocumentFeedback,
+        request: inlineDocumentRequest?.context.sessionId === sessionId ? inlineDocumentRequest : null,
+        running: rewritingDocument,
+        disabled: inlineDocumentDisabled || rewritingDocument,
+      }}>
       <ToolSidePanel key={workspaceOwner}
-        documentAgentDisabled={!workspace.available || workspace.busy || streaming || awaitingQuestion || awaitingDecision || awaitingPlan || !apiReady || replacingTurn || continuationPending}
+        documentAgentDisabled={documentAgentDisabled}
         approvalPending={awaitingDecision || awaitingQuestion || awaitingPlan}
         assistantReady={apiReady && !modelLoading}
         onStopMainTask={taskRunning ? () => { void cancelTask("stop"); } : undefined}
@@ -2023,9 +2070,10 @@ export function ChatView({
           transitionWorkspace("browser");
         }}
         onEditDocument={context => {
-          if (context.sessionId !== sessionId) return;
+          if (context.sessionId !== sessionId || useSessionStore.getState().sessionId !== sessionId) return;
+          if (activeDocumentEdit?.comment) return;
           setDocumentEdit(context);
-          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".chatview .echo-composer__input")?.focus());
+          focusComposer(".chatview__main");
         }}
         artifactPreviewOnly
         details={useContextInChat => sessionId && visitedChanges.current === sessionId && <FileChangesPanel key={sessionId} messages={messages} onUseContext={useContextInChat}
@@ -2071,6 +2119,8 @@ export function ChatView({
         onSelectArtifact={handleSelectArtifact}
         findToolCall={(id) => findToolCall(messages, id)}
       />
+      </InlineDocumentFeedback.Provider>
+      </PendingDocumentFeedback.Provider>
       {retryDialog}
       {cwd && skillSource && skillSource.sessionId === sessionId && <ExtractSkillDialog
         key={skillSource.promptId} source={skillSource} modelId={modelId}
