@@ -8,9 +8,14 @@ export function officeKind(filename: string): OfficeKind | null {
   return kind === 'pptx' || kind === 'docx' || kind === 'sheet' || kind === 'pdf' ? kind : null;
 }
 export const OFFICE_LABELS: Record<OfficeKind, string> = { pptx: '演示文稿', docx: 'Word 文档', sheet: 'Excel 工作簿', pdf: 'PDF 文档' };
-export interface OfficePage { label: string; width: number; height: number; text: string; }
+export interface SlideText {
+  part: string;
+  paragraph: number;
+  text: string;
+}
+export interface OfficePage { label: string; width: number; height: number; text: string; slideText?: SlideText[]; }
 export interface PageVisual { svg?: string; html?: string; width: number; height: number; }
-export interface SheetCell { address: string; row: number; column: number; text: string; value: string; formula?: string; style: CSSProperties; }
+export interface SheetCell { address: string; row: number; column: number; text: string; value: string; formula?: string; editableText?: boolean; style: CSSProperties; }
 export interface SheetMerge { top: number; left: number; bottom: number; right: number; }
 export interface SpreadsheetSheet {
   name: string; rows: number; columns: number; cells: Map<string, SheetCell>;

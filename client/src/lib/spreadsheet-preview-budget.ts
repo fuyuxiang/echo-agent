@@ -7,6 +7,7 @@ export interface SparseWorksheet {
   merges: SheetMerge[];
   maxRow: number;
   maxColumn: number;
+  protected?: boolean;
 }
 
 function integer(value: string, maximum: number): number {
@@ -25,6 +26,7 @@ export function spreadsheetPreviewBudget(files: Record<string, Uint8Array>): Map
     if (parts.size >= 300) throw new Error('工作簿超过 300 个工作表预览上限');
     const xml = xmlPart(files, name)!;
     const part: SparseWorksheet = { rows: [], cells: [], merges: [], maxRow: 0, maxColumn: 0 };
+    if (xmlNodes(xml, 'sheetProtection').length) part.protected = true;
     const addresses = new Set<string>(), rowNumbers = new Set<number>(), merged = new Set<string>();
     for (const row of xmlNodes(xml, 'row')) {
       if (++rows > MAX_SPREADSHEET_CELLS) throw new Error('工作簿超过 100,000 条行记录预览上限');

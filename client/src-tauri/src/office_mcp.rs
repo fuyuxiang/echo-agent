@@ -792,6 +792,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generic_word_layout_reaches_the_worker_only_for_docx() {
+        let layout =
+            json!({"title":{"align":"right"},"body":{"firstLineChars":2,"lineSpacing":1.5}});
+        let args: CreateArguments = serde_json::from_value(json!({
+            "title":"任务记录","format":"docx","markdown":"正文","wordLayout":layout,
+        }))
+        .unwrap();
+        let mut request = args.document;
+        assert!(crate::document_export::validate_request(&request).is_ok());
+        assert_eq!(
+            serde_json::to_value(&request).unwrap()["wordLayout"],
+            layout
+        );
+        request.format = "pdf".into();
+        assert!(crate::document_export::validate_request(&request).is_err());
+    }
+
+    #[test]
     fn pdf_sources_are_only_accepted_by_the_task_scoped_create_tool() {
         let body = json!({
             "title": "选择页面", "format": "pdf",

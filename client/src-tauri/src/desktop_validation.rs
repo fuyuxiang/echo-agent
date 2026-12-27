@@ -467,6 +467,7 @@ pub async fn desktop_validation_ready(
                 workbook: None,
                 slides: None,
                 document: None,
+                word_layout: None,
                 pdf_pages: None,
             };
             crate::document_export::generate(&app, &request, &output).await?;

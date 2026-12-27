@@ -1,6 +1,7 @@
 import type { AssistantChatUpdate, AssistantLegacyMessage } from "@/lib/assistant-client";
 import { documentEditFromPrompt, documentEditPrompt, documentSession, InlineDocumentFeedback, PendingDocumentFeedback, refreshDocumentEdit, rewriteDocument, type DocumentEditContext, type InlineDocumentRequest } from "@/lib/document-workspace";
 import { manualSendQuotaError } from "@/lib/usage-quota";
+import { rewritePreviewFile, type FilePreviewSelection } from "@/lib/file-preview-edit";
 import { openSessionWorkspaceFolder, useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
 import { SessionWorkspaceDirectory } from "./SessionWorkspace";
@@ -964,6 +965,22 @@ export function ChatView({
       return true;
     } finally {
       setInlineDocumentRequest(null);
+      submittingDocument.current = false;
+      setRewritingDocument(false);
+    }
+  };
+  const sendInlineFileFeedback = async (path: string, content: string, selection: FilePreviewSelection, instruction: string) => {
+    if (!sessionId || inlineDocumentDisabled || submittingDocument.current || useSessionStore.getState().sessionId !== sessionId) {
+      throw new Error("当前无法提交修改，请重试");
+    }
+    const quotaError = manualSendQuotaError();
+    if (quotaError) throw new Error(quotaError);
+    submittingDocument.current = true;
+    setRewritingDocument(true);
+    try {
+      const receipt = await rewritePreviewFile(sessionId, path, content, selection, instruction, modelId);
+      if (receipt.export) window.dispatchEvent(new CustomEvent(ARTIFACT_CATALOG_EVENT, { detail: { sessionId, source: "document-export" } }));
+    } finally {
       submittingDocument.current = false;
       setRewritingDocument(false);
     }
@@ -2049,6 +2066,7 @@ export function ChatView({
       <PendingDocumentFeedback.Provider value={activeDocumentEdit}>
       <InlineDocumentFeedback.Provider value={{
         send: sendInlineDocumentFeedback,
+        sendFile: sendInlineFileFeedback,
         request: inlineDocumentRequest?.context.sessionId === sessionId ? inlineDocumentRequest : null,
         running: rewritingDocument,
         disabled: inlineDocumentDisabled || rewritingDocument,

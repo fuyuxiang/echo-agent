@@ -51,7 +51,8 @@ import { friendlyError } from "@/lib/error-format";
 import type { ModelOption } from "./ModelSelector";
 import { useAppDialog } from "./AppDialog";
 import { normalizeWorkspacePath, relativeToWorkspace } from "@/lib/windows-path";
-import type { DocumentEditContext, OpenDocument } from "@/lib/document-workspace";
+import { InlineDocumentFeedback, type DocumentEditContext, type OpenDocument } from "@/lib/document-workspace";
+import type { FilePreviewEdit } from "@/lib/file-preview-edit";
 const DocumentWorkbench = lazy(() => import("./DocumentWorkbench"));
 import {
   EchoPinIcon,
@@ -1215,6 +1216,7 @@ function ArtifactFilePreview({
   const [authorizing, setAuthorizing] = useState(false);
   const [opening, setOpening] = useState(false);
   const [sendingArtifact, setSendingArtifact] = useState(false);
+  const inlineFeedback = useContext(InlineDocumentFeedback);
   const kind = detectPreviewKind(path);
   const isDocument = kind === "docx" || kind === "markdown";
   const office = kind === "docx" || kind === "pptx" || kind === "sheet" || kind === "pdf";
@@ -1332,6 +1334,23 @@ function ArtifactFilePreview({
     },
   });
   const reloadPreview = () => { setState({ type: "loading" }); setRetry(value => value + 1); };
+  const sendFile = inlineFeedback?.sendFile;
+  const editableKind = kind === "markdown" || kind === "text" || kind === "code" || kind === "pptx" || (kind === "sheet" && /\.xlsx$/i.test(path));
+  const fileEdit: FilePreviewEdit | undefined = state.type === "ready" && workspaceAvailable && sendFile && editableKind
+    && !state.content.endsWith("\n\n…(已截断，仅预览前部分内容)") ? {
+      active,
+      disabled: Boolean(inlineFeedback?.disabled),
+      submit: async (selection, instruction) => {
+        await sendFile(path, state.content, selection, instruction);
+        try {
+          const content = await loadPreviewContent(path, cwd, kind);
+          setState(current => current === state ? { type: "ready", content } : current);
+          onToast?.("修改已保存");
+        } catch {
+          onToast?.("修改已保存，读取最新内容失败，请重新读取文件");
+        }
+      },
+    } : undefined;
   return (
     <div className={`artifact-file-preview${office ? " artifact-file-preview--office" : ""}`}>
       {!documentOpen && (!office || state.type !== "ready") && <div className="file-preview__bar workspace-file-actions">
@@ -1368,7 +1387,7 @@ function ArtifactFilePreview({
       {documentOpen && sessionId ? (
         <Suspense fallback={<p className="tool-side-panel__empty">正在打开文档工作区…</p>}>
           <DocumentWorkbench active={active} sourceRevision={artifact?.producedAt} compactHeader key={`${sessionId}:${path}:${retry}`} path={path} sessionId={sessionId} cwd={cwd} content={state.type === "ready" ? state.content : undefined}
-            onToast={onToast} onAskAgent={onEditDocument} agentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} onSourceMissingChange={setSourceMissing} previewActions={originalActions} onReload={reloadPreview} />
+            onToast={onToast} onAskAgent={onEditDocument} agentDisabled={documentAgentDisabled} onEditModeChange={onEditModeChange} onOpenArtifact={onOpenArtifact} onSourceMissingChange={setSourceMissing} previewActions={originalActions} onReload={reloadPreview} fileEdit={fileEdit} />
         </Suspense>
       ) : state.type === "ready" && (
         <RichFilePreview
@@ -1377,6 +1396,7 @@ function ArtifactFilePreview({
           filename={basename(path)}
           content={state.content}
           path={path} fileActions={originalActions} onReload={reloadPreview}
+          fileEdit={fileEdit}
           onCopyText={(content) => {
             return copyShareText(content).then((ok) => {
               onToast?.(ok ? "已复制文件内容" : "复制失败，请检查剪贴板权限");

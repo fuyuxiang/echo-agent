@@ -41,6 +41,8 @@ pub struct DocumentExportRequest {
     pub(crate) slides: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) document: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) word_layout: Option<serde_json::Value>,
     // Only the task-scoped Office service may supply file inputs. The ordinary
     // document_export IPC can still export supplied content and never reads
     // paths embedded in its request.
@@ -322,6 +324,12 @@ fn validate_export_request(
 fn validate_content(request: &DocumentExportRequest) -> Result<(), String> {
     if request.title.chars().count() > 160 {
         return Err("文档标题过长".into());
+    }
+    if let Some(layout) = &request.word_layout {
+        if request.format != "docx" {
+            return Err("wordLayout 仅适用于 Word 文档".into());
+        }
+        crate::document_store::validate_word_layout(layout)?;
     }
     if is_text_export_format(&request.format) {
         if request.pdf_pages.is_some()
@@ -691,6 +699,7 @@ mod tests {
             workbook: None,
             slides: None,
             document: None,
+            word_layout: None,
             pdf_pages: None,
         };
         assert!(validate_export_request(&request, OutputPolicy::Replace).is_ok());
@@ -913,6 +922,7 @@ mod tests {
             workbook: None,
             slides: None,
             document: Some(document),
+            word_layout: None,
             pdf_pages: None,
         })
         .unwrap();

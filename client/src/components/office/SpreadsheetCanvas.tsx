@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cellAddress, columnLabel } from '@/lib/office-preview';
 import type { SheetMerge, SpreadsheetSheet } from '@/lib/office-preview';
+import type { FilePreviewEdit } from '@/lib/file-preview-edit';
+import { FileEditAction } from '../FileSelectionFeedback';
 
 const ROW_HEADER = 46, COLUMN_HEADER = 26;
 function upperBound(values: number[], target: number): number {
@@ -8,7 +10,9 @@ function upperBound(values: number[], target: number): number {
   while (lo < hi) { const mid = (lo + hi) >>> 1; if (values[mid] <= target) lo = mid + 1; else hi = mid; }
   return lo;
 }
-export default function SpreadsheetCanvas({ sheet, zoom, target }: { sheet: SpreadsheetSheet; zoom: number; target?: { address: string; request: number } }) {
+export default function SpreadsheetCanvas({ sheet, zoom, target, fileEdit }: {
+  sheet: SpreadsheetSheet; zoom: number; target?: { address: string; request: number }; fileEdit?: FilePreviewEdit;
+}) {
   const viewport = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState({ left: 0, top: 0, width: 900, height: 600 });
   const previousZoom = useRef(zoom);
@@ -42,7 +46,7 @@ export default function SpreadsheetCanvas({ sheet, zoom, target }: { sheet: Spre
     measure(); const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure); observer?.observe(node);
     return () => observer?.disconnect();
   }, []);
-  useLayoutEffect(() => { setSelected({ row: 1, column: 1 }); setAddressInput('A1'); setInvalidAddress(false); viewport.current?.scrollTo(0, 0); }, [sheet]);
+  useLayoutEffect(() => { setSelected({ row: 1, column: 1 }); setAddressInput('A1'); setInvalidAddress(false); viewport.current?.scrollTo(0, 0); }, [sheet.name]);
   const mergeFor = (row: number, column: number) => sheet.merges.find(m => m.top <= row && row <= m.bottom && m.left <= column && column <= m.right);
   const choose = (row: number, column: number, reveal = false) => {
     row = Math.max(1, Math.min(sheet.rows, row)); column = Math.max(1, Math.min(sheet.columns, column));
@@ -96,6 +100,9 @@ export default function SpreadsheetCanvas({ sheet, zoom, target }: { sheet: Spre
         onKeyDown={e => { if (e.key !== 'Enter') return; const address = cellAddress(addressInput); if (!address || address.row > sheet.rows || address.column > sheet.columns) setInvalidAddress(true); else { choose(address.row, address.column, true); viewport.current?.focus(); } }} />
       <span className="office-sheet__fx" aria-hidden>ƒx</span>
       <input aria-label="单元格内容" readOnly value={current?.formula ? `=${current.formula}` : current?.value ?? ''} />
+      {fileEdit?.active && current?.editableText && current.value.trim() && current.value.length <= 8000 &&
+        <FileEditAction key={`${current.address}:\0${current.value}`} edit={fileEdit}
+          selection={{ kind: 'sheet', sheet: sheet.name, address: current.address, text: current.value }} />}
     </div>
     <div className="office-sheet__viewport" ref={viewport} role="grid" tabIndex={0} aria-label={`${sheet.name} 单元格网格`} aria-rowcount={sheet.rows + 1} aria-colcount={sheet.columns + 1}
       onScroll={e => { const node = e.currentTarget; setScroll(s => ({ ...s, left: node.scrollLeft, top: node.scrollTop })); }}

@@ -15,7 +15,7 @@ let input = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) input += chunk;
 const request = JSON.parse(input);
-const { title, markdown = "", format } = request;
+const { title, markdown = "", format, wordLayout } = request;
 if (typeof title !== "string" || typeof markdown !== "string") throw new Error("Invalid document request");
 if (!["docx", "pdf", "xlsx", "pptx"].includes(format)) throw new Error("Unsupported document format");
 
@@ -82,7 +82,7 @@ function blocks(items = tokens, depth = 0, listGutters = []) {
   return listGutters.length ? out.map(block => block.listGutters ? block : { ...block, listGutters }) : out;
 }
 
-const editableDocument = request.document ? normalizeDocument(request.document) : format === 'docx' ? markdownToDocument(markdown) : null;
+let editableDocument = request.document ? normalizeDocument(request.document) : format === 'docx' ? markdownToDocument(markdown) : null;
 const content = request.document ? documentBlocks(editableDocument) : blocks();
 
 async function copyPdfPages(sources) {
@@ -411,6 +411,14 @@ try {
   if (format === "xlsx" && request.workbook) await createStructuredWorkbook(request.workbook, outputPath);
   else if (format === "pptx" && request.slides) await createStructuredPresentation(title, request.slides, outputPath);
   else if (format === "docx") {
+    if (wordLayout) {
+      const previous = editableDocument.attrs?.wordLayout;
+      editableDocument = normalizeDocument({ ...editableDocument, attrs: { ...editableDocument.attrs, wordLayout: {
+        page: { ...previous?.page, ...wordLayout.page },
+        title: { ...previous?.title, ...wordLayout.title },
+        body: { ...previous?.body, ...wordLayout.body },
+      } } });
+    }
     if (!request.document && !editableDocument.content.some(node => node.type === "heading" && node.attrs?.level === 1)) editableDocument.content.unshift({type:"heading", attrs:{level:1}, content:[{type:"text",text:title}]});
     await renderDocument(editableDocument, title, outputPath);
   }

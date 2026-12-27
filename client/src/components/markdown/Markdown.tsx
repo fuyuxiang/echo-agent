@@ -17,6 +17,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified, type PluggableList } from "unified";
 import type { Root } from "hast";
+import { SKIP, visit } from "unist-util-visit";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -209,6 +210,23 @@ function markdownRehypePlugins(sanitizeSchema: ReturnType<typeof buildSanitizeSc
     }],
     [rehypeHighlight, { languages: { ...common } }],
   ];
+}
+
+function rehypeSourceSelection() {
+  return (tree: Root, file: { value: unknown }) => {
+    const source = String(file.value);
+    visit(tree, "element", (node) => {
+      if (node.properties.dataMarkdownSource !== undefined || ["pre", "code", "math", "svg"].includes(node.tagName)
+        || String(node.properties.className ?? "").includes("katex")) return SKIP;
+      node.children = node.children.map(child => {
+        const start = child.position?.start.offset;
+        const end = child.position?.end.offset;
+        if (child.type !== "text" || start === undefined || end === undefined ||
+          !child.value.trim() || source.slice(start, end) !== child.value) return child;
+        return { type: "element", tagName: "span", properties: { dataMarkdownSource: start }, children: [child] };
+      });
+    });
+  };
 }
 
 /** Use the same text nodes as the renderer's highlighter, without mounting a row. */
@@ -471,6 +489,7 @@ function MarkdownInner({
   config,
   theme = "light",
   findQuery,
+  mapSourceSelection,
 }: MarkdownProps) {
   const preprocessed = useMemo(
     () => preprocessMarkdown(children ?? ""),
@@ -493,11 +512,13 @@ function MarkdownInner({
   }, [config?.customUrlSchemes]);
 
   const remarkPlugins = useMemo(() => markdownRemarkPlugins(config?.customUrlSchemes), [config?.customUrlSchemes]);
+  const mapSelection = mapSourceSelection && preprocessed === children;
   const rehypePlugins = useMemo(() => {
     const plugins = markdownRehypePlugins(sanitizeSchema);
     if (findQuery) plugins.push([rehypeFindHighlight, { query: findQuery }]);
+    if (mapSelection) plugins.push(rehypeSourceSelection);
     return plugins;
-  }, [sanitizeSchema, findQuery]);
+  }, [sanitizeSchema, findQuery, mapSelection]);
 
   const components = useMemo(
     () => ({
@@ -654,7 +675,8 @@ export const Markdown = memo(MarkdownInner, (prev, next) => {
     prev.theme === next.theme &&
     prev.config === next.config &&
     prev.markdownTheme === next.markdownTheme &&
-    prev.findQuery === next.findQuery
+    prev.findQuery === next.findQuery &&
+    prev.mapSourceSelection === next.mapSourceSelection
   );
 });
 

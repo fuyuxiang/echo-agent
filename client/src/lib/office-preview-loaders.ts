@@ -39,10 +39,19 @@ async function loadPresentation(bytes: Uint8Array, files: Record<string, Uint8Ar
   const order = presentation ? xmlNodes(presentation, 'sldId').map(n => n.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ?? n.getAttribute('r:id')) : [];
   const pages: OfficePage[] = slides.map((_, index) => {
     const target = targets.get(order[index]) ?? `slides/slide${index + 1}.xml`;
-    const name = target.startsWith('/') ? target.slice(1) : `ppt/${target.replace(/^\.\//, '')}`;
+    const name = new URL(target, 'https://office.invalid/ppt/').pathname.slice(1);
     const xml = xmlPart(files, name);
     const lines = xml ? xmlNodes(xml, 'p').map(p => xmlNodes(p, 't').map(t => t.textContent ?? '').join('')).filter(Boolean) : [];
-    return { label: lines[0]?.slice(0, 60) || `幻灯片 ${index + 1}`, width, height, text: lines.join('\n') };
+    const drawing = (node: Element) => node.namespaceURI === 'http://schemas.openxmlformats.org/drawingml/2006/main'
+      || node.namespaceURI === 'http://purl.oclc.org/ooxml/drawingml/main';
+    const slideText = xml && /^ppt\/slides\/[^/]+\.xml$/.test(name) ? xmlNodes(xml, 'p').filter(drawing).flatMap((node, paragraph) => {
+      const children = Array.from(node.children).filter(drawing);
+      if (children.some(child => child.localName === 'fld')) return [];
+      const text = children.map(child => child.localName === 'br' ? '\n' : child.localName === 'r'
+        ? Array.from(child.children).find(element => drawing(element) && element.localName === 't')?.textContent ?? '' : '').join('');
+      return text.trim() ? [{ part: name, paragraph, text }] : [];
+    }) : [];
+    return { label: lines[0]?.slice(0, 60) || `幻灯片 ${index + 1}`, width, height, text: lines.join('\n'), slideText };
   });
   const cache = new Map<number, PageVisual>();
   return { kind: 'pptx', pages, notes: [], async pageVisual(index) {
@@ -227,8 +236,10 @@ async function loadSpreadsheet(bytes: Uint8Array, files: Record<string, Uint8Arr
       if (cell.numFmt && raw != null) { try { text = ssf.format(spreadsheetNumberFormat(cell.numFmt), raw, { date1904: workbook.properties.date1904 }); } catch { /* Preserve readable cached values for unknown formats. */ } }
       const value = cell.value;
       const formula = value && typeof value === 'object' && ('formula' in value || 'sharedFormula' in value) ? cell.formula : undefined;
+      const editableText = !sparse.protected && !formula && typeof raw === 'string' && (typeof value === 'string'
+        || (value !== null && typeof value === 'object' && ('richText' in value || 'hyperlink' in value)));
       cells.set(cell.address, { address: cell.address, row: Number(cell.row), column: Number(cell.col), text,
-        value: raw == null ? '' : raw instanceof Date ? raw.toISOString() : String(raw), formula, style: cellStyle(cell, theme) });
+        value: raw == null ? '' : raw instanceof Date ? raw.toISOString() : String(raw), formula, editableText, style: cellStyle(cell, theme) });
     }
     const columns = Math.max(12, sparse.maxColumn), rows = Math.max(30, sparse.maxRow);
     const columnWidths = Array.from({ length: columns }, (_, i) => { const col = sheet.getColumn(i + 1); return col.hidden ? 0 : Math.max(8, Math.min(1800, (col.width || sheet.properties.defaultColWidth || 8.43) * 7 + 5)); });

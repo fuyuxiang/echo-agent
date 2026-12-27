@@ -3,6 +3,7 @@ import { createContext } from 'react';
 import { normalizeDocument, type DocumentNode } from './document-model';
 import { ARTIFACT_CATALOG_EVENT } from './artifact-catalog';
 import type { DocumentExportReceipt } from './document-export';
+import type { FilePreviewSelection } from './file-preview-edit';
 
 export interface DocumentVersion { revision: number; savedAt: number; actor: string; document: DocumentNode }
 export interface EditableDocument {
@@ -34,6 +35,7 @@ export interface InlineDocumentRequest {
 }
 export const InlineDocumentFeedback = createContext<{
   send: (context: DocumentEditContext, instruction: string) => Promise<boolean>;
+  sendFile?: (path: string, content: string, selection: FilePreviewSelection, instruction: string) => Promise<void>;
   request: InlineDocumentRequest | null;
   running: boolean;
   disabled?: boolean;

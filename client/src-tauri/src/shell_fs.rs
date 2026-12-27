@@ -796,7 +796,15 @@ fn ensure_under_workspace(root: &Path, candidate: &Path) -> Result<PathBuf, Stri
 /// Write through a unique sibling and atomically replace the destination.
 /// This avoids following an existing destination symlink between authorization
 /// and truncation. Existing file permissions are retained where possible.
-fn write_text_atomically(path: &Path, content: &[u8]) -> Result<(), String> {
+pub(crate) fn write_file_atomically(path: &Path, content: &[u8]) -> Result<(), String> {
+    write_file_atomically_if(path, content, || Ok(()))
+}
+
+pub(crate) fn write_file_atomically_if(
+    path: &Path,
+    content: &[u8],
+    before_replace: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("写入路径没有父目录：{}", path.display()))?;
@@ -828,6 +836,7 @@ fn write_text_atomically(path: &Path, content: &[u8]) -> Result<(), String> {
                 .map_err(|error| format!("保留文件权限失败：{error}"))?;
         }
         drop(file);
+        before_replace()?;
         crate::paths::replace_file_atomically(&staging, path)
     })();
     if result.is_err() {
@@ -1334,7 +1343,7 @@ fn write_text_file_authorized(
     // between the first check and the actual write.
     let final_path = access.is_authorized(&safe, true)?;
     crate::legacy_workspace::ensure_workspace_available(&final_path)?;
-    write_text_atomically(&final_path, content.as_bytes())?;
+    write_file_atomically(&final_path, content.as_bytes())?;
     Ok(final_path.to_string_lossy().to_string())
 }
 
@@ -1374,7 +1383,7 @@ pub async fn save_artifact_copy(
             return Err("请选择不同的文件名或位置".to_string());
         }
         let bytes = read_regular_file_bounded(&source, 128 * 1024 * 1024)?;
-        write_text_atomically(&dest, &bytes)?;
+        write_file_atomically(&dest, &bytes)?;
         Ok(Some(dest.to_string_lossy().into_owned()))
     })
     .await
@@ -1448,7 +1457,7 @@ pub async fn export_text_file(
         .ok_or_else(|| "导出路径没有文件名".to_string())?;
     let destination = canonical_parent.join(file_name);
     crate::legacy_workspace::ensure_workspace_available(&destination)?;
-    write_text_atomically(&destination, content.as_bytes())?;
+    write_file_atomically(&destination, content.as_bytes())?;
     Ok(Some(destination.to_string_lossy().into_owned()))
 }
 
@@ -2281,7 +2290,7 @@ mod tests {
         std::fs::write(&target, "original").unwrap();
         symlink(&target, &link).unwrap();
 
-        let error = write_text_atomically(&link, b"replacement").unwrap_err();
+        let error = write_file_atomically(&link, b"replacement").unwrap_err();
         assert!(error.contains("符号链接"));
         assert_eq!(std::fs::read_to_string(target).unwrap(), "original");
     }

@@ -1,6 +1,6 @@
 import { Select } from "@/components/Select";
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import { Bold, Italic, Underline, List, ListOrdered, AlignLeft, AlignCenter, AlignRight, Undo2, Redo2, Table2, Download, History, Sparkles, Pencil, Check, Copy, Plus, Trash2, RotateCw, FileText, Type } from 'lucide-react';
 import { DocumentCanvas } from './DocumentCanvas';
 import { DocumentSelectionFeedback, type DocumentFeedbackFailure, type DocumentSelection } from './DocumentSelectionFeedback';
@@ -21,6 +21,43 @@ import OfficeWorkbench from './office/OfficeWorkbench';
 import { FilePreviewMenu, type FilePreviewAction } from './FilePreviewMenu';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import type { FilePreviewEdit } from '@/lib/file-preview-edit';
+import { normalizeWordParagraph, resolvedWordLayout, wordPageAttributes } from '@/lib/word-layout';
+
+function WordParagraphControls({ editor }: { editor: Editor }) {
+  const kind = editor.isActive('heading') ? 'heading' : 'paragraph';
+  const format = normalizeWordParagraph(editor.getAttributes(kind).wordFormat);
+  const fields = [
+    { name: 'fontSize', label: '字号', unit: '磅', options: [10.5, 11, 12, 14, 16, 18, 20, 22] },
+    { name: 'lineSpacing', label: '行距', unit: '倍', options: [1, 1.15, 1.25, 1.5, 2] },
+    { name: 'firstLineChars', label: '首行缩进', unit: '字', options: [0, 1, 2, 3, 4] },
+  ] as const;
+  return fields.map(({ name, label, unit, options }) => {
+    const value = format[name];
+    const sizes: number[] = [...options];
+    if (value !== undefined && !sizes.includes(value)) sizes.push(value);
+    return <Select key={name} density="compact" aria-label={label} value={value ?? ''} onChange={event => {
+      const selected = event.target.value;
+      editor.chain().focus().command(({ tr }) => {
+        const { from, to } = tr.selection;
+        tr.doc.nodesBetween(from, to, (node, position) => {
+          if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return;
+          const wordFormat = normalizeWordParagraph(node.attrs.wordFormat);
+          if (selected === '') delete wordFormat[name];
+          else wordFormat[name] = Number(selected);
+          if (name === 'lineSpacing') delete wordFormat.lineHeightPt;
+          if (name === 'firstLineChars') delete wordFormat.firstLineIndent;
+          tr.setNodeMarkup(position, undefined, { ...node.attrs, wordFormat });
+          return false;
+        });
+        return true;
+      }).run();
+    }}>
+      <option value="">{label} · 按样式</option>
+      {sizes.sort((a, b) => a - b).map(size => <option key={size} value={size}>{size} {unit}</option>)}
+    </Select>;
+  });
+}
 
 export interface DocumentWorkbenchProps {
   path: string; sessionId: string; cwd?: string; content?: string;
@@ -35,6 +72,7 @@ export interface DocumentWorkbenchProps {
   sourceRevision?: number;
   agentDisabled?: boolean;
   previewActions?: readonly FilePreviewAction[];
+  fileEdit?: FilePreviewEdit;
 }
 
 function documentStatus(state:DocumentSnapshot):string {
@@ -55,7 +93,7 @@ function documentStatus(state:DocumentSnapshot):string {
   return state.record.revision===state.record.exportedRevision?'已保存 · Word 已同步':'编辑稿已保存 · Word 待同步';
 }
 
-export default function DocumentWorkbench({path,sessionId,cwd,content,active=true,compactHeader=false,onToast,onAskAgent,onOpenArtifact,onEditModeChange,onSourceMissingChange,onReload,sourceRevision,agentDisabled,previewActions}:DocumentWorkbenchProps) {
+export default function DocumentWorkbench({path,sessionId,cwd,content,active=true,compactHeader=false,onToast,onAskAgent,onOpenArtifact,onEditModeChange,onSourceMissingChange,onReload,sourceRevision,agentDisabled,previewActions,fileEdit}:DocumentWorkbenchProps) {
   const recoverMissingOnly=content===undefined;
   const session=useMemo(()=>documentSession(sessionId,path,recoverMissingOnly),[sessionId,path,recoverMissingOnly]);
   const state=useSyncExternalStore(session.subscribe,session.snapshot,session.snapshot);
@@ -295,6 +333,7 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   const editingCanvas = <>
     {editingDocument && editor && (markdown || showFormat) && <fieldset disabled={!writable} className="document-workbench__format" role="toolbar" aria-label="文档格式">
       <Select density="compact" aria-label="段落样式" value={editor.isActive('heading',{level:1})?'1':editor.isActive('heading',{level:2})?'2':editor.isActive('heading',{level:3})?'3':'0'} onChange={event=>{const level=Number(event.target.value);if(level)editor.chain().focus().toggleHeading({level:level as 1|2|3}).run();else editor.chain().focus().setParagraph().run();}}><option value="0">正文</option><option value="1">标题 1</option><option value="2">标题 2</option><option value="3">标题 3</option></Select>
+      {!markdown && <WordParagraphControls editor={editor}/>}
       {[
         ['加粗',Bold,()=>editor.chain().focus().toggleBold().run(),editor.isActive('bold')],
         ['斜体',Italic,()=>editor.chain().focus().toggleItalic().run(),editor.isActive('italic')],
@@ -312,8 +351,8 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
         {({close})=><>{[['在下方添加行',()=>editor.chain().focus().addRowAfter().run()],['在右侧添加列',()=>editor.chain().focus().addColumnAfter().run()],['删除当前行',()=>editor.chain().focus().deleteRow().run()],['删除当前列',()=>editor.chain().focus().deleteColumn().run()],['删除整个表格',()=>editor.chain().focus().deleteTable().run()]].map(([label,action])=><button type="button" role="menuitem" className="topbar-actions__item" key={String(label)} onClick={()=>{close();(action as ()=>void)();}}>{String(label).startsWith('删除')?<Trash2 size={14}/>:<Plus size={14}/>}{String(label)}</button>)}</>}
       </ActionMenu>}
     </fieldset>}
-    <div className="document-workbench__canvas" aria-busy={applying || undefined} onMouseUp={()=>{if(!editingDocument){const selected=window.getSelection();selection.current=selected?.anchorNode && selected.focusNode && selected.rangeCount && selected.getRangeAt(0).commonAncestorContainer.parentElement?.closest('.document-workbench__canvas')?selected.toString().slice(0,8000):'';transaction(value=>value+1);}}}>
-      {editingDocument?<EditorContent editor={editor}/>:markdown&&!record&&content!==undefined?<FilePreview filename={path.split(/[\\/]/).pop() ?? path} content={content}/>:<DocumentCanvas document={model}/>}
+    <div className="document-workbench__canvas" {...(!markdown && editingDocument ? wordPageAttributes(model) : {})} aria-busy={applying || undefined} onMouseUp={()=>{if(!editingDocument){const selected=window.getSelection();selection.current=selected?.anchorNode && selected.focusNode && selected.rangeCount && selected.getRangeAt(0).commonAncestorContainer.parentElement?.closest('.document-workbench__canvas')?selected.toString().slice(0,8000):'';transaction(value=>value+1);}}}>
+      {editingDocument?<EditorContent editor={editor}/>:markdown&&!record&&content!==undefined?<FilePreview filename={path.split(/[\\/]/).pop() ?? path} content={content} fileEdit={fileEdit}/>:<DocumentCanvas document={model} word={!markdown}/>}
     </div>
     {!markdown && editingDocument && editor && record && <DocumentSelectionFeedback editor={editor} active={active}
       documentId={record.path} revision={record.revision} highlight={agentHighlight}
@@ -339,13 +378,14 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
     return <section className="document-workbench document-workbench--unified" aria-label="文档工作区">
       <OfficeWorkbench filename={path.split(/[\\/]/).pop() ?? path} path={path} content={content} active={active} compactHeader={compactHeader}
         notices={workbenchNotices} fileActions={fileActions} onReload={onReload} hideCopyControl
+        editorPaperWidth={resolvedWordLayout(model).page.width * 4 / 3}
         reloadDisabled={locked || applying || state.hasUnsavedChanges}
         sourceRevision={`${record?.fileSha256 ?? ''}:${state.opened?.fileSha256 ?? ''}`}
         loadContent={async () => {
           const data = await invoke<string>('read_file_base64', { path: state.opened?.path ?? path, maxBytes: 8 * 1024 * 1024 });
           return typeof data === 'string' && data ? `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${data}` : content;
         }}
-        fallback={<DocumentCanvas document={model}/>} onSelectionText={text=>{selection.current=text.slice(0,8000);transaction(value=>value+1);}}
+        fallback={<DocumentCanvas document={model} word/>} onSelectionText={text=>{selection.current=text.slice(0,8000);transaction(value=>value+1);}}
       >{editingDocument || !showOriginal && pendingDraft ? editingCanvas : undefined}</OfficeWorkbench>
     </section>;
   }

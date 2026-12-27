@@ -39,3 +39,10 @@
 /* Document actions get the full panel width before page navigation. */
 .office-workbench__toolbar--document .office-workbench__controls{order:-1;flex:0 0 100%;padding-bottom:6px;margin-bottom:2px;border-bottom:1px solid var(--echo-border-default)}
 @container office-workbench (max-width:580px){.office-workbench__toolbar--document .document-workbench__status{flex-basis:100%}.office-workbench__toolbar--document .document-workbench__actions{gap:3px}}
+.office-workbench__stage.office-workbench__stage--text { flex-direction:column; gap:12px; justify-content:flex-start; }
+.office-slide-text {
+  width:min(100%, 720px); max-height:34vh; overflow:auto; padding:8px 12px;
+  box-sizing:border-box; border:1px solid var(--echo-border-default); border-radius:8px;
+  background:var(--echo-bg-primary); color:var(--echo-text-strong); user-select:text;
+}
+.office-slide-text p { margin:4px 0; padding:4px; white-space:pre-wrap; overflow-wrap:anywhere; }

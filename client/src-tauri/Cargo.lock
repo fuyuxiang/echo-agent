@@ -4293,6 +4293,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "ring",
+ "roxmltree",
  "rusqlite",
  "schemars 1.2.1",
  "security-framework",

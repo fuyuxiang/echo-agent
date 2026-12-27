@@ -188,6 +188,16 @@ pub(super) fn verify_pending_revision_receipt(
     sync_revision_destination(home, draft, path)?;
     Ok(true)
 }
+pub(crate) fn validate_word_layout(layout: &Value) -> Result<(), String> {
+    let groups = layout.as_object().ok_or("Word 页面排版参数无效")?;
+    if groups.iter().any(|(name, group)| {
+        !matches!(name.as_str(), "page" | "title" | "body") || !group.is_object()
+    }) {
+        return Err("Word 排版仅支持 page、title 和 body 设置".into());
+    }
+    Ok(())
+}
+
 pub fn validate(document: &Value) -> Result<(), String> {
     if serde_json::to_vec(document)
         .map_err(|e| e.to_string())?
@@ -195,6 +205,12 @@ pub fn validate(document: &Value) -> Result<(), String> {
         > MAX_EDITABLE_DOCUMENT_BYTES
     {
         return Err("可编辑文档内容超过 4 MiB，请拆分后重试".into());
+    }
+    if let Some(layout) = document
+        .pointer("/attrs/wordLayout")
+        .filter(|layout| !layout.is_null())
+    {
+        validate_word_layout(layout)?;
     }
     fn node(
         value: &Value,
@@ -284,7 +300,7 @@ pub fn validate(document: &Value) -> Result<(), String> {
                 let kind = mark.get("type").and_then(Value::as_str).unwrap_or("");
                 if !matches!(
                     kind,
-                    "bold" | "italic" | "underline" | "strike" | "code" | "link"
+                    "bold" | "italic" | "underline" | "strike" | "code" | "link" | "wordTextStyle"
                 ) {
                     return Err("不支持的文字格式".into());
                 }

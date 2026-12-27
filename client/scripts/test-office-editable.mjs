@@ -12,10 +12,10 @@ const staged=join(root,'src-tauri/resources/office/node',process.platform==='win
 const p=(text,marks)=>({type:'paragraph',content:text?[{type:'text',text,...(marks?{marks}:{})}]:[]});
 const cell=(text,header=false)=>({type:header?'tableHeader':'tableCell',attrs:{colspan:1,rowspan:1,colwidth:null},content:[p(text)]});
 const document={type:'doc',content:[{type:'heading',attrs:{level:1,textAlign:'center'},content:[{type:'text',text:'当前修订稿'}]},p('人工加粗的内容',[{type:'bold'},{type:'underline'}]),{type:'table',content:[{type:'tableRow',content:[cell('时间',true),cell('儿童安排',true),cell('家长安排',true)]},{type:'tableRow',content:[cell('7:30'),cell('起床、洗漱'),cell('准备早餐')]},{type:'tableRow',content:[cell('8:00'),cell(''),cell('送学')] }]}]};
-async function run(format,model=document,markdown,name='current'){
+async function run(format,model=document,markdown,name='current',options={}){
   const output=join(directory,name+'.'+format);
   const child=spawn(staged,[worker,output,font],{stdio:['pipe','ignore','pipe']});let errors='';child.stderr.on('data',chunk=>{errors+=chunk;});
-  child.stdin.end(JSON.stringify({format,title:'当前修订稿',...(markdown===undefined?{document:model}:{markdown})}));
+  child.stdin.end(JSON.stringify({format,title:'当前修订稿',...(markdown===undefined?{document:model}:{markdown}),...options}));
   const status=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('close',resolve);});
   return {output,status,errors};
 }
@@ -72,6 +72,37 @@ function pdfRuns(document){
 const pdfText=document=>pdfRuns(document).map(run=>run.text).join('\n');
 try{
   await checkSplitUtf8();
+  const generic = await run('docx', undefined, '# 项目进展\n\n本周完成资料核对。\n\n## 下周安排\n\n- 继续评审', 'general-layout');
+  assert.equal(generic.status, 0, generic.errors);
+  const genericZip = await JSZip.loadAsync(await readFile(generic.output));
+  const genericXml = await genericZip.file('word/document.xml').async('string');
+  assert.match(genericXml, /w:pStyle w:val="EchoWordTitle"/);
+  assert.match(genericXml, /w:pStyle w:val="EchoWordHeading2"/);
+  assert.match(genericXml, /w:jc w:val="center"/);
+  assert(!genericXml.includes('w:firstLineChars'), 'the ordinary body and list must not inherit a composition indent');
+  const wordLayout = { title: { align: 'left', font: 'SimHei', fontSize: 22 }, body: { lineSpacing: 1.75, firstLineChars: 2, spaceAfter: 9 }, page: { left: 54, right: 54 } };
+  const customized = await run('docx', undefined, '# 工作简报\n\n待审核的段落。\n\n- 项目清单', 'custom-layout', { wordLayout });
+  assert.equal(customized.status, 0, customized.errors);
+  const savedLayout = JSON.parse(await readFile(customized.output + '.document.json', 'utf8'));
+  assert.deepEqual(savedLayout.attrs.wordLayout, wordLayout);
+  savedLayout.content[1].content[0].marks = [{ type: 'bold' }];
+  const republished = await run('docx', savedLayout, undefined, 'republished-layout');
+  assert.equal(republished.status, 0, republished.errors);
+  for (const { output } of [customized, republished]) {
+    const parts = await JSZip.loadAsync(await readFile(output));
+    const xml = await parts.file('word/document.xml').async('string');
+    const paras = Array.from(xml.matchAll(/<w:p>[\s\S]*?<\/w:p>/g), match => match[0]);
+    const title = paras.find(p => p.includes('工作简报'));
+    assert.match(title, /w:jc w:val="left"/);
+    assert.match(title, /w:sz w:val="44"/);
+    const body = paras.find(p => p.includes('待审核的段落'));
+    assert.match(body, /w:firstLineChars="200"/);
+    assert.match(body, /w:line="420"/);
+    assert.match(body, /w:after="180"/);
+    assert.match(xml, /w:left="1080"/);
+    assert(!paras.find(p => p.includes('项目清单')).includes('w:firstLineChars'));
+    assert.equal(body.includes('<w:b/>'), output === republished.output);
+  }
   const currency = await run('docx', undefined, '预算 $5，命令 `echo $HOME`。\n\n门票 $5，**午餐** $10。', 'currency');
   assert.equal(currency.status, 0, currency.errors);
   const currencySource = JSON.parse(await readFile(currency.output + '.document.json', 'utf8'));

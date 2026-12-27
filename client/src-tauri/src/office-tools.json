@@ -28,6 +28,16 @@
             "type": "string",
             "maxLength": 2097152
           },
+          "wordLayout": {
+            "description": "Optional, for docx only. Customize the generic Word layout when the user requests typography. Use page for width, height, top, right, bottom and left in points. Use title and body for font, fontSize in points, bold, align (left, center, right or justify), lineSpacing (e.g. 1.5), spaceBefore and spaceAfter in points, firstLineIndent in points or firstLineChars (e.g. 2). Defaults suit general Word documents. Example: {\"title\":{\"align\":\"center\"},\"body\":{\"firstLineChars\":2,\"lineSpacing\":1.5}}. Use firstLineChars for requested indents instead of typing spaces in the body.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "page": { "type": "object" },
+              "title": { "type": "object" },
+              "body": { "type": "object" }
+            }
+          },
           "content": {
             "description": "Complete UTF-8 file content for md, txt, csv or json.",
             "type": "string",
@@ -514,7 +524,7 @@
           },
           "document": {
             "type": "object",
-            "description": "Tiptap document JSON from office_document_read, with requested changes. Supported nodes: doc, paragraph, heading (levels 1-3), text, hardBreak, bulletList, orderedList, listItem, blockquote, codeBlock, horizontalRule, table, tableRow, tableCell, tableHeader. Marks: bold, italic, underline, strike, code, link. Preserve table column counts; rowspan must be 1."
+            "description": "Tiptap document JSON from office_document_read, with requested changes. Supported nodes: doc, paragraph, heading (levels 1-3), text, hardBreak, bulletList, orderedList, listItem, blockquote, codeBlock, horizontalRule, table, tableRow, tableCell, tableHeader. Preserve doc.attrs.wordLayout, paragraph and heading attrs.wordFormat, and inline wordTextStyle marks unless explicitly changing them. Other marks: bold, italic, underline, strike, code, link. Preserve table column counts; rowspan must be 1."
           }
         }
       }

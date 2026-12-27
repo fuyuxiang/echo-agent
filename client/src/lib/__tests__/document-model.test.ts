@@ -71,3 +71,44 @@ describe('editable document model',()=>{
     expect(documentText({type:'tableCell',content:[{type:'paragraph',content:[{type:'text',text:'第一段'}]},{type:'paragraph',content:[{type:'text',text:'第二段'}]}]})).toBe('第一段\n第二段');
   });
 });
+
+it('keeps Word page geometry, paragraph typography and run fonts in the editable model', async () => {
+  const namespace = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const parts: Record<string, string> = {
+    'word/styles.xml': `<w:styles xmlns:w="${namespace}">
+      <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+        <w:pPr><w:spacing w:after="120" w:line="360"/></w:pPr>
+        <w:rPr><w:rFonts w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr>
+      </w:style>
+      <w:style w:type="paragraph" w:styleId="CustomTitle">
+        <w:name w:val="Heading 1"/><w:basedOn w:val="Normal"/>
+        <w:pPr><w:jc w:val="right"/></w:pPr>
+        <w:rPr><w:sz w:val="44"/><w:b/></w:rPr>
+      </w:style>
+    </w:styles>`,
+    'word/document.xml': `<w:document xmlns:w="${namespace}"><w:body>
+      <w:p><w:pPr><w:pStyle w:val="CustomTitle"/></w:pPr><w:r><w:t>技术协议</w:t></w:r></w:p>
+      <w:p><w:pPr><w:ind w:firstLineChars="200"/></w:pPr>
+        <w:r><w:rPr><w:rFonts w:eastAsia="SimHei"/><w:sz w:val="28"/><w:color w:val="225577"/></w:rPr><w:t>交付要求</w:t></w:r>
+      </w:p>
+      <w:sectPr><w:pgSz w:w="14400" w:h="10800" w:orient="landscape"/><w:pgMar w:left="1080" w:right="1080"/></w:sectPr>
+    </w:body></w:document>`,
+  };
+  const imported = importDocxDocument({ readText: path => parts[path] ?? null, listEntries: () => Object.keys(parts) });
+  expect(imported?.limitations).toEqual([]);
+  expect(imported?.document.attrs?.wordLayout).toMatchObject({
+    page: { width: 720, height: 540, left: 54, right: 54 },
+    body: { font: 'SimSun', fontSize: 12, lineSpacing: 1.5, spaceAfter: 6 },
+  });
+  expect(imported?.document.content?.[0]).toMatchObject({
+    type: 'heading', attrs: { level: 1, textAlign: 'right', wordFormat: { bold: true, fontSize: 22 } },
+  });
+  expect(imported?.document.content?.[1]).toMatchObject({
+    type: 'paragraph', attrs: { wordFormat: { firstLineChars: 2 } },
+    content: [{ marks: [{ type: 'wordTextStyle', attrs: { font: 'SimHei', fontSize: 14, color: '225577' } }] }],
+  });
+  const { getSchema } = await import('@tiptap/react');
+  const { documentEditorExtensions } = await import('../document-editor-schema');
+  const schema = getSchema(documentEditorExtensions());
+  expect(normalizeDocument(schema.nodeFromJSON(imported!.document).toJSON())).toEqual(imported?.document);
+});

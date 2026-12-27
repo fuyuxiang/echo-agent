@@ -7,7 +7,7 @@
  *
  * 通过 `filename` + `content`(文本或 data: URL)渲染;`onCopyText` 提供复制回调。
  */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense } from "react";
 const OfficeWorkbench = lazy(() => import("./office/OfficeWorkbench"));
 
 import { FileText, Image as ImageIcon } from "lucide-react";
@@ -30,6 +30,8 @@ import {
   extractSheetFromZip,
 } from "@/lib/doc-preview";
 import { readZipFromBase64, makeDocZipReader } from "@/lib/zip-reader";
+import { markdownSourceRange, textRange, type FilePreviewEdit, type FilePreviewSelection } from "@/lib/file-preview-edit";
+import { FileSelectionFeedback } from "./FileSelectionFeedback";
 
 /**
  * 默认文档解压器:把 content(data: URL 或 base64)用内置 zip-reader 解压,
@@ -66,13 +68,14 @@ interface FilePreviewProps {
   path?: string;
   onReload?: () => void;
   active?: boolean;
+  fileEdit?: FilePreviewEdit;
 }
 
-export function FilePreview({ filename, content, onCopyText, docExtractor, fileActions, path, onReload, active = true, embedded = false, compactHeader }: FilePreviewProps) {
+export function FilePreview({ filename, content, onCopyText, docExtractor, fileActions, path, onReload, active = true, embedded = false, compactHeader, fileEdit }: FilePreviewProps) {
   const kind = detectPreviewKind(filename);
   if (!docExtractor && (kind === "pptx" || kind === "docx" || kind === "sheet" || kind === "pdf")) {
     return <Suspense fallback={<div className="office-workbench__empty" role="status">正在打开文档工作台…</div>}>
-      <OfficeWorkbench filename={filename} content={content} path={path} active={active} fileActions={fileActions} onReload={onReload} onCopyText={onCopyText} embedded={embedded} compactHeader={compactHeader} />
+      <OfficeWorkbench filename={filename} content={content} path={path} active={active} fileActions={fileActions} onReload={onReload} onCopyText={onCopyText} embedded={embedded} compactHeader={compactHeader} fileEdit={fileEdit} />
     </Suspense>;
   }
 
@@ -90,7 +93,7 @@ export function FilePreview({ filename, content, onCopyText, docExtractor, fileA
   }
 
   if (kind === "markdown") {
-    return <MarkdownFilePreview filename={filename} content={content} onCopyText={onCopyText} />;
+    return <MarkdownFilePreview filename={filename} content={content} onCopyText={onCopyText} fileEdit={fileEdit} />;
   }
 
   if (kind === "code" || kind === "text") {
@@ -100,6 +103,7 @@ export function FilePreview({ filename, content, onCopyText, docExtractor, fileA
         content={content}
         kind={kind}
         onCopyText={onCopyText}
+        fileEdit={fileEdit}
       />
     );
   }
@@ -278,8 +282,16 @@ function getPreviewTheme(): "light" | "dark" {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
 
-function MarkdownFilePreview({ filename, content, onCopyText }: { filename: string; content: string; onCopyText?: FilePreviewCopyHandler }) {
+function MarkdownFilePreview({ filename, content, onCopyText, fileEdit }: {
+  filename: string; content: string; onCopyText?: FilePreviewCopyHandler; fileEdit?: FilePreviewEdit;
+}) {
   const { status, copy } = usePreviewCopy(content, filename, onCopyText);
+  const [showSource, setShowSource] = useState(false);
+  const surface = useRef<HTMLDivElement>(null);
+  const resolveSelection = useCallback((range: Range): FilePreviewSelection | null => {
+    const selected = showSource && surface.current ? textRange(surface.current, range) : markdownSourceRange(range, content);
+    return selected && content.slice(selected.from, selected.to) === selected.text ? { kind: "markdown", ...selected } : null;
+  }, [content, showSource]);
   // File previews also live outside chat. Use the applied app theme so diagrams
   // stay consistent when a settings change does not rerender their parent.
   const theme = useSyncExternalStore<"light" | "dark">(subscribePreviewTheme, getPreviewTheme, () => "light");
@@ -287,14 +299,19 @@ function MarkdownFilePreview({ filename, content, onCopyText }: { filename: stri
     <div className="file-preview__head">
       <span className="file-preview__name" title={filename}>{filename}</span>
       <span className="file-preview__kind">Markdown</span>
+      {fileEdit && <button type="button" className="file-preview__copy" aria-pressed={showSource}
+        onClick={() => setShowSource(value => !value)}>{showSource ? "查看预览" : "查看源码"}</button>}
       <button type="button" className="file-preview__copy" onClick={() => void copy()} aria-label="复制 Markdown 内容" disabled={status === "copying" || !content} aria-busy={status === "copying"}>
         {status === "copying" ? "复制中…" : status === "copied" ? "已复制" : "复制"}
       </button>
     </div>
     <CopyFeedback status={status} />
-    <div className="file-preview__body">
-      {content.trim() ? <Markdown complete theme={theme}>{content}</Markdown> : <div className="file-preview__placeholder"><FileText size={28} aria-hidden="true" /><span>文件内容为空</span></div>}
+    <div className="file-preview__body" ref={surface} tabIndex={fileEdit ? 0 : undefined}>
+      {showSource && fileEdit ? <pre className="file-preview__code"><code>{content}</code></pre>
+        : content.trim() ? <Markdown complete theme={theme} mapSourceSelection={Boolean(fileEdit)}>{content}</Markdown>
+        : <div className="file-preview__placeholder"><FileText size={28} aria-hidden="true" /><span>文件内容为空</span></div>}
     </div>
+    <FileSelectionFeedback key={showSource ? "source" : "preview"} surface={surface} edit={fileEdit} resolveSelection={resolveSelection} />
   </div>;
 }
 
@@ -303,15 +320,23 @@ function CodePreview({
   content,
   kind,
   onCopyText,
+  fileEdit,
 }: {
   filename: string;
   content: string;
   kind: "code" | "text";
   onCopyText?: FilePreviewCopyHandler;
+  fileEdit?: FilePreviewEdit;
 }) {
   const { status, copy } = usePreviewCopy(content, filename, onCopyText);
   const lang = codeLanguage(filename);
   const highlighted = useMemo(() => highlightPreviewCode(lang, content), [lang, content]);
+  const surface = useRef<HTMLElement>(null);
+  const resolveSelection = useCallback((range: Range): FilePreviewSelection | null => {
+    if (!surface.current) return null;
+    const selected = textRange(surface.current, range);
+    return content.slice(selected.from, selected.to) === selected.text ? { kind, ...selected } : null;
+  }, [content, kind]);
   return (
     <div className="file-preview file-preview--code" data-preview-kind={kind}>
       <div className="file-preview__head">
@@ -330,8 +355,9 @@ function CodePreview({
       </div>
       <CopyFeedback status={status} />
       {content ? <pre className="file-preview__code">
-        <code>{highlighted}</code>
+        <code ref={surface} tabIndex={fileEdit ? 0 : undefined}>{highlighted}</code>
       </pre> : <div className="file-preview__placeholder"><FileText size={28} aria-hidden="true" /><span>文件内容为空</span></div>}
+      <FileSelectionFeedback surface={surface} edit={fileEdit} resolveSelection={resolveSelection} />
     </div>
   );
 }
@@ -385,7 +411,7 @@ function DocPreview({
       ) : !text.trim() ? (
         <div className="file-preview__placeholder" role="note"><FileText size={28} aria-hidden="true" /><span>未提取到可阅读的文本</span><span className="file-preview__detail">文档可能为空，或仅包含图片。请用系统应用查看原件。</span></div>
       ) : structured ? (
-        <><DocumentCanvas document={structured.document} />{structured.limitations.length > 0 && <p className="file-preview__detail">此预览未呈现{structured.limitations.join("、")}，完整排版请查看原件。</p>}</>
+        <><DocumentCanvas document={structured.document} word />{structured.limitations.length > 0 && <p className="file-preview__detail">此预览未呈现{structured.limitations.join("、")}，完整排版请查看原件。</p>}</>
       ) : kind === "sheet" && sheets && sheets.length > 0 ? (
         <div className="file-preview__doc-body">
           {sheets.map((s, si) => (

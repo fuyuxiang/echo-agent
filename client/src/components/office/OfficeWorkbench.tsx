@@ -1,9 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Copy, FileSpreadsheet, FileText, Maximize2, Minimize2, Minus, PanelLeft, Plus, Presentation, RotateCw, Search, Scan, X } from 'lucide-react';
 import { copyShareText } from '@/lib/share';
 import { floorDevicePixels, officeKind, OFFICE_LABELS, pdfRenderSize, searchExcerpt } from '@/lib/office-preview';
-import type { OfficeKind, OfficePreview } from '@/lib/office-preview';
+import type { OfficeKind, OfficePreview, SlideText } from '@/lib/office-preview';
+import { textRange, type FilePreviewEdit, type FilePreviewSelection } from '@/lib/file-preview-edit';
 import { loadOfficePreview } from '@/lib/office-preview-loaders';
 import { useDevicePixelRatio } from '@/lib/use-device-pixel-ratio';
 import { useModalFocus } from '@/lib/use-modal-focus';
@@ -12,6 +13,7 @@ import { FilePreviewMenu, type FilePreviewAction } from '../FilePreviewMenu';
 import { Select } from '../Select';
 import OfficePage from './OfficePage';
 import SpreadsheetCanvas from './SpreadsheetCanvas';
+import { FileSelectionFeedback } from '../FileSelectionFeedback';
 
 export interface OfficeWorkbenchProps {
   filename: string; content: string; path?: string; active?: boolean;
@@ -21,6 +23,8 @@ export interface OfficeWorkbenchProps {
   onCopyText?: FilePreviewCopyHandler; onReload?: () => void; sourceRevision?: string | number;
   reloadDisabled?: boolean;
   loadContent?: () => Promise<string>; fallback?: ReactNode; onSelectionText?: (text: string) => void;
+  fileEdit?: FilePreviewEdit;
+  editorPaperWidth?: number;
 }
 interface Match { page: number; excerpt: string; cell?: string; }
 const SEARCH_RESULT_LIMIT = 500;
@@ -82,7 +86,26 @@ function PageThumbnail({ model, index, selected, onSelect }: { model: OfficePrev
   </button>;
 }
 
-export default function OfficeWorkbench({ filename, content, path, active = true, fileActions = [], controls, notices, children, onCopyText, onReload, sourceRevision, loadContent, fallback, onSelectionText, embedded = false, compactHeader = false, reloadDisabled = false, hideCopyControl = false }: OfficeWorkbenchProps) {
+function SlideTextSelection({ text, edit, id }: { text: SlideText[]; edit: FilePreviewEdit; id: string }) {
+  const surface = useRef<HTMLElement>(null);
+  const resolveSelection = useCallback((range: Range): FilePreviewSelection | null => {
+    const paragraph = range.startContainer.parentElement?.closest<HTMLElement>('[data-slide-paragraph]');
+    if (!paragraph || !paragraph.contains(range.endContainer)) return null;
+    const index = Number(paragraph.dataset.slideParagraph);
+    const item = text[index];
+    if (!item) return null;
+    const selected = textRange(paragraph, range);
+    return item.text.slice(selected.from, selected.to) === selected.text
+      ? { ...selected, kind: 'slide', part: item.part, paragraph: item.paragraph }
+      : null;
+  }, [text]);
+  return <section className="office-slide-text" ref={surface} id={id} aria-label="当前幻灯片文字" tabIndex={0}>
+    {text.map((item, index) => <p key={item.paragraph} data-slide-paragraph={index}>{item.text}</p>)}
+    <FileSelectionFeedback surface={surface} edit={edit} resolveSelection={resolveSelection} />
+  </section>;
+}
+
+export default function OfficeWorkbench({ filename, content, path, active = true, fileActions = [], controls, notices, children, onCopyText, onReload, sourceRevision, loadContent, fallback, onSelectionText, embedded = false, compactHeader = false, reloadDisabled = false, hideCopyControl = false, fileEdit, editorPaperWidth = EDITOR_PAPER_WIDTH }: OfficeWorkbenchProps) {
   const kind = officeKind(filename) ?? 'docx';
   const [refresh, setRefresh] = useState(0);
   const customView = children != null;
@@ -93,14 +116,17 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   const [state, setState] = useState<{ identity: object; model?: OfficePreview; error?: string }>({ identity });
   const [page, setPage] = useState(0), [manualZoom, setManualZoom] = useState<number | null>(null);
   const [navigation, setNavigation] = useState(true), [expanded, setExpanded] = useState(false), [searchOpen, setSearchOpen] = useState(false);
+  const [selectSlideText, setSelectSlideText] = useState(false);
   const [query, setQuery] = useState(''), [matches, setMatches] = useState<Match[]>([]), [searching, setSearching] = useState(false), [searchError, setSearchError] = useState('');
   const [searchTruncated, setSearchTruncated] = useState(false);
   const [sheetTarget, setSheetTarget] = useState<{ page: number; address: string; request: number }>();
+  const [editedCell, setEditedCell] = useState<{ sheet: string; address: string; request: number }>();
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
   const [dimensions, setDimensions] = useState({ width: 900, height: 620, outerWidth: 900, outerHeight: 620, shell: 900 });
   const expandButton = useRef<HTMLButtonElement>(null);
   const navigationToggle = useRef<HTMLButtonElement>(null);
   const navigationId = useId();
+  const slideTextId = useId();
   const root = useModalFocus<HTMLDivElement>(expanded && active, () => setExpanded(false), undefined, () => expandButton.current);
   const viewport = useRef<HTMLDivElement>(null), searchInput = useRef<HTMLInputElement>(null);
   const ownerActive = useRef(active); ownerActive.current = active;
@@ -120,7 +146,8 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     })().catch(error => { if (!controller.signal.aborted) setState({ identity, error: String(error).replace(/^Error:\s*/, '') }); });
     return () => { controller.abort(); document?.dispose(); };
   }, [identity]);
-  useEffect(() => { setPage(0); setManualZoom(null); setQuery(''); setMatches([]); setSheetTarget(undefined); }, [filename, content]);
+  const readingContent = fileEdit ? undefined : content;
+  useEffect(() => { setPage(0); setManualZoom(null); setQuery(''); setMatches([]); setSheetTarget(undefined); setEditedCell(undefined); setSelectSlideText(false); }, [filename, readingContent]);
   useEffect(() => { setSheetTarget(undefined); }, [model]);
   useLayoutEffect(() => {
     const node = viewport.current, shell = root.current;
@@ -220,9 +247,9 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     paged = fitWidth === outerWidth && height === outerHeight
       ? outer : pagedLayout(kind, metadata, fitWidth, height, devicePixelRatio);
   }
-  const editorFit = Math.max(0.1, Math.min(1, (dimensions.width - 2 * PAGE_MARGIN) / EDITOR_PAPER_WIDTH));
+  const editorFit = Math.max(0.1, Math.min(1, (dimensions.width - 2 * PAGE_MARGIN) / editorPaperWidth));
   const zoom = manualZoom ?? (customView ? editorFit : paged?.zoom ?? (kind === 'sheet' ? sheetFit : 1));
-  const editorPaperStyle = { '--document-paper-width': `${EDITOR_PAPER_WIDTH}px`, '--document-paper-zoom': zoom,
+  const editorPaperStyle = { '--document-paper-width': `${editorPaperWidth}px`, '--document-paper-zoom': zoom,
     '--document-badge-zoom': 1 / zoom } as React.CSSProperties;
   const pageWidth = paged?.pageWidth ?? (metadata ? metadata.width * zoom : 0);
   const pageHeight = paged?.pageHeight ?? (metadata ? metadata.height * zoom : 0);
@@ -254,6 +281,15 @@ export default function OfficeWorkbench({ filename, content, path, active = true
   const Icon = kind === 'pptx' ? Presentation : kind === 'sheet' ? FileSpreadsheet : FileText;
   const title = filename.split(/[\\/]/).pop() || filename;
   const showNavigation = navigation && !customView && (model || searchOpen);
+  const slideText = fileEdit && model?.kind === 'pptx' ? model.pages[page]?.slideText : undefined;
+  const sheetEdit: FilePreviewEdit | undefined = fileEdit && kind === 'sheet' ? {
+    ...fileEdit,
+    submit: async (selection, instruction) => {
+      await fileEdit.submit(selection, instruction);
+      if (selection.kind === 'sheet') setEditedCell({ sheet: selection.sheet, address: selection.address, request: Date.now() });
+    },
+  } : undefined;
+  const cellTarget = sheetTarget?.page === page ? sheetTarget : editedCell?.sheet === sheet?.name ? editedCell : undefined;
   const showFileHeader = (!embedded && !compactHeader) || expanded;
   const reload = () => onReload ? onReload() : setRefresh(value => value + 1);
   const selectNavigationPage = (index: number) => {
@@ -284,7 +320,7 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     }}>
     {showFileHeader && <header className="office-workbench__header">
       <span className="office-workbench__file-icon"><Icon size={19} aria-hidden /></span>
-      <div className="office-workbench__file"><strong title={path || filename}>{title}</strong>{!customView && <span>{OFFICE_LABELS[kind]}{controls ? '' : ' · 只读预览'}</span>}</div>
+      <div className="office-workbench__file"><strong title={path || filename}>{title}</strong>{!customView && <span>{OFFICE_LABELS[kind]}{controls || fileEdit ? '' : ' · 只读预览'}</span>}</div>
       <div className="office-workbench__file-actions">
         {editorZoom}
         {fileMenu}
@@ -299,6 +335,8 @@ export default function OfficeWorkbench({ filename, content, path, active = true
         <span className="office-workbench__separator" /><button type="button" aria-label="搜索文档" title="搜索文档" aria-pressed={searchOpen} onClick={() => { setSearchOpen(value => !value); setNavigation(true); }}><Search size={16} /></button>
         {!controls && !hideCopyControl && <button type="button" aria-label="复制文档文本" title="复制文本" disabled={!model || copyStatus === 'copying'} onClick={() => void copy()}><Copy size={16} /></button>}</>}
       {controls && <div className="office-workbench__controls">{controls}</div>}
+      {Boolean(slideText?.length) && <button type="button" aria-pressed={selectSlideText} aria-controls={selectSlideText ? slideTextId : undefined}
+        onClick={() => setSelectSlideText(value => !value)}><FileText size={15} aria-hidden />选择幻灯片文字</button>}
       <span className="office-workbench__toolbar-spacer" />
       <span className="office-workbench__copy-status" role="status">{copyStatus === 'copying' ? '正在复制…' : copyStatus === 'copied' ? '已复制文本' : copyStatus === 'failed' ? '复制失败，请重试' : ''}</span>
       {!showFileHeader && <>{editorZoom}{compactHeader && fileMenu}{fullscreenButton}</>}
@@ -317,8 +355,11 @@ export default function OfficeWorkbench({ filename, content, path, active = true
       <main className={`office-workbench__viewport${stableGutter ? ' office-workbench__viewport--stable-gutter' : ''}`} ref={viewport} aria-label="文档画布">
         {customView ? <div className="office-workbench__custom" style={editorPaperStyle}>{children}</div> : error ? <div className="office-workbench__empty" role="alert"><FileText size={30} /><strong>暂时无法显示版式预览</strong><p>{error}</p><button type="button" onClick={reload}>重试预览</button>{fallback && <details><summary>查看可读取的内容</summary>{fallback}</details>}</div>
           : !model ? <div className="office-workbench__empty" role="status"><span className="office-workbench__spinner" /><strong>正在打开{OFFICE_LABELS[kind]}…</strong><p>正在读取页面与原始格式</p></div>
-          : model.kind === 'sheet' && model.sheets ? <SpreadsheetCanvas key={page} sheet={model.sheets[page]} zoom={zoom} target={sheetTarget?.page === page ? sheetTarget : undefined} />
-          : metadata ? <div className="office-workbench__stage" style={compactMargins ? { paddingInline: 0 } : undefined}><OfficePage model={model} index={page} width={pageWidth} height={pageHeight} onEscape={() => setExpanded(false)} onSelectionText={onSelectionText} /></div> : null}
+          : model.kind === 'sheet' && model.sheets ? <SpreadsheetCanvas key={page} sheet={model.sheets[page]} zoom={zoom} target={cellTarget} fileEdit={sheetEdit} />
+          : metadata ? <div className={`office-workbench__stage${selectSlideText && slideText?.length ? ' office-workbench__stage--text' : ''}`} style={compactMargins ? { paddingInline: 0 } : undefined}>
+            {selectSlideText && slideText?.length && fileEdit ? <SlideTextSelection text={slideText} edit={fileEdit} id={slideTextId} /> : null}
+            <OfficePage model={model} index={page} width={pageWidth} height={pageHeight} onEscape={() => setExpanded(false)} onSelectionText={onSelectionText} />
+          </div> : null}
       </main>
     </div>
     {model?.kind === 'sheet' && <div className="office-workbench__sheet-tabs" role="tablist" aria-label="工作表">{model.pages.map((sheet, i) => <button type="button" key={i} role="tab" aria-selected={page === i} onClick={() => changePage(i)}>{sheet.label}</button>)}</div>}

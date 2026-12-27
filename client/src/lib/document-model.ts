@@ -1,4 +1,5 @@
 import { lexDocumentMarkdown } from "./document-markdown";
+import { normalizeWordLayout, normalizeWordParagraph, normalizeWordText } from "./word-layout";
 
 export interface DocumentNode {
   type: string;
@@ -10,7 +11,7 @@ export interface DocumentNode {
 export const EMPTY_DOCUMENT: DocumentNode = { type: "doc", content: [{ type: "paragraph" }] };
 const BLOCKS = new Set(["paragraph", "heading", "bulletList", "orderedList", "blockquote", "codeBlock", "horizontalRule", "table"]);
 const INLINE = new Set(["text", "hardBreak"]);
-const MARKS = new Set(["bold", "italic", "underline", "strike", "code", "link"]);
+const MARKS = new Set(["bold", "italic", "underline", "strike", "code", "link", "wordTextStyle"]);
 const documentLink = (href: string) => /^(https?:\/\/|mailto:)/i.test(href) && href.length <= 2048;
 export function normalizeDocument(value: unknown): DocumentNode {
   let count = 0, size = 0;
@@ -27,8 +28,16 @@ export function normalizeDocument(value: unknown): DocumentNode {
     if (!allowed) throw new Error(`不支持的文档节点：${type}`);
     const node: DocumentNode = { type };
     const attrs = input.attrs ?? {};
+    if (type === "doc") {
+      const wordLayout = normalizeWordLayout(attrs.wordLayout);
+      if (Object.keys(wordLayout).length) node.attrs = { wordLayout };
+    }
     if (type === "heading") node.attrs = { level: Math.min(3, Math.max(1, Number(attrs.level) || 1)) };
     if (["paragraph", "heading"].includes(type) && ["left", "center", "right", "justify"].includes(String(attrs.textAlign))) node.attrs = { ...node.attrs, textAlign: attrs.textAlign };
+    if (type === "paragraph" || type === "heading") {
+      const wordFormat = normalizeWordParagraph(attrs.wordFormat);
+      if (Object.keys(wordFormat).length) node.attrs = { ...node.attrs, wordFormat };
+    }
     if (type === "orderedList") node.attrs = { start: Math.max(1, Math.min(100000, Number(attrs.start) || 1)) };
     if (type === "tableCell" || type === "tableHeader") {
       const colspan = Number(attrs.colspan ?? 1), rowspan = Number(attrs.rowspan ?? 1);
@@ -42,6 +51,7 @@ export function normalizeDocument(value: unknown): DocumentNode {
       node.text = input.text;
       node.marks = (input.marks ?? []).map(mark => {
         if (!MARKS.has(mark.type)) throw new Error(`不支持的文字格式：${mark.type}`);
+        if (mark.type === "wordTextStyle") return { type: mark.type, attrs: normalizeWordText(mark.attrs) };
         if (mark.type !== "link") return { type: mark.type };
         const href = String(mark.attrs?.href ?? "");
         if (!documentLink(href)) throw new Error("文档链接无效");

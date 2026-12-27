@@ -1276,6 +1276,7 @@ pub fn run() {
             document_workspace::document_workspace_open,
             document_workspace::document_workspace_save,
             document_workspace::document_workspace_rewrite,
+            document_workspace::file_preview_edit::file_preview_rewrite,
             document_workspace::document_workspace_publish,
             document_workspace::document_workspace_import,
             document_workspace::document_workspace_restore,

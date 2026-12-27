@@ -69,6 +69,17 @@ fn record_at(
     title: &str,
     pending: bool,
 ) -> Result<(), String> {
+    record_revision_at(home, session, receipt, title, pending, None)
+}
+
+fn record_revision_at(
+    home: &Path,
+    session: &str,
+    receipt: DocumentExportReceipt,
+    title: &str,
+    pending: bool,
+    previous_sha256: Option<&str>,
+) -> Result<(), String> {
     let deleted = WRITES.lock().map_err(|_| "成果存储锁已损坏")?;
     if deleted.contains(&(home.to_owned(), session.to_owned())) {
         return Ok(());
@@ -87,13 +98,15 @@ fn record_at(
         .iter()
         .find(|e| {
             receipt_path(&e.receipt.path) == receipt_path(&receipt.path)
-                && e.receipt.sha256 == receipt.sha256
+                && e.receipt.sha256 == previous_sha256.unwrap_or(&receipt.sha256)
         })
         .map(|e| (e.request_key.clone(), e.request_digest.clone()))
         .unwrap_or_default();
     entries.retain(|entry| {
         receipt_path(&entry.receipt.path) != receipt_path(&receipt.path)
-            || (pending && !entry.pending)
+            || (pending
+                && !entry.pending
+                && previous_sha256.is_none_or(|previous| entry.receipt.sha256 == previous))
     });
     entries.push(SessionExport {
         receipt,
@@ -221,6 +234,39 @@ pub(crate) fn stage(
         title,
         true,
     )
+}
+
+pub(crate) fn stage_preview_edit(
+    session: &str,
+    path: &Path,
+    expected_sha256: &str,
+    format: &str,
+    content: &[u8],
+) -> Result<Option<DocumentExportReceipt>, String> {
+    let home = crate::paths::echo_agent_home_dir();
+    let entries = read_at(&home, session)?;
+    let canonical = dunce::simplified(path);
+    let Some(entry) = entries.iter().rev().find(|entry| {
+        receipt_path(&entry.receipt.path) == canonical && entry.receipt.sha256 == expected_sha256
+    }) else {
+        return Ok(None);
+    };
+    let receipt = DocumentExportReceipt {
+        path: canonical.to_string_lossy().into_owned(),
+        format: format.into(),
+        byte_size: content.len() as u64,
+        sha256: hex::encode(Sha256::digest(content)),
+        editable_source_warning: None,
+    };
+    record_revision_at(
+        &home,
+        session,
+        receipt.clone(),
+        &entry.title,
+        true,
+        Some(expected_sha256),
+    )?;
+    Ok(Some(receipt))
 }
 
 fn staged_receipt_matches(receipt: &DocumentExportReceipt) -> bool {
@@ -423,6 +469,24 @@ pub async fn session_export_authorize(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         {
             return Ok((entry.receipt, true, false));
+        }
+        if matches!(entry.receipt.format.as_str(), "xlsx" | "pptx")
+            && !staged_receipt_matches(&entry.receipt)
+        {
+            // A still-open preview can have the receipt from before a native edit.
+            // Only another verified version in the same session ledger can replace it.
+            if let Some(current) =
+                read_at(&lookup_home, &owner)?
+                    .into_iter()
+                    .rev()
+                    .find(|candidate| {
+                        receipt_path(&candidate.receipt.path) == receipt_path(&entry.receipt.path)
+                            && candidate.receipt.format == entry.receipt.format
+                            && staged_receipt_matches(&candidate.receipt)
+                    })
+            {
+                return Ok((current.receipt, false, current.pending));
+            }
         }
         verify_receipt(entry.receipt).map(|receipt| (receipt, false, entry.pending))
     })
