@@ -34,6 +34,13 @@ try{
     await page.getByRole('region', {name:/文档工作台/}).getByRole('button',{name:'更多文件操作',exact:true}).click();
     await page.getByRole('menuitem',{name:label,exact:true}).click();
   };
+  const markdownCopy = page.getByRole('menuitem', {name:'创建可编辑副本', exact:true});
+  const openMarkdownMenu = async () => {
+    if (!await markdownCopy.isVisible()) {
+      await page.getByRole('toolbar', {name:'文件查看工具'}).getByRole('button', {name:'更多文件操作'}).click();
+    }
+    await markdownCopy.waitFor();
+  };
   const waitForSync = text => page.waitForFunction(value => Object.values(window.documentReview.records).some(record =>
     record.revision === record.exportedRevision && JSON.stringify(record.document).includes(value)), text);
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review`);
@@ -126,7 +133,16 @@ try{
   await waitForSync('11:00');
   for(const scenario of ['markdown','markdown-simple']){
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?scenario=${scenario}`);
-    const create=page.getByRole('button',{name:'创建可编辑副本',exact:true});await create.waitFor();
+    const toolbar=page.getByRole('toolbar',{name:'文件查看工具'});
+    await toolbar.waitFor();
+    assert.equal(await page.getByRole('button',{name:'创建可编辑副本',exact:true}).count(),0);
+    assert.equal(await page.locator('.document-workbench__actions, .document-workbench__footnote, .file-preview__name').count(),0);
+    assert.equal(await toolbar.getByRole('button',{name:'复制 Markdown 内容',exact:true}).count(),1);
+    await toolbar.getByRole('button',{name:'查看源码',exact:true}).click();
+    assert((await page.locator('.file-preview__body pre').innerText()).startsWith('# '));
+    await toolbar.getByRole('button',{name:'查看预览',exact:true}).click();
+    await openMarkdownMenu();
+    const create=markdownCopy;
     if(scenario==='markdown'){
       await page.getByRole('button',{name:'放大预览：架构示意',exact:true}).waitFor();
       await page.locator('.katex').first().waitFor();
@@ -140,7 +156,8 @@ try{
     }
   }
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?scenario=markdown-simple`);
-  const staleCopy=page.getByRole('button',{name:'创建可编辑副本',exact:true});
+  await openMarkdownMenu();
+  const staleCopy=markdownCopy;
   await staleCopy.and(page.locator('button:enabled')).waitFor();
   await page.evaluate(() => {
     window.documentReview.failOpen = true;
@@ -154,16 +171,34 @@ try{
   await page.evaluate(() => { window.documentReview.failOpen = false; });
   await editingFailure.getByRole('button', { name: '重试加载编辑工作区', exact: true }).click();
   await editingFailure.waitFor({ state: 'hidden' });
+  await openMarkdownMenu();
   assert(await staleCopy.isEnabled());
   await page.evaluate(()=>window.documentReview.replaceMarkdown('# 外部已更新\n\n这里是重新读取后的内容。'));
   await staleCopy.click();
   await page.getByRole('alert').filter({hasText:'原文件已变化'}).waitFor();
+  await openMarkdownMenu();
   assert(await staleCopy.isDisabled());
+  await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'重新读取文件',exact:true}).click();
   await page.getByText('这里是重新读取后的内容。',{exact:true}).waitFor();
+  await openMarkdownMenu();
   await staleCopy.click();
   await editor.waitFor();
   await editor.getByText('这里是重新读取后的内容。',{exact:true}).waitFor();
+  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?scenario=markdown-selection`);
+  const markdownBody=page.locator('.file-preview__body');
+  await markdownBody.locator('strong [data-markdown-source]').filter({hasText:'保留格式'}).evaluate(span=>{
+    const text=span.firstChild;
+    if (!text || text.nodeType!==Node.TEXT_NODE) throw new Error('Missing mapped text node');
+    window.getSelection().setBaseAndExtent(text,0,text,text.textContent.length);
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+  await page.getByRole('button',{name:'帮我修改',exact:true}).click();
+  await page.getByRole('textbox',{name:'修改意见',exact:true}).fill('格式保留');
+  await page.getByRole('button',{name:'应用选区修改',exact:true}).click();
+  await markdownBody.locator('strong').filter({hasText:'格式保留'}).waitFor();
+  assert.equal(await page.evaluate(()=>window.documentReview.calls.filter(call=>call.command==='inline_file_feedback').length),1);
+  await page.screenshot({path:join(output,'markdown-preview.png')});
   for(const [label,format] of [['Word','docx'],['PDF','pdf']]) {
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?scenario=missing-source`);
     await page.getByText('原件缺失 · 已恢复编辑稿 · 版本 2',{exact:true}).waitFor();

@@ -268,39 +268,26 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   const status=sourceMissing ? `原件缺失 · 已恢复编辑稿${record ? ` · 版本 ${record.revision}` : ''}` : documentStatus(state);
   const retryRead=state.failure==='read'||!state.record;
   const editingWorkspaceUnavailable=!record && state.phase==='error';
-  const copyHint=initial?.limitations.length
-    ? `此文件包含${initial.limitations.join('、')}，暂不能完整转换为可编辑 Word 副本。${markdown?'可继续阅读原文，或让 Agent 根据原文件另行整理。':'可继续在此查看原件版式；修改复杂内容请用系统应用。'}`
-    : editingWorkspaceUnavailable || stalePreview ? undefined : '创建可编辑副本后可调整文字和表格，原文件会保留。';
-  if(!model && sourceMissing)return <div className="document-workbench">
-    {state.phase==='loading' ? <p role="status">正在读取已恢复的编辑稿…</p> : <p role="alert">{state.message || '原文件已移动或删除，没有可打开的已保存编辑稿。'}</p>}
-    {state.phase!=='loading' && onReload && <button type="button" onClick={onReload}>重新检查原件</button>}
-  </div>;
-  if(!model)return <section className="document-workbench document-workbench--unified" aria-label="文档工作区"><OfficeWorkbench filename={path.split(/[\\/]/).pop() ?? path} path={path} content={content ?? ''} active={active} compactHeader={compactHeader} fileActions={previewActions} onReload={onReload}
-    notices={<p className="document-workbench__hint">此文档暂不支持内容编辑，可继续查看原件版式。</p>}/></section>;
-  const workbenchActions = (
-    <div className="document-workbench__actions">
-      <span className="document-workbench__status" role="status">{status}</span>
-      {record ? <>
-        {!sourceMissing && <>
-          <button type="button" disabled={locked} aria-pressed={editing} onClick={()=>setEditing(value=>!value)}>{editing?<Check size={14}/>:<Pencil size={14}/>}{editing?'完成编辑':'编辑'}</button>
-          {onAskAgent && <button type="button" disabled={locked||agentDisabled||state.phase==='conflict'} onMouseDown={event=>event.preventDefault()} onClick={()=>void askAgent()}><Sparkles size={14}/>让 Agent 修改{selection.current?'选中内容':''}</button>}
-          <button type="button" disabled={locked||state.publishing||state.phase==='conflict'||record.externalChange} onClick={()=>void run(()=>session.publish())}>{state.syncError?'重试更新 Word':'保存到 Word'}</button>
-        </>}
-        <ActionMenu busy={locked||state.phase==='conflict'} label="导出文档" menuLabel="文档导出格式" menuZIndex="var(--echo-layer-dialog-popover)" trigger={<Download size={15}/>}>
-          {({close})=><>{(['docx','pdf'] as const).map(format=><button type="button" role="menuitem" disabled={locked||state.phase==='conflict'} className="topbar-actions__item" key={format} onClick={()=>{close(true);void exportDocument(format);}}>另存为 {format==='docx'?'Word':'PDF'}</button>)}</>}
-        </ActionMenu>
-        <button type="button" aria-label="文档修改历史" aria-expanded={showHistory} onClick={()=>setShowHistory(value=>!value)}><History size={15}/></button>
-      </> : <button type="button" disabled={locked||state.phase==='loading'||editingWorkspaceUnavailable||Boolean(initial?.limitations.length)||stalePreview||!state.opened} aria-describedby={initial?.limitations.length?limitationsId:undefined} onClick={()=>void createCopy()}><Pencil size={14}/>{state.operation==='copy'?'正在创建副本…':'创建可编辑副本'}</button>}
-      <button type="button" aria-label="复制文本" onClick={()=>{if(!active)return;const epoch=viewEpoch.current;void copyShareText(markdown&&!record&&content!==undefined?content:documentText(model)).then(ok=>{if(actions.mounted && viewEpoch.current===epoch)onToast?.(ok?'已复制文件内容':'复制失败');});}}><Copy size={14}/></button>
-    </div>
-  );
+  const copyHint = initial?.limitations.length
+    ? `此文件包含${initial.limitations.join('、')}，暂不能完整转换为可编辑 Word 副本。`
+    : !model && markdown && !sourceMissing ? '当前内容无法转换为可编辑 Word 副本。' : undefined;
+  const copyDisabled = !model || locked || state.phase === 'loading' || editingWorkspaceUnavailable
+    || Boolean(initial?.limitations.length) || stalePreview || !state.opened;
+  const copyAction: FilePreviewAction = {
+    label: '创建可编辑副本',
+    icon: Pencil,
+    disabled: copyDisabled,
+    describedBy: copyHint ? limitationsId : undefined,
+    onSelect: () => void createCopy(),
+  };
+  const filename = path.split(/[\\/]/).pop() ?? path;
   const workbenchNotices = <>
     {!markdown && !sourceMissing && state.operation==='restore' && <p role="status" className="document-workbench__hint">正在恢复历史版本…</p>}
     {sourceMissing && <div className="document-workbench__notice">
       <p>当前显示已保存的编辑稿。可另存为 Word 或 PDF，原路径不会被写入。</p>
       {onReload && <button type="button" disabled={locked} onClick={onReload}>重新检查原件</button>}
     </div>}
-    {!record && copyHint && <p id={limitationsId} className="document-workbench__hint">{copyHint}</p>}
+    {!record && !sourceMissing && copyHint && <p id={limitationsId} className="document-workbench__hint">{copyHint}</p>}
     {!record && stalePreview && <div className="document-workbench__notice" role="alert">
       <p>原文件已变化或预览未包含完整内容，请重新读取后再创建副本。</p>
       {onReload && <button type="button" onClick={onReload}>重新读取文件</button>}
@@ -330,6 +317,41 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
       })}
     </div>}
   </>;
+  if (markdown && !sourceMissing && !record && content !== undefined) {
+    const fileActions = [...(previewActions ?? []), copyAction];
+    if (onReload) fileActions.push({ label: '重新读取文件', icon: RotateCw, onSelect: onReload, disabled: locked });
+    return <section className="document-workbench document-workbench--markdown-preview" aria-label="文档工作区">
+      <FilePreview filename={filename} path={path} content={content} compactHeader fileEdit={fileEdit}
+        fileActions={fileActions}
+        notices={<>
+          {state.operation === 'copy' && <p className="document-workbench__hint" role="status">正在创建副本…</p>}
+          {workbenchNotices}
+        </>} />
+    </section>;
+  }
+  if(!model && sourceMissing)return <div className="document-workbench">
+    {state.phase==='loading' ? <p role="status">正在读取已恢复的编辑稿…</p> : <p role="alert">{state.message || '原文件已移动或删除，没有可打开的已保存编辑稿。'}</p>}
+    {state.phase!=='loading' && onReload && <button type="button" onClick={onReload}>重新检查原件</button>}
+  </div>;
+  if(!model)return <section className="document-workbench document-workbench--unified" aria-label="文档工作区"><OfficeWorkbench filename={filename} path={path} content={content ?? ''} active={active} compactHeader={compactHeader} fileActions={previewActions} onReload={onReload}
+    notices={<p className="document-workbench__hint">此文档暂不支持内容编辑，可继续查看原件版式。</p>}/></section>;
+  const workbenchActions = (
+    <div className="document-workbench__actions">
+      <span className="document-workbench__status" role="status">{status}</span>
+      {record ? <>
+        {!sourceMissing && <>
+          <button type="button" disabled={locked} aria-pressed={editing} onClick={()=>setEditing(value=>!value)}>{editing?<Check size={14}/>:<Pencil size={14}/>}{editing?'完成编辑':'编辑'}</button>
+          {onAskAgent && <button type="button" disabled={locked||agentDisabled||state.phase==='conflict'} onMouseDown={event=>event.preventDefault()} onClick={()=>void askAgent()}><Sparkles size={14}/>让 Agent 修改{selection.current?'选中内容':''}</button>}
+          <button type="button" disabled={locked||state.publishing||state.phase==='conflict'||record.externalChange} onClick={()=>void run(()=>session.publish())}>{state.syncError?'重试更新 Word':'保存到 Word'}</button>
+        </>}
+        <ActionMenu busy={locked||state.phase==='conflict'} label="导出文档" menuLabel="文档导出格式" menuZIndex="var(--echo-layer-dialog-popover)" trigger={<Download size={15}/>}>
+          {({close})=><>{(['docx','pdf'] as const).map(format=><button type="button" role="menuitem" disabled={locked||state.phase==='conflict'} className="topbar-actions__item" key={format} onClick={()=>{close(true);void exportDocument(format);}}>另存为 {format==='docx'?'Word':'PDF'}</button>)}</>}
+        </ActionMenu>
+        <button type="button" aria-label="文档修改历史" aria-expanded={showHistory} onClick={()=>setShowHistory(value=>!value)}><History size={15}/></button>
+      </> : null}
+      <button type="button" aria-label="复制文本" onClick={()=>{if(!active)return;const epoch=viewEpoch.current;void copyShareText(documentText(model)).then(ok=>{if(actions.mounted && viewEpoch.current===epoch)onToast?.(ok?'已复制文件内容':'复制失败');});}}><Copy size={14}/></button>
+    </div>
+  );
   const editingCanvas = <>
     {editingDocument && editor && (markdown || showFormat) && <fieldset disabled={!writable} className="document-workbench__format" role="toolbar" aria-label="文档格式">
       <Select density="compact" aria-label="段落样式" value={editor.isActive('heading',{level:1})?'1':editor.isActive('heading',{level:2})?'2':editor.isActive('heading',{level:3})?'3':'0'} onChange={event=>{const level=Number(event.target.value);if(level)editor.chain().focus().toggleHeading({level:level as 1|2|3}).run();else editor.chain().focus().setParagraph().run();}}><option value="0">正文</option><option value="1">标题 1</option><option value="2">标题 2</option><option value="3">标题 3</option></Select>
@@ -352,13 +374,13 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
       </ActionMenu>}
     </fieldset>}
     <div className="document-workbench__canvas" {...(!markdown && editingDocument ? wordPageAttributes(model) : {})} aria-busy={applying || undefined} onMouseUp={()=>{if(!editingDocument){const selected=window.getSelection();selection.current=selected?.anchorNode && selected.focusNode && selected.rangeCount && selected.getRangeAt(0).commonAncestorContainer.parentElement?.closest('.document-workbench__canvas')?selected.toString().slice(0,8000):'';transaction(value=>value+1);}}}>
-      {editingDocument?<EditorContent editor={editor}/>:markdown&&!record&&content!==undefined?<FilePreview filename={path.split(/[\\/]/).pop() ?? path} content={content} fileEdit={fileEdit}/>:<DocumentCanvas document={model} word={!markdown}/>}
+      {editingDocument?<EditorContent editor={editor}/>:<DocumentCanvas document={model} word={!markdown}/>}
     </div>
     {!markdown && editingDocument && editor && record && <DocumentSelectionFeedback editor={editor} active={active}
       documentId={record.path} revision={record.revision} highlight={agentHighlight}
       submittingDirectly={Boolean(inlineFeedback)} request={applying ? inlineRequest?.context : null}
       canComment={Boolean((inlineFeedback || onAskAgent) && !feedbackDisabled && !pendingFeedback?.comment && writable)} onSubmit={submitFeedback} />}
-    {(markdown || sourceMissing) && <small className="document-workbench__footnote">{markdown&&!state.record?(editingWorkspaceUnavailable?'当前显示 Markdown 原文。':'按 Markdown 原文阅读，创建可编辑副本不会修改原文件。'):'内容与基础格式实时呈现。Word 的分页和复杂排版以导出文件为准。'}</small>}
+    {sourceMissing && <small className="document-workbench__footnote">内容与基础格式实时呈现。Word 的分页和复杂排版以导出文件为准。</small>}
   </>;
   if (!markdown && content !== undefined && !sourceMissing) {
     const pendingDraft = state.hasUnsavedChanges || Boolean(record && record.revision !== record.exportedRevision);
@@ -371,12 +393,10 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
         { label: '另存为 Word', icon: Download, disabled: locked || state.phase==='conflict', onSelect: () => void exportDocument('docx') },
         { label: '另存为 PDF', icon: Download, disabled: locked || state.phase==='conflict', onSelect: () => void exportDocument('pdf') });
     } else {
-      fileActions.push({ label: '创建可编辑副本', icon: Pencil,
-        disabled: locked || state.phase==='loading' || editingWorkspaceUnavailable || Boolean(initial?.limitations.length) || stalePreview || !state.opened,
-        onSelect: () => void createCopy() });
+      fileActions.push(copyAction);
     }
     return <section className="document-workbench document-workbench--unified" aria-label="文档工作区">
-      <OfficeWorkbench filename={path.split(/[\\/]/).pop() ?? path} path={path} content={content} active={active} compactHeader={compactHeader}
+      <OfficeWorkbench filename={filename} path={path} content={content} active={active} compactHeader={compactHeader}
         notices={workbenchNotices} fileActions={fileActions} onReload={onReload} hideCopyControl
         editorPaperWidth={resolvedWordLayout(model).page.width * 4 / 3}
         reloadDisabled={locked || applying || state.hasUnsavedChanges}

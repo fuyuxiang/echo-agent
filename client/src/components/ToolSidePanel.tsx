@@ -1353,7 +1353,7 @@ function ArtifactFilePreview({
     } : undefined;
   return (
     <div className={`artifact-file-preview${office ? " artifact-file-preview--office" : ""}`}>
-      {!documentOpen && (!office || state.type !== "ready") && <div className="file-preview__bar workspace-file-actions">
+      {!documentOpen && state.type !== "ready" && <div className="file-preview__bar workspace-file-actions">
         <FilePreviewMenu fileKey={path} actions={state.type === "loading" || state.type === "unauthorized" ? originalActions
           : [...originalActions, { label: "重新读取文件", icon: RotateCw, onSelect: reloadPreview }]} />
       </div>}

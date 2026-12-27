@@ -20,9 +20,12 @@ try {
     try {
       await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?scenario=markdown-simple&theme=${theme}`, { waitUntil: 'networkidle' });
       await page.evaluate(async font => { const { applyFontSize } = await import('/src/lib/font-size.ts'); applyFontSize(font); }, font);
-      await page.getByRole('button', { name: '创建可编辑副本', exact: true }).waitFor();
+      const create = page.getByRole('menuitem', { name: '创建可编辑副本', exact: true });
+      const openFileMenu = () => page.getByRole('toolbar', { name: '文件查看工具' })
+        .getByRole('button', { name: '更多文件操作', exact: true }).click();
+      await openFileMenu();
       await page.evaluate(() => { window.documentReview.delayCopy = true; });
-      await page.getByRole('button', { name: '创建可编辑副本', exact: true }).click();
+      await create.click();
       await page.waitForFunction(() => typeof window.documentReview.releaseCopy === 'function');
       await page.getByRole('button', { name: '收起工作区', exact: true }).click();
       assert.equal(await page.locator('.document-workbench').count(), 1, 'Closing must retain the actual document component');
@@ -33,7 +36,7 @@ try {
       await page.screenshot({ path: join(output, `copy-closed-${theme}-${font}.png`) });
 
       await page.getByRole('button', { name: '打开文档工作区', exact: true }).click();
-      const create = page.getByRole('button', { name: '创建可编辑副本', exact: true });
+      await openFileMenu();
       await create.waitFor();
       assert.equal(await create.isEnabled(), true, 'Reopening must release the completed action lock');
       await page.evaluate(() => { window.documentReview.delayCopy = false; });

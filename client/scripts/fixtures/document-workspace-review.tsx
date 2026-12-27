@@ -13,7 +13,7 @@ document.documentElement.setAttribute("data-theme",new URLSearchParams(location.
 const scenario=new URLSearchParams(location.search).get('scenario');
 const missing=scenario==='missing-source';
 const path=missing?'/review/缺少原件.docx':scenario?.startsWith('markdown')?'/review/文档说明.md':scenario==='inline'?'/review/选区修改.docx':'/review/家庭亲子作息表.docx';
-let markdownContent=scenario==='markdown-simple'?'# 可编辑说明\n\n**保留格式**与普通段落。':'# 原文阅读\n\n![架构示意](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGHkAAAAASUVORK5CYII=)\n\n公式 $x^2+1$\n\n```mermaid\ngraph LR; A-->B\n```';
+let markdownContent=scenario==='markdown-simple'||scenario==='markdown-selection'?'# 可编辑说明\n\n**保留格式**与普通段落。':'# 原文阅读\n\n![架构示意](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGHkAAAAASUVORK5CYII=)\n\n公式 $x^2+1$\n\n```mermaid\ngraph LR; A-->B\n```';
 const initial:EditableDocument={id:'review-doc',sessionId:'document-review',path,title:'家庭亲子作息表',revision:1,exportedRevision:1,fileSha256:'a'.repeat(64),byteSize:100,document:markdownToDocument('# 家庭亲子作息表\n\n让每天的安排清晰、从容。\n\n| 时间 | 儿童安排 | 家长安排 |\n| --- | --- | --- |\n| 6:30 | 起床、洗漱 | 准备早餐 |\n| 7:00 | 早餐、整理书包 | 陪伴用餐 |'),history:[],actor:'生成文档',savedAt:Date.now()};
 const records:Record<string,EditableDocument>=JSON.parse(localStorage.getItem('document-review-records') ?? '{}');
 if(!scenario?.startsWith('markdown'))records[path]??=initial;
@@ -131,7 +131,14 @@ function Review(){
             resolve(true);
           };
         });
-      } } : null}>
+      } } : scenario==='markdown-selection' ? { request:null, running:false, send:async()=>false,
+        sendFile:async (file,preview,selection,instruction)=>{
+          if (file!==path || preview!==markdownContent || selection.kind!=='markdown'
+              || preview.slice(selection.from,selection.to)!==selection.text) throw new Error('Markdown 选区未对应原文件');
+          calls.push({command:'inline_file_feedback',args:{file,selection,instruction}});
+          markdownContent=preview.slice(0,selection.from)+instruction+preview.slice(selection.to);
+        },
+      } : null}>
       <ToolSidePanel open={panelOpen} mode="artifacts" artifacts={[artifact]} previewPath={artifact.path} previewRequestId={1} cwd="/review" sessionId="document-review"
         onClose={()=>setPanelOpen(false)} onSelectTool={()=>{}} onSelectArtifact={next=>{setArtifact(next);setPanelOpen(true);}} onOpenArtifacts={()=>{}} onToast={setToast} onEditDocument={next=>{setContext(next);if(!next.comment)setPanelOpen(false);Object.assign(window,{documentEditContext:next});}}/>
       </inlineContext.Provider>

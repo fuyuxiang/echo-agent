@@ -16,7 +16,11 @@ vi.mock("@/lib/artifact-catalog", async importOriginal => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
 // These tests concern host callbacks after navigation, not the editor engine.
-vi.mock("@tiptap/react", () => ({ useEditor: () => null, EditorContent: () => null }));
+vi.mock("@tiptap/react", async importOriginal => ({
+  ...await importOriginal<typeof import("@tiptap/react")>(),
+  useEditor: () => null,
+  EditorContent: () => null,
+}));
 
 import DocumentWorkbench from "../DocumentWorkbench";
 import { ToolSidePanel } from "../ToolSidePanel";
@@ -45,6 +49,13 @@ function sessionFor(current: EditableDocument | null = null) {
     copy: vi.fn(), flush: vi.fn(), publish: vi.fn(), export: vi.fn() };
   mocks.session.mockReturnValue(session);
   return session;
+}
+
+function copyMenuItem() {
+  if (!screen.queryByRole("menu", { name: "文件操作" })) {
+    fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
+  }
+  return screen.getByRole("menuitem", { name: "创建可编辑副本" });
 }
 
 function missingFilePanelProps() {
@@ -167,7 +178,7 @@ describe("document actions after navigation", () => {
     sessionFor().copy.mockReturnValue(pending.promise);
     const open = vi.fn(), toast = vi.fn();
     const view = render(<DocumentWorkbench {...base} onOpenArtifact={open} onToast={toast} />);
-    fireEvent.click(screen.getByRole("button", { name: "创建可编辑副本" }));
+    fireEvent.click(copyMenuItem());
     view.unmount();
     render(<DocumentWorkbench {...base} sessionId="task-b" path="/work/任务二.md" onOpenArtifact={open} onToast={toast} />);
     await act(async () => { pending.resolve(record); });
@@ -202,7 +213,8 @@ describe("document actions after navigation", () => {
     sessionFor().copy.mockResolvedValue(record);
     const open = vi.fn(), toast = vi.fn();
     render(<DocumentWorkbench {...base} onOpenArtifact={open} onToast={toast} />);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "创建可编辑副本" })); });
+    const copy = copyMenuItem();
+    await act(async () => { fireEvent.click(copy); });
     expect(open).toHaveBeenCalledOnce();
     expect(toast).toHaveBeenCalledWith("已创建可编辑副本，原件已保留");
   });
@@ -217,20 +229,22 @@ describe("document actions after navigation", () => {
     });
     const open = vi.fn(), toast = vi.fn();
     const view = render(<DocumentWorkbench {...base} active onOpenArtifact={open} onToast={toast} />);
-    fireEvent.click(screen.getByRole("button", { name: "创建可编辑副本" }));
+    fireEvent.click(copyMenuItem());
     view.rerender(<DocumentWorkbench {...base} active={false} onOpenArtifact={open} onToast={toast} />);
     if (reopen) {
       view.rerender(<DocumentWorkbench {...base} active onOpenArtifact={open} onToast={toast} />);
-      expect(screen.getByRole("button", { name: "正在创建副本…" })).toBeDisabled();
+      expect(screen.getByRole("status")).toHaveTextContent("正在创建副本…");
+      expect(copyMenuItem()).toBeDisabled();
     }
     await act(async () => { pending.resolve(record); });
     expect(mocks.register).toHaveBeenCalledWith(expect.objectContaining({ path: record.path }), "task-a", record.title, "/work");
     expect(open).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
     view.rerender(<DocumentWorkbench {...base} active onOpenArtifact={open} onToast={toast} />);
-    expect(screen.getByRole("button", { name: "创建可编辑副本" })).toBeEnabled();
+    const copy = copyMenuItem();
+    expect(copy).toBeEnabled();
     session.copy.mockResolvedValue(record);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "创建可编辑副本" })); });
+    await act(async () => { fireEvent.click(copy); });
     expect(open).toHaveBeenCalledOnce();
   });
 
@@ -269,7 +283,12 @@ describe("document actions after navigation", () => {
       artifacts: [{ id: base.path, path: base.path, kind: "file", title: "原文", toolCallId: "", status: "completed" as const }],
       onClose: vi.fn(), onSelectTool: vi.fn(), onSelectArtifact: open, onOpenArtifacts: vi.fn(), onToast: toast };
     const view = render(<ToolSidePanel {...props} />);
-    fireEvent.click(await screen.findByRole("button", { name: "创建可编辑副本" }));
+    await screen.findByRole("toolbar", { name: "文件查看工具" });
+    expect(screen.queryByRole("button", { name: "创建可编辑副本" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText(/按 Markdown 原文阅读|创建可编辑副本后可调整/)).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /复制.*内容/ })).toHaveLength(1);
+    fireEvent.click(copyMenuItem());
     const documentView = view.container.querySelector(".document-workbench");
     view.rerender(<ToolSidePanel {...props} open={false} />);
     expect(view.container.querySelector(".document-workbench")).toBe(documentView);
@@ -278,7 +297,7 @@ describe("document actions after navigation", () => {
     expect(open).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
     view.rerender(<ToolSidePanel {...props} />);
-    expect(screen.getByRole("button", { name: "创建可编辑副本" })).toBeEnabled();
+    expect(copyMenuItem()).toBeEnabled();
   });
 
   it.each(["Word", "PDF"])("keeps a late %s export without navigating or toasting a reopened view", async format => {
@@ -338,13 +357,12 @@ describe("document actions after navigation", () => {
   it("keeps the original readable and restores copy after the editing workspace reconnects", async () => {
     const session = sessionFor();
     render(<DocumentWorkbench {...base} />);
-    const copy = screen.getByRole("button", { name: "创建可编辑副本" });
+    const copy = copyMenuItem();
     expect(copy).toBeEnabled();
     act(() => session.update({ phase: "error", failure: "read", message: "文档编辑能力暂不可用" }));
     expect(screen.getByRole("heading", { name: "原文" })).toBeVisible();
-    expect(screen.getByRole("status")).toHaveTextContent("原件内容预览 · 编辑工作区不可用");
+    expect(screen.getByRole("alert")).toHaveTextContent("文档编辑能力暂不可用");
     expect(copy).toBeDisabled();
-    expect(screen.queryByText("创建可编辑副本后可调整文字和表格，原文件会保留。")).not.toBeInTheDocument();
     expect(screen.getByText("仍可阅读和复制原件内容。")).toBeVisible();
     const recovery = deferred<void>();
     session.refresh.mockImplementationOnce(async () => {
@@ -352,11 +370,10 @@ describe("document actions after navigation", () => {
       session.update({ phase: "ready", failure: null, message: "" });
     });
     fireEvent.click(screen.getByRole("button", { name: "重试加载编辑工作区" }));
-    expect(copy).toBeDisabled();
-    expect(copy).toHaveAccessibleName("创建可编辑副本");
+    expect(copyMenuItem()).toBeDisabled();
     await act(async () => recovery.resolve());
     expect(session.refresh).toHaveBeenCalledTimes(2);
-    expect(copy).toBeEnabled();
+    expect(copyMenuItem()).toBeEnabled();
     expect(screen.queryByRole("button", { name: "重试加载编辑工作区" })).not.toBeInTheDocument();
   });
 });
@@ -366,7 +383,8 @@ it("截断 Markdown 只能预览，原件变化要求重新读取后才能转换
   source.copy.mockRejectedValueOnce(new Error("DOCUMENT_EXTERNAL_CHANGE:原文件已变化"));
   const reload = vi.fn();
   const view = render(<DocumentWorkbench {...base} onReload={reload} />);
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "创建可编辑副本" })));
+  const copy = copyMenuItem();
+  await act(async () => fireEvent.click(copy));
   expect(source.copy).toHaveBeenCalledWith(document, base.content);
   expect(screen.getByRole("alert")).toHaveTextContent("原文件已变化");
   fireEvent.click(screen.getByRole("button", { name: "重新读取文件" }));
@@ -375,7 +393,7 @@ it("截断 Markdown 只能预览，原件变化要求重新读取后才能转换
 
   const long = "a".repeat(256 * 1024) + "\n\n…(已截断，仅预览前部分内容)";
   render(<DocumentWorkbench {...base} content={long} />);
-  expect(screen.getByRole("button", { name: "创建可编辑副本" })).toBeDisabled();
+  expect(copyMenuItem()).toBeDisabled();
   expect(screen.getByText(/仅供阅读的截断内容/)).toBeInTheDocument();
   expect(source.copy).toHaveBeenCalledOnce();
 });

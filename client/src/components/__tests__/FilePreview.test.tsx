@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { FilePreview } from "../FilePreview";
 import { makeDocZipReader, readZipFromBase64 } from "@/lib/zip-reader";
 
@@ -22,6 +22,26 @@ describe("FilePreview", () => {
     fireEvent.click(screen.getByRole("button", { name: "复制 Markdown 内容" }));
     expect(await screen.findByText("已复制")).toBeInTheDocument();
     expect(onCopyText).toHaveBeenCalledWith("# 标题\n\n- 交付结果");
+  });
+
+  it.each([
+    ["readme.md", "# 标题", "复制 Markdown 内容"],
+    ["notes.txt", "纯文本内容", "复制内容"],
+    ["script.ts", "const value = 1;", "复制内容"],
+    ["pic.png", "data:image/png;base64,xxx", null],
+    ["song.mp3", "data:audio/mp3;base64,xxx", null],
+    ["clip.mp4", "data:video/mp4;base64,xxx", null],
+    ["archive.zip", "", null],
+  ])("%s 的侧边预览使用统一工具栏", (filename, content, copyLabel) => {
+    const onReload = vi.fn();
+    render(<FilePreview filename={filename} content={content} compactHeader fileActions={[]} onReload={onReload} />);
+    const toolbar = within(screen.getByRole("toolbar", { name: "文件查看工具" }));
+    expect(toolbar.queryByText(filename)).not.toBeInTheDocument();
+    expect(toolbar.queryAllByRole("button", { name: /复制.*内容/ })).toHaveLength(copyLabel ? 1 : 0);
+    if (copyLabel) expect(toolbar.getByRole("button", { name: copyLabel })).toBeEnabled();
+    fireEvent.click(toolbar.getByRole("button", { name: "更多文件操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "重新读取文件" }));
+    expect(onReload).toHaveBeenCalledOnce();
   });
 
   it("image 渲染 <img>", () => {

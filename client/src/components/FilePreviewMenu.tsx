@@ -5,6 +5,7 @@ export interface FilePreviewAction {
   label: string;
   icon: LucideIcon;
   disabled?: boolean;
+  describedBy?: string;
   onSelect: () => void;
 }
 
@@ -20,8 +21,9 @@ export function FilePreviewMenu({ fileKey, actions, layer, variant = "preview" }
     menuClassName={variant === "preview" ? undefined : "topbar-actions__menu delivery-file-menu"}
     triggerClassName={variant === "delivery" ? "file-preview__more delivery-file__more" : "file-preview__more"}
     trigger={<MoreHorizontal size={18} aria-hidden="true" />}>
-    {({ close }) => actions.map(({ label, icon: Icon, disabled, onSelect }) =>
+    {({ close }) => actions.map(({ label, icon: Icon, disabled, describedBy, onSelect }) =>
       <button key={label} type="button" role="menuitem" className="topbar-actions__item" disabled={disabled}
+        aria-describedby={describedBy}
         onClick={() => { close(true); onSelect(); }}>
         <Icon size={15} aria-hidden="true" />{label}
       </button>)}

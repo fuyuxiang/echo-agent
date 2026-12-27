@@ -311,7 +311,7 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     {manualZoom !== null && !EDITOR_ZOOM_LEVELS.includes(zoomPercent) && <option value={zoomPercent}>{zoomPercent}%</option>}
   </Select>;
   const fileMenu = <FilePreviewMenu fileKey={path ?? filename}
-    actions={[...fileActions, ...(!customView || onReload ? [{ label: '重新读取文档', icon: RotateCw, onSelect: reload, disabled: reloadDisabled }] : [])]}
+    actions={[...fileActions, ...(!customView || onReload ? [{ label: compactHeader ? '重新读取文件' : '重新读取文档', icon: RotateCw, onSelect: reload, disabled: reloadDisabled }] : [])]}
     layer={embedded ? 'calc(var(--echo-layer-dialog-local) + 3)' : expanded ? 'var(--echo-layer-dialog-popover)' : undefined} />;
   const workbench = <div ref={root} tabIndex={-1} className={`office-workbench office-workbench--${kind}${customView ? ' office-workbench--editing' : ''}${expanded ? ' office-workbench--expanded' : ''}${embedded ? ' office-workbench--embedded' : ''}`} aria-label={`${title} 文档工作台`} role={expanded ? 'dialog' : 'region'} aria-modal={expanded ? true : undefined}
     onKeyDown={event => {
