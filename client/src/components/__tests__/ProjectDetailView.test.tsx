@@ -56,12 +56,6 @@ function resetStores(project: ProjectMeta = baseProject) {
   usePermissionModeStore.setState(usePermissionModeStore.getInitialState());
 }
 
-function openTaskFromActivity() {
-  fireEvent.click(screen.getByRole("button", { name: "项目更多操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "活动记录" }));
-  fireEvent.click(screen.getByRole("button", { name: "查看任务" }));
-}
-
 async function send() {
   const button = screen.getByRole("button", { name: "发送" });
   await waitFor(() => expect(button).toBeEnabled());
@@ -78,6 +72,8 @@ it("reports the actual project tab for navigation and clears selection on unmoun
 
   fireEvent.click(screen.getByRole("button", { name: "项目更多操作" }));
   expect(screen.queryByRole("menuitem", { name: "全部任务" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "项目进展" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "活动记录" })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "本机讨论" }));
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "conversation" });
 
@@ -123,8 +119,7 @@ it("shows a task-start failure in the inline detail and lets the user choose a w
  useSessionsStore.getState().setDraft("project:p1","保留独立草稿");
  const start=vi.fn().mockRejectedValueOnce(new Error("无法解析会话工作区：/workspace")).mockResolvedValueOnce("started");
  vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/available");
- render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} onStartConversation={start} models={models} defaultModelId="model-a" picker={picker}/>);
- openTaskFromActivity();
+ render(<ProjectDetailView project={project} initialTab="task" initialTaskId="task" onBack={vi.fn()} onStartConversation={start} models={models} defaultModelId="model-a" picker={picker}/>);
  await waitFor(()=>expect(screen.getByRole("button",{name:"开始执行"})).toBeEnabled());
  fireEvent.click(screen.getByRole("button",{name:"开始执行"}));expect(await screen.findByRole("alert")).toHaveTextContent("工作目录不可用，请重新选择");
  expect(useProjectsStore.getState().projects[0].tasks[0].status).toBe("pending");
@@ -135,8 +130,7 @@ it("shows a task-start failure in the inline detail and lets the user choose a w
 
 it("explains an unconfirmed local start instead of silently resetting the task",async()=>{
  const project:ProjectMeta={...baseProject,tasks:[{id:"task",title:"启动未确认",status:"pending",scope:"personal",source:"manual"}]};resetStores(project);
- render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} onStartConversation={vi.fn().mockResolvedValue(undefined)} models={models} defaultModelId="model-a" picker={picker}/>);
- openTaskFromActivity();
+ render(<ProjectDetailView project={project} initialTab="task" initialTaskId="task" onBack={vi.fn()} onStartConversation={vi.fn().mockResolvedValue(undefined)} models={models} defaultModelId="model-a" picker={picker}/>);
  await waitFor(()=>expect(screen.getByRole("button",{name:"开始执行"})).toBeEnabled());fireEvent.click(screen.getByRole("button",{name:"开始执行"}));
  expect(await screen.findByRole("alert")).toHaveTextContent("任务尚未启动");expect(useProjectsStore.getState().projects[0].tasks[0].status).toBe("pending");
 });
@@ -160,8 +154,7 @@ it("只向讨论任务传入已确认的文件版本，保留独立草稿及其�
     expect(await options?.prepareAttachments?.()).toEqual(["/private-project/A.md"]);
     return "msg-run";
   });
-  render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} onStartConversation={start} models={models} picker={picker} />);
-  openTaskFromActivity();
+  render(<ProjectDetailView project={project} initialTab="task" initialTaskId="work" onBack={vi.fn()} onStartConversation={start} models={models} picker={picker} />);
   const run = screen.getByRole("button", { name: "开始执行" });
   await waitFor(() => expect(run).toBeEnabled());
   fireEvent.click(run);
@@ -178,8 +171,7 @@ it("本机提交材料的内容变化时不能验收旧版本", async () => {
       submittedAt: "2026-01-01", delivery: { id: "asset", title: "A.md" } }],
   };
   resetStores(project);
-  render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} picker={picker} />);
-  openTaskFromActivity();
+  render(<ProjectDetailView project={project} initialTab="task" initialTaskId="task" onBack={vi.fn()} picker={picker} />);
   fireEvent.click(screen.getByRole("button", { name: "确认验收" }));
   vi.mocked(projectAssetsUse).mockRejectedValueOnce(new Error("交付副本内容已变化"));
   fireEvent.click(within(await screen.findByRole("dialog", { name: "确认验收任务？" })).getByRole("button", { name: "确认验收" }));
@@ -191,8 +183,7 @@ it("本机提交材料的内容变化时不能验收旧版本", async () => {
 it("accepts a manual task again after returning it for rework", async () => {
   const project: ProjectMeta = { ...baseProject, tasks: [{ id: "task", title: "手工交付", status: "completed", scope: "personal", source: "manual" }] };
   resetStores(project);
-  render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()} picker={picker} />);
-  openTaskFromActivity();
+  render(<ProjectDetailView project={project} initialTab="task" initialTaskId="task" onBack={vi.fn()} picker={picker} />);
   fireEvent.click(screen.getByRole("button", { name: "退回修改" }));
   const rework = screen.getByRole("dialog", { name: "退回任务修改" });
   fireEvent.change(within(rework).getByRole("textbox", { name: /退回原因/ }), { target: { value: "补充验收来源" } });
@@ -354,7 +345,8 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     fireEvent.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
     fireEvent.click(screen.getByRole("button", { name: "开启完全访问" }));
     expect(await screen.findByRole("button", { name: "完全访问权限" })).toBeVisible();
-    openTaskFromActivity();
+    page.rerender(<ProjectDetailView project={project} initialTab="task" initialTaskId="task" navigationRequest={1}
+      onBack={vi.fn()} onStartConversation={start} models={models} picker={picker} />);
     const run = screen.getByRole("button", { name: "开始执行" });
     await waitFor(() => expect(run).toBeEnabled());
     fireEvent.click(run);
@@ -362,8 +354,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     expect(start).toHaveBeenCalledWith("p1", expect.stringContaining("核对发布"), "model-b", expect.objectContaining({
       cwd: "/task", expectedPermissionMode: "always-approve",
     }));
-    fireEvent.click(screen.getByRole("button", { name: "返回上一级" }));
-    fireEvent.click(screen.getByRole("button", { name: "关闭活动记录" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭任务详情" }));
     expect(await screen.findByRole("button", { name: "完全访问权限" })).toBeInTheDocument();
     expect(useProjectsStore.getState().projects[0].defaultModelId).toBe("model-a");
     expect(useSessionsStore.getState().drafts["project-assets:p1"]).toBe(hasSeparateDraft ? '["a"]' : undefined);

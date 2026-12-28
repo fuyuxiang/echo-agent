@@ -10,6 +10,8 @@ import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import { useSessionsStore, selectHasFilter, type TaskStatusFilter } from "@/stores/sessions-store";
 import { useProjectsStore, type ProjectPanelRequest } from "@/stores/projects-store";
 import { projectSessionTitle } from "@/lib/project-context";
+import { projectTaskRows, type UnifiedTask } from "@/lib/project-tasks";
+import { PROJECT_TASK_STATES, projectTaskState } from "@/lib/project-workspace-model";
 import type { ProjectViewSelection } from "@/lib/project-view";
 import { projectVisibleToAccount, sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
 import { useProjectSessionVisibility } from "@/lib/project-session-visibility";
@@ -770,7 +772,7 @@ export function Sidebar({
     };
   }, [cancelProjectOpen]);
   useLayoutEffect(() => cancelProjectOpen, [
-    activeNav, currentSessionId, projectView?.projectId, projectView?.tab, sharedCatalog.boundary,
+    activeNav, currentSessionId, projectView?.projectId, projectView?.tab, projectView?.taskId, sharedCatalog.boundary,
     sidebarLayout?.collapsed, cancelProjectOpen,
   ]);
 
@@ -1113,7 +1115,7 @@ export function Sidebar({
 
   // A task row becomes a checkbox label in batch mode, so picking a task
   // anywhere on the row leaves the current conversation open.
-  const renderConv = (s: SessionSummary, projectId?: string) => {
+  const renderConv = (s: SessionSummary, projectId?: string, taskSelected = false) => {
     const updateDate = s.updatedAt ? new Date(s.updatedAt) : undefined;
     const updated = updateDate ? relativeTime(updateDate, now) : "";
     const sessionTitle = s.title || "未命名会话";
@@ -1125,7 +1127,7 @@ export function Sidebar({
     // Keep actionable waiting states visible without reserving title space for time.
     const waiting = isWaitingForUser(s.status);
     const rowHint = [sessionTitle, continuation, statusLabel].filter(Boolean).join("\n");
-    const active = !activeNav && s.sessionId === currentSessionId;
+    const active = taskSelected || (!activeNav && s.sessionId === currentSessionId);
     const selecting = batchMode && !projectId;
     const manageable = selecting && canBatchManage(s);
     const checked = manageable && selectedTasks.has(s.sessionId);
@@ -1220,6 +1222,34 @@ export function Sidebar({
     () => new Set(independent.filter((session) => session.hidden).map((session) => session.sessionId)),
     [independent],
   );
+  // Keep the existing conversation row (and its session actions) when a task has one.
+  // A task without a conversation opens its own details, never a synthetic session.
+  const personalTasks = useMemo(() => {
+    const result = new Map<string, { standalone: UnifiedTask[]; bySession: Map<string, string> }>();
+    for (const project of projects) {
+      if (!project.tasks.length && !project.conversations.length) continue;
+      if (sharedCatalog.enabled && sharedProjectId(project, sharedCatalog.account)) continue;
+      const conversations = new Set(project.conversations.map(item => item.sessionId));
+      const standalone: UnifiedTask[] = [];
+      const bySession = new Map<string, string>();
+      for (const row of projectTaskRows(project, null, sharedCatalog.account, {}, undefined, undefined, independent)) {
+        const task = row.local;
+        if (!row.private || !task || task.scope === "shared" || task.originShared) continue;
+        if (task.sharedTasks && !task.localTaskSource && Object.keys(task.sharedTasks).length) continue;
+        if (row.sessionId) {
+          if (blocked.has(row.sessionId) || hiddenSessionIds.has(row.sessionId) ||
+            (sessionSummaryById.get(row.sessionId)?.archived ?? task.sessionArchived)) continue;
+          if (conversations.has(row.sessionId) && !bySession.has(row.sessionId)) {
+            bySession.set(row.sessionId, row.id);
+            continue;
+          }
+        } else if (task.sessionArchived) continue;
+        standalone.push(row);
+      }
+      result.set(project.id, { standalone: standalone.reverse(), bySession });
+    }
+    return result;
+  }, [projects, sharedCatalog.enabled, sharedCatalog.account, independent, blocked, hiddenSessionIds, sessionSummaryById]);
 
   // Apply status + date filters only to active standalone tasks. Archived
   // sessions never return to the work sidebar until explicitly restored.
@@ -1298,6 +1328,8 @@ export function Sidebar({
   const showEmptyTaskState = scopedIndependentCount === 0 && projectCount === 0
     && !sessionsLoading && !sessionsError && !hasFilter;
   const menuWorkspace = contextMenu ? sessionSummaryById.get(contextMenu.sessionId)?.cwd : undefined;
+  const menuProjectId = contextMenu?.projectId;
+  const menuTaskId = menuProjectId && personalTasks.get(menuProjectId)?.bySession.get(contextMenu.sessionId);
 
   const searchShortcut = useShortcut("search");
   const toggleShortcut = useShortcut("sidebar");
@@ -1548,11 +1580,15 @@ export function Sidebar({
                 && !hiddenSessionIds.has(conversation.sessionId)
                 && !blocked.has(conversation.sessionId)
               ));
-              const hasTasks = projectConversations.length > 0;
+              const tasks = personalTasks.get(proj.id);
+              const standalone = tasks?.standalone ?? [];
+              const hasTasks = projectConversations.length > 0 || standalone.length > 0;
               const open = hasTasks && !collapsedProjects[proj.id];
               const ProjectIcon = open ? FolderOpen : FolderClosed;
               const tasksId = `sidebar-project-conversations-${proj.id}`;
-              const selected = activeNav === "项目" && projectView?.projectId === proj.id;
+              const currentProject = activeNav === "项目" && projectView?.projectId === proj.id;
+              const activeTaskId = currentProject && open && tasks ? projectView.taskId : undefined;
+              const selected = currentProject && !activeTaskId;
               const sharedId = sharedCatalog.enabled ? sharedProjectId(proj, sharedCatalog.account) : undefined;
               const sharedProject = sharedId ? sharedCatalog.projects.find(project => project.id === sharedId) : undefined;
               const canRename = !sharedId || sharedProject?.role === "admin";
@@ -1633,6 +1669,24 @@ export function Sidebar({
                   </div>
                   {open && (
                     <div id={tasksId} className="sidebar__children">
+                      {standalone.map(row => {
+                        const summary = row.sessionId ? sessionSummaryById.get(row.sessionId) : undefined;
+                        const label = PROJECT_TASK_STATES[projectTaskState(row, summary)].label;
+                        const active = activeTaskId === row.id;
+                        const title = row.title || "未命名任务";
+                        return <div key={`task:${row.id}`} data-project-id={proj.id} data-task-id={row.id}
+                          className={`sidebar__conv${active ? " sidebar__conv--active" : ""}`}>
+                          <InlineButton type="button" className="sidebar__conv-select" aria-current={active ? "page" : undefined}
+                            aria-label={`${title} · ${label}`} data-tip={title} data-tip-meta={label}
+                            data-tip-placement="right" data-tip-boundary=".sidebar"
+                            onClick={() => onProjectAction?.({ kind: "task", projectId: proj.id, taskId: row.id })}>
+                            <span className="sidebar__conv-line">
+                              <span className="sidebar__conv-title">{title}</span>
+                              <span className="sidebar__project-task-status">{label}</span>
+                            </span>
+                          </InlineButton>
+                        </div>;
+                      })}
                       {projectConversations.map((conversation) => {
                         const summary = sessionSummaryById.get(conversation.sessionId);
                         return renderConv({
@@ -1643,7 +1697,7 @@ export function Sidebar({
                           pinned: summary?.pinned,
                           archived: summary?.archived ?? conversation.archived,
                           status: summary?.status,
-                        }, proj.id);
+                        }, proj.id, !!activeTaskId && tasks?.bySession.get(conversation.sessionId) === activeTaskId);
                       })}
                     </div>
                   )}
@@ -1801,6 +1855,9 @@ export function Sidebar({
           onBatch={!batchMode && !contextMenu.projectId && selectableTasks.some(session => session.sessionId === contextMenu.sessionId)
             ? startBatchMode : undefined}
           onArchive={handleArchive}
+          onViewTask={menuTaskId && menuProjectId && onProjectAction
+            ? () => onProjectAction({ kind: "task", projectId: menuProjectId, taskId: menuTaskId })
+            : undefined}
           onDetach={contextMenu.projectId && !bound.has(contextMenu.sessionId)
             ? (sessionId) => detachFromProject(contextMenu.projectId!, sessionId)
             : undefined}

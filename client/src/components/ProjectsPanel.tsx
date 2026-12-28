@@ -91,6 +91,7 @@ export function ProjectsPanel({
   const [checkedSnapshot, setCheckedSnapshot] = useState<CheckedProjectSnapshot>();
   const [sharedAttempt, setSharedAttempt] = useState<{ id: string; boundary: number; focusDraft: boolean; tab: ProjectTab; opening: boolean; error?: string }>();
   const [initialTab, setInitialTab] = useState<ProjectTab>("overview");
+  const [initialTaskId, setInitialTaskId] = useState<string>();
   const [navigationRequest, setNavigationRequest] = useState(0);
   const [draftFocusRequest, setDraftFocusRequest] = useState(0);
   const projectListHintRef = useRef<HTMLParagraphElement>(null);
@@ -101,11 +102,13 @@ export function ProjectsPanel({
     ++navigationRevision.current;
     setSharedAttempt(undefined);
   }, []);
-  const navigateProject = useCallback((id: string | null, focusDraft = false, tab: ProjectTab = "overview", checked?: CheckedProjectSnapshot) => {
+  const navigateProject = useCallback((id: string | null, focusDraft = false, tab: ProjectTab = "overview",
+    target?: { checked?: CheckedProjectSnapshot; taskId?: string }) => {
     cancelSharedOpen();
     onNavigate?.();
     setOpenId(id);
-    setCheckedSnapshot(checked);
+    setCheckedSnapshot(target?.checked);
+    setInitialTaskId(target?.taskId);
     setInitialTab(tab);
     setNavigationRequest(value => value + 1);
     setDraftFocusRequest(current => focusDraft ? current + 1 : 0);
@@ -149,7 +152,7 @@ export function ProjectsPanel({
       const existing = store.projects.find(project => projectVisibleToAccount(project, account) && sharedProjectId(project, sharedCatalog.account) === id);
       const local = existing ?? store.add({ name: snapshot.name, sharedProjects: { [sharedCatalog.account]: id }, originShared: { account: sharedCatalog.account, projectId: id } });
       const canEdit = snapshot.role === "admin" || snapshot.role === "collaborator";
-      navigateProject(local.id, focusDraft && canEdit, tab, { boundary: attempt.boundary, snapshot });
+      navigateProject(local.id, focusDraft && canEdit, tab, { checked: { boundary: attempt.boundary, snapshot } });
       if (focusDraft && !canEdit) onToast?.("当前账号只能查看此共享项目。");
     } catch (error) {
       if (revision !== navigationRevision.current || useOrgSessionStore.getState().boundaryRevision !== attempt.boundary) return;
@@ -309,6 +312,10 @@ export function ProjectsPanel({
     const project = projects.find(item => item.id === panelRequest.projectId);
     if (!project) return;
     const sharedId = sharedCatalog.enabled ? sharedProjectId(project, sharedCatalog.account) : undefined;
+    if (panelRequest.kind === "task") {
+      if (!sharedId) navigateProject(project.id, false, "task", { taskId: panelRequest.taskId });
+      return;
+    }
     const shared = sharedId ? sharedById.get(sharedId) : undefined;
     if (panelRequest.kind === "rename") {
       if (!sharedId || shared?.role === "admin") handleRename(shared?.name ?? project.name, project, sharedId);
@@ -348,6 +355,7 @@ export function ProjectsPanel({
           onStartTeamWork={onStartTeamWork}
           onOpenTeamExecution={onOpenTeamExecution}
           initialTab={initialTab}
+          initialTaskId={initialTaskId}
           navigationRequest={navigationRequest}
           draftFocusRequest={draftFocusRequest}
           onBack={() => { navigateProject(null); showProjectList(); }}

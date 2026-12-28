@@ -94,26 +94,23 @@ describe("项目工作台的任务与资料", () => {
     expect(screen.queryByRole("button", { name: "重试读取状态" })).toBeNull();
   });
 
-  it("没有会话和活动记录的旧待办仍可打开详情，不写入虚构的活动或时间", () => {
-    render(<ProjectDetailView project={project} initialTab="activity" onBack={vi.fn()} models={models}
+  it("个人项目忽略旧活动链接，仍可直接打开没有会话的待办", () => {
+    const view = render(<ProjectDetailView project={project} initialTab="activity" onBack={vi.fn()} models={models}
       picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />);
-    const entry = screen.getByText("任务「修复阻断问题」").closest("article")!;
-    expect(entry.querySelector("time")).toBeNull();
-    fireEvent.click(within(entry).getByRole("button", { name: "查看任务" }));
+    expect(screen.queryByRole("heading", { name: "活动记录" })).toBeNull();
+    view.rerender(<ProjectDetailView project={project} initialTab="task" initialTaskId="task1" navigationRequest={1}
+      onBack={vi.fn()} models={models} picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />);
     expect(screen.getByRole("region", { name: "任务：修复阻断问题" })).toBeVisible();
     expect(useProjectsStore.getState().projects[0].activity).toBeUndefined();
   });
 
-  it("从活动记录打开任务详情只派发一次，回执后将执行会话绑定到原任务", async () => {
+  it("从侧栏打开任务详情只派发一次，回执后将执行会话绑定到原任务", async () => {
     let started!: (sessionId: string) => void;
     const start = vi.fn(() => new Promise<string>(resolve => { started = resolve; }));
-    render(<ProjectDetailView project={project} initialTab="task" onBack={vi.fn()}
+    render(<ProjectDetailView project={project} initialTab="task" initialTaskId="task1" onBack={vi.fn()}
       models={models} defaultModelId="model-a" onStartConversation={start}
       picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "项目更多操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "活动记录" }));
-    fireEvent.click(screen.getByRole("button", { name: "查看任务" }));
     const task = screen.getByRole("region", { name: "任务：修复阻断问题" });
     const run = within(task).getByRole("button", { name: "开始执行" });
     await waitFor(() => expect(run).toBeEnabled());
@@ -129,20 +126,6 @@ describe("项目工作台的任务与资料", () => {
     await waitFor(() => expect(useProjectsStore.getState().projects[0].tasks[0]).toMatchObject({
       id: "task1", sessionId: "execution-session", status: "in_progress", modelId: "model-a",
     }));
-  });
-
-  it("在进展中选择周报只准备会话草稿，留给用户核对后再发送", () => {
-    const start = vi.fn();
-    render(<ProjectDetailView project={project} initialTab="asset" onBack={vi.fn()} onStartConversation={start}
-      models={models} defaultModelId="model-a"
-      picker={{ options: { connectors: [], experts: [], skills: [] }, loading: false, error: null }} />);
-    fireEvent.click(screen.getByRole("button", { name: "项目更多操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "项目进展" }));
-    fireEvent.click(screen.getByRole("button", { name: "用 Echo 整理周报" }));
-    expect(screen.queryByRole("dialog", { name: "项目进展" })).not.toBeInTheDocument();
-    const draft = screen.getByRole("textbox", { name: "输入问题或任务" }) as HTMLTextAreaElement;
-    expect(draft.value).toContain("修复阻断问题");
-    expect(start).not.toHaveBeenCalled();
   });
 
   it("批量导入资产时防止重复提交并一次更新项目", async () => {

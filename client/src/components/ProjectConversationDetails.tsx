@@ -36,7 +36,7 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
   status: (row: UnifiedTask) => ProjectTaskState;
   onTask: (id: string) => void;
   onSchedule: () => void;
-  onActivity: () => void;
+  onActivity?: () => void;
   onAddFiles: () => void;
   messages: ProjectChatMessage[];
   onMessage: (id: string) => void;
@@ -162,7 +162,7 @@ export function ProjectConversationDetails({ scope, shared, members, experts, ch
       <InlineButton className="project-context-file" onClick={onSettings}><FolderOpen size={15} />{folder || "配置工作目录"}</InlineButton>
       {onSharedSettings && <InlineButton className="project-context-file" onClick={onSharedSettings}>共享对话设置</InlineButton>}
       <InlineButton className="project-context-file" aria-label="管理项目定时工作" onClick={onSchedule}><CalendarClock size={15} />定时工作</InlineButton>
-      <InlineButton className="project-context-file" onClick={onActivity}>活动记录</InlineButton>
+      {onActivity && <InlineButton className="project-context-file" onClick={onActivity}>活动记录</InlineButton>}
     </section>{dialog}
   </div>;
 }

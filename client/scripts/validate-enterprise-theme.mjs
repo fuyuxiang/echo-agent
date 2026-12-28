@@ -141,11 +141,12 @@ try {
     await page.getByRole("button", { name: "资料与成果", exact: true }).click();
     await capture("project-资料与成果");
     await page.getByRole("button", { name: "关闭资料与成果" }).click();
-    await projectAction("活动记录");
-    await page.getByRole("heading", { name: "活动记录", exact: true }).waitFor();
-    await capture("project-活动记录");
-    await page.getByRole("button", { name: "关闭活动记录", exact: true }).click();
-    await projectAction("项目设置");
+    await page.locator(".project-surface-heading").getByRole("button", { name: /更多操作$/ }).click();
+    const settingsItem = page.getByRole("menuitem", { name: "项目设置", exact: true });
+    await settingsItem.waitFor();
+    assert.equal(await page.getByRole("menuitem", { name: "活动记录", exact: true }).count(), 0);
+    await capture("project-个人项目菜单");
+    await settingsItem.click();
     const projectSettings = page.getByRole("dialog", { name: "项目设置", exact: true });
     await projectSettings.getByRole("textbox", { name: /^项目指令/ }).waitFor();
     await capture("project-config-指令");

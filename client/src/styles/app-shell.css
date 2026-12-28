@@ -485,6 +485,12 @@ body.vscode-dark #sidebar-task-filter-menu {
 .sidebar__conv-type { display: none; }
 
 .sidebar__conv-title { font-size: inherit; font-weight: 500; }
+.sidebar__project-task-status {
+  flex: none;
+  color: var(--echo-text-secondary);
+  font-size: var(--echo-caption-size);
+  white-space: nowrap;
+}
 
 .sidebar__conv--active,
 .sidebar__conv--active:hover {

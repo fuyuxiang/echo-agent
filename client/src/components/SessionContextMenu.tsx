@@ -9,7 +9,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { Download, FolderInput, FolderOpen, FolderOutput, ListChecks, MessageCircle } from "lucide-react";
+import { Download, FolderInput, FolderOpen, FolderOutput, ListChecks, MessageCircle, SquareCheck } from "lucide-react";
 import {
   ArchiveIcon,
   DeleteIcon,
@@ -92,6 +92,7 @@ export interface SessionContextMenuProps {
   onArchive?: (sessionId: string, archived: boolean) => void | Promise<void>;
   onMoveToProject?: (sessionId: string) => void;
   onOpenWorkspace?: () => void;
+  onViewTask?: () => void;
   onWeixin?: (sessionId: string) => void | Promise<void>;
   /** Removes only this project's reference; the underlying conversation remains. */
   onDetach?: (sessionId: string) => void;
@@ -119,6 +120,7 @@ export function SessionContextMenu({
   onArchive,
   onMoveToProject,
   onOpenWorkspace,
+  onViewTask,
   onWeixin,
   onDetach,
 }: SessionContextMenuProps) {
@@ -126,7 +128,7 @@ export function SessionContextMenu({
   const [newTitle, setNewTitle] = useState(sessionTitle);
   const [position, setPosition] = useState({ left: x, top: y });
   const weixinAction = isArchived ? undefined : onWeixin;
-  const hasTaskActions = Boolean(onRename || onPin || weixinAction);
+  const hasTaskActions = Boolean(onRename || onPin || weixinAction || onViewTask);
   const hasOrganizeActions = Boolean(onMoveToProject || onOpenWorkspace || onDetach || onBatch || onBackup);
   const hasArchiveActions = Boolean(onArchive || onDelete);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -146,7 +148,7 @@ export function SessionContextMenu({
       Math.min(y, window.innerHeight - rect.height - VIEWPORT_MARGIN),
     );
     setPosition({ left, top });
-  }, [onRename, onPin, weixinAction, onMoveToProject, onOpenWorkspace, onDetach, onBatch, onBackup, onArchive, onDelete, renaming, x, y]);
+  }, [onRename, onPin, weixinAction, onViewTask, onMoveToProject, onOpenWorkspace, onDetach, onBatch, onBackup, onArchive, onDelete, renaming, x, y]);
 
   useEffect(() => {
     if (renaming) {
@@ -244,6 +246,12 @@ export function SessionContextMenu({
             <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onPin(sessionId, !isPinned); onClose(); }}>
               {isPinned ? <EchoUnpinIcon size="sm" /> : <EchoPinIcon size="sm" />}
               <span>{isPinned ? "取消置顶" : "置顶"}</span>
+            </InlineButton>
+          )}
+          {onViewTask && (
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onClose(false); onViewTask(); }}>
+              <SquareCheck size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span>任务详情</span>
             </InlineButton>
           )}
           {weixinAction && (

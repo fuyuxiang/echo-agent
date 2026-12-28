@@ -29,6 +29,10 @@ vi.mock("@/components/Sidebar", () => ({Sidebar: (props: ComponentProps<typeof i
   <button onClick={() => props.onOpenProjectDraft?.("project-no-cwd")}>新建项目对话</button>
   <button onClick={() => props.onOpenProjectDraft?.("project-b")}>新建 B 对话</button>
   <button onClick={() => props.onOpenProject?.("project-b")}>打开 B 项目</button>
+  {useProjectsStore(state => state.projects).map(project => project.tasks.map(task =>
+    <button key={`${project.id}:${task.id}`} onClick={() => props.onProjectAction?.({ kind: "task", projectId: project.id, taskId: task.id })}>
+      打开任务详情 {task.title}
+    </button>))}
   <button onClick={() => props.onSelect("work-session", "/workspace")}>从侧栏打开项目会话</button>
   <button onClick={props.onOpenAssistant}>打开我的助理</button>
   <button onClick={() => props.onNavigate?.("项目")}>查看项目</button>
@@ -593,11 +597,8 @@ it("创建对话期间返回项目列表，迟到结果只注册原项目", asyn
   expect(useProjectsStore.getState().projects[0].conversations.some(item => item.sessionId === "breadcrumb-late-task")).toBe(true);
 });
 
-async function openTaskFromActivity(title: string) {
-  fireEvent.click(await screen.findByRole("button", { name: "Project 更多操作" }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "活动记录" }));
-  const entry = (await screen.findAllByText(`「${title}」`, { exact: false }))[0].closest("article")!;
-  fireEvent.click(within(entry).getByRole("button", { name: "查看任务" }));
+async function openTaskFromSidebar(title: string) {
+  fireEvent.click(await screen.findByRole("button", { name: `打开任务详情 ${title}` }));
   return screen.findByRole("region", { name: `任务：${title}` });
 }
 
@@ -615,21 +616,21 @@ it("项目会话保留返回路径，各入口均能返回项目并查看任务"
     useSessionsStore.getState().setDraft("work-session", "未发送的会话草稿");
   });
   fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
-  await openTaskFromActivity("验收工作项");
+  await openTaskFromSidebar("验收工作项");
   fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
   const path = await screen.findByRole("navigation", { name: "项目会话路径" });
   expect(within(path).getByText("已保存的会话标题")).toBeVisible();
   expect(within(path).getByRole("button", { name: "编辑标题" })).toBeInTheDocument();
 
   fireEvent.click(within(path).getByRole("button", { name: "Project" }));
-  expect(await openTaskFromActivity("验收工作项")).toBeVisible();
+  expect(await openTaskFromSidebar("验收工作项")).toBeVisible();
   expect(useSessionsStore.getState().drafts["work-session"]).toBe("未发送的会话草稿");
 
   fireEvent.click(screen.getByRole("button", { name: "关闭任务详情" }));
   fireEvent.click(screen.getByRole("button", { name: "从侧栏打开项目会话" }));
   const reopenedPath = await screen.findByRole("navigation", { name: "项目会话路径" });
   fireEvent.click(within(reopenedPath).getByRole("button", { name: "Project" }));
-  await openTaskFromActivity("验收工作项");
+  await openTaskFromSidebar("验收工作项");
   fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
   const activityPath = await screen.findByRole("navigation", { name: "项目会话路径" });
   fireEvent.click(within(activityPath).getByRole("button", { name: "项目" }));
@@ -648,8 +649,8 @@ it("未进入全局历史首屏的项目任务可以直接验收", async () => {
   vi.mocked(client.agentFindSessionSummaries).mockResolvedValueOnce([{
     sessionId: "earlier-session", cwd: "/workspace/early", title: "早期交付", status: "completed", updatedAt: project.createdAt,
   }]);
-  fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
-  expect(await openTaskFromActivity("早期交付")).toHaveTextContent("待验收");
+  const detail = await openTaskFromSidebar("早期交付");
+  await waitFor(() => expect(detail).toHaveTextContent("待验收"));
   fireEvent.click(await screen.findByRole("button", { name: "确认验收" }));
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认验收" }));
   await waitFor(() => expect(useProjectsStore.getState().projects[0].tasks[0].status).toBe("completed"));
@@ -661,17 +662,15 @@ it("从任务详情启动后可以回到项目继续任务", async () => {
   const project = useProjectsStore.getState().projects[0];
   act(() => useProjectsStore.setState({ projects: [{
     ...project,
-    activity: [{ id: "created", kind: "task", resourceId: "work", content: "创建了任务「生成报告」", createdAt: project.createdAt }],
     tasks: [{ id: "work", title: "生成报告", scope: "personal", source: "manual", status: "pending" }],
   }] }));
-  fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
-  await openTaskFromActivity("生成报告");
+  await openTaskFromSidebar("生成报告");
   const run = screen.getByRole("button", { name: "开始执行" });
   await waitFor(() => expect(run).toBeEnabled());
   fireEvent.click(run);
   const path = await screen.findByRole("navigation", { name: "项目会话路径" });
   fireEvent.click(within(path).getByRole("button", { name: "Project" }));
-  await openTaskFromActivity("生成报告");
+  await openTaskFromSidebar("生成报告");
   expect(await screen.findByRole("button", { name: "继续任务" })).toBeVisible();
 });
 

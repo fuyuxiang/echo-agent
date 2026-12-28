@@ -4,4 +4,5 @@ import type { ProjectTab } from "@/stores/projects-store";
 export interface ProjectViewSelection {
   projectId: string;
   tab: ProjectTab;
+  taskId?: string;
 }

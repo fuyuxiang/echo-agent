@@ -57,6 +57,11 @@ try {
   await page.getByText('从侧边栏打开或新建项目。', {exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'新建团队项目'}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-projects.png`),fullPage:true});
   await openProject(page, 'review-local-project');
+  await page.locator('.project-surface-heading').getByRole('button',{name:/更多操作$/}).click();
+  await page.getByRole('menuitem',{name:'项目设置',exact:true}).waitFor();
+  assert.equal(await page.getByRole('menuitem',{name:'项目进展',exact:true}).count(),0);
+  assert.equal(await page.getByRole('menuitem',{name:'活动记录',exact:true}).count(),0);
+  await page.keyboard.press('Escape');
   await openParticipants(page);
   await page.getByRole('button',{name:'开启协作并选择共享内容'}).click();
   await page.getByRole('checkbox',{name:'任务：梳理需求'}).check();await page.getByRole('checkbox',{name:'需求说明.md'}).check();
@@ -71,8 +76,13 @@ try {
   await page.locator('.project-home-composer .echo-composer--compact').getByRole('textbox',{name:'输入问题或任务'}).waitFor();
   assert.equal(await page.getByRole('button',{name:'添加待办',exact:true}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-task-home.png`),fullPage:true});
+  await projectAction(page,'活动记录');
+  await page.getByRole('button',{name:'关闭活动记录',exact:true}).click();
   await projectAction(page,'项目进展');
   await page.locator('.project-progress-row').filter({hasText:'梳理需求'}).waitFor();
+  const teamProgress = page.getByRole('dialog', {name:'项目进展',exact:true});
+  assert.equal(await teamProgress.getByRole('progressbar').getAttribute('aria-valuenow'), '0');
+  assert.ok(await teamProgress.evaluate(panel => panel.scrollWidth <= panel.clientWidth + 1), 'Progress fits drawer width');
   assert.equal(await page.locator('.project-progress-row').filter({hasText:'梳理需求'}).count(),1);
   assert.equal(await page.getByRole('button',{name:'共享工作区',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'我的工作',exact:true}).count(),0);

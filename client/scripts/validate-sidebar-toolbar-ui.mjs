@@ -220,6 +220,21 @@ try {
       await projectDisclosure.click();
       assert.equal(await projectDisclosure.getAttribute("aria-expanded"), "true");
       assert.equal(await projectName.getAttribute("aria-current"), "page");
+      await projects.evaluate(async () => {
+        const { useProjectsStore } = await import("/src/stores/projects-store.ts");
+        useProjectsStore.getState().addTask("sidebar-project-0", "准备验收材料");
+      });
+      const todo = row.getByRole("button", { name: "准备验收材料 · 待开始" });
+      await todo.click();
+      await projects.getByRole("region", { name: "任务：准备验收材料" }).waitFor();
+      await projects.waitForFunction(() => document.querySelector("[data-task-id] button[aria-current='page']"));
+      await projects.screenshot({ path: join(output, `sidebar-project-task-${theme}.png`) });
+      await projects.getByRole("button", { name: "关闭任务详情" }).click();
+      await row.locator('[data-session-id="sidebar-child-0"]').hover();
+      await row.getByRole("button", { name: "项目会话 1的会话操作", exact: true }).click();
+      await projects.getByRole("menuitem", { name: "任务详情", exact: true }).click();
+      await projects.getByRole("region", { name: "任务：项目会话 1", exact: true }).waitFor();
+      await projects.getByRole("button", { name: "关闭任务详情" }).click();
       await projects.mouse.move(width - 8, 8);
       assert.equal(await opacity(more), "0", "clicking the project name must not keep its action visible after the pointer leaves");
       await projectName.hover();

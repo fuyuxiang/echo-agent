@@ -931,6 +931,44 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("button", { name: "项目" })).not.toBeInTheDocument();
   });
 
+  it("个人项目没有会话时也能展开待办、依赖任务和已验收任务，保留会话可见性限制", () => {
+    const task = { title: "整理草稿", id: "todo", status: "pending", scope: "personal", source: "manual" } as const;
+    useSessionsStore.setState({ independent: [
+      { sessionId: "legacy", title: "原会话", cwd: "/project", status: "working" },
+      { sessionId: "hidden", title: "隐藏会话", cwd: "/project", hidden: true },
+      { sessionId: "foreign", title: "其他账号会话", cwd: "/project", projectAccount: "other" },
+    ] });
+    useProjectsStore.setState({ projects: [{
+      id: "local", name: "个人计划", createdAt: "2026-12-20",
+      connectors: [], experts: [], skills: [], plans: [], assets: [], members: [], conversations: [],
+      tasks: [
+        task,
+        { ...task, id: "dependent", title: "审核草稿", dependencyIds: ["todo"] },
+        { ...task, id: "done", title: "收集材料", status: "completed" },
+        { ...task, id: "linked", title: "核对历史数据", sessionId: "legacy" },
+        { ...task, id: "archived", title: "归档任务", sessionId: "archive", sessionArchived: true },
+        { ...task, id: "hidden", title: "隐藏任务", sessionId: "hidden" },
+        { ...task, id: "foreign", title: "不可见任务", sessionId: "foreign" },
+        { ...task, id: "org", title: "组织待办", originShared: { account: "other", projectId: "shared" } },
+      ],
+    }] });
+    const open = vi.fn();
+    render(<Sidebar {...base} activeNav="项目" onProjectAction={open}
+      projectView={{ projectId: "local", tab: "overview", taskId: "todo" }} />);
+    const todo = screen.getByRole("button", { name: "整理草稿 · 待开始" });
+    expect(todo).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "个人计划" })).not.toHaveAttribute("aria-current");
+    fireEvent.click(todo);
+    expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "task", projectId: "local", taskId: "todo" });
+    expect(screen.getByRole("button", { name: "审核草稿 · 等待前置任务" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "收集材料 · 已验收" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "核对历史数据 · 进行中" })).toBeVisible();
+    expect(screen.queryByText(/归档任务|隐藏任务|不可见任务|组织待办|原会话/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "收起个人计划的任务列表" }));
+    expect(screen.queryByText("整理草稿")).toBeNull();
+    expect(screen.getByRole("button", { name: "个人计划" })).toHaveAttribute("aria-current", "page");
+  });
+
   it("项目会话只在其真实项目下展示", () => {
     useSessionsStore.setState({ deletedSessionIds: [],
       independent: [{ sessionId: "project-session", title: "未命名会话", cwd: "/workspace", status: "awaiting_answer" }],

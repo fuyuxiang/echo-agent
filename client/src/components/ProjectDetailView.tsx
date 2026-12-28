@@ -87,6 +87,7 @@ export function ProjectDetailView({
   actions,
   checkedSnapshot,
   initialTab = "overview",
+  initialTaskId,
   onCloseEmbeddedGroup,
   embeddedDrawer,
   onOpenEmbeddedDraft,
@@ -116,6 +117,7 @@ export function ProjectDetailView({
   onStartTeamWork?: StartTeamWork;
   onOpenTeamExecution?: OpenTeamExecution;
   initialTab?: ProjectTab;
+  initialTaskId?: string;
   onCloseEmbeddedGroup?: () => void;
   embeddedDrawer?: boolean;
   onOpenEmbeddedDraft?: () => void;
@@ -206,15 +208,19 @@ export function ProjectDetailView({
   const [groupOpen, setGroupOpen] = useState(initialTab === "conversation" || Boolean(onCloseEmbeddedGroup));
   const [groupExpanded, setGroupExpanded] = useState(false);
   const [resourceExpanded, setResourceExpanded] = useState(false);
-  const [panels, setPanels] = useState<ProjectPanel[]>(initialTab === "activity" ? [{ type: "activity" }]
-    : initialTab === "asset" ? [{ type: "materials" }] : []);
+  const panelsFor = (tab: ProjectTab, taskId?: string): ProjectPanel[] => {
+    if (tab === "task" && taskId && !sharedId) return [{ type: "task", id: taskId }];
+    if (tab === "activity" && sharedId) return [{ type: "activity" }];
+    return tab === "asset" ? [{ type: "materials" }] : [];
+  };
+  const [panels, setPanels] = useState<ProjectPanel[]>(() => panelsFor(initialTab, initialTaskId));
   const panel = panels[panels.length - 1];
   const selectedTaskId = panel?.type === "task" ? panel.id : undefined;
   const tab: ProjectTab = panel?.type === "materials" ? "asset" : panel?.type === "activity" ? "activity"
     : groupOpen ? "conversation" : "overview";
   useEffect(() => {
-    onViewChange?.({ projectId: project.id, tab });
-  }, [onViewChange, project.id, tab]);
+    onViewChange?.({ projectId: project.id, tab, ...(selectedTaskId && { taskId: selectedTaskId }) });
+  }, [onViewChange, project.id, tab, selectedTaskId]);
   useEffect(() => () => onViewChange?.(null), [onViewChange]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusDirectory, setFocusDirectory] = useState(false);
@@ -229,8 +235,8 @@ export function ProjectDetailView({
   const [decisionTask, setDecisionTask] = useState<UnifiedTask>();
   const pushPanel = (next: ProjectPanel) => setPanels(previous => [...previous.slice(-10), next]);
   const popPanel = () => setPanels(previous => previous.slice(0, -1));
-  const changeView = (next: ProjectTab) => {
-    setPanels(next === "activity" ? [{ type: "activity" }] : next === "asset" ? [{ type: "materials" }] : []);
+  const changeView = (next: ProjectTab, taskId?: string) => {
+    setPanels(panelsFor(next, taskId));
     setTeamDraftScope(undefined);
     setGroupOpen(next === "conversation");
     setGroupExpanded(false);
@@ -240,8 +246,8 @@ export function ProjectDetailView({
   useEffect(() => {
     if (appliedNavigation.current === navigationRequest) return;
     appliedNavigation.current = navigationRequest;
-    changeView(canonicalProjectTab(initialTab));
-  }, [initialTab, navigationRequest]);
+    changeView(canonicalProjectTab(initialTab), initialTaskId);
+  }, [initialTab, initialTaskId, navigationRequest]);
   const [assetFilter, setAssetFilter] = useState<"all" | "reference" | "output">("all");
   const [decisionsOpen, setDecisionsOpen] = useState(false);
   const [decisionSource, setDecisionSource] = useState<ProjectChatMessage>();
@@ -912,7 +918,7 @@ export function ProjectDetailView({
     openResource({ asset: shared ? asset : { ...asset, remote: undefined } }, !shared);
   };
   const schedule = (seed?: { name: string; prompt: string }) => { setScheduleSeed(seed); setAutomationsOpen(true); };
-  const activity = () => pushPanel({ type: "activity" });
+  const activity = sharedId ? () => pushPanel({ type: "activity" }) : undefined;
   const taskProps: Omit<ComponentProps<typeof ProjectTasks>, "mode"> = {
     project: live, account: sharingAccount, sharedId, workspace, rows, models, defaultModelId: projectModelId,
     runDisabled: projectPermissionMode === undefined, selectedTaskId, outputs,
@@ -969,11 +975,13 @@ export function ProjectDetailView({
     ...(sharedId && canEditTeamProject(workspace.snapshot?.role) ? [{ label: "我的提醒", action: () => setRemindersOpen(true) }] : []),
     { label: "项目设置", action: openSettings, disabled: settingsDisabled },
     { label: "本机讨论", action: () => openGroup(true) },
-    { label: "项目进展", action: () => setPanels([{ type: "progress" }]) },
-    ...(sharedId ? [{ label: "问项目", action: () => setQuestionsOpen(true), disabled: !workspace.snapshot }] : []),
+    ...(sharedId ? [
+      { label: "项目进展", action: () => setPanels([{ type: "progress" }]) },
+      { label: "问项目", action: () => setQuestionsOpen(true), disabled: !workspace.snapshot },
+    ] : []),
     ...(sharedId && onStartTeamWork ? [{ label: "发起团队任务", action: startTeamDraft, disabled: !canEditTeamProject(workspace.snapshot?.role) }] : []),
     { label: "定时工作", action: () => schedule() },
-    { label: "活动记录", action: activity },
+    ...(activity ? [{ label: "活动记录", action: activity }] : []),
     { label: "备份项目", action: () => openWorkBackup({ mode: "export", projectId: live.id }) },
   ];
   const menu = typeof actions === "function" ? actions(menuItems) : <>{actions}<ActionMenu label="项目更多操作"
