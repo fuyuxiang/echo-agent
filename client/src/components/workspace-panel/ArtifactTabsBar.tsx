@@ -33,6 +33,13 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
+function fileTabTip(tab: UnifiedTab, tabs: UnifiedTab[]) {
+  if (tab.kind === "browser" || tab.kind === "tool") return undefined;
+  // 同名文件仍需路径来区分，包括已收起的标签。
+  const duplicate = tabs.some(other => other.id !== tab.id && other.label === tab.label);
+  return duplicate ? tab.subtitle || tab.filePath || tab.label : tab.label;
+}
+
 /** 按 tab kind / label 选图标（SP2 起全部走 SVG）。 */
 function pickTabIcon(tab: UnifiedTab): React.ReactNode {
   if (tab.kind === "browser") return <Globe size={12} aria-hidden />;
@@ -467,6 +474,8 @@ export function ArtifactTabsBar({
             aria-label={tab.label}
             aria-selected={tab.id === activeTabIdForRender}
             tabIndex={tab.id === (activeTabIdForRender ?? renderedTabs[0]?.id) ? 0 : -1}
+            data-tip={fileTabTip(tab, tabs)}
+            data-tip-focus={tab.subtitle}
             title={tab.subtitle ?? tab.label}
           >
             <span className="artifact-tab__icon">{pickTabIcon(tab)}</span>

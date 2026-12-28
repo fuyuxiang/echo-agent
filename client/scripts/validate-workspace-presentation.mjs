@@ -256,6 +256,19 @@ export async function validateWorkspacePresentation(browser, base) {
     await appBuild.hover();
     await page.getByRole("tooltip").filter({ hasText: project + "\\app\\build.gradle" }).waitFor();
 
+    await longLabel.click();
+    const fileTab = mainTabs.getByRole("tab", { name: longName, exact: true, selected: true });
+    const tabName = fileTab.locator(".artifact-tab__name");
+    await tabName.hover();
+    assert.ok(await tabName.evaluate(label => {
+      const style = getComputedStyle(label);
+      return label.scrollWidth > label.clientWidth && style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap";
+    }), "Long file names should truncate on a single line inside the tab");
+    await page.getByRole("tooltip", { name: longName, exact: true }).waitFor();
+    assert.ok(await mainTabs.evaluate(list => list.scrollWidth === list.clientWidth));
+    await fileTab.getByRole("button", { name: "关闭标签 " + longName, exact: true }).click();
+    await panel.waitFor({ state: "hidden" });
+
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await middle.waitFor();
     assert.deepEqual(await headerActions(), ["任务操作", "成果与进度", "展开工作区"]);
