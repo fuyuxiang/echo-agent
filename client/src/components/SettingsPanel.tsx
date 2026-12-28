@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   ChevronRight,
   Keyboard,
-  SlidersHorizontal,
   Brain,
   Cpu,
   Database,
@@ -22,7 +21,6 @@ import {
   HelpSettingsPanel,
   NotificationCenterSettingsPanel,
   SecuritySettingsPanel,
-  AgentSettingsPanel,
 } from "./SettingsSections";
 import { UsageQuotaPanel } from "./UsageQuotaPanel";
 import { ModelConnectionsPanel } from "./ModelConnectionsPanel";
@@ -43,7 +41,6 @@ export type SettingsSectionId =
   | "agent-mail"
   | "notify-channels"
   | "general"
-  | "agent-settings"
   | "shortcuts"
   | "memory"
   | "personal-memory"
@@ -78,7 +75,6 @@ const NAV_GROUPS: NavGroup[] = [
     { id: "model", label: "模型", icon: Cpu },
     { id: "memory", label: "记忆", icon: Brain },
     { id: "security", label: "安全与权限", icon: Shield },
-    { id: "agent-settings", label: "高级设置", icon: SlidersHorizontal },
   ] },
   { label: "连接与数据", items: [
     { id: "usage", label: "模型用量", icon: BarChart3 },
@@ -408,10 +404,6 @@ export function SettingsPanel({
                 <GeneralSettingsPanel />
               ) : active === "shortcuts" ? (
                 <KeyboardShortcutsPanel />
-              ) : active === "agent-settings" ? (
-                <SettingsSection className="settings-section--preferences" title="高级设置" desc="重新加载配置，或调整需要单独保存的运行参数和监控。">
-                  <AgentSettingsPanel />
-                </SettingsSection>
               ) : active === "agent-mail" ? (
                 <NotificationCenterSettingsPanel back={back} onOpenSession={onOpenSession} onOpenAutomation={onOpenAutomation} onToast={onToast} onClose={onClose} />
               ) : null}

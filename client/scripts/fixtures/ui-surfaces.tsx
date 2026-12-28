@@ -65,13 +65,11 @@ import { applyFontSize, readFontSize } from "../../src/lib/font-size";
 import { APP_VERSION } from "../../src/lib/app-version";
 
 import { modelSettingsNativeReview } from "./model-settings-native-review";
-import { advancedSettingsNativeReview } from "./advanced-settings-native-review";
 import { securitySettingsNativeReview } from "./security-settings-native-review";
 
 const query = new URLSearchParams(location.search);
 if (query.has("typography")) applyFontSize(readFontSize());
 const modelSettingsReview = modelSettingsNativeReview(query);
-const advancedSettingsReview = advancedSettingsNativeReview(query);
 const securitySettingsReview = securitySettingsNativeReview(query);
 const recoveryReview = { permissionResolutions: 0, modeChanges: 0 };
 Object.assign(window, { recoveryReview });
@@ -495,7 +493,6 @@ Object.assign(window, {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     invoke: async (command: string, args: any = {}) => {
       if (modelSettingsReview?.commands.has(command)) return modelSettingsReview.invoke(command, args);
-      if (advancedSettingsReview?.commands.has(command)) return advancedSettingsReview.invoke(command, args);
       if (securitySettingsReview?.commands.has(command)) return securitySettingsReview.invoke(command, args);
       if (query.get("surface") === "workbench") workbenchCalls.push({command, args});
       if (command === "agent_resolve_permission") recoveryReview.permissionResolutions++;
@@ -776,7 +773,6 @@ Object.assign(window, {
         case "notification_mark_read": notificationEntries = notificationEntries.map(entry => entry.id === args.id ? { ...entry, read: true } : entry); return;
         case "notification_mark_all_read": notificationEntries = notificationEntries.map(entry => ({ ...entry, read: true })); return;
         case "notification_clear": notificationEntries = []; return;
-        case "subagents_config_get": return { maxDepth: 2 };
         case "automations_snapshot": return { automations: collectionAudit ? ["每日行业简报", "每周交付报告", "资料归档与检查"].map((name, index) => ({ ...automationFlowTask, id: `collection-task-${index}`, name, prompt: "整理重要动态与项目进展，保留来源并汇总关键结论。", status: index === 1 ? "PAUSED" : "ACTIVE", nextRunAt: new Date(Date.now() + 3600000).toISOString() })) : query.get("surface") === "management-schedules" ? [{ ...automationFlowTask, name: "每日 AI 新闻推送", prompt: "关注当天 AI 领域的重要动态，筛选值得关注的信息，整理来源与关键结论。", status: "ACTIVE", nextRunAt: new Date(Date.now() + 3600000).toISOString() }] : query.get("surface") === "automation-flow" && !automationFlowRemoved ? [automationFlowTask] : [], records: [] };
         case "automations_save": {
           if (query.get("surface") !== "automation-flow") throw new Error("This fixture does not save automations");

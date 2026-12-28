@@ -341,8 +341,7 @@
 }
 
 .settings-group__content > .settings-row + .settings-row,
-.settings-group__content > .settings-action-row + .settings-action-row,
-.settings-group__content > .agent-runtime-row + .agent-runtime-row {
+.settings-group__content > .settings-action-row + .settings-action-row {
   border-top: 1px solid var(--ui-line);
   border-radius: 0;
 }
@@ -879,11 +878,6 @@
   min-height: var(--echo-size-control-md);
 }
 
-.settings-input--narrow {
-  width: 84px;
-  flex: 0 0 84px;
-}
-
 :where(.settings-msg, .settings-hint) {
   margin: 0;
   padding: 11px 13px;
@@ -1033,27 +1027,6 @@ a.help-card:hover {
   color: var(--echo-text-medium);
   font-size: var(--echo-caption-compact-size);
   font-weight: 600;
-}
-
-.agent-runtime-row {
-  align-items: center;
-  min-height: 78px;
-  padding: 15px 0;
-}
-
-.agent-runtime-row__name {
-  font-size: var(--echo-body-size);
-}
-
-.agent-runtime-row__hint {
-  max-width: 520px;
-  font-size: var(--echo-caption-size);
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.agent-runtime-row__control {
-  gap: 8px;
 }
 
 .notification-records { gap: 16px; }
@@ -1492,8 +1465,7 @@ a.help-card:hover {
   }
 
   .settings-row,
-  .settings-action-row,
-  .agent-runtime-row {
+  .settings-action-row {
     align-items: stretch;
     flex-direction: column;
   }
@@ -1508,8 +1480,7 @@ a.help-card:hover {
   }
 
   .settings-row__control,
-  .settings-row__control--wide,
-  .agent-runtime-row__control {
+  .settings-row__control--wide {
     width: 100%;
     max-width: none;
     flex-basis: auto;
@@ -1521,8 +1492,7 @@ a.help-card:hover {
     align-items: stretch;
   }
 
-  .settings-action-row .settings-btn,
-  .agent-runtime-row__control .settings-btn {
+  .settings-action-row .settings-btn {
     width: 100%;
   }
 

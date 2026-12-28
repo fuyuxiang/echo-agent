@@ -12,7 +12,6 @@ import { Button, IconButton } from "./Button";
  *  - help: 关于与版本更新
  *  - security: 系统授权与工具规则
  *  - general: 窗口与后台运行偏好
- *  - agent-settings: 子代理、配置重载与诊断
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSettingsDraft } from "@/lib/settings-drafts";
@@ -24,13 +23,11 @@ import {
   RefreshCw,
   Mail,
   CheckCheck,
-  Loader2,
   Globe2,
   Monitor,
 } from "lucide-react";
 import { useTheme } from "./ThemeProvider";
 import {
-  internalReload,
   memoryConfigGet,
   memoryConfigSave,
   notificationClear,
@@ -39,8 +36,6 @@ import {
   notificationMarkRead,
   permissionList,
   permissionSave,
-  subagentsConfigGet,
-  subagentsConfigSave,
   desktopPreferencesGet,
   desktopPreferencesSave,
   openExternalUrl,
@@ -54,7 +49,6 @@ import {
   automationSetEnabled,
   type AutomationCapabilities,
 } from "@/lib/automation-client";
-import { validateOtlpEndpoint } from "@/lib/otlp-exporter";
 import { DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE, readFontSize, saveFontSize } from "@/lib/font-size";
 import { useAppDialog } from "./AppDialog";
 import { usePermissionStore } from "@/stores/permission-store";
@@ -63,7 +57,6 @@ import officialAccountQr from "@/assets/about/official-account.jpg";
 import qqCommunityQr from "@/assets/about/qq-community.jpg";
 import wechatChannelsQr from "@/assets/about/wechat-channels.jpg";
 import "@/styles/help-settings.css";
-import "@/styles/advanced-settings.css";
 import "@/styles/security-settings.css";
 
 export function SettingsSection({
@@ -713,205 +706,6 @@ export function GeneralSettingsPanel() {
       </SettingsGroup>
 
     </SettingsSection>
-  );
-}
-
-const RELOAD_OPTIONS = [
-  { kind: "mcp_all", name: "MCP 连接器", description: "重新读取连接器和工具配置。" },
-  { kind: "skills", name: "技能目录", description: "扫描目录，识别新增或修改的技能。" },
-  { kind: "models", name: "模型配置", description: "重新读取模型连接和可用模型。" },
-] as const;
-type ReloadKind = typeof RELOAD_OPTIONS[number]["kind"];
-type ReloadFeedback = { kind: "success" | "error"; text: string };
-
-function RuntimeReloadSettingsGroup() {
-  const [busy, setBusy] = useState<ReloadKind | null>(null);
-  const busyRef = useRef(false);
-  const [results, setResults] = useState<Partial<Record<ReloadKind, ReloadFeedback>>>({});
-  useSettingsDraft({ dirty: false, busy: Boolean(busy), label: "配置重载" });
-  const handleReload = async (kind: ReloadKind, name: string) => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(kind);
-    setResults(current => ({ ...current, [kind]: undefined }));
-    try {
-      await internalReload(kind);
-      setResults(current => ({ ...current, [kind]: { kind: "success", text: `${name}已重新加载。` } }));
-    } catch (error) {
-      setResults(current => ({ ...current, [kind]: { kind: "error", text: `重新加载失败：${String(error).replace(/^Error:\s*/, "")}` } }));
-    } finally {
-      busyRef.current = false;
-      setBusy(null);
-    }
-  };
-  return <SettingsGroup title="重新加载配置" settingId="reload" desc="重新加载相关配置后，再重试对应操作。">
-    <div className="advanced-settings__reloads">
-      {RELOAD_OPTIONS.map(option => <section className="advanced-settings__reload" aria-label={option.name} key={option.kind}>
-        <div className="advanced-settings__reload-row">
-          <div><h4>{option.name}</h4><p>{option.description}</p></div>
-          <button type="button" className="settings-btn" aria-label={`重新加载${option.name}`} aria-busy={busy === option.kind} disabled={Boolean(busy)} onClick={() => void handleReload(option.kind, option.name)}>
-            {busy === option.kind ? <Loader2 size={15} className="advanced-settings__spin" /> : <RefreshCw size={15} />}{busy === option.kind ? "加载中…" : "重新加载"}
-          </button>
-        </div>
-        {results[option.kind] && <p className={`settings-msg settings-msg--${results[option.kind]!.kind}`} role={results[option.kind]!.kind === "error" ? "alert" : "status"}>{results[option.kind]!.text}</p>}
-      </section>)}
-    </div>
-  </SettingsGroup>;
-}
-
-function MonitoringSettingsGroup() {
-  const [feedback, setFeedback] = useState("");
-  const [savedEndpoint, setSavedEndpoint] = useState(() => {
-    try { return localStorage.getItem("echoagent.otlp.endpoint") ?? ""; } catch { return ""; }
-  });
-  const [otlpEndpoint, setOtlpEndpoint] = useState(savedEndpoint);
-  const endpointDirty = otlpEndpoint.trim() !== savedEndpoint;
-  useSettingsDraft({ dirty: endpointDirty, label: "监控服务配置" });
-  const saveOtlp = (value = otlpEndpoint) => {
-    const endpoint = value.trim();
-    try {
-      if (endpoint) localStorage.setItem("echoagent.otlp.endpoint", validateOtlpEndpoint(endpoint));
-      else localStorage.removeItem("echoagent.otlp.endpoint");
-      setSavedEndpoint(endpoint);
-      setOtlpEndpoint(endpoint);
-    } catch (error) {
-      setFeedback(`无法保存监控配置：${String(error).replace(/^Error:\s*/, "")}`);
-      return;
-    }
-    setFeedback(endpoint ? "监控接入配置已保存，重启应用后生效。" : "监控已关闭，重启应用后生效。");
-  };
-  return (
-    <SettingsGroup title="接入监控服务" settingId="diagnostics" desc="将运行事件发送到指定的监控服务。">
-      <div className="advanced-settings__monitor" role="group" aria-label="监控服务配置">
-        <label className="settings-row__name" htmlFor="advanced-monitor-endpoint">监控服务地址（OTLP）</label>
-        <input id="advanced-monitor-endpoint" className="settings-input" value={otlpEndpoint} onChange={event => { setOtlpEndpoint(event.target.value); setFeedback(""); }} placeholder="http://127.0.0.1:4318/v1/logs" spellCheck={false} autoComplete="off" aria-describedby="advanced-monitor-hint" aria-invalid={feedback.startsWith("无法保存") || undefined} />
-        <p className="settings-hint" id="advanced-monitor-hint">留空关闭监控，修改后重启应用生效。</p>
-        <div className="advanced-settings__actions">
-          <button type="button" className="settings-btn" disabled={!endpointDirty} onClick={() => saveOtlp()}>保存</button>
-          {endpointDirty && <button type="button" className="settings-btn" onClick={() => { setOtlpEndpoint(savedEndpoint); setFeedback(""); }}>撤销修改</button>}
-          {savedEndpoint && <button type="button" className="settings-btn settings-btn--ghost" onClick={() => saveOtlp("")}>关闭监控</button>}
-        </div>
-        {feedback && <p className={`settings-msg settings-msg--${feedback.startsWith("无法保存") ? "error" : "success"}`} role={feedback.startsWith("无法保存") ? "alert" : "status"}>{feedback}</p>}
-      </div>
-    </SettingsGroup>
-  );
-}
-
-// ---------- 智能体设置 ----------
-
-/** Runtime behavior settings. Capability inventory belongs to the primary 能力 page. */
-export function AgentSettingsPanel() {
-  const [subagentDepth, setSubagentDepth] = useState<number | null>(null);
-  const [subagentDraft, setSubagentDraft] = useState<string>("");
-  const [savingRuntime, setSavingRuntime] = useState(false);
-  const [runtimeMsg, setRuntimeMsg] = useState<{ kind: "success" | "error" | "invalid"; text: string } | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  const depthDirty = subagentDepth !== null && subagentDraft !== String(subagentDepth);
-  useSettingsDraft({ dirty: depthDirty, busy: savingRuntime, label: "子代理配置" });
-
-  const reload = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const config = await subagentsConfigGet();
-      setSubagentDepth(config.maxDepth);
-      setSubagentDraft(String(config.maxDepth));
-    } catch (error) {
-      setSubagentDepth(null);
-      setSubagentDraft("");
-      setLoadError(String(error).replace(/^Error:\s*/, ""));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    reload();
-  }, [reload]);
-
-  /** Save subagent max_depth. Clamped to ≥1 on the backend. */
-  const saveSubagentDepth = useCallback(async () => {
-    if (subagentDepth === null || loadError) return;
-    const requestedDepth = Number(subagentDraft);
-    if (!Number.isInteger(requestedDepth) || requestedDepth < 1 || requestedDepth > 10) {
-      setRuntimeMsg({ kind: "invalid", text: "子代理最大层级须为 1 到 10 的整数" });
-      return;
-    }
-    setSavingRuntime(true);
-    setRuntimeMsg(null);
-    try {
-      const clamped = await subagentsConfigSave(requestedDepth);
-      setSubagentDepth(clamped);
-      setSubagentDraft(String(clamped));
-      setRuntimeMsg({ kind: "success", text: `子代理深度已保存为 ${clamped}（重启 Agent 后生效）` });
-    } catch (e) {
-      setRuntimeMsg({ kind: "error", text: `保存失败：${String(e).replace(/^Error:\s*/, "")}` });
-    } finally {
-      setSavingRuntime(false);
-    }
-  }, [loadError, subagentDepth, subagentDraft]);
-
-  return (
-    <div className="advanced-settings">
-      <RuntimeReloadSettingsGroup />
-      <SettingsGroup title="子代理" settingId="subagents">
-        {loadError && (
-          <div className="settings-msg settings-msg--warn" role="alert">
-            <span>子代理配置读取失败：{loadError}</span>{" "}
-            <button type="button" className="settings-btn" onClick={() => void reload()} disabled={loading}>
-              {loading ? "重试中…" : "重试"}
-            </button>
-          </div>
-        )}
-
-        <div className="agent-runtime-row">
-          <div className="agent-runtime-row__label">
-            <span className="agent-runtime-row__name">子代理最大层级</span>
-            <span className="agent-runtime-row__hint">
-              {loading ? "正在读取配置…" : subagentDepth === null
-                ? "读取失败，重试成功后才可修改。"
-                : "1 表示只有顶层可分派任务，修改后重启 Agent 生效。"}
-            </span>
-          </div>
-          <div className="agent-runtime-row__control">
-            <input
-              type="number"
-              min={1}
-              max={10}
-              aria-label="子代理最大层级"
-              className="settings-input settings-input--narrow"
-              value={subagentDraft}
-              onChange={(e) => { setSubagentDraft(e.target.value); setRuntimeMsg(null); }}
-              aria-invalid={runtimeMsg?.kind === "invalid" || undefined}
-              aria-describedby={runtimeMsg ? "subagent-depth-feedback" : undefined}
-              disabled={savingRuntime || loading || subagentDepth === null || !!loadError}
-            />
-            <button
-              className="settings-btn"
-              onClick={saveSubagentDepth}
-              disabled={
-                savingRuntime ||
-                loading ||
-                subagentDepth === null ||
-                !!loadError ||
-                subagentDraft === String(subagentDepth)
-              }
-            >
-              {savingRuntime ? "保存中…" : "保存"}
-            </button>
-            {depthDirty && <button className="settings-btn" disabled={savingRuntime} onClick={() => { setSubagentDraft(String(subagentDepth)); setRuntimeMsg(null); }}>撤销修改</button>}
-          </div>
-        </div>
-
-        {runtimeMsg && (
-          <p id="subagent-depth-feedback" className={`settings-msg settings-msg--${runtimeMsg.kind === "success" ? "success" : "error"}`} role={runtimeMsg.kind === "success" ? "status" : "alert"}>{runtimeMsg.text}</p>
-        )}
-      </SettingsGroup>
-
-      <MonitoringSettingsGroup />
-    </div>
   );
 }
 

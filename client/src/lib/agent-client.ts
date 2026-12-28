@@ -1935,24 +1935,6 @@ export async function agentsDefaultsSave(defaults: AgentDefaults): Promise<void>
   await invoke<void>("agents_defaults_save", { defaults });
 }
 
-// ---------- subagents config (~/.echo-agent/config.toml [subagents]) ----------
-
-/** `[subagents]` config — currently exposes `max_depth` (nesting depth). */
-export interface SubagentsConfig {
-  /** Maximum subagent nesting depth (≥1). EchoAgent default = 1. */
-  maxDepth: number;
-}
-
-/** Read `[subagents].max_depth`. Returns 1 when unset. */
-export async function subagentsConfigGet(): Promise<SubagentsConfig> {
-  return invoke<SubagentsConfig>("subagents_config_get");
-}
-
-/** Write `[subagents].max_depth` (clamped ≥1). Requires agent restart. */
-export async function subagentsConfigSave(maxDepth: number): Promise<number> {
-  return invoke<number>("subagents_config_save", { maxDepth });
-}
-
 // ---------- web search config (~/.echo-agent/config.toml [models].web_search) ----------
 
 /** `[models].web_search` config — derived enabled flag + model id. */

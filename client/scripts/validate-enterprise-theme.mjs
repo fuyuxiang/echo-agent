@@ -127,17 +127,6 @@ try {
     await page.locator(".mcp-editor-error").waitFor();
     await capture("connector-error");
 
-    for (const state of ["success", "invalid", "error"]) {
-      await go(targeted, { surface: "agent-settings", state });
-      const subagents = page.locator('[data-setting-id="subagents"]');
-      await subagents.getByRole("spinbutton", { name: "子代理最大层级", exact: true }).fill(state === "invalid" ? "0" : "3");
-      await subagents.getByRole("button", { name: "保存", exact: true }).click();
-      await page.locator(".settings-msg").filter({ hasText: state === "success" ? "已保存" : state === "invalid" ? "须为" : "保存失败" }).waitFor();
-      const saved = await page.evaluate(() => window.enterpriseThemeReview.calls.filter(call => call.command === "subagents_config_save"));
-      assert.deepEqual(saved, state === "invalid" ? [] : [{ command: "subagents_config_save", args: { maxDepth: 3 } }], "Validate actual persistence calls as well as visible feedback");
-      await capture(`settings-feedback-${state}`);
-    }
-
     await go(targeted, { surface: "project" });
     const projectAction = async name => {
       await page.locator(".project-surface-heading").getByRole("button", { name: /更多操作$/ }).click();

@@ -9,7 +9,7 @@ const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-settings-controls-"
 const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}`;
 const evidence = [];
-const surfaces = ["model", "notify-channels", "agent-mail", "weixin-unconnected", "weixin-connected", "general", "assistant", "personalize", "shortcuts", "memory", "personal-memory", "agent-settings", "usage", "data", "archived", "security", "help"];
+const surfaces = ["model", "notify-channels", "agent-mail", "weixin-unconnected", "weixin-connected", "general", "assistant", "personalize", "shortcuts", "memory", "personal-memory", "usage", "data", "archived", "security", "help"];
 const variants = [[1440,1000,"light",13], [1440,1000,"dark",13], [1024,680,"light",18], [1024,680,"dark",18]];
 let browser;
 async function inspect(page, context) {
@@ -108,7 +108,7 @@ try {
       await page.locator(".settings-modal").waitFor();
       assert(Math.abs(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)) - 16*font/13) < .01,`${surface}: requested reading size was reset`);
       await inspect(page,{surface,width,height,theme,font});
-      if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","assistant","personalize","memory","usage","data","security","help","agent-settings","weixin-connected"].includes(surface)) {
+      if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","assistant","personalize","memory","usage","data","security","help","weixin-connected"].includes(surface)) {
         await page.evaluate(() => document.activeElement?.blur());
         await page.screenshot({path:join(output,`${surface}-${theme}.png`)});
       }
@@ -201,9 +201,9 @@ try {
     });
     assert.equal(pressed.actual,pressed.expected,`${theme}: primary pressed drift`);
     await page.mouse.move(0,0);await page.mouse.up();
-    await page.goto(`${base}/__ui-review?surface=agent-settings&theme=${theme}`,{waitUntil:"networkidle"});
+    await page.goto(`${base}/__ui-review?surface=general&theme=${theme}`,{waitUntil:"networkidle"});
     await page.keyboard.press("Tab");
-    const field=page.getByRole("spinbutton",{name:"子代理最大层级",exact:true});await field.focus();
+    const field=page.getByRole("combobox",{name:"搜索设置",exact:true});await field.focus();
     assert.equal(await field.evaluate(element=>getComputedStyle(element).outlineStyle),"solid",`${theme}: field focus missing`);
     await page.close();
   }

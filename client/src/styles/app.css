@@ -10570,7 +10570,6 @@ button.diff__path {
 }
 
 
-/* AgentSettingsPanel — 运行时配置行（子代理深度 / Web 搜索开关） */
 .settings-input {
   min-width: 0;
   flex: 1;
@@ -10578,10 +10577,6 @@ button.diff__path {
 .settings-input:focus {
   border-color:var(--echo-input-focus-border);
   outline: none;
-}
-.settings-input--narrow {
-  flex: 0 0 80px;
-  text-align: center;
 }
 .settings-msg--info {
   background: var(--echo-status-info-soft);
@@ -10598,40 +10593,6 @@ button.diff__path {
   border: 1px solid color-mix(in srgb, var(--echo-status-error) 30%, transparent);
   color: var(--echo-status-error);
 }
-.agent-runtime-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--echo-border-subtle);
-}
-.agent-runtime-row:last-of-type {
-  border-bottom: none;
-}
-.agent-runtime-row__label {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.agent-runtime-row__name {
-  font-size: var(--echo-caption-size);
-  font-weight: 600;
-  color: var(--echo-text-strong);
-}
-.agent-runtime-row__hint {
-  font-size: var(--echo-caption-compact-size);
-  color: var(--echo-text-weak);
-  line-height: 1.5;
-}
-.agent-runtime-row__control {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
 /* ========================================================================
  * Local plugins
  * ===================================================================== */

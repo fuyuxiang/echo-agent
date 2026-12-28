@@ -8,7 +8,6 @@ import { ImportSkillModal } from "../../src/components/experts-panel/skills/Impo
 import { McpConfigEditor } from "../../src/components/experts-panel/connectors/McpConfigEditor";
 import { RefPickerDialog } from "../../src/components/project-picker";
 import { InputAddMenu } from "../../src/components/InputAddMenu";
-import { AgentSettingsPanel } from "../../src/components/SettingsSections";
 import { ProjectDetailView } from "../../src/components/ProjectDetailView";
 import { useKnowledgeStore } from "../../src/stores/knowledge-store";
 import { useOrgSessionStore } from "../../src/stores/org-session-store";
@@ -70,8 +69,6 @@ Object.assign(window, {
         case "mcp_config_path": return "/isolated-review/mcp.json";
         case "mcp_config_read": return { filePath: "/isolated-review/mcp.json", content: config };
         case "mcp_config_save": config = String(args.content); return { warnings: [] };
-        case "subagents_config_get": return { maxDepth: 2 };
-        case "subagents_config_save": if (query.get("state") === "error") throw new Error("隔离验证：配置暂不可写"); return args.maxDepth;
         case "projects_save": return;
         case "automations_snapshot": return { automations: [], records: [] };
         case "agent_models": return [{ id: "review/available", name: "团队工作模型" }];
@@ -97,7 +94,7 @@ function Review() {
     options={referenceOptions} selected={[references[0]]} onCancel={() => setReferenceOpen(false)} onConfirm={() => setReferenceOpen(false)} /> : null;
   if (surface === "project") return <ProjectDetailView project={query.get("state") === "unavailable" ? { ...project, defaultModelId: "review/removed" } : project} picker={{ options: { experts: referenceOptions, skills: referenceOptions, connectors: referenceOptions }, loading: false, error: null }} models={[{ id: "review/available", label: "团队工作模型", providerId: "review" }]} onBack={() => {}} />;
   return <main className="app"><section className="panel-section" style={{ padding: 24, height: "100%", overflow: "auto", background: "var(--echo-surface-canvas)" }}>
-    {surface === "knowledge" ? <div style={{ marginTop: 340 }}><InputAddMenu onPickFiles={() => {}} knowledge={{}} /></div> : surface === "connector" ? <McpConfigEditor onBack={() => {}} /> : <AgentSettingsPanel />}
+    {surface === "knowledge" ? <div style={{ marginTop: 340 }}><InputAddMenu onPickFiles={() => {}} knowledge={{}} /></div> : <McpConfigEditor onBack={() => {}} />}
   </section></main>;
 }
 createRoot(document.getElementById("root")!).render(<ThemeProvider><Suspense fallback={<div role="status">正在准备验收工作区</div>}><Review /></Suspense></ThemeProvider>);

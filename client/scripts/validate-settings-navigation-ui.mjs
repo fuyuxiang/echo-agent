@@ -22,6 +22,7 @@ try {
     const search = page.getByRole("combobox", { name: "搜索设置" });
     await search.waitFor();
     await page.screenshot({ path: join(output, `general-${width}-${theme}.png`) });
+    assert.equal(await page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "高级设置", exact: true }).count(), 0);
     await page.evaluate(async () => {
       const { recordUsage } = await import("/src/lib/usage-quota.ts");
       recordUsage([], { modelId: "review-model", promptTokens: 1_000, completionTokens: 200 });
@@ -33,7 +34,6 @@ try {
       ["快捷键", "快捷键", "shortcuts"],
       ["记忆状态", "记忆状态与排查", "memory-status"],
       ["Webhook", "推送到其他应用", "external-notifications"],
-      ["OTLP", "接入监控服务", "diagnostics"],
       ["配额", "用量提醒与限额", "usage-limits"],
       ["估算费率", "成本估算费率", "usage-rates"],
       ["CSV", "用量明细与导出", "usage-records"],

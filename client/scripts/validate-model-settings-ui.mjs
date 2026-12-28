@@ -229,8 +229,8 @@ try {
       const editor = page.getByRole("dialog", { name: "编辑模型", exact: true });
       assert.equal(await editor.getByRole("note").count(), 0);
       await editor.getByRole("button", { name: "取消", exact: true }).click();
-      await page.getByRole("button", { name: "高级设置", exact: true }).click();
-      await page.getByRole("heading", { name: "高级设置", exact: true }).waitFor();
+      await page.getByRole("button", { name: "通用", exact: true }).click();
+      await page.getByRole("heading", { name: "通用", exact: true, level: 2 }).waitFor();
       assert.equal(await page.getByRole("button", { name: "管理服务", exact: true }).count(), 0);
       assert.equal(await page.getByRole("region", { name: "服务连接", exact: true }).count(), 0);
     }

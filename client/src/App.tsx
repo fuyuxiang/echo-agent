@@ -150,9 +150,7 @@ import {
   registerTelemetryProvider,
   createConsoleTelemetryProvider,
   reportEvent,
-  type TelemetryProvider,
 } from "./lib/telemetry-contract";
-import { defaultHttpSender, exportEventsBatch, type OtlpConfig } from "./lib/otlp-exporter";
 import { IS_MACOS, IS_WINDOWS } from "./lib/platform";
 import { friendlyError, isMissingModelAuth, isTaskWorkspaceError } from "./lib/error-format";
 import { weixinDisconnect } from "./lib/weixin-client";
@@ -900,22 +898,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           sink: (e) => console.debug(`[telemetry] ${e.level.toUpperCase()} ${e.name}`),
         }),
       );
-    }
-    // 若用户配置了 OTLP endpoint,额外注册 OTLP 导出 provider(自托管监控)。
-    const otlpEndpoint = typeof localStorage !== "undefined" ? localStorage.getItem("echoagent.otlp.endpoint") : null;
-    if (otlpEndpoint) {
-      const otlpConfig: OtlpConfig = { endpoint: otlpEndpoint, serviceName: "echoagent" };
-      const otlpProvider: TelemetryProvider = {
-        id: "otlp",
-        isEnabled: () => true,
-        reportEvent: (e) => {
-          void exportEventsBatch([e], otlpConfig, defaultHttpSender).then((result) => {
-            if (!result.ok) console.warn(`[telemetry] OTLP export failed: HTTP ${result.status}`);
-          }).catch((error) => console.warn("[telemetry] OTLP export failed:", error));
-        },
-        reportMetric: () => {},
-      };
-      registerTelemetryProvider(otlpProvider);
     }
     reportEvent("app_started", "info");
 
@@ -3456,7 +3438,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         const aliases: Record<string, SettingsSectionId> = {
           "": "general",
           model: "model",
-          agent: "agent-settings",
           memory: "memory",
           security: "security",
           help: "help",
@@ -3470,7 +3451,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         };
         const section = aliases[args.toLowerCase()];
         if (!section) {
-          showToast("用法：/settings model|agent|memory|archived|usage|security|help");
+          showToast("用法：/settings model|memory|archived|usage|security|help");
           return false;
         }
         openSettings(section);

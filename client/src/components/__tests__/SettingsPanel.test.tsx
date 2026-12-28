@@ -40,10 +40,7 @@ vi.mock("@/lib/agent-client", () => ({
   notificationClear: vi.fn().mockResolvedValue(undefined),
   permissionList: vi.fn().mockResolvedValue([]),
   permissionSave: vi.fn().mockResolvedValue(undefined),
-  internalReload: vi.fn().mockResolvedValue(undefined),
   skillsList: vi.fn().mockResolvedValue([]),
-  subagentsConfigGet: vi.fn().mockResolvedValue({ maxDepth: 1 }),
-  subagentsConfigSave: vi.fn().mockResolvedValue(1),
   webSearchConfigGet: vi.fn().mockResolvedValue({ enabled: false, model: "" }),
   webSearchConfigSave: vi.fn().mockResolvedValue(undefined),
   memoryConfigGet: vi.fn().mockResolvedValue({
@@ -90,9 +87,6 @@ import {
   notificationMarkRead,
   permissionList,
   permissionSave,
-  internalReload,
-  subagentsConfigGet,
-  subagentsConfigSave,
   webSearchConfigGet,
   webSearchConfigSave,
   desktopPreferencesSave,
@@ -188,34 +182,6 @@ describe("Settings navigation and search", () => {
     expect(screen.getByText("git status")).toBeInTheDocument();
   });
 
-  it("并行设置操作全部完成后才清除等待提示并允许离开", async () => {
-    let finishSave!: (depth: number) => void;
-    let finishReload!: () => void;
-    vi.mocked(subagentsConfigSave).mockImplementationOnce(() => new Promise<number>(resolve => { finishSave = resolve; }));
-    vi.mocked(internalReload).mockImplementationOnce(() => new Promise<void>(resolve => { finishReload = resolve; }));
-    const onClose = vi.fn();
-    render(<ThemeProvider><SettingsPanel open initialSection="agent-settings" onClose={onClose} /></ThemeProvider>);
-    const depth = screen.getByRole("spinbutton", { name: "子代理最大层级" });
-    await waitFor(() => expect(depth).toBeEnabled());
-    fireEvent.change(depth, { target: { value: "3" } });
-    fireEvent.click(within(depth.closest(".agent-runtime-row") as HTMLElement).getByRole("button", { name: "保存" }));
-    fireEvent.click(screen.getByRole("button", { name: "重新加载MCP 连接器" }));
-    fireEvent.click(screen.getByRole("button", { name: "通用" }));
-    expect(screen.getByText(/正在处理，请等待完成/)).toBeInTheDocument();
-
-    await act(async () => finishSave(3));
-    expect(depth).toHaveValue(3);
-    expect(screen.getByText(/正在处理，请等待完成/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "关闭设置" }));
-    expect(onClose).not.toHaveBeenCalled();
-
-    await act(async () => finishReload());
-    expect(screen.queryByText(/正在处理，请等待完成/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "通用" }));
-    expect(screen.getByRole("heading", { name: "通用", level: 2 })).toBeInTheDocument();
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-  });
-
   it("输入法确认和取消候选词不会跳转设置或关闭弹窗", () => {
     const onClose = vi.fn();
     render(<ThemeProvider><SettingsPanel open onClose={onClose} /></ThemeProvider>);
@@ -252,18 +218,16 @@ describe("Settings navigation and search", () => {
     await screen.findByRole("heading", { name: "通用", level: 2 });
   });
 
-  it("外部直达链接也保护未保存的高级配置，并允许撤销修改", async () => {
-    vi.mocked(subagentsConfigGet).mockResolvedValueOnce({ maxDepth: 2 });
-    const view = render(<ThemeProvider><SettingsPanel open initialSection="agent-settings" onClose={() => {}} /></ThemeProvider>);
-    const depth = screen.getByRole("spinbutton", { name: "子代理最大层级" });
-    await waitFor(() => expect(depth).toHaveValue(2));
-    fireEvent.change(depth, { target: { value: "4" } });
-    expect(screen.queryByRole("button", { name: "刷新状态" })).toBeNull();
+  it("外部直达链接也保护未保存的权限规则，并允许清空输入", async () => {
+    const view = render(<ThemeProvider><SettingsPanel open initialSection="security" onClose={() => {}} /></ThemeProvider>);
+    const pattern = screen.getByPlaceholderText("例如 git *");
+    await waitFor(() => expect(pattern).toBeEnabled());
+    fireEvent.change(pattern, { target: { value: "git status" } });
     view.rerender(<ThemeProvider><SettingsPanel open initialSection="help" onClose={() => {}} /></ThemeProvider>);
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "取消" }));
-    expect(depth).toHaveValue(4);
-    fireEvent.click(screen.getByRole("button", { name: "撤销修改" }));
-    expect(depth).toHaveValue(2);
+    expect(pattern).toHaveValue("git status");
+    fireEvent.click(screen.getByRole("button", { name: "清空输入" }));
+    expect(pattern).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "关于" }));
     expect(screen.getByRole("heading", { name: "关于", level: 2 })).toBeInTheDocument();
   });
@@ -273,18 +237,12 @@ describe("Settings navigation and search", () => {
     render(<ThemeProvider><SettingsPanel open onClose={onClose} onCheckForUpdates={() => {}} /></ThemeProvider>);
     const search = screen.getByRole("combobox", { name: "搜索设置" });
     fireEvent.focus(search);
-    fireEvent.change(search, { target: { value: "遥测" } });
+    fireEvent.change(search, { target: { value: "Webhook" } });
+    expect(search).toHaveAttribute("aria-expanded", "true");
     fireEvent.keyDown(search, { key: "Escape" });
     expect(search).toHaveAttribute("aria-expanded", "false");
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.change(search, { target: { value: "OTLP" } });
-    fireEvent.keyDown(search, { key: "Enter" });
-    const field = await screen.findByRole("textbox", { name: "监控服务地址（OTLP）" });
-    await waitFor(() => expect(field).toHaveFocus());
-    expect(screen.getByRole("button", { name: "高级设置" })).toHaveAttribute("aria-current", "page");
-    expect(search).toHaveValue("");
-
-    fireEvent.change(search, { target: { value: "Webhook" } });
+    fireEvent.change(search, { target: { value: "通知渠道" } });
     fireEvent.keyDown(search, { key: "Enter" });
     expect(await screen.findByRole("heading", { name: "推送到其他应用" })).toBeVisible();
     expect(screen.getByRole("button", { name: "通知" })).toHaveAttribute("aria-current", "page");
@@ -360,7 +318,7 @@ describe("SettingsPanel", () => {
       expect(screen.getByRole("heading", { name: group, level: 2 })).toBeInTheDocument();
     }
 
-    expect(container.querySelectorAll(".settings-navigation__item")).toHaveLength(10);
+    expect(container.querySelectorAll(".settings-navigation__item")).toHaveLength(9);
     expect(screen.queryByRole("button", { name: "我的助理" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通知" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
@@ -433,21 +391,6 @@ describe("SettingsPanel", () => {
     }
   });
 
-  it("配置重载和诊断集中在高级设置，保存诊断仍校验端点", async () => {
-    localStorage.removeItem("echoagent.otlp.endpoint");
-    render(<ThemeProvider><SettingsPanel open initialSection="agent-settings" onClose={() => {}} /></ThemeProvider>);
-    expect(await screen.findByText("重新加载配置")).toBeInTheDocument();
-    const field = screen.getByRole("textbox", { name: "监控服务地址（OTLP）" });
-    fireEvent.change(field, { target: { value: "javascript:invalid" } });
-    fireEvent.click(within(screen.getByRole("group", { name: "监控服务配置" })).getByRole("button", { name: "保存" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("无法保存监控配置");
-    expect(localStorage.getItem("echoagent.otlp.endpoint")).toBeNull();
-    fireEvent.change(field, { target: { value: "http://127.0.0.1:4318/v1/logs" } });
-    fireEvent.click(within(screen.getByRole("group", { name: "监控服务配置" })).getByRole("button", { name: "保存" }));
-    expect(localStorage.getItem("echoagent.otlp.endpoint")).toBe("http://127.0.0.1:4318/v1/logs");
-    localStorage.removeItem("echoagent.otlp.endpoint");
-  });
-
   it("允许 Slash 命令直接打开指定设置页", async () => {
     render(
       <ThemeProvider>
@@ -478,7 +421,7 @@ describe("SettingsPanel", () => {
 
     const pages = [
       ["通用", "通用"], ["通知", "通知设置"],
-      ["模型", "模型"], ["高级设置", "高级设置"], ["记忆", "记忆"],
+      ["模型", "模型"], ["记忆", "记忆"],
       ["模型用量", "模型用量"], ["数据管理", "数据管理"],
       ["安全与权限", "安全与权限"], ["关于", "关于"],
     ];
@@ -873,30 +816,20 @@ describe("SettingsPanel", () => {
     await waitFor(() => expect(toggle).toBeEnabled());
   });
 
-  it("运行时配置分项读取失败时不使用默认值且禁止保存", async () => {
-    vi.mocked(subagentsConfigGet).mockRejectedValueOnce(new Error("子代理配置损坏"));
-    const { container } = render(
-      <ThemeProvider>
-        <SettingsPanel open initialSection="agent-settings" onClose={() => {}} />
-      </ThemeProvider>,
-    );
-
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("子代理配置读取失败：子代理配置损坏");
-    const depth = container.querySelector<HTMLInputElement>('input[type="number"]');
-    expect(depth).toBeDisabled();
-    expect(depth).toHaveValue(null);
-    expect(subagentsConfigSave).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
-    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-    expect(depth).toBeEnabled();
-    expect(depth).toHaveValue(1);
+  it("侧栏和搜索都不再提供高级设置", () => {
+    render(<ThemeProvider><SettingsPanel open onClose={() => {}} /></ThemeProvider>);
+    expect(within(screen.getByRole("navigation")).queryByRole("button", { name: "高级设置" })).not.toBeInTheDocument();
+    const search = screen.getByRole("combobox", { name: "搜索设置" });
+    fireEvent.focus(search);
+    for (const value of ["高级设置", "重新加载配置", "OTLP", "子代理最大层级"]) {
+      fireEvent.change(search, { target: { value } });
+      expect(screen.getByText(/没有找到相关设置/)).toBeInTheDocument();
+    }
   });
 
   it("天气和搜索作为默认能力，无需在设置里指定搜索模型", async () => {
-    render(<ThemeProvider><SettingsPanel open initialSection="agent-settings" onClose={() => {}} /></ThemeProvider>);
-    expect(await screen.findByText("子代理最大层级")).toBeInTheDocument();
+    render(<ThemeProvider><SettingsPanel open initialSection="general" onClose={() => {}} /></ThemeProvider>);
+    expect(await screen.findByRole("heading", { name: "通用", level: 2 })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Web 搜索模型 ID" })).not.toBeInTheDocument();
     expect(webSearchConfigGet).not.toHaveBeenCalled();
     expect(webSearchConfigSave).not.toHaveBeenCalled();

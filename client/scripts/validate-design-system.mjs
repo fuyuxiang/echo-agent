@@ -24,7 +24,7 @@ const surfaces = process.argv.includes("--controls-only") ? ["page:技能", "pag
   "home", "home:unconfigured", "home:loading", "home:error", "conversation", "search", "browser-toolbar", "color-system",
   "capabilities", "page:技能", "page:连接器", "page:插件", "page:项目", "collapsed-project",
   "page:自动化", "automation-edit", "page:知识库", "organization", "organization-login", "meeting",
-  "model", "general", "personalize", "memory", "personal-memory", "agent-settings", "shortcuts",
+  "model", "general", "personalize", "memory", "personal-memory", "shortcuts",
   "usage", "data", "archived", "security", "help", "agent-mail", "notify-channels", "weixin-unconnected",
   "modal-long", "modal-error", "about", "feedback", "update", "results", "details", "trust", "execution", "runtime", "queue",
   "weixin-connected", "weixin-offline",
