@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { GlobalTooltip } from "../GlobalTooltip";
 import { ProjectsPanel } from "../ProjectsPanel";
 import { Sidebar } from "../Sidebar";
 import { useProjectsStore, type ProjectMeta, type ProjectTab } from "@/stores/projects-store";
@@ -125,6 +126,44 @@ describe("ProjectsPanel 项目操作菜单", () => {
     receipt = { ...receipt, unreadCount: 0, lastReadSequence: 7 };
     await act(async () => updateSharedProjectReadState(1, shared.id, receipt));
     expect(JSON.parse(screen.getByTestId("shared-catalog").textContent!)).toMatchObject([{ id: shared.id, unreadCount: 0 }]);
+  });
+
+  it.each([
+    { id: project.id, action: "邀请同事" },
+    { id: `shared:${shared.id}`, action: "项目群" },
+  ])("项目页的「资料与成果」和「$action」只显示图标，悬停显示名称", async ({ id, action }) => {
+    login();
+    const snapshot = { ...shared, unreadCount: 123 };
+    vi.mocked(teamProjectRequest).mockImplementation(async request => request === "list" ? [snapshot] : snapshot);
+    render(<><ProjectsPanel /><GlobalTooltip /></>);
+    await openFromSidebar(id);
+
+    for (const name of ["资料与成果", action]) {
+      const button = await screen.findByRole("button", { name });
+      expect(button.querySelector("svg")).toBeVisible();
+      expect(button).not.toHaveTextContent(name);
+      fireEvent.pointerOver(button);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(name);
+      fireEvent.pointerOut(button);
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    }
+    if (action === "项目群") {
+      const group = screen.getByRole("button", { name: action });
+      expect(group).toHaveTextContent("99+");
+      expect(group).toHaveAttribute("aria-description", "123 条未读消息");
+    }
+  });
+
+  it("开启项目协作后用项目群图标替换邀请同事图标", async () => {
+    login();
+    vi.mocked(teamProjectRequest).mockImplementation(async action => action === "snapshot" ? shared : [shared]);
+    render(<ProjectsPanel />);
+    await openFromSidebar();
+    expect(await screen.findByRole("button", { name: "邀请同事" })).toBeVisible();
+
+    await act(async () => useProjectsStore.getState().linkSharedProject(project.id, "org", shared.id));
+    expect(await screen.findByRole("button", { name: "项目群" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "邀请同事" })).toBeNull();
   });
 
   it("keeps local and organization discussion drafts separate when switching scope", async () => {

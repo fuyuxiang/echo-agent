@@ -24,7 +24,7 @@ import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/priva
 import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, type TeamProjectSnapshot, type StartTeamWork, type OpenTeamExecution, type ProjectConversationSettings } from "@/lib/team-project-client";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { isConfiguredModelId, resolveConfiguredModelId } from "@/lib/model-selection";
-import { InlineButton, Button } from "./Button";
+import { InlineButton, Button, IconButton } from "./Button";
 import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 import { useSessionsStore } from "@/stores/sessions-store";
 
@@ -1169,18 +1169,20 @@ export function ProjectDetailView({
           {persisting && <small role="status">正在保存…</small>}
         </div>
         <div className="project-detail-members">
-          <Button variant="ghost" size="compact" className="project-details-trigger"
-            aria-label="资料与成果" title="资料与成果" aria-expanded={panels.some(item => item.type === "materials")}
+          <IconButton className="project-details-trigger" label="资料与成果" title="资料与成果"
+            aria-expanded={panels.some(item => item.type === "materials")}
             onClick={() => panels.some(item => item.type === "materials") ? setPanels([]) : showFiles()}>
-            <FolderIcon size={16} aria-hidden="true" /><span>资料与成果</span>
-          </Button>
-          {sharedId ? <Button variant="ghost" size="compact" className="project-details-trigger" aria-label="项目群" title="项目群"
+            <FolderIcon size={16} aria-hidden="true" />
+          </IconButton>
+          {sharedId ? <IconButton className="project-details-trigger" label="项目群" title="项目群"
             aria-expanded={groupVisible && !!chatSharedId} aria-description={unread > 0 ? `${unread} 条未读消息` : undefined}
             onClick={() => groupVisible && chatSharedId ? closeGroup() : openGroup(false)}>
-            <MessagesSquare size={16} aria-hidden="true" /><span>项目群</span>
+            <MessagesSquare size={16} aria-hidden="true" />
             {unread > 0 && <b className="project-group-unread" aria-hidden="true">{unread > 99 ? "99+" : unread}</b>}
-          </Button> : !sharingDeleted && <Button variant="ghost" size="compact" className="project-details-trigger" aria-label="邀请同事"
-            title="邀请同事" onClick={() => setInviting(inviteScope)}><Users size={16} aria-hidden="true" /><span>邀请同事</span></Button>}
+          </IconButton> : !sharingDeleted && <IconButton className="project-details-trigger" label="邀请同事" title="邀请同事"
+            onClick={() => setInviting(inviteScope)}>
+            <Users size={16} aria-hidden="true" />
+          </IconButton>}
           {menu}
         </div>
       </header>}

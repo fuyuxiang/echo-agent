@@ -64,10 +64,11 @@
 .chatview__project-group:has(.project-hub--embedded[data-expanded="true"]):not(.chatview__project-group--drawer) { flex-basis:100%; border:0; }
 .chatview:has(> .chatview__project-group:not(.chatview__project-group--drawer) .project-hub--embedded[data-expanded="true"]) > .chatview__main { display:none; }
 .project-group-panel .project-workspace-hint, .project-group-panel .project-inline-error { margin:8px 16px; }
-.project-group-unread { padding:1px 5px; border-radius:999px; background:var(--echo-control-selected-bg); color:var(--project-brand); font-size:var(--echo-caption-size); }
+.project-group-unread { position:absolute; padding:0 3px; border-radius:999px; background:var(--echo-control-selected-bg); color:var(--project-brand); font-size:10px; line-height:14px; }
+.project-details-trigger .project-group-unread { top:-6px; right:-4px; min-width:14px; text-align:center; pointer-events:none; }
 .session-header__project-group { position:relative; --project-brand:var(--echo-color-text-brand-default); }
 .session-header__project-group svg { flex:none; }
-.session-header__project-group .project-group-unread { position:absolute; top:0; right:-3px; padding:0 3px; font-size:10px; line-height:14px; }
+.session-header__project-group .project-group-unread { top:0; right:-3px; }
 .project-home-content {
   display:grid;
   grid-template-rows:minmax(0,1fr) auto;
@@ -137,10 +138,8 @@ button.project-person:hover { color:var(--project-brand); }
 .project-hub .project-resource-preview__body { background:var(--echo-surface-content); min-height:120px; }
 .project-preview-inputs { padding:8px 14px; max-height:25%; overflow:auto; }
 @container project-workspace (max-width: 42rem) {
-  .project-hub .project-details-trigger .echo-button__content > span { display:none; }
   .project-hub .project-surface-heading { padding-inline:12px; gap:4px; }
   .project-hub .project-detail-members { gap:2px; }
-  .project-hub .project-detail-members > button { padding-inline:5px; }
 }
 @container project-workspace (max-width: 30rem) {
   .project-hub .project-surface-heading__title { gap:3px; }
