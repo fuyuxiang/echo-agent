@@ -328,7 +328,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     expect(screen.getByRole("textbox", { name: "输入问题或任务" })).toHaveValue("请检查 @src/index.ts#start");
     fireEvent.click(within(directory).getByRole("button", { name: "修改默认目录" }));
     const settings = screen.getByRole("dialog", { name: "项目设置" });
-    expect(within(settings).getByRole("button", { name: "选择文件夹" })).toHaveFocus();
+    expect(within(settings).getByRole("button", { name: "更换本机文件夹" })).toHaveFocus();
   });
 
   it.each([true, false])("工作项使用当前所选目录和资料，独立草稿存在时保留设置 %s", async hasSeparateDraft => {
@@ -385,7 +385,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
   it.each([
     baseProject,
     { ...baseProject, instructions: "只在完成时保存", experts: [{ id: "a1", name: "需求分析师" }] },
-  ])("shows collapsible project context and keeps explicit preferences in settings", project => {
+  ])("项目设置直接展示项目指令和资源，项目决定保留在高级选项", project => {
     resetStores(project);
     render(
       <ProjectDetailView
@@ -406,9 +406,12 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "项目设置" }));
     const advanced = screen.getByText("高级选项");
     expect(advanced.closest("details")).not.toHaveAttribute("open");
-    fireEvent.click(advanced);
-    expect(screen.getByText("新任务执行偏好")).toBeVisible();
     expect(screen.getByRole("textbox", { name: /^项目指令/ })).toHaveValue(project.instructions ?? "");
+    for (const label of ["添加连接器", "添加专家", "添加技能"]) {
+      expect(screen.getByRole("button", { name: label })).toBeVisible();
+    }
+    fireEvent.click(advanced);
+    expect(screen.getByRole("button", { name: "管理项目决定" })).toBeVisible();
   });
 
   it("项目主页使用任务会话输入框，不单独显示工作目录", async () => {

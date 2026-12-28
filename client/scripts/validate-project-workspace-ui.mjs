@@ -248,14 +248,34 @@ try {
       });
       const creation = page.getByRole('dialog', { name: '新建项目', exact: true });
       await creation.getByRole('textbox', { name: '项目名称', exact: true }).fill('EchoPilot 产品迭代');
+      const creationWidth = (await creation.boundingBox()).width;
       await creation.getByRole('button', { name: '创建项目', exact: true }).click();
       await page.getByRole('textbox', { name: '输入问题或任务' }).waitFor();
       await checkProjectComposer(page);
       await projectAction(page, '项目设置');
       const settings = page.getByRole('dialog', { name: '项目设置', exact: true });
-      await settings.getByRole('heading', { name: '默认工作目录' }).waitFor();
-      assert.ok(await settings.getByRole('button', { name: '选择文件夹' }).isVisible());
+      const directory = settings.getByRole('group', { name: /工作目录/ });
+      const changeFolder = directory.getByRole('button', { name: '更换本机文件夹', exact: true });
+      const checkDirectory = async label => {
+        const status = directory.getByText(label, { exact: true });
+        await status.waitFor();
+        const box = await directory.boundingBox();
+        const text = await status.boundingBox();
+        const button = await changeFolder.boundingBox();
+        assert.ok(text.y + text.height <= button.y);
+        for (const item of [text, button]) {
+          assert.ok(Math.abs(item.x + item.width / 2 - (box.x + box.width / 2)) <= 1);
+        }
+        return { height: box.height, buttonY: button.y };
+      };
+      const defaultLayout = await checkDirectory('当前使用项目默认目录');
+      assert.equal((await settings.boundingBox()).width, creationWidth);
+      assert.ok(await settings.locator('.create-colleague-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      await page.screenshot({ path: join(output, `${width}-${theme}-project-settings.png`) });
+      await changeFolder.click();
+      assert.deepEqual(await checkDirectory('workspace'), defaultLayout);
       await settings.getByRole('button', { name: '关闭项目设置' }).click();
+      await page.getByRole('button', { name: '舍弃', exact: true }).click();
       await projectAction(page, '本机讨论');
       const discussion = page.getByRole('region', { name: '项目对话', exact: true });
       await discussion.getByRole('heading', { name: '开始项目讨论', exact: true }).waitFor();

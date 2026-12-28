@@ -1,7 +1,5 @@
 import { InlineButton } from "@/components/Button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Button as MaiaButton } from "@/components/ui/button";
+import { ProjectFormDialog, useProjectForm } from "./ProjectFormDialog";
 import { ProjectConnectionNotice } from "./ProjectConnectionNotice";
 import { captureTeamProjectOperation, projectCollaborationCapabilities, projectCollaborationError, projectConnectionIssue, teamProjectRequest, type OpenTeamExecution, type StartTeamWork, type TeamProject } from "@/lib/team-project-client";
 import { loadTeamProjectSnapshot, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
@@ -10,31 +8,22 @@ import { ManagementToolbar } from "./PageToolbar";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { MoreDotsIcon } from "@/foundation/components/Icon/icons";
 import { ActionMenuItem, ActionMenu } from "./ActionMenu";
-import { flushProjectPersistence, useProjectsStore, type ProjectMeta, type ProjectTab, type RefItem } from "@/stores/projects-store";
+import { flushProjectPersistence, useProjectsStore, type ProjectMeta, type ProjectTab } from "@/stores/projects-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { FolderOpen, FolderPlus, X } from "lucide-react";
-import {
-  ConfigRow,
-  RefPickerDialog,
-  useProjectPickerOptions,
-} from "./project-picker";
+import { useProjectPickerOptions } from "./project-picker";
 import { ProjectDetailView } from "./ProjectDetailView";
-import { filesystemPickDirectory, projectsPrepareWorkspace } from "@/lib/agent-client";
-import { useModalFocus } from "@/lib/use-modal-focus";
+import { projectsPrepareWorkspace } from "@/lib/agent-client";
 import { useUnsavedClose } from "@/lib/use-unsaved-close";
 import { useAppDialog } from "./AppDialog";
 import type { ModelOption } from "./ModelSelector";
 import type { SlashCommandInvocation } from "@/lib/slash-commands";
 import type { StartProjectConversation } from "@/lib/project-context";
 import type { ProjectViewSelection } from "@/lib/project-view";
-import { displayPath } from "@/lib/display-path";
-import { basenameOf } from "@/lib/drop-utils";
 
 interface ProjectsPanelProps {
   onStartTeamWork?: StartTeamWork;
@@ -448,66 +437,24 @@ function CreateProjectDialog({
   onConfirm: (saved: ProjectMeta) => void;
 }) {
   const add = useProjectsStore((s) => s.add);
-  const [name, setName] = useState("");
-  const [directory, setDirectory] = useState<string>();
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [pickingDirectory, setPickingDirectory] = useState(false);
-  const directoryButton = useRef<HTMLButtonElement>(null);
-  const restoreDirectoryFocus = useRef(false);
+  const form = useProjectForm();
+  const { name, cwd, instructions, refs, busy, setSaving, setError } = form;
   const projectId = useRef<string>();
   const pendingProject = useRef<string>();
-  const [instructions, setInstructions] = useState("");
-  const [connectors, setConnectors] = useState<RefItem[]>([]);
-  const [experts, setExperts] = useState<RefItem[]>([]);
-  const [skills, setSkills] = useState<RefItem[]>([]);
-  const [pickerFor, setPickerFor] = useState<null | "connectors" | "experts" | "skills">(null);
-  const picker = useProjectPickerOptions(directory);
-  const busy = saving || pickingDirectory;
-  const directoryName = directory ? basenameOf(displayPath(directory).replace(/[\\/]+$/, "")) || "根目录" : "";
+  const picker = useProjectPickerOptions(cwd);
   const { requestClose, closeDialog } = useUnsavedClose({
-    dirty: Boolean(name || directory || instructions || connectors.length || experts.length || skills.length),
+    dirty: Boolean(name || cwd || instructions || refs.connectors.length || refs.experts.length || refs.skills.length),
     busy,
     onClose: onCancel,
   });
-  const cancel = requestClose;
-  const dialogRef = useModalFocus<HTMLFormElement>(true, cancel);
-
-  useLayoutEffect(() => {
-    if (busy || !restoreDirectoryFocus.current) return;
-    restoreDirectoryFocus.current = false;
-    directoryButton.current?.focus();
-  }, [busy, directory]);
-
-  const chooseDirectory = async () => {
-    if (busy) return;
-    setPickingDirectory(true);
-    setError("");
-    try {
-      const selected = await filesystemPickDirectory(pickerStartDirectory);
-      if (selected) setDirectory(selected);
-    } catch (error) {
-      setError(`选择文件夹失败：${String(error).replace(/^Error:\s*/, "")}`);
-    } finally {
-      restoreDirectoryFocus.current = true;
-      setPickingDirectory(false);
-    }
-  };
-
-  const setPicked = (k: typeof pickerFor, items: RefItem[]) => {
-    if (k === "connectors") setConnectors(items);
-    else if (k === "experts") setExperts(items);
-    else if (k === "skills") setSkills(items);
-    setPickerFor(null);
-  };
 
   const submit = async () => {
     if (!name.trim() || busy) return;
     setSaving(true); setError("");
     try {
       const id = projectId.current ??= `proj_${crypto.randomUUID()}`;
-      const projectCwd = directory ?? await projectsPrepareWorkspace(id);
-      const config = { name: name.trim(), cwd: projectCwd, instructions: instructions.trim() || undefined, connectors, experts, skills };
+      const projectCwd = cwd ?? await projectsPrepareWorkspace(id);
+      const config = { name: name.trim(), cwd: projectCwd, instructions: instructions.trim() || undefined, ...refs };
       if (pendingProject.current) useProjectsStore.getState().updateConfig(pendingProject.current, config);
       else pendingProject.current = add({ ...config, id }).id;
       await flushProjectPersistence();
@@ -518,98 +465,15 @@ function CreateProjectDialog({
     finally { setSaving(false); }
   };
 
-  return (
-    <div className="modal-overlay create-colleague-overlay" onClick={cancel}>
-      <form
-        ref={dialogRef}
-        className="create-colleague-dialog create-project-dialog"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => { e.preventDefault(); void submit(); }}
-        role="dialog"
-        aria-modal="true"
-        aria-label="新建项目"
-        tabIndex={-1}
-      >
-        <div className="create-colleague-header">
-          <h3>新建项目</h3>
-          <InlineButton type="button" className="create-colleague-close" onClick={cancel} disabled={busy} aria-label="关闭"><X size={18} /></InlineButton>
-        </div>
-
-        <div className="create-colleague-body">
-          <div className="create-colleague-field">
-            <label className="create-colleague-label" htmlFor="create-project-name">项目名称</label>
-            <Input embedded
-              id="create-project-name"
-              type="text"
-              className="create-colleague-input"
-              value={name}
-              maxLength={120}
-              required
-              disabled={saving}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="请输入项目名称"
-              data-modal-initial-focus
-            />
-          </div>
-          <div className="create-colleague-field">
-            <span id="create-project-directory-label" className="create-colleague-label">工作目录 <span className="proj-config-row__opt">（可选）</span></span>
-            <div className={`create-project-directory${directory ? " create-project-directory--selected" : ""}`} role="group" aria-labelledby="create-project-directory-label">
-              <div className="create-project-directory__summary">
-                {directory && <FolderOpen size={17} aria-hidden="true" />}
-                <div className="create-project-directory__status" aria-live="polite">
-                  {directory ? <span className="create-project-directory__name" title={directoryName}>{directoryName}</span>
-                    : <small>留空时自动创建项目目录</small>}
-                </div>
-                {directory && <InlineButton
-                  ref={directoryButton}
-                  type="button"
-                  className="pd-btn pd-btn--ghost pd-btn--icon create-project-directory__clear"
-                  aria-label="清除选择"
-                  title="清除选择"
-                  disabled={busy}
-                  onClick={() => {
-                    restoreDirectoryFocus.current = true;
-                    setDirectory(undefined);
-                    setError("");
-                  }}
-                ><X size={16} aria-hidden="true" /></InlineButton>}
-              </div>
-              {!directory && <InlineButton ref={directoryButton} type="button" className="pd-btn create-project-directory__pick" disabled={busy} onClick={() => void chooseDirectory()}>
-                <FolderPlus size={16} aria-hidden="true" />
-                选择本机文件夹
-              </InlineButton>}
-            </div>
-          </div>
-          <div className="create-colleague-field">
-            <label className="create-colleague-label" htmlFor="create-project-instructions">项目指令 <span className="proj-config-row__opt">（可选）</span></label>
-            <Textarea embedded id="create-project-instructions" className="create-colleague-textarea" value={instructions} maxLength={128000} disabled={saving} onChange={e => setInstructions(e.target.value)} rows={3} placeholder="长期适用的背景、工作规范和输出要求" />
-          </div>
-          <div className="create-project-capabilities">
-            <ConfigRow label="连接器" items={connectors} disabled={busy} onAdd={() => setPickerFor("connectors")} onRemove={(id) => setConnectors((p) => p.filter((x) => x.id !== id))} />
-            <ConfigRow label="专家" items={experts} disabled={busy} onAdd={() => setPickerFor("experts")} onRemove={(id) => setExperts((p) => p.filter((x) => x.id !== id))} />
-            <ConfigRow label="技能" items={skills} disabled={busy} onAdd={() => setPickerFor("skills")} onRemove={(id) => setSkills((p) => p.filter((x) => x.id !== id))} />
-          </div>
-          {error && <p role="alert" className="project-inline-error">{error}</p>}
-        </div>
-
-        <div className="create-colleague-footer">
-          <MaiaButton variant="ghost" type="button" className="btn btn--ghost" onClick={cancel} disabled={busy}>取消</MaiaButton>
-          <MaiaButton variant="default" type="submit" className="btn btn--primary" disabled={!name.trim() || busy}>{saving ? "保存中…" : pendingProject.current ? "重试保存" : "创建项目"}</MaiaButton>
-        </div>
-      </form>
-
-      {closeDialog}
-      {pickerFor && (
-        <RefPickerDialog
-          kind={pickerFor}
-          options={picker.options[pickerFor]}
-          loading={picker.loading}
-          error={picker.error}
-          selected={pickerFor === "connectors" ? connectors : pickerFor === "experts" ? experts : skills}
-          onCancel={() => setPickerFor(null)}
-          onConfirm={(items) => setPicked(pickerFor, items)}
-        />
-      )}
-    </div>
-  );
+  return <>
+    <ProjectFormDialog
+      form={form}
+      picker={picker}
+      pickerStartDirectory={pickerStartDirectory}
+      onCancel={requestClose}
+      onSubmit={submit}
+      submitLabel={pendingProject.current ? "重试保存" : "创建项目"}
+    />
+    {closeDialog}
+  </>;
 }

@@ -92,18 +92,19 @@ export function useProjectPickerOptions(cwd?: string): {
 
 /** 配置行：label + (可选) + 右「+ 添加」+ 已选 chip（对照目标新建弹窗/配置抽屉）。 */
 export function ConfigRow({
-  label,
+  kind,
   items,
   disabled,
   onAdd,
   onRemove,
 }: {
-  label: string;
+  kind: ProjectResourceKind;
   items: RefItem[];
   disabled: boolean;
   onAdd: () => void;
   onRemove: (id: string) => void;
 }) {
+  const { label } = resourceKinds[kind];
   return (
     <div className="proj-config-row">
       <div className="proj-config-row__head">
@@ -118,7 +119,7 @@ export function ConfigRow({
         <div className="proj-config-row__chips">
           {items.map((it) => (
             <span key={it.id} className="proj-chip">
-              <span className="proj-chip__name">{it.name}</span>
+              <span className="proj-chip__name" title={it.name}>{it.name}</span>
               <InlineButton
                 type="button"
                 className="proj-chip__x"

@@ -199,7 +199,7 @@
 .project-question-source { margin-top:1rem; padding:1rem; background:var(--echo-bg-secondary); border-radius:.5rem; max-height:24rem; overflow:auto; }
 .project-question-source h4 { margin-top:0; }
 .project-question-gaps { padding:.75rem; margin-top:.75rem; background:var(--echo-status-warning-soft); border-radius:.5rem; }
-.create-project-dialog details { border-top:1px solid var(--echo-border-default); padding-top:1rem; margin-top:.3rem; }
+.create-project-dialog details details { border-top:1px solid var(--echo-border-default); padding-top:1rem; }
 .create-project-dialog summary { cursor:pointer; color:var(--echo-text-medium); font-size:var(--echo-ui-text-size); }
 .create-project-dialog details[open] > :not(summary) { margin-top:1rem; }
 .create-project-dialog .create-colleague-textarea { min-height:7rem; }

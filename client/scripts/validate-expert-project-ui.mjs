@@ -112,10 +112,11 @@ try {
   await page.locator('.project-surface-heading').getByRole('button',{name:'产品需求梳理 更多操作',exact:true}).click();
   assert.equal(await page.getByRole('menuitem',{name:'我的工作目录',exact:true}).count(),0);
   await page.getByRole('menuitem',{name:'项目设置',exact:true}).click();
-  await page.getByRole('dialog',{name:'项目设置',exact:true}).getByRole('button',{name:'选择文件夹'}).waitFor();
-  assert.equal(await page.locator('.project-settings-advanced').first().getAttribute('open'),null);
-  await page.getByText('高级选项',{exact:true}).click();
-  await page.getByRole('button',{name:'选择技能',exact:true}).waitFor();
+  const settings=page.getByRole('dialog',{name:'项目设置',exact:true});
+  await settings.getByRole('button',{name:'更换本机文件夹'}).waitFor();
+  assert.equal(await settings.locator('.project-settings-advanced').first().getAttribute('open'),null);
+  for(const name of ['添加连接器','添加专家','添加技能']) await settings.getByRole('button',{name,exact:true}).waitFor();
+  assert.ok(await settings.locator('.create-colleague-body').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await page.screenshot({path:join(output,`${width}-${theme}-project-settings.png`),fullPage:true});
   await page.getByRole('button',{name:'关闭项目设置'}).click();
   await openProject(page, 'shared:00000000-0000-4000-8000-000000000002');

@@ -149,9 +149,8 @@ try {
     const projectSettings = page.getByRole("dialog", { name: "项目设置", exact: true });
     await projectSettings.getByRole("textbox", { name: /^项目指令/ }).waitFor();
     await capture("project-config-指令");
-    await projectSettings.getByText("高级选项", { exact: true }).click();
     for (const name of ["专家", "连接器", "技能"]) {
-      await projectSettings.getByRole("button", { name: `选择${name}`, exact: true }).click();
+      await projectSettings.getByRole("button", { name: `添加${name}`, exact: true }).click();
       const picker = page.getByRole("dialog", { name: `添加${name}`, exact: true });
       await picker.waitFor();
       await capture(`project-config-${name}`, { requiredMarks: true });

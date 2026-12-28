@@ -507,10 +507,43 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(close);
     await menu("项目设置");
     const settings = await screen.findByRole("dialog", { name: "项目设置" });
-    expect(within(settings).getByRole("heading", { name: "默认工作目录" })).toBeVisible();
-    expect(within(settings).getByRole("button", { name: "选择文件夹" })).toBeEnabled();
+    const directory = within(settings).getByRole("group", { name: /工作目录/ });
+    expect(within(directory).getByRole("button", { name: "更换本机文件夹" })).toBeEnabled();
     fireEvent.click(within(settings).getByRole("button", { name: "关闭项目设置" }));
     expect(screen.getByRole("button", { name: /更多操作$/ })).toBeVisible();
+  });
+
+  it("设置中可直接移除资源、更换文件夹或恢复项目默认目录，保存前只更新草稿", async () => {
+    const cwd = "/work/clients/产品资料";
+    const skills = [{ id: "doc", name: "文档检查" }];
+    useProjectsStore.setState({ projects: [{ ...project, cwd, skills }] });
+    render(<ProjectsPanel />);
+    await openFromSidebar();
+    fireEvent.click(await screen.findByRole("button", { name: /更多操作$/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "项目设置" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "项目设置" }));
+    expect(dialog.getByRole("textbox", { name: "项目名称" })).toHaveFocus();
+    expect(dialog.getByText("产品资料")).toHaveAttribute("title", cwd);
+    fireEvent.click(dialog.getByRole("button", { name: "移除 文档检查" }));
+    expect(dialog.queryByText("文档检查")).toBeNull();
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/workspace/新目录");
+    const choose = dialog.getByRole("button", { name: "更换本机文件夹" });
+    fireEvent.click(choose);
+    expect(await dialog.findByText("新目录")).toBeVisible();
+    expect(choose).toHaveFocus();
+    fireEvent.click(dialog.getByRole("button", { name: "恢复项目默认目录" }));
+    expect(dialog.getByText("保存后将使用项目默认目录")).toBeVisible();
+    expect(choose).toHaveFocus();
+    expect(useProjectsStore.getState().projects[0]).toMatchObject({ cwd, skills });
+    fireEvent.click(dialog.getByRole("button", { name: "保存设置" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "项目设置" })).toBeNull());
+    expect(useProjectsStore.getState().projects[0]).toMatchObject({ cwd: `/workspace/Projects/${project.id}`, skills: [] });
+    fireEvent.click(await screen.findByRole("button", { name: /更多操作$/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "项目设置" }));
+    const reopened = within(await screen.findByRole("dialog", { name: "项目设置" }));
+    expect(reopened.getByText("当前使用项目默认目录")).toHaveAttribute("title", `/workspace/Projects/${project.id}`);
+    expect(reopened.getByRole("button", { name: "更换本机文件夹" })).toBeEnabled();
+    expect(reopened.queryByRole("button", { name: "恢复项目默认目录" })).toBeNull();
   });
 
   it("共享项目页头保留管理入口，直接使用底部输入框发起任务", async () => {
@@ -964,10 +997,13 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(dialog.getByRole("button", { name: "选择本机文件夹" }));
     expect(await dialog.findByText("initial-project", { exact: true })).toBeVisible();
     expect(dialog.queryByText("/initial-project")).toBeNull();
-    expect(dialog.queryByRole("button", { name: /选择本机文件夹|更换文件夹/ })).toBeNull();
-    const clearDirectory = dialog.getByRole("button", { name: "清除选择" });
-    expect(clearDirectory).toHaveFocus();
-    fireEvent.click(clearDirectory);
+    const changeDirectory = dialog.getByRole("button", { name: "更换本机文件夹" });
+    expect(changeDirectory).toHaveFocus();
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce(null);
+    fireEvent.click(changeDirectory);
+    await waitFor(() => expect(changeDirectory).toBeEnabled());
+    expect(dialog.getByText("initial-project")).toHaveAttribute("title", "/initial-project");
+    fireEvent.click(dialog.getByRole("button", { name: "清除选择" }));
     const pickDirectory = dialog.getByRole("button", { name: "选择本机文件夹" });
     expect(pickDirectory).toHaveFocus();
     expect(dialog.getByText("留空时自动创建项目目录")).toBeVisible();
@@ -976,9 +1012,13 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await waitFor(() => expect(pickDirectory).toBeEnabled());
     expect(pickDirectory).toHaveFocus();
     expect(filesystemPickDirectory).toHaveBeenLastCalledWith("/current-task-folder");
-    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/chosen-project");
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/first-project");
     fireEvent.click(pickDirectory);
+    await dialog.findByText("first-project", { exact: true });
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/chosen-project");
+    fireEvent.click(dialog.getByRole("button", { name: "更换本机文件夹" }));
     await dialog.findByText("chosen-project", { exact: true });
+    expect(dialog.queryByText("first-project")).toBeNull();
     fireEvent.change(dialog.getByPlaceholderText("请输入项目名称"), { target: { value: "现有目录项目" } });
     fireEvent.click(dialog.getByRole("button", { name: "创建项目" }));
     await screen.findByRole("heading", { name: "现有目录项目" });

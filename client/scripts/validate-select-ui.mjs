@@ -53,12 +53,23 @@ try {
       await page.screenshot({ path: join(output, `${width}-${theme}-project-create.png`) });
       await page.keyboard.press("Tab");
       assert.equal(await pickDirectory.evaluate(button => button === document.activeElement), true);
+      const initialBox = await directory.boundingBox();
+      const initialButton = await pickDirectory.boundingBox();
       await page.keyboard.press("Enter");
-      await directory.getByText("workspace", { exact: true }).waitFor();
+      const folder = directory.getByText("workspace", { exact: true });
+      await folder.waitFor();
       assert.equal(await directory.getByText("/review/workspace", { exact: true }).count(), 0);
       const clearDirectory = directory.getByRole("button", { name: "清除选择", exact: true });
-      assert.equal(await directory.getByRole("button").count(), 1);
-      assert.equal(await clearDirectory.evaluate(button => button === document.activeElement), true);
+      const changeDirectory = directory.getByRole("button", { name: "更换本机文件夹", exact: true });
+      assert.equal(await changeDirectory.evaluate(button => button === document.activeElement), true);
+      const folderBox = await folder.boundingBox();
+      const changeBox = await changeDirectory.boundingBox();
+      assert.equal((await directory.boundingBox()).height, initialBox.height);
+      assert.equal(changeBox.y, initialButton.y);
+      assert.ok(folderBox.y + folderBox.height <= changeBox.y);
+      for (const item of [folderBox, changeBox]) {
+        assert.ok(Math.abs(item.x + item.width / 2 - (initialBox.x + initialBox.width / 2)) <= 1);
+      }
       await projectName.fill("产品整理");
       await instructions.fill("保留项目约定");
       assert.equal(await create.isEnabled(), true);

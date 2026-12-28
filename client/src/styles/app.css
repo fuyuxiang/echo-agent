@@ -5768,12 +5768,14 @@ button.diff__path {
   margin: 4px 6px;
   background: var(--echo-border-default, #ececec);
 }
-/* ===== 新建项目弹窗 ===== */
+/* ===== 新建项目与项目设置 ===== */
 .create-colleague-dialog.create-project-dialog { width: 640px; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); }
 .create-project-dialog .create-colleague-header { border-bottom: 0; padding-bottom: 0; }
 .create-project-dialog .create-colleague-body { min-height: 0; gap: var(--echo-spacing-4); }
 .create-project-dialog .create-colleague-label { color: var(--echo-text-strong); font-weight: 600; }
 .create-project-dialog .create-colleague-textarea { font-family: inherit; line-height: 1.55; }
+.create-project-dialog .create-colleague-field :disabled { background: var(--echo-bg-secondary); color: var(--echo-text-medium); }
+.create-project-dialog > .project-inline-error { margin: 0; overflow-wrap: anywhere; max-height: 20vh; overflow-y: auto; }
 .create-project-directory {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -5784,15 +5786,29 @@ button.diff__path {
   border-radius: var(--echo-radius-control);
   font-size: var(--echo-ui-text-size);
 }
-.create-project-directory--selected { justify-items: stretch; padding-block: var(--echo-spacing-3); }
-.create-project-directory__summary { display: flex; align-items: center; gap: var(--echo-spacing-3); }
+.create-project-directory__summary { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: var(--echo-spacing-3); }
 .create-project-directory__summary > svg { flex: none; color: var(--echo-text-medium); }
 .create-project-directory__status { min-width: 0; }
 .create-project-directory__status small { color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
 .create-project-directory__name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.create-project-directory__clear { display: grid; place-items: center; flex: none; margin-inline-start: auto; }
+.create-project-directory__clear {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: -4px;
+  padding: 0;
+  border: none;
+  border-radius: var(--echo-radius-full);
+  background: transparent;
+  color: var(--echo-text-medium);
+  cursor: pointer;
+}
+.create-project-directory__clear:enabled:hover { background: var(--echo-bg-hover); color: var(--echo-text-strong); }
 .create-project-directory__pick.pd-btn {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: var(--echo-spacing-2);
@@ -5802,7 +5818,12 @@ button.diff__path {
   color: var(--echo-text-strong);
 }
 .create-project-directory__pick.pd-btn:enabled:hover { background: var(--echo-bg-active); }
-.create-project-capabilities { display: grid; gap: var(--echo-spacing-2); }
+.create-project-capabilities { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--echo-spacing-2); }
+@media (max-height: 720px) {
+  .create-project-dialog .create-colleague-header { padding-top: 12px; }
+  .create-project-dialog .create-colleague-body { padding-block: 12px; gap: 10px; }
+  .create-project-dialog .create-colleague-footer { padding-block: 12px; }
+}
 /* 配置行 + chip + picker */
 .proj-config-row { border: 1px solid var(--echo-border-default, #ececec); border-radius: 10px; padding: 6px 12px; }
 .proj-config-row__head { display: flex; align-items: center; justify-content: space-between; gap: var(--echo-spacing-2); }
@@ -5812,7 +5833,8 @@ button.diff__path {
 .proj-config-row__add:enabled:hover { color: var(--echo-brand); background: var(--echo-bg-hover); }
 .proj-config-row__add:disabled, .proj-chip__x:disabled { opacity: .5; cursor: default; }
 .proj-config-row__chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.proj-chip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; background: var(--echo-bg-tertiary, #f3f3f3); border-radius: 13px; font-size: var(--echo-caption-size); color: var(--echo-text-medium); }
+.proj-chip { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; height: 26px; padding: 0 8px; background: var(--echo-bg-tertiary, #f3f3f3); border-radius: 13px; font-size: var(--echo-caption-size); color: var(--echo-text-medium); }
+.proj-chip__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .proj-chip__x { border: none; background: none; color: var(--echo-text-tertiary); cursor: pointer; font-size: var(--echo-body-size); line-height: 1; padding: 0; }
 .proj-chip__x:hover { color: var(--echo-status-error, #e5484d); }
 .create-colleague-dialog.proj-picker-dialog {
