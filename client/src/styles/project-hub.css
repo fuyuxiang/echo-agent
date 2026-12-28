@@ -11,7 +11,6 @@
 .project-hub .project-workspace-body[data-panel=progress] {
   --panel-width: 25rem;
 }
-.project-session-back { margin-bottom:12px; }
 .project-unread-jump { align-self:center; }
 .project-hub .project-surface-heading {
   grid-template-columns: minmax(0,1fr) auto;
@@ -42,10 +41,8 @@
 .project-hub .project-workspace-body[data-panel=materials] { --panel-width:clamp(360px,42cqi,600px); }
 .project-hub .project-workspace-body[data-group="open"][data-panel] { --panel-width:clamp(350px,33cqi,460px); }
 .project-hub .project-workspace-body--wide { grid-template-columns:minmax(0,1fr); }
-.project-hub .project-unified-body > .pd-main { grid-area:1 / 1; padding-top:0; overflow:auto; }
-.project-hub .project-unified-body > .project-workspace-main--home { padding-inline:0; }
+.project-hub .project-unified-body > .pd-main { grid-area:1 / 1; padding:0; overflow:auto; }
 .project-hub .project-unified-body > .pd-main[hidden] { display:none; }
-.project-hub .project-unified-body .pd-tab-content { padding:1.15rem 0; }
 .project-side-panel {
   grid-row:1; grid-column:2;
   min-width:0; min-height:0; display:flex; flex-direction:column;

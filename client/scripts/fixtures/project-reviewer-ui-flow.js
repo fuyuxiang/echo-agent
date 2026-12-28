@@ -144,12 +144,7 @@ window.__echoProjectReviewerUi = (() => {
 
     const artifact = await downloadArtifact(ctx, state);
     if (intent) ctx.assert(intent.acceptanceArtifactSha256 === artifact.sha256, 'The reviewed download differs from the saved acceptance intent');
-    (await ctx.wait(() => workspace()?.querySelector('button[aria-label="项目进展"]'), 'Reviewer project progress')).click();
-    await ctx.click(() => ctx.dialog('项目进展'), '全部任务');
-    const taskRow = await ctx.wait(() => [...document.querySelectorAll('.project-task-row')].find(row =>
-      ctx.visible(row) && row.querySelector('.project-task-row__name')?.firstChild?.textContent === task.title),
-    'Second account opened the delivered task');
-    taskRow.click();
+    await ctx.openProgressTask(task.title);
     const details = () => {
       const panel = workspace()?.querySelector('.project-task-inline');
       return panel?.getAttribute('aria-label') === `任务：${task.title}` ? panel : undefined;

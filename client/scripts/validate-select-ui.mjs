@@ -183,14 +183,17 @@ try {
       assert.equal(await page.locator(".project-connection-notice").count(), 0);
       await page.getByRole("button", { name: "客户交付 更多操作", exact: true }).click();
       assert.equal(await page.getByRole("menuitem", { name: "删除共享项目", exact: true }).count(), 0);
-      await page.getByRole("menuitem", { name: "全部任务", exact: true }).click();
-      assert.equal(await page.getByRole("button", { name: "添加待办", exact: true }).isEnabled(), false);
+      assert.equal(await page.getByRole("menuitem", { name: "全部任务", exact: true }).count(), 0);
+      await page.getByRole("menuitem", { name: "项目进展", exact: true }).click();
+      const progress = page.getByRole("dialog", { name: "项目进展", exact: true });
+      await progress.waitFor();
+      assert.equal(await progress.getByRole("button", { name: "发起团队任务", exact: true }).count(), 0);
       await page.goto(`${url.replace("organization=offline", "organization=online")}&empty=1&remoteAdmin=1`);
       await openProject(page, "shared:00000000-0000-4000-8000-000000000002");
       await page.getByRole("button", { name: "客户交付 更多操作", exact: true }).click();
       const projectMenu = page.getByRole("menu", { name: "客户交付 操作菜单" });
       assert.deepEqual(await projectMenu.getByRole("menuitem").allTextContents(), [
-        "我的提醒", "项目设置", "本机讨论", "项目进展", "问项目", "全部任务", "定时工作", "活动记录",
+        "我的提醒", "项目设置", "本机讨论", "项目进展", "问项目", "定时工作", "活动记录",
         "备份项目", "重命名", "移除本机记录", "删除共享项目",
       ]);
       assert.equal(await page.evaluate(() => window.reviewCalls.filter(call => call.args?.action === "delete").length), 0);

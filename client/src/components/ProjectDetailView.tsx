@@ -16,7 +16,7 @@ import { projectPublicationLinks } from "@/lib/project-sharing";
 import { importProjectOutput, isPersonalProjectDocument } from "@/lib/project-files";
 import type { TaskArtifact } from "@/lib/artifact-catalog";
 import { orgDownloadDocument } from "@/lib/org-client";
-import { ArrowLeft, Maximize2, MessagesSquare, Minimize2, Settings2, SquareCheck, Users } from "lucide-react";
+import { Maximize2, MessagesSquare, Minimize2, Settings2, SquareCheck, Users } from "lucide-react";
 import { useProjectWorkspace, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
 import { useSharedProjectCatalog, useSharedProjectId, projectSharingAccount } from "@/lib/project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
@@ -206,13 +206,12 @@ export function ProjectDetailView({
   const [groupOpen, setGroupOpen] = useState(initialTab === "conversation" || Boolean(onCloseEmbeddedGroup));
   const [groupExpanded, setGroupExpanded] = useState(false);
   const [resourceExpanded, setResourceExpanded] = useState(false);
-  const [taskListOpen, setTaskListOpen] = useState(false);
   const [panels, setPanels] = useState<ProjectPanel[]>(initialTab === "activity" ? [{ type: "activity" }]
     : initialTab === "asset" ? [{ type: "materials" }] : []);
   const panel = panels[panels.length - 1];
   const selectedTaskId = panel?.type === "task" ? panel.id : undefined;
   const tab: ProjectTab = panel?.type === "materials" ? "asset" : panel?.type === "activity" ? "activity"
-    : taskListOpen ? "task" : groupOpen ? "conversation" : "overview";
+    : groupOpen ? "conversation" : "overview";
   useEffect(() => {
     onViewChange?.({ projectId: project.id, tab });
   }, [onViewChange, project.id, tab]);
@@ -232,7 +231,6 @@ export function ProjectDetailView({
   const popPanel = () => setPanels(previous => previous.slice(0, -1));
   const changeView = (next: ProjectTab) => {
     setPanels(next === "activity" ? [{ type: "activity" }] : next === "asset" ? [{ type: "materials" }] : []);
-    setTaskListOpen(false);
     setTeamDraftScope(undefined);
     setGroupOpen(next === "conversation");
     setGroupExpanded(false);
@@ -284,7 +282,7 @@ export function ProjectDetailView({
     setPanels([]); setSettingsOpen(false); setWorkspaceDialog(undefined); setRemindersOpen(false); setDecisionsOpen(false); setAutomationsOpen(false);
     setQuestionsOpen(false); setTaskSource(undefined); setFocusMessage(undefined); setSourceRequest(undefined);
     setMemberRequest(undefined); setMention(undefined); setScheduleSeed(undefined); setDecisionTask(undefined);
-    setPinned(undefined); setLocalDiscussion(false); setTaskListOpen(false); setTeamDraftScope(undefined);
+    setPinned(undefined); setLocalDiscussion(false); setTeamDraftScope(undefined);
     setGroupOpen(Boolean(onCloseEmbeddedGroup)); setGroupExpanded(false); setResourceExpanded(false);
     setSendError(null); setWorkspaceError(undefined); setComposerExpert(null);
   }, [scopeKey]);
@@ -329,18 +327,15 @@ export function ProjectDetailView({
     ...rows.map(item => item.sessionId),
   ].filter((id): id is string => !!id && !foreignSessions.has(id)))].sort()), [live.conversations, live.plans, rows, foreignSessions]);
   const [sessionStatusAttempt, setSessionStatusAttempt] = useState(0);
-  const [sessionStatusRequest, setSessionStatusRequest] = useState<{ loading: boolean; error?: string }>();
+  const [sessionStatusError, setSessionStatusError] = useState<string>();
   useEffect(() => {
     let active = true;
     const store = useSessionsStore.getState();
     const present = new Set(store.independent.filter(entry => entry.status).map(entry => entry.sessionId));
     const ids = (JSON.parse(projectSessionIds) as string[])
       .filter(id => !present.has(id) && !store.deletedSessionIds.includes(id));
-    if (!ids.length) {
-      setSessionStatusRequest(undefined);
-      return;
-    }
-    setSessionStatusRequest({ loading: true });
+    setSessionStatusError(undefined);
+    if (!ids.length) return;
     const load = async () => {
       for (let offset = 0; offset < ids.length && active; offset += 200) {
         const before = useSessionsStore.getState().independent;
@@ -351,19 +346,15 @@ export function ProjectDetailView({
         latest.mergeSessions(reconciled);
         useProjectsStore.getState().reconcileSessionArchiveStates(reconciled);
       }
-      if (active) setSessionStatusRequest(undefined);
     };
     void load().catch(error => {
-      if (active) setSessionStatusRequest({ loading: false, error: friendlyError(error) });
+      if (active) setSessionStatusError(friendlyError(error));
     });
     return () => { active = false; };
   }, [projectSessionIds, scopeKey, sessionStatusAttempt]);
   const persisting = useProjectsStore(state => state.persisting);
   const persistError = useProjectsStore(state => state.persistError);
   const toggleContext = () => setPanels(panel?.type === "overview" ? [] : [{ type: "overview" }]);
-  const showTasks = () => {
-    setPanels([]); setGroupOpen(false); setGroupExpanded(false); setTaskListOpen(true);
-  };
   const startTeamDraft = () => { changeView("task"); setTeamDraftScope(projectScope); setLocalFocus(n => n + 1); };
   const openTask = (id: string) => {
     const row = rowIndex.get(id) ?? rowIndex.get(id.replace(/^shared:/, ""));
@@ -850,7 +841,7 @@ export function ProjectDetailView({
         }
         const local = useProjectsStore.getState().projects.find(p => p.id === live.id)?.tasks.find(t => t.id === pending.taskId);
         const link = local?.sharedTasks?.[sharingAccount];
-        if (!local || !link) throw new Error("本机任务关联不可用，请从任务列表继续");
+        if (!local || !link) throw new Error("本机任务关联不可用，请重新打开项目后重试");
         let remoteId = link.taskId;
         if (!remoteId) {
           const created = await workspace.mutate<{id: string}>("createTask", { title: local.title, description: text, clientRequestId: link.requestId });
@@ -922,21 +913,16 @@ export function ProjectDetailView({
   };
   const schedule = (seed?: { name: string; prompt: string }) => { setScheduleSeed(seed); setAutomationsOpen(true); };
   const activity = () => pushPanel({ type: "activity" });
-  const taskProps: ComponentProps<typeof ProjectTasks> = {
+  const taskProps: Omit<ComponentProps<typeof ProjectTasks>, "mode"> = {
     project: live, account: sharingAccount, sharedId, workspace, rows, models, defaultModelId: projectModelId,
-    runDisabled: projectPermissionMode === undefined, selectedTaskId, outputs, inlineDetails: true,
+    runDisabled: projectPermissionMode === undefined, selectedTaskId, outputs,
     executionGrant: row => sharedId && onStartTeamWork && workspace.snapshot?.executionLeases &&
       workspace.snapshot.reviewDocuments && canEditTeamProject(workspace.snapshot.role) && row.remote?.executor === "echo" &&
       row.remote.assigneeId === actorId && row.remote.status === "pending" && !row.remote.executionBusy
       ? <ProjectExecutionGrant key={row.remote.id + row.remote.revision} projectId={sharedId} localId={live.id} task={row.remote}
           canStart={projectPermissionMode === "ask"} model={projectModelId} refresh={workspace.refresh} /> : null,
-    onSelectedTaskChange: id => {
-      if (!id) { popPanel(); return; }
-      // createTask can return before the new row is visible in this render.
-      if (taskListOpen && !selectedTaskId) setPanels([{ type: "task", id }]);
-      else openTask(id);
-    },
-    onCreateTask: sharedId ? startTeamDraft : startDraft, onPreviewOutput: output => openResource({ output }),
+    onSelectedTaskChange: id => id ? openTask(id) : popPanel(),
+    onPreviewOutput: output => openResource({ output }),
     onOpenSourceMessage: openChatSource, onPublishOutput: publishConversationOutput, beforeReview, onOpenAsset: openAsset,
     onScheduleTask: row => schedule({ name: row.title.slice(0, 100), prompt: row.local?.description || row.title }),
     onReplan: !sharedId || canEditTeamProject(workspace.snapshot?.role) ? row => {
@@ -986,7 +972,6 @@ export function ProjectDetailView({
     { label: "项目进展", action: () => setPanels([{ type: "progress" }]) },
     ...(sharedId ? [{ label: "问项目", action: () => setQuestionsOpen(true), disabled: !workspace.snapshot }] : []),
     ...(sharedId && onStartTeamWork ? [{ label: "发起团队任务", action: startTeamDraft, disabled: !canEditTeamProject(workspace.snapshot?.role) }] : []),
-    { label: "全部任务", action: showTasks },
     { label: "定时工作", action: () => schedule() },
     { label: "活动记录", action: activity },
     { label: "备份项目", action: () => openWorkBackup({ mode: "export", projectId: live.id }) },
@@ -1014,7 +999,6 @@ export function ProjectDetailView({
   const openGroup = (local = !sharedId) => {
     setLocalDiscussion(local);
     setPanels([]);
-    setTaskListOpen(false);
     setGroupOpen(true);
     setGroupExpanded(false);
   };
@@ -1148,6 +1132,11 @@ export function ProjectDetailView({
     </p>)}
   </>;
   const projectNotices = <>
+    {sessionStatusError && (
+      <p className="project-inline-error" role="alert">部分项目任务状态读取失败：{sessionStatusError}
+        <InlineButton type="button" className="pd-btn" onClick={() => setSessionStatusAttempt(attempt => attempt + 1)}>重试读取状态</InlineButton>
+      </p>
+    )}
     {persistError && <p className="project-inline-error" role="alert">保存失败：{persistError}<InlineButton className="pd-btn" disabled={persisting} onClick={() => void useProjectsStore.getState().retryPersist().catch(() => {})}>重试保存</InlineButton></p>}
     {sharingDeleted && <ProjectConnectionNotice error={PROJECT_DELETED_MESSAGE} localRecord />}
     {live.needsWorkspaceLink && <WorkFolderNotice project={live} />}
@@ -1188,23 +1177,8 @@ export function ProjectDetailView({
       </header>}
       <div className={`pd-body project-unified-body project-workspace-body${(!panel || useOverlay || inlinePanel) && (!groupVisible || expandedGroup || narrow) ? " project-workspace-body--wide" : ""}`}
         data-panel={panel?.type} data-group={groupVisible && !expandedGroup ? "open" : undefined}>
-        {!onCloseEmbeddedGroup && <div className={`pd-main project-workspace-main${taskListOpen ? "" : " project-workspace-main--home"}`} hidden={inlinePanel || expandedGroup}>
-          {taskListOpen && <div className="pd-tab-content">
-            {projectNotices}
-            <InlineButton type="button" className="pd-btn pd-btn--ghost project-session-back" onClick={startDraft}>
-              <ArrowLeft size={15} />返回任务会话</InlineButton>
-            {sessionStatusRequest?.loading && (
-              <p className="project-workspace-hint" role="status">正在读取项目任务状态…</p>
-            )}
-            {sessionStatusRequest?.error && (
-              <p className="project-inline-error" role="alert">部分项目任务状态读取失败：{sessionStatusRequest.error}
-                <InlineButton type="button" className="pd-btn" onClick={() => setSessionStatusAttempt(attempt => attempt + 1)}>重试读取状态</InlineButton>
-              </p>
-            )}
-            {<ProjectTasks key={scopeKey} {...taskProps} mode="list"
-              createForMember={memberRequest} onCreateForMemberHandled={() => setMemberRequest(undefined)} />}
-          </div>}
-          {!taskListOpen && <div className="project-home-content">
+        {!onCloseEmbeddedGroup && <div className="pd-main project-workspace-main" hidden={inlinePanel || expandedGroup}>
+          <div className="project-home-content">
             <div className="project-home-notices">{projectNotices}</div>
             <div className="task-composer-footer project-home-composer">
               <ProjectTaskHome
@@ -1261,19 +1235,18 @@ export function ProjectDetailView({
                 filePathsNotice={mentionCandidates.notice}
               />
             </div>
-          </div>}
+          </div>
         </div>}
         {panel && <ProjectSidePanel key={`${scopeKey}:${panel.type}:${panels.length}`} title={resource ? "文件预览" : panelTitle}
           className={inlinePanel ? "project-side-panel--main" : undefined} drawer={useOverlay} autoFocus onClose={() => setPanels([])}
-          onBack={panels.length > 1 || taskListOpen && panel.type === "task" ? popPanel : undefined}
-          backLabel={taskListOpen && panel.type === "task" ? "返回任务列表" : undefined}
+          onBack={panels.length > 1 ? popPanel : undefined}
           headerActions={resource && !narrow ? <Button variant="ghost" size="compact" aria-label={resourceExpanded ? "还原文件预览" : "展开文件预览"}
             onClick={() => setResourceExpanded(!resourceExpanded)}>
             {resourceExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
           </Button> : undefined}>
           {panel.type === "materials" && <><ProjectMaterials key={scopeKey} onWorkspaceSettings={settingsDisabled ? undefined : openSettings} project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} selectedAssetIds={selectedAssetIds} onUseAsset={asset => { selectAsset(asset.id); startDraft(); }} outputs={outputs} onPreview={openResource} onUseOutput={useOutput} initialFilter={assetFilter} />{outputError && <p className="project-inline-error" role="alert">部分成果读取失败：{outputError}<InlineButton className="pd-btn" onClick={refreshOutputs}>重试读取成果</InlineButton></p>}</>}
           {panel.type === "progress" && <ProjectProgress project={live} sharedId={sharedId} workspace={workspace} rows={rows}
-            sessions={sessions} actorId={actorId} onOpenTask={openTask} onTasks={showTasks} onCreate={sharedId ? startTeamDraft : startDraft}
+            sessions={sessions} actorId={actorId} onOpenTask={openTask} onCreate={sharedId ? startTeamDraft : startDraft}
             onReport={preparePrivateDraft} onCoordinate={canSendChat && !!chatSharedId === !!sharedId ? row => {
               const person = chatHumans.find(m => m.id === row.remote?.assigneeId);
               mentionMember(person ?? echoProjectMember, `请协助核对「${row.title}」的阻塞原因和下一步安排。`);
@@ -1291,7 +1264,7 @@ export function ProjectDetailView({
             rows={tasksHere} status={status} onTask={openTask} onMention={canSendChat ? mentionMember : undefined}
             onSchedule={() => schedule()} onActivity={activity} messages={chatMessages} onMessage={id => openChatSource(id)}
             onPlan={canSendChat && chatMessages.length ? () => { changeView("conversation"); void planTasks(chatMessages.filter(m => m.author.kind !== "system" && !m.retracted).slice(-12)); } : undefined}
-            onAssign={!onCloseEmbeddedGroup && canSendChat && chatSharedId ? id => { setMemberRequest({ id }); showTasks(); } : undefined}
+            onAssign={!onCloseEmbeddedGroup && canSendChat && chatSharedId ? id => setMemberRequest({ id }) : undefined}
             onAddFiles={() => openChatLibrary("documents", true)} onFiles={() => showFiles()} folder={live.cwd && displayPath(live.cwd)} instructions={live.instructions}
             onSettings={openSettings} onSharedSettings={chatSharedId ? openSharedSettings : undefined} onDocuments={() => openChatLibrary("documents")} onDocument={openChatDocument}
             invite={<MaiaButton variant="secondary" type="button" className="capability-button project-participants-trigger" onClick={() => setInviting(inviteScope)}><Users size={16} aria-hidden="true" />邀请同事</MaiaButton>} onSaveExpert={conversation.saveExpert} onRemoveExpert={conversation.removeExpert} onClearMemory={conversation.clearExpertMemory} />}
@@ -1358,6 +1331,7 @@ export function ProjectDetailView({
       {automationsOpen && <ProjectAutomationsDialog project={live} seed={scheduleSeed} data={automation} models={models} defaultModelId={projectModelId} onClose={() => setAutomationsOpen(false)} onOpenSession={openProjectSession} />}
       {sharedId && <ProjectQuestionsDialog open={questionsOpen} projectId={sharedId} draftKey={`project-question:${sharingAccount}:${sharedId}`} workspace={workspace} onClose={() => setQuestionsOpen(false)} />}
       <ProjectTasks key={`from-group:${chatScope}`} {...taskProps} mode="create" selectedTaskId={undefined}
+        createForMember={memberRequest} onCreateForMemberHandled={() => setMemberRequest(undefined)}
         createFromMessage={taskSource} onCreateFromMessageHandled={() => setTaskSource(undefined)}
         onSelectedTaskChange={id => { if (id) pushPanel({ type: "task", id }); }} />
       {dialog}

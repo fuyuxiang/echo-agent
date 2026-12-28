@@ -58,7 +58,7 @@ export function ProjectActivity({ project, sharedId, workspace, onOpenTask, draf
     const open = expanded.has(entry.id);
     return <article className="project-activity-entry" key={entry.id}>
       <span className="project-actor-avatar" aria-hidden="true">{entry.actor.slice(-1)}</span>
-      <div><header><strong>{entry.actor}</strong><time dateTime={entry.time}>{new Date(entry.time).toLocaleString()}</time></header>
+      <div><header><strong>{entry.actor}</strong>{entry.time && <time dateTime={entry.time}>{new Date(entry.time).toLocaleString()}</time>}</header>
         <p>{collapsible && !open ? characters.slice(0, 360).join("").trimEnd() + "…" : entry.content}</p>
         {collapsible && <InlineButton type="button" className="pd-btn pd-btn--ghost" aria-expanded={open} onClick={() => setExpanded(previous => {
           const next = new Set(previous);

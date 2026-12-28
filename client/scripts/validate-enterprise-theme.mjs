@@ -141,10 +141,6 @@ try {
     await page.getByRole("button", { name: "资料与成果", exact: true }).click();
     await capture("project-资料与成果");
     await page.getByRole("button", { name: "关闭资料与成果" }).click();
-    await projectAction("全部任务");
-    await page.getByRole("combobox", { name: "任务范围", exact: true }).waitFor();
-    await capture("project-全部任务");
-    await page.getByRole("button", { name: "返回任务会话" }).click();
     await projectAction("活动记录");
     await page.getByRole("heading", { name: "活动记录", exact: true }).waitFor();
     await capture("project-活动记录");

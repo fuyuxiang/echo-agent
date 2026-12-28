@@ -30,3 +30,18 @@ it("renders shared comments once and resolves run events to the source task", ()
   const feed = projectFeed(project, snapshot, []);
   expect(feed).toHaveLength(2); expect(feed[0].content).toBe("请补充来源"); expect(feed[1]).toMatchObject({ taskId: "shared:r", content: "更新了执行记录「原任务」" });
 });
+
+it("keeps a personal task without a session reachable without duplicating events or exposing shared tasks", () => {
+  const task = { ...row.local!, sessionId: undefined, status: "pending" as const };
+  const feed = projectFeed({
+    ...project,
+    activity: [{ id: "submitted", kind: "task", content: "提交了成果", resourceId: "existing", createdAt: project.createdAt }],
+    tasks: [
+      task, { ...task, id: "existing" }, { ...task, id: "archived", sessionArchived: true },
+      { ...task, id: "shared", originShared: { account: "other", projectId: "remote" } },
+      { ...task, id: "linked", sharedTasks: { account: { projectId: "remote", taskId: "r" } } },
+    ],
+  }, null, []);
+  expect(feed.map(entry => entry.taskId)).toEqual(["existing", "t"]);
+  expect(feed[1].time).toBeUndefined();
+});

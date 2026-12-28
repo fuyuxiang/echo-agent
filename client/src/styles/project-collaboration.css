@@ -23,19 +23,10 @@
 .project-detail-members { display:flex; align-items:center; gap:12px; margin-left:auto; }
 .project-unified-body .pd-main { width:100%; max-width:none; }
 .project-unified-body .pd-tabs-row { display:flex; align-items:center; justify-content:space-between; gap:16px; }
-.project-unified-body .pd-tab-content { padding:20px 28px; }
 .project-sync-state { display:flex; align-items:center; gap:10px; color:var(--echo-text-secondary); font-size:var(--echo-caption-size); }
 .project-unified-empty { text-align:center; padding:64px 16px; color:var(--echo-text-secondary); }
 .project-unified-empty strong { color:var(--echo-text-strong); font-weight:500; }
 .project-unified-empty p { margin-top:10px; font-size:var(--echo-ui-text-size); }
-.project-task-list { border:1px solid var(--echo-border-default); border-radius:10px; overflow:hidden; }
-.project-task-list:empty { display:none; }
-.project-task-row { display:flex; width:100%; align-items:center; gap:14px; padding:18px 20px; border:0; border-bottom:1px solid var(--echo-border-default); background:var(--echo-bg-primary); color:var(--echo-text-strong); font:inherit; text-align:left; cursor:pointer; }
-.project-task-row:last-child { border-bottom:0; }
-.project-task-row:hover { background:var(--echo-bg-secondary); }
-.project-task-row__name { flex:1; min-width:0; overflow-wrap:anywhere; }
-.project-task-row__name small { display:block; margin-top:5px; color:var(--echo-text-secondary); font-size:var(--echo-caption-size); }
-.project-task-row__status { font-size:var(--echo-caption-size); color:var(--echo-text-secondary); white-space:nowrap; }
 .project-task-dot { width:9px; height:9px; flex:none; border:1.5px solid var(--echo-text-tertiary); border-radius:50%; }
 .project-task-dot[data-status="in_progress"] { background:var(--echo-brand-primary); border-color:var(--echo-brand-primary); }
 .project-task-dot[data-status="completed"],.project-task-dot[data-status="accepted"] { background:var(--echo-status-success); border-color:var(--echo-status-success); }
@@ -69,7 +60,7 @@
 .project-settings-advanced { padding-top:18px; border-top:1px solid var(--echo-border-default); }
 .project-settings-advanced summary { cursor:pointer; font-size:var(--echo-ui-text-size); color:var(--echo-text-secondary); }
 .project-settings-advanced[open] > :not(summary) { margin-top:20px; }
-@media(max-width:700px) { .project-unified-body .pd-tab-content { padding:16px; } .project-detail-members { gap:6px; } .project-detail-members > .project-sharing-badge { display:none; } .project-material-row { flex-wrap:wrap; } .project-material-actions { width:100%; padding-left:36px; } .project-unified-tasks .pd-toolbar { flex-wrap:wrap; gap:12px; } }
+@media(max-width:700px) { .project-detail-members { gap:6px; } .project-detail-members > .project-sharing-badge { display:none; } .project-material-row { flex-wrap:wrap; } .project-material-actions { width:100%; padding-left:36px; } .project-unified-tasks .pd-toolbar { flex-wrap:wrap; gap:12px; } }
 .project-material-row { flex-wrap:wrap; }
 .project-material-history { flex-basis:100%; margin-left:36px; font-size:var(--echo-caption-size); color:var(--echo-text-secondary); }
 .project-material-history > div { display:flex; gap:12px; align-items:center; margin-top:8px; }

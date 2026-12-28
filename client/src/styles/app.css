@@ -5888,7 +5888,6 @@ button.diff__path {
 .pd-tab-btn { border: none; background: none; padding: 10px 0; font-size: var(--echo-reading-size); color: var(--echo-text-medium); cursor: pointer; border-bottom: 2px solid transparent; }
 .pd-tab-btn--on { color: var(--echo-text-strong); font-weight: 600; border-bottom-color: var(--echo-brand); }
 .pd-config-toggle { border: none; background: none; cursor: pointer; color: var(--echo-text-tertiary); font-size: var(--echo-content-title-size); }
-.pd-tab-content { flex: 1; min-height: 0; overflow-y: auto; }
 .pd-side { width: 300px; flex-shrink: 0; border-left: 1px solid var(--echo-border-default, #ececec); padding: 18px 20px; overflow-y: auto; background: var(--echo-bg-primary, #fff); }
 .pd-side__title { margin: 0 0 14px; font-size: var(--echo-content-title-size); font-weight: 600; color: var(--echo-text-strong); }
 .pd-config-card { display: block; width: 100%; text-align: left; border: 1px solid var(--echo-border-default, #ececec); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; background: var(--echo-bg-primary, #fff); cursor: pointer; }

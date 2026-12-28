@@ -175,7 +175,7 @@ it("persists structured fields on a single sourced assignment and keeps the orig
   const source = { id: "message", revision: 4, sequence: 8, createdAt: 5, text: "整理调研", author: { kind: "human" as const, id: "owner", name: "小林" },
     attachments: [{ id: "new", title: "需求", version: 2 }] };
   api.mutate.mockResolvedValueOnce({ id: "batch", tasks: [{ itemId: "1", id: "new-task" }] });
-  render(panel(snapshot, { mode: "list", createFromMessage: { shared: true, message: source }, sourceMessages: [source] }));
+  render(panel(snapshot, { mode: "create", selectedTaskId: undefined, createFromMessage: { shared: true, message: source }, sourceMessages: [source] }));
   const modal = within(screen.getByRole("dialog"));
   fireEvent.change(modal.getByRole("combobox", { name: "审核人" }), { target: { value: "reviewer" } });
   const prerequisites = modal.getByText("前置任务");

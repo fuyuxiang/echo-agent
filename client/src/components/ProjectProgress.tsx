@@ -1,7 +1,7 @@
 import { InlineButton } from "@/components/Button";
 import { Progress } from "@/components/ui/progress";
 import { useState } from "react";
-import { ChevronRight, CircleAlert, CircleCheck, Clock, FileText, ListChecks, Plus, SquareCheck } from "lucide-react";
+import { ChevronRight, CircleAlert, CircleCheck, Clock, FileText, Plus, SquareCheck } from "lucide-react";
 import { formatMessageTime, useMessageDay } from "@/lib/message-time";
 import type { UnifiedTask } from "@/lib/project-tasks";
 import { PROJECT_TASK_STATES, projectTaskState, taskNeedsMyAction } from "@/lib/project-workspace-model";
@@ -21,7 +21,6 @@ interface Props {
   sessions: ReadonlyMap<string, SessionSummary>;
   actorId?: string;
   onOpenTask: (id: string) => void;
-  onTasks: () => void;
   onCreate?: () => void;
   onReport?: (prompt: string) => void;
   onCoordinate?: (row: UnifiedTask) => void;
@@ -155,7 +154,7 @@ function ProgressGroup({ group, entries, onOpenTask, onCoordinate }: Pick<Props,
 }
 
 export function ProjectProgress(props: Props) {
-  const { project, sharedId, workspace, actorId, onOpenTask, onTasks, onCreate, onReport, onCoordinate } = props;
+  const { project, sharedId, workspace, actorId, onOpenTask, onCreate, onReport, onCoordinate } = props;
   const day = useMessageDay();
   const snapshot = sharedId ? workspace.snapshot : null;
   if (sharedId && snapshot?.id !== sharedId) return <ProjectSnapshotNotice workspace={workspace} />;
@@ -183,11 +182,10 @@ export function ProjectProgress(props: Props) {
     {snapshot?.syncWarning && <p className="project-inline-error" role="alert">{snapshot.syncWarning}</p>}
     {groups.map(group => <ProgressGroup key={group} group={group} entries={items.filter(item => item.group === group)}
       onOpenTask={onOpenTask} onCoordinate={sharedId && writable ? onCoordinate : undefined} />)}
-    <div className="project-progress-actions">
-      {writable && onReport && !!items.length && <InlineButton type="button" className="pd-btn"
+    {writable && (onCreate || (onReport && !!items.length)) && <div className="project-progress-actions">
+      {onReport && !!items.length && <InlineButton type="button" className="pd-btn"
         onClick={() => onReport(reportPrompt(items, day, snapshot?.name ?? project.name))}>用 Echo 整理周报</InlineButton>}
-      <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={onTasks}><ListChecks size={15} />全部任务</InlineButton>
-      {writable && onCreate && <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={onCreate}><Plus size={15} />{sharedId ? "发起团队任务" : "新建任务"}</InlineButton>}
-    </div>
+      {onCreate && <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={onCreate}><Plus size={15} />{sharedId ? "发起团队任务" : "新建任务"}</InlineButton>}
+    </div>}
   </div>;
 }

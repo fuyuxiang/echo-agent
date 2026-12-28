@@ -33,7 +33,6 @@ async function closeParticipants(page) {
   if(await close.isVisible()) await close.click();
  }
 }
-const openTasks=page=>projectAction(page,'全部任务');
 try {
  browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
  for(const width of [420,1280])for(const theme of ['light','dark']){
@@ -70,25 +69,30 @@ try {
   await closeParticipants(page);
   await page.getByRole('textbox',{name:'输入问题或任务'}).waitFor();
   await page.locator('.project-home-composer .echo-composer--compact').getByRole('textbox',{name:'输入问题或任务'}).waitFor();
-  assert.equal(await page.locator('.project-task-row').count(),0);
+  assert.equal(await page.getByRole('button',{name:'添加待办',exact:true}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-task-home.png`),fullPage:true});
-  await openTasks(page);
-  await page.locator('.project-task-row').filter({hasText:'梳理需求'}).waitFor();
-  assert.equal(await page.locator('.project-task-row').filter({hasText:'梳理需求'}).count(),1);
+  await projectAction(page,'项目进展');
+  await page.locator('.project-progress-row').filter({hasText:'梳理需求'}).waitFor();
+  assert.equal(await page.locator('.project-progress-row').filter({hasText:'梳理需求'}).count(),1);
   assert.equal(await page.getByRole('button',{name:'共享工作区',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'我的工作',exact:true}).count(),0);
   assert.equal(await page.getByRole('tablist',{name:'项目内容'}).count(),0);
-  await page.screenshot({path:join(output,`${width}-${theme}-tasks.png`),fullPage:true});
-  await page.locator('.project-task-row').filter({hasText:'梳理需求'}).click();
+  await page.screenshot({path:join(output,`${width}-${theme}-progress.png`),fullPage:true});
+  await page.locator('.project-progress-row').filter({hasText:'梳理需求'}).click();
   await page.getByRole('region',{name:'任务：梳理需求'}).waitFor();
   await page.screenshot({path:join(output,`${width}-${theme}-task-detail.png`),fullPage:true});
-  await page.getByRole('button',{name:'返回任务列表'}).click();
-  await page.getByRole('button',{name:'添加待办',exact:true}).click();
+  await page.getByRole('button',{name:'关闭任务详情'}).click();
+  await page.getByRole('button',{name:'项目群',exact:true}).click();
+  await page.getByRole('button',{name:'项目成员',exact:true}).click();
+  await page.locator('.project-person').filter({hasText:'项目负责人'}).click();
+  await page.getByRole('button',{name:'分配任务',exact:true}).click();
   const newTask=page.getByRole('dialog',{name:'新建任务',exact:true});
+  assert.equal(await newTask.getByRole('combobox',{name:'负责人'}).inputValue(),'a');
   await newTask.getByRole('textbox',{name:'任务名称',exact:true}).fill('后续协作任务');
   await newTask.getByRole('button',{name:'创建任务',exact:true}).click();
   await page.getByRole('region',{name:'任务：后续协作任务'}).waitFor();
-  await page.getByRole('button',{name:'返回任务列表'}).click();
+  await page.getByRole('button',{name:'关闭任务详情'}).click();
+  await page.getByRole('button',{name:'关闭项目群'}).click();
   await openParticipants(page);
   await page.getByRole('button',{name:'共享更多内容',exact:true}).click();
   const selection=page.getByRole('dialog',{name:'共享项目内容',exact:true});
@@ -124,8 +128,12 @@ try {
   await panel.getByRole('heading',{name:/项目成员/}).waitFor();
   await page.screenshot({path:join(output,`${width}-${theme}-viewer-project-details.png`),fullPage:true});
   await panel.getByRole('button',{name:'关闭项目详情',exact:true}).click();
-  await openTasks(page);
-  assert(await page.getByRole('button',{name:'添加待办',exact:true}).isDisabled());
+  await page.getByRole('button',{name:'关闭项目群'}).click();
+  await projectAction(page,'项目进展');
+  const progress=page.getByRole('dialog',{name:'项目进展',exact:true});
+  await progress.waitFor();
+  assert.equal(await progress.getByRole('button',{name:'发起团队任务',exact:true}).count(),0);
+  await progress.getByRole('button',{name:'关闭项目进展'}).click();
   await projectAction(page,'问项目');
   const questions=page.getByRole('dialog',{name:'问项目',exact:true});
   await questions.getByRole('button',{name:'新成员快速了解项目',exact:true}).click();

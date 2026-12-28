@@ -8,9 +8,9 @@ const output = mkdtempSync(join(tmpdir(), 'echo-project-assignment-ui-'));
 console.log('Screenshots:', output);
 const server = await createUiReviewServer(0, { fixture: '/scripts/fixtures/expert-project-review.tsx' });
 let browser;
-async function openTasks(page) {
+async function openProgress(page) {
   await page.locator('.project-surface-heading').getByRole('button', { name: /更多操作$/ }).click();
-  await page.getByRole('menuitem', { name: '全部任务', exact: true }).click();
+  await page.getByRole('menuitem', { name: '项目进展', exact: true }).click();
 }
 try {
   const chromium = await reviewChromium();
@@ -115,8 +115,8 @@ try {
         await shot('expert');
         await expert.getByRole('button', { name: '返回上一级' }).click();
       }
-      await openTasks(page);
-      const tasks = page.locator('.project-task-list .project-task-row');
+      await openProgress(page);
+      const tasks = page.locator('.project-progress-row');
       assert.equal(await tasks.count(), 3);
       await tasks.filter({ hasText: '汇总评审简报' }).click();
       const detail = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '任务详情' });
@@ -131,9 +131,8 @@ try {
       assert.equal(await page.evaluate(() => window.reviewCalls.filter(c => c.command === 'review_start_project_task').length), 0);
       const summary = await page.evaluate(() => window.reviewLoadSubmission());
       await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-      await openTasks(page);
-      const summaryTask = tasks.filter({ hasText: '汇总评审简报' });
-      await summaryTask.getByText('待验收', { exact: true }).waitFor();
+      await openProgress(page);
+      const summaryTask = page.getByRole('region', { name: '待验收' }).getByRole('button', { name: /^汇总评审简报/ });
       await summaryTask.click();
       await detail.getByRole('button', { name: /项目协作评审简报.md/ }).click();
       const preview = page.getByRole('dialog', { name: '预览：项目协作评审简报.md' });

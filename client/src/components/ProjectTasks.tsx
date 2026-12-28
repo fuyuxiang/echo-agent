@@ -2,7 +2,7 @@ import { InlineButton } from "@/components/Button";
 import { Select } from "@/components/Select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowUpRight, FileText, Pause, Square } from "lucide-react";
+import { ArrowUpRight, FileText, Pause, Square } from "lucide-react";
 import { flushProjectPersistence } from "@/stores/projects-store";
 import { projectTaskState, PROJECT_TASK_STATES } from "@/lib/project-workspace-model";
 import { pauseProjectSession } from "@/lib/pause-project-session";
@@ -24,7 +24,6 @@ import { Markdown } from "./markdown/Markdown";
 import { displayPath } from "@/lib/display-path";
 import type { ProjectChatAttachment, ProjectChatMessage, ProjectChatExpert } from "@/lib/project-conversation";
 
-import { ProjectTaskList } from "./ProjectTaskList";
 import { canChangeTaskInputs, taskExecutionReserved, teamTaskInputsForm, taskContextForm, taskDocuments, sameDocument } from "./ProjectTaskContext";
 import { deliveryOptions } from "./ProjectTaskDelivery";
 import { ProjectTaskTrace } from "./ProjectTaskTrace";
@@ -33,7 +32,7 @@ import "@/styles/project-tasks.css";
 
 export interface ProjectTasksProps {
   executionGrant?: (row: UnifiedTask) => React.ReactNode;
-  mode?: "list" | "detail" | "review" | "create";
+  mode: "detail" | "review" | "create";
   reviewOutput?: TaskArtifact;
   reviewDocument?: ProjectChatAttachment;
   rows?: UnifiedTask[];
@@ -41,7 +40,6 @@ export interface ProjectTasksProps {
   sourceMessages?: ProjectChatMessage[];
   discussionShared?: boolean;
   onOpenAsset?: (id: string, shared: boolean) => void;
-  onCreateTask?: () => void;
   onScheduleTask?: (row: UnifiedTask) => void;
   onReplan?: (row: UnifiedTask) => void;
   onDecision?: (row: UnifiedTask) => void;
@@ -52,7 +50,7 @@ export interface ProjectTasksProps {
   onRun?: (message: string, modelId: string, row: UnifiedTask) => Promise<string | undefined>;
   onStartTeamWork?: StartTeamWork; onOpenTeamExecution?: OpenTeamExecution;
   onOpenSession?: (sessionId: string) => void; onRenameSession?: (sessionId: string, title: string) => Promise<void>; onArchiveSession?: (sessionId: string, archived: boolean) => Promise<void>;
-  selectedTaskId?: string; onSelectedTaskChange?: (id?: string) => void; inlineDetails?: boolean;
+  selectedTaskId?: string; onSelectedTaskChange?: (id?: string) => void;
   outputs?: TaskArtifact[]; onPreviewOutput?: (output: TaskArtifact) => void;
   createForMember?: {id: string};
   onCreateForMemberHandled?: () => void;
@@ -106,8 +104,8 @@ export function ProjectTasks(props: Props) {
   const summary = (row: UnifiedTask) => row.sessionId ? sessions.get(row.sessionId) : undefined;
   const archived = (row: UnifiedTask) => row.private && (summary(row)?.archived ?? row.local?.sessionArchived ?? false);
   const writable = !sharedId || canEditTeamProject(workspace.snapshot?.role);
-  const current = props.mode === "list" ? undefined : rows.find(row => row.id === selected);
-  useEffect(() => { setModelOverride(undefined); setDeliveryPreview(undefined); if (props.mode !== "list") setError(""); }, [selected, boundary]);
+  const current = rows.find(row => row.id === selected);
+  useEffect(() => { setModelOverride(undefined); setDeliveryPreview(undefined); setError(""); }, [selected, boundary]);
   const ensureCurrent = (row: UnifiedTask) => {
     const latest = live.current.rows.find(r => row.id === r.id);
     if (!mounted.current || !latest || live.current.props.project.id !== project.id || live.current.props.sharedId !== sharedId ||
@@ -260,7 +258,7 @@ export function ProjectTasks(props: Props) {
       };
       const execution = execute ? JSON.stringify([title, values.description, selectedContext]) : undefined;
       if (savedId && execute && execution !== savedExecution) {
-        throw new Error("任务创建请求已提交。请恢复原任务内容后重试，或从最近任务打开该任务后编辑。");
+        throw new Error("任务创建请求已提交。请恢复原任务内容后重试，或在任务详情中编辑。");
       }
       if (savedId && !execute) {
         store.updateTask(project.id, savedId, { title, description: values.description, acceptance: values.acceptance, assigneeId, ...selectedContext });
@@ -289,7 +287,7 @@ export function ProjectTasks(props: Props) {
             if (!mounted.current || live.current.props.sharedId !== targetId || live.current.props.project.id !== project.id) return;
             if (!canEditTeamProject(snapshot.role) || !["pending", "blocked"].includes(remote.status)
               || remote.assigneeId !== actor || taskExecutionReserved(snapshot, remote)) {
-              throw new Error("任务状态或执行权已变化，请关闭对话框并从最近任务查看。");
+              throw new Error("任务状态或执行权已变化，请关闭对话框并查看任务详情。");
             }
             const key = JSON.stringify([project.id, remoteId, account, targetId]);
             if (dispatching.has(key)) throw new Error("任务已在启动，请等待执行回执。");
@@ -317,7 +315,7 @@ export function ProjectTasks(props: Props) {
   const consumedSource = useRef<Props["createFromMessage"]>();
   useEffect(() => {
     const source = props.createFromMessage;
-    if (!source || consumedSource.current === source || props.mode && props.mode !== "list" && props.mode !== "create") return;
+    if (!source || consumedSource.current === source || props.mode !== "create") return;
     consumedSource.current = source;
     create(source);
     props.onCreateFromMessageHandled?.();
@@ -325,7 +323,7 @@ export function ProjectTasks(props: Props) {
   const consumedMember = useRef<Props["createForMember"]>();
   useEffect(() => {
     const member = props.createForMember;
-    if (!member || member === consumedMember.current || props.mode && props.mode !== "list") return;
+    if (!member || member === consumedMember.current || props.mode !== "create") return;
     consumedMember.current = member;
     if (sharedId && writable) create(undefined, member.id);
     props.onCreateForMemberHandled?.();
@@ -386,7 +384,6 @@ export function ProjectTasks(props: Props) {
     else void start(row);
   };
   const taskStatus = (row: UnifiedTask) => PROJECT_TASK_STATES[state(row)].label;
-  const inline = props.mode === "detail" || props.inlineDetails && !!current;
   const discussionSource = current && taskDiscussionSource(current, account, sharedId);
   const reviewDocuments = !!current?.remote && workspace.snapshot?.reviewDocuments === true;
   // In-flight reviews created before the upgrade may have no document or assignee.
@@ -464,7 +461,7 @@ export function ProjectTasks(props: Props) {
   });
   const continueLocalTask = async (row: UnifiedTask, sessionId: string) => {
     if (archived(row)) {
-      if (!onArchiveSession) throw new Error("请先在任务列表恢复归档");
+      if (!onArchiveSession) throw new Error("请先恢复已归档的会话");
       await onArchiveSession(sessionId, false);
     }
     if (row.local?.returnedAt && row.local.reviewNote) {
@@ -563,13 +560,10 @@ export function ProjectTasks(props: Props) {
   const description = (unchanged ? current?.local?.assignmentDescription : undefined)
     ?? current?.remote?.description ?? current?.local?.description;
   const trace = current && <ProjectTaskTrace config={props} task={current} rows={rows} sessions={sessions} select={select} />;
-  return <div className={props.mode === "list" ? "project-tasks-index" : "project-unified-tasks"}>
-    {!inline && <ProjectTaskList rows={rows} snapshot={workspace.snapshot} actor={actor} summaries={sessions}
-      selected={selected} outputs={props.outputs} experts={props.chatExperts} shared={!!sharedId}
-      disabled={busy || !writable} onSelect={select} onCreate={() => create()} onStart={props.onCreateTask} />}
-    {error && !current && <p className="project-inline-error" role="alert">{error}</p>}
-    {props.mode === "detail" && !current && <p className="project-workspace-hint">任务已移除或当前不可访问。</p>}
-    {current && <TaskSurface panel={props.mode === "detail"} inline={!!inline} title={current.title} onClose={() => { if (!busy) select(undefined); }}>
+  return <div className="project-unified-tasks">
+    {!current && <p className="project-workspace-hint">任务已移除或当前不可访问。</p>}
+    {current && <section className="project-task-inline" aria-label={`任务：${current.title}`}>
+      <h2>{current.title}</h2>
       <div className="project-task-detail-meta">
         <span className="project-status" data-state={state(current)}><span aria-hidden />{taskStatus(current)}</span>
         <span>{current.private ? "仅自己" : current.remote ? "项目成员可见" : "待同步至项目"}</span>
@@ -655,12 +649,8 @@ export function ProjectTasks(props: Props) {
         </div>
       </details>}
       {error && <p role="alert" className="project-inline-error">{error}</p>}
-    </TaskSurface>}{dialog}
+    </section>}{dialog}
   </div>;
-}
-function TaskSurface({ inline, panel, title, children, onClose }: { inline: boolean; panel: boolean; title: string; children: React.ReactNode; onClose: () => void }) {
-  if (!inline) return <TaskDrawer title={title} onClose={onClose}>{children}</TaskDrawer>;
-  return <section className="project-task-inline" aria-label={`任务：${title}`}>{!panel && <InlineButton className="pd-btn pd-btn--ghost" onClick={onClose}><ArrowLeft size={15} />返回任务列表</InlineButton>}<h2>{title}</h2>{children}</section>;
 }
 export function TaskDrawer({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
   const ref = useModalFocus<HTMLDivElement>(true, onClose);

@@ -101,7 +101,7 @@ window.__echoTwoAccountProjectUi = async scope => {
     return ipc('org_project_request', { action, projectId: state.remoteProjectId ?? null, body: null, resourceId: null,
       expectedGeneration: generation, ...extra }, 30_000);
   };
-  const ctx = { assert, button, call, checkpoint, checks, choose, click, delay, dialog, progress, scope, set, stage, team, visible, wait };
+  const ctx = { assert, button, call, checkpoint, checks, choose, click, delay, dialog, openProgressTask, progress, scope, set, stage, team, visible, wait };
   const workspace = () => document.querySelector('.project-hub:not(.project-hub--embedded)');
   const localProject = async () => (await call('projects_load')).find(project => project.name === state.projectName);
   const snapshot = () => team('snapshot');
@@ -286,16 +286,18 @@ window.__echoTwoAccountProjectUi = async scope => {
     return { selectedConversationModel: saved.modelId, projectOnlyKnowledge: true };
   }
 
+  async function openProgressTask(title) {
+    await projectAction('项目进展');
+    const row = await wait(() => [...(dialog('项目进展')?.querySelectorAll('.project-progress-row') ?? [])].find(item =>
+      visible(item) && item.querySelector('.project-progress-info strong')?.textContent === title), 'Exact sourced task row');
+    row.click();
+  }
+
   async function taskDetails() {
     await openProject();
     const panel = () => [...(workspace()?.querySelectorAll('.project-task-inline,[role="dialog"]') ?? [])]
       .find(item => visible(item) && item.getAttribute('aria-label') === `任务：${state.taskTitle}`);
-    if (!panel()) {
-      await projectAction('全部任务');
-      const row = await wait(() => [...(workspace()?.querySelectorAll('.project-task-row') ?? [])].find(item => visible(item)
-        && item.querySelector('.project-task-row__name')?.firstChild?.textContent === state.taskTitle), 'Exact sourced task row');
-      row.click();
-    }
+    if (!panel()) await openProgressTask(state.taskTitle);
     return wait(panel, 'Exact sourced task details');
   }
 

@@ -593,12 +593,15 @@ it("创建对话期间返回项目列表，迟到结果只注册原项目", asyn
   expect(useProjectsStore.getState().projects[0].conversations.some(item => item.sessionId === "breadcrumb-late-task")).toBe(true);
 });
 
-async function openProjectTasks() {
+async function openTaskFromActivity(title: string) {
   fireEvent.click(await screen.findByRole("button", { name: "Project 更多操作" }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "全部任务" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "活动记录" }));
+  const entry = (await screen.findAllByText(`「${title}」`, { exact: false }))[0].closest("article")!;
+  fireEvent.click(within(entry).getByRole("button", { name: "查看任务" }));
+  return screen.findByRole("region", { name: `任务：${title}` });
 }
 
-it("项目会话保留返回路径，所有入口返回统一任务", async () => {
+it("项目会话保留返回路径，各入口均能返回项目并查看任务", async () => {
   await start();
   const project = useProjectsStore.getState().projects[0];
   act(() => {
@@ -608,27 +611,25 @@ it("项目会话保留返回路径，所有入口返回统一任务", async () =
       tasks: [{ id: "work", title: "验收工作项", scope: "personal", source: "manual",
         status: "in_progress", sessionId: "work-session" }],
     }] });
-    useSessionsStore.getState().upsert({ sessionId: "work-session", cwd: "/workspace", currentModelId: "model-a" });
+    useSessionsStore.getState().upsert({ sessionId: "work-session", cwd: "/workspace", currentModelId: "model-a", updatedAt: project.createdAt });
     useSessionsStore.getState().setDraft("work-session", "未发送的会话草稿");
   });
   fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
-  await openProjectTasks();
-  fireEvent.click(await screen.findByRole("button", { name: /验收工作项/ }));
+  await openTaskFromActivity("验收工作项");
   fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
   const path = await screen.findByRole("navigation", { name: "项目会话路径" });
   expect(within(path).getByText("已保存的会话标题")).toBeVisible();
   expect(within(path).getByRole("button", { name: "编辑标题" })).toBeInTheDocument();
 
   fireEvent.click(within(path).getByRole("button", { name: "Project" }));
-  await openProjectTasks();
-  expect(await within(screen.getByRole("button", { name: /^验收工作项/ })).findByText("验收工作项")).toBeVisible();
+  expect(await openTaskFromActivity("验收工作项")).toBeVisible();
   expect(useSessionsStore.getState().drafts["work-session"]).toBe("未发送的会话草稿");
 
+  fireEvent.click(screen.getByRole("button", { name: "关闭任务详情" }));
   fireEvent.click(screen.getByRole("button", { name: "从侧栏打开项目会话" }));
   const reopenedPath = await screen.findByRole("navigation", { name: "项目会话路径" });
   fireEvent.click(within(reopenedPath).getByRole("button", { name: "Project" }));
-  await openProjectTasks();
-  fireEvent.click(await screen.findByRole("button", { name: /验收工作项/ }));
+  await openTaskFromActivity("验收工作项");
   fireEvent.click(screen.getByRole("button", { name: "继续任务" }));
   const activityPath = await screen.findByRole("navigation", { name: "项目会话路径" });
   fireEvent.click(within(activityPath).getByRole("button", { name: "项目" }));
@@ -645,36 +646,32 @@ it("未进入全局历史首屏的项目任务可以直接验收", async () => {
       status: "in_progress", sessionId: "earlier-session" }],
   }] }));
   vi.mocked(client.agentFindSessionSummaries).mockResolvedValueOnce([{
-    sessionId: "earlier-session", cwd: "/workspace/early", title: "早期交付", status: "completed",
+    sessionId: "earlier-session", cwd: "/workspace/early", title: "早期交付", status: "completed", updatedAt: project.createdAt,
   }]);
   fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
-  await openProjectTasks();
-  fireEvent.click(screen.getByRole("button", { name: "待审核" }));
-  fireEvent.click(await screen.findByRole("button", { name: /早期交付/ }));
+  expect(await openTaskFromActivity("早期交付")).toHaveTextContent("待验收");
   fireEvent.click(await screen.findByRole("button", { name: "确认验收" }));
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认验收" }));
   await waitFor(() => expect(useProjectsStore.getState().projects[0].tasks[0].status).toBe("completed"));
   expect(client.agentFindSessionSummaries).toHaveBeenCalledExactlyOnceWith(["earlier-session"]);
 });
 
-it("从任务详情启动后可以回到统一任务", async () => {
+it("从任务详情启动后可以回到项目继续任务", async () => {
   await start();
   const project = useProjectsStore.getState().projects[0];
   act(() => useProjectsStore.setState({ projects: [{
     ...project,
+    activity: [{ id: "created", kind: "task", resourceId: "work", content: "创建了任务「生成报告」", createdAt: project.createdAt }],
     tasks: [{ id: "work", title: "生成报告", scope: "personal", source: "manual", status: "pending" }],
   }] }));
   fireEvent.click(screen.getByRole("button", { name: "新建项目对话" }));
-  await openProjectTasks();
-  fireEvent.click(await screen.findByRole("button", { name: /生成报告/ }));
+  await openTaskFromActivity("生成报告");
   const run = screen.getByRole("button", { name: "开始执行" });
   await waitFor(() => expect(run).toBeEnabled());
   fireEvent.click(run);
   const path = await screen.findByRole("navigation", { name: "项目会话路径" });
   fireEvent.click(within(path).getByRole("button", { name: "Project" }));
-  await openProjectTasks();
-  expect(await screen.findByText("生成报告")).toBeVisible();
-  fireEvent.click(await screen.findByRole("button", { name: /生成报告/ }));
+  await openTaskFromActivity("生成报告");
   expect(await screen.findByRole("button", { name: "继续任务" })).toBeVisible();
 });
 

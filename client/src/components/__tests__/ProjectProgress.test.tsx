@@ -20,7 +20,7 @@ const team: TeamProjectSnapshot = {
   role: "admin", members: [], events: [], tasks: [], decisions: [], assets: [], reviewDocuments: true, taskDependencies: true,
 };
 const actions = {
-  onOpenTask: vi.fn(), onCreate: vi.fn(), onTasks: vi.fn(), onReport: vi.fn(), onCoordinate: vi.fn(),
+  onOpenTask: vi.fn(), onCreate: vi.fn(), onReport: vi.fn(), onCoordinate: vi.fn(),
 };
 const workspace = { key: "org", error: "", loading: false, refresh: vi.fn(), mutate: vi.fn() };
 function progress(snapshot: TeamProjectSnapshot | null, local = project, summaries: SessionSummary[] = []) {
@@ -93,7 +93,7 @@ it("按本机日期提示逾期和临期，优先展示阻塞且不重复列出�
   expect(actions.onCoordinate).toHaveBeenCalledWith(expect.objectContaining({ id: "shared:one" }));
 });
 
-it("本机进展忽略已归档会话，执行成功仍需验收，保留任务管理和创建入口", () => {
+it("本机进展忽略已归档会话，执行成功仍需验收，保留创建入口", () => {
   render(progress(null, { ...project, tasks: [
     { id: "accepted", title: "发布清单", status: "completed", source: "manual", scope: "personal" },
     { id: "archived", title: "已归档", status: "completed", source: "manual", scope: "personal", sessionArchived: true },
@@ -102,15 +102,15 @@ it("本机进展忽略已归档会话，执行成功仍需验收，保留任务�
   expect(screen.getByRole("region", { name: "待验收" })).toHaveTextContent("个人会话");
   expect(screen.queryByText("已归档")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "新建任务" }));
-  fireEvent.click(screen.getByRole("button", { name: "全部任务" }));
+  expect(screen.queryByRole("button", { name: "全部任务" })).toBeNull();
   expect(actions.onCreate).toHaveBeenCalledOnce();
-  expect(actions.onTasks).toHaveBeenCalledOnce();
 });
 
 it("查看者只能查看进展，连接丢失时不以本机记录冒充团队数据", () => {
   const view = render(progress({ ...team, role: "viewer", tasks: [{ ...task, status: "blocked" }] }));
   expect(screen.queryByRole("button", { name: /新建任务|周报|协调/ })).toBeNull();
-  expect(screen.getByRole("button", { name: "全部任务" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /准备数据/ }));
+  expect(actions.onOpenTask).toHaveBeenCalledWith("shared:one");
   view.rerender(<ProjectProgress {...actions} sharedId="team" project={project} sessions={new Map()}
     rows={projectTaskRows(project, null, "org")} workspace={{ ...workspace, snapshot: null, error: "无法连接" }} />);
   expect(screen.queryByText(/个人会话|准备数据/)).toBeNull();

@@ -68,7 +68,9 @@ window.__echoNativeProjectReview = async scope => {
     const control = await wait(() => document.querySelector('.project-surface-heading button[aria-label="资料与成果"]'), 'Project materials');
     if (control.getAttribute('aria-expanded') !== 'true') control.click();
   };
-  const openTasks = () => projectAction('全部任务');
+  const openProgress = () => projectAction('项目进展');
+  const progressTask = title => [...(dialog('项目进展')?.querySelectorAll('.project-progress-row') ?? [])]
+    .find(row => visible(row) && row.querySelector('.project-progress-info strong')?.textContent === title);
   const startTeamTask = () => projectAction('发起团队任务');
   const waitProject = () => wait(() => {
     const heading = document.querySelector('.project-workspace .project-surface-heading h1');
@@ -234,7 +236,7 @@ window.__echoNativeProjectReview = async scope => {
         const data = await call('automations_snapshot');
         assert(data.automations.find(a => a.id === e.automationId)?.status === 'PAUSED' && data.records.filter(r => r.automationId === e.automationId).length === 1, 'Schedule resumed or duplicated after restart');
         const shared = await snapshot(); assert(shared.id === e.remoteProjectId && shared.tasks.length === 2 && shared.runs.filter(r => r.status === 'completed').length === 2, 'Shared tasks/runs lost after restart');
-        await openProject(); await openTasks();
+        await openProject(); await openProgress();
         return { projectId, remoteProjectId: shared.id, sessionIds: e.sessionIds, automationId: e.automationId, noNewModelTurn: true };
       });
     } else {
@@ -290,12 +292,12 @@ window.__echoNativeProjectReview = async scope => {
           return handoff;
         });
         const selectCollaborationTask = async () => {
-          const row = await wait(() => [...document.querySelectorAll('.project-task-row')].find(r => r.textContent.includes(handoff.title)), 'Shared work item row');
+          const row = await wait(() => progressTask(handoff.title), 'Shared work item row');
           row.click();
         };
         await stage('native-discussion-task-run', async () => {
           await openProject();
-          await openTasks();
+          await openProgress();
           await selectCollaborationTask();
           await chooseTaskModel('.project-unified-tasks .model-selector__trigger[aria-label^="任务执行模型"]');
           await click(() => document.querySelector('.project-unified-tasks'), '开始执行');
@@ -312,7 +314,7 @@ window.__echoNativeProjectReview = async scope => {
         });
         await stage('native-asset-published-to-discussion', async () => {
           await openProject();
-          await openTasks();
+          await openProgress();
           await selectCollaborationTask();
           const artifact = () => [...document.querySelectorAll('.project-task-inline .project-output-grid > div')]
             .find(item => item.querySelector('strong')?.textContent.trim() === 'project-result.md');
@@ -358,10 +360,10 @@ window.__echoNativeProjectReview = async scope => {
         const row = await wait(() => [...document.querySelectorAll('.project-material-row')].find(r => r.textContent.includes('project-result.md') && button(r, '共享到项目')), 'Explicit local outcome sharing');
         button(row, '共享到项目').click(); await click(() => dialog('共享「project-result.md」到项目？'), '共享文件');
         e.documentId = await wait(async () => (await snapshot()).assets.find(a => a.title === 'project-result.md' && a.status === 'ready')?.id, 'Real scanned and ingested shared document', 180000);
-        await openTasks();
+        await openProgress();
         const shared = await snapshot(), item = shared.tasks.find(t => shared.runs.some(r => r.taskId === t.id && r.sessionId === e.sessionIds[1]));
         assert(item, 'Actual reuse task not associated with its public run');
-        (await wait(() => [...document.querySelectorAll('.project-task-row')].find(r => r.textContent.includes(item.title)), 'Reuse task row')).click();
+        (await wait(() => progressTask(item.title), 'Reuse task row')).click();
         await click(() => document.querySelector('.project-task-inline'), '确认验收');
         await click(() => dialog('确认验收任务？'), '确认验收');
         await wait(async () => (await snapshot()).tasks.some(t => t.id === item.id && t.status === 'accepted'), 'Server persisted explicit acceptance');

@@ -24,7 +24,7 @@ const project: ProjectMeta = {
   ],
 };
 const workspace = { key: "local", snapshot: null, error: "", loading: false, mutate: vi.fn(), refresh: vi.fn() };
-function TestPage(props: Partial<ProjectTasksProps>) {
+function TestPage(props: Partial<ProjectTasksProps> & Pick<ProjectTasksProps, "mode">) {
   const current = useProjectsStore(s => s.projects[0]);
   return <ProjectTasks project={current} account="account" workspace={workspace}
     models={[{ id: "m", label: "测试模型" }]} defaultModelId="m" {...props} />;
@@ -45,7 +45,7 @@ it("inherits only explicit discussion inputs and mention IDs, with independent r
   const source = { id: "message-1", sequence: 1, text: "核对需求", author: { kind: "human" as const, id: "person", name: "组员" },
     createdAt: 1, mentionIds: ["expert"], attachments: [{ id: "a", title: "需求.xlsx" }],
     references: [{ kind: "decision" as const, id: "d", title: "项目要求" }] };
-  render(<TestPage chatExperts={[{ id: "expert", name: "分析专家", mode: "mention" }]}
+  render(<TestPage mode="create" chatExperts={[{ id: "expert", name: "分析专家", mode: "mention" }]}
     createFromMessage={{ message: source, shared: false }} sourceMessages={[source]} />);
   expect(screen.getByRole("checkbox", { name: "需求.xlsx" })).toBeChecked();
   expect(screen.getByRole("checkbox", { name: "数据.md" })).not.toBeChecked();
@@ -64,7 +64,7 @@ it("inherits only explicit discussion inputs and mention IDs, with independent r
 it("rejects a stale discussion attachment without dropping the user's input", async () => {
   const source = { id: "message-1", sequence: 1, text: "核对需求", author: { kind: "human" as const, id: "person", name: "组员" },
     createdAt: 1, attachments: [{ id: "missing", title: "原始文件" }] };
-  render(<TestPage createFromMessage={{ message: source, shared: false }} sourceMessages={[source]} />);
+  render(<TestPage mode="create" createFromMessage={{ message: source, shared: false }} sourceMessages={[source]} />);
   fireEvent.change(screen.getByRole("textbox", { name: "任务名称" }), { target: { value: "新的要求" } });
   click("创建任务");
   expect(await screen.findByRole("alert")).toHaveTextContent("原始文件");

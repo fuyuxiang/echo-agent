@@ -106,11 +106,44 @@ it.each(["existing message", "composer"])("starts one Echo task from the project
    expect(await screen.findByRole("button", {name:"任务 · 复核项目报价"})).toBeVisible();
  } finally { download.mockRestore(); }
 });
-it("keeps old private conversations inside tasks and can restore and continue the exact history",async()=>{
+it("从成员详情直接分配任务，取消后可再次分配并返回该成员", async () => {
+  const member = { userId: "lin", username: "lin", displayName: "林夏", role: "collaborator" as const, status: "active" };
+  const tasks: TeamProjectSnapshot["tasks"] = [];
+  api.caps.mockResolvedValue({ version: 3, taskIdentity: true, projectConversation: true });
+  api.request.mockImplementation(async (action, _id, body) => {
+    if (action === "list") return [snapshot];
+    if (action === "snapshot") return { ...snapshot, members: [member], tasks: [...tasks] };
+    if (action === "conversation") return { messages: [], experts: [] };
+    if (action === "createTask") {
+      tasks.push({ ...body, id: "assigned", revision: 1, status: "pending", assigneeName: member.displayName, updatedAt: 101 });
+      return { id: "assigned" };
+    }
+    throw new Error("Unexpected action " + action);
+  });
+  render(<ProjectDetailView project={project} onBack={vi.fn()} models={models} picker={picker} />);
+  fireEvent.click(screen.getByRole("button", { name: "项目群" }));
+  await screen.findByRole("textbox", { name: "项目消息" });
+  fireEvent.click(screen.getByRole("button", { name: "项目成员" }));
+  fireEvent.click(await screen.findByRole("button", { name: /林夏/ }));
+  const assign = () => fireEvent.click(screen.getByRole("button", { name: "分配任务" }));
+  assign();
+  fireEvent.click(within(screen.getByRole("dialog", { name: "新建任务" })).getByRole("button", { name: "取消" }));
+  expect(tasks).toHaveLength(0);
+  assign();
+  const form = within(screen.getByRole("dialog", { name: "新建任务" }));
+  expect(form.getByRole("combobox", { name: "负责人" })).toHaveValue("lin");
+  fireEvent.change(form.getByRole("textbox", { name: "任务名称" }), { target: { value: "整理评审材料" } });
+  fireEvent.click(form.getByRole("button", { name: "创建任务" }));
+  expect(await screen.findByRole("region", { name: "任务：整理评审材料" })).toBeVisible();
+  expect(tasks).toMatchObject([{ title: "整理评审材料", assigneeId: "lin" }]);
+  fireEvent.click(screen.getByRole("button", { name: "返回上一级" }));
+  expect(screen.getByRole("button", { name: "分配任务" })).toBeVisible();
+});
+
+it("can restore and continue the exact history from private task details",async()=>{
  const p={...project,conversations:[{sessionId:"old",title:"历史讨论",createdAt:"2026-01-01",archived:true}]};useProjectsStore.setState({projects:[p]});
- const restore=vi.fn().mockResolvedValue(undefined),open=vi.fn();render(<ProjectTasks project={p} account="account" sharedId="shared" workspace={workspace()} models={models} onOpenSession={open} onArchiveSession={restore}/>);
- expect(screen.queryByRole("button",{name:/历史讨论/})).toBeNull();fireEvent.change(screen.getByRole("combobox",{name:"任务范围"}),{target:{value:"all"}});
- fireEvent.click(screen.getByRole("button",{name:/历史讨论/}));fireEvent.click(screen.getByRole("button",{name:"恢复并继续任务"}));
+ const restore=vi.fn().mockResolvedValue(undefined),open=vi.fn();render(<ProjectTasks mode="detail" selectedTaskId="session:old" project={p} account="account" sharedId="shared" workspace={workspace()} models={models} onOpenSession={open} onArchiveSession={restore}/>);
+ fireEvent.click(screen.getByRole("button",{name:"恢复并继续任务"}));
  await waitFor(()=>expect(restore).toHaveBeenCalledWith("old",false));expect(open).toHaveBeenCalledWith("old");expect(p.conversations[0].sessionId).toBe("old");
 });
 
@@ -122,9 +155,8 @@ it("checks pending interactions in the project detail after a pause fails", asyn
  vi.mocked(agentCancel).mockRejectedValueOnce(new Error("暂停回执丢失"));
  let respond!: (value: Awaited<ReturnType<typeof agentListPendingInteractions>>) => void;
  vi.mocked(agentListPendingInteractions).mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
- render(<ProjectTasks project={p} account="account" workspace={workspace()} models={models} />);
- fireEvent.click(screen.getByRole("button", {name:/运行中的任务/}));
- const task = within(screen.getByRole("dialog", {name:"任务：运行中的任务"}));
+ render(<ProjectTasks mode="detail" selectedTaskId="session:running-project-task" project={p} account="account" workspace={workspace()} models={models} />);
+ const task = within(screen.getByRole("region", {name:"任务：运行中的任务"}));
  fireEvent.click(task.getByRole("button", {name:"暂停任务"}));
  expect(await task.findByText("正在检查待处理事项…")).toBeInTheDocument();
  await act(async () => respond({permissions:[],questions:[],planApprovals:[],folderTrustRequests:[]}));
@@ -133,22 +165,23 @@ it("checks pending interactions in the project detail after a pause fails", asyn
 });
 it("does not turn a linked task into an editable private copy when the server is unavailable",()=>{
  const p={...project,tasks:[{id:"t",title:"共享任务",source:"manual",scope:"personal" as const,status:"pending" as const,sharedTasks:{account:{projectId:"shared",taskId:"r"}}}]};
- render(<ProjectTasks project={p} account="account" sharedId="shared" workspace={{...workspace(),snapshot:null,error:"网络中断"}} models={models}/>);
- fireEvent.click(screen.getByRole("button",{name:/共享任务/}));expect(screen.queryByRole("button",{name:"编辑任务"})).toBeNull();expect(screen.queryByRole("combobox",{name:"任务状态"})).toBeNull();
+ render(<ProjectTasks mode="detail" selectedTaskId="t" project={p} account="account" sharedId="shared" workspace={{...workspace(),snapshot:null,error:"网络中断"}} models={models}/>);
+ expect(screen.getByRole("region",{name:"任务：共享任务"})).toBeVisible();
+ expect(screen.queryByRole("button",{name:"编辑任务"})).toBeNull();expect(screen.queryByRole("combobox",{name:"任务状态"})).toBeNull();
 });
 it("keeps an archived private source reachable after its task is shared, even for a project viewer",async()=>{
  const p:ProjectMeta={...project,tasks:[{id:"t",title:"已发布的任务",source:"manual",scope:"personal",status:"pending",sessionId:"private-source",sessionArchived:true,sharedTasks:{account:{projectId:"shared",taskId:"r"}}}],conversations:[{sessionId:"private-source",title:"原私人讨论",createdAt:project.createdAt,archived:true}]};
  useProjectsStore.setState({projects:[p]});const ws=workspace();ws.snapshot={...snapshot,role:"viewer",tasks:[{id:"r",title:"已发布的任务",description:"",acceptance:"",status:"pending",revision:1,assigneeId:null,assigneeName:null,updatedAt:100}]};
  const restore=vi.fn().mockResolvedValue(undefined),open=vi.fn(),start=vi.fn();
- render(<ProjectTasks project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={open} onArchiveSession={restore} onStartTeamWork={start}/>);
- fireEvent.click(screen.getByRole("button",{name:/已发布的任务/}));fireEvent.click(screen.getByRole("button",{name:"恢复并打开本机原会话"}));
+ render(<ProjectTasks mode="detail" selectedTaskId="t" project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={open} onArchiveSession={restore} onStartTeamWork={start}/>);
+ fireEvent.click(screen.getByRole("button",{name:"恢复并打开本机原会话"}));
  await waitFor(()=>expect(open).toHaveBeenCalledWith("private-source"));expect(restore).toHaveBeenCalledWith("private-source",false);expect(start).not.toHaveBeenCalled();
 });
 it("does not describe a native-bound shared execution as a former private conversation",()=>{
  const p:ProjectMeta={...project,tasks:[{id:"t",title:"共享执行",source:"manual",scope:"personal",status:"pending",sessionId:"shared-session",sharedTasks:{account:{projectId:"shared",taskId:"r"}}}]};
  const ws=workspace();ws.snapshot={...snapshot,tasks:[{id:"r",title:"共享执行",description:"",acceptance:"",status:"pending",revision:1,assigneeId:null,assigneeName:null,updatedAt:100}],runs:[{id:"run",taskId:"r",actorId:"a",sessionId:"shared-session",status:"completed",summary:"报告",modelId:"m",expertName:null,expertVersion:null,updatedAt:100}]};
- render(<ProjectTasks project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={vi.fn()} onOpenTeamExecution={vi.fn()}/>);
- fireEvent.click(screen.getByRole("button",{name:/共享执行/}));expect(screen.queryByRole("button",{name:"打开本机原会话"})).toBeNull();expect(screen.getByRole("button",{name:"打开并继续任务"})).toBeInTheDocument();
+ render(<ProjectTasks mode="detail" selectedTaskId="t" project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={vi.fn()} onOpenTeamExecution={vi.fn()}/>);
+ expect(screen.queryByRole("button",{name:"打开本机原会话"})).toBeNull();expect(screen.getByRole("button",{name:"打开并继续任务"})).toBeInTheDocument();
 });
 it("opens a restored organization session only from its authorized execution", async () => {
  const originShared = { account: "account", projectId: "shared", taskId: "r" };
@@ -157,8 +190,7 @@ it("opens a restored organization session only from its authorized execution", a
  const run = { id: "run", taskId: "r", actorId: "a", sessionId: "original", status: "completed" as const, summary: "", modelId: "m", expertName: null, expertVersion: null, updatedAt: 100 };
  ws.snapshot = { ...snapshot, tasks: [{ id: "r", title: "共享执行", description: "", acceptance: "", status: "pending", revision: 1, assigneeId: null, assigneeName: null, updatedAt: 100 }], runs: [run] };
  const open = vi.fn(), resume = vi.fn().mockResolvedValue(undefined);
- render(<ProjectTasks project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={open} onOpenTeamExecution={resume}/>);
- fireEvent.click(screen.getByRole("button",{name:/共享执行/}));
+ render(<ProjectTasks mode="detail" selectedTaskId="shared:r" project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={open} onOpenTeamExecution={resume}/>);
  expect(screen.queryByRole("button",{name:/打开本机原会话/})).toBeNull();
  fireEvent.click(screen.getByRole("button",{name:"打开并继续任务"}));
  await waitFor(() => expect(resume).toHaveBeenCalledWith(ws.snapshot, run));
