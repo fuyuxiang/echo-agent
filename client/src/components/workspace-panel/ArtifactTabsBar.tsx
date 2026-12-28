@@ -6,8 +6,9 @@
  *  - 点击切换激活标签
  *  - 关闭按钮（×）
  *  - 指针拖拽排序（threshold 4px，FLIP 动画过渡）
- *  - 跟随激活标签滚入视野
+ *  - 空间不足时保留当前标签，用下拉列表搜索和切换全部标签
  */
+import { Combobox } from "@base-ui/react/combobox";
 import { InlineButton } from "@/components/Button";
 import {
   useCallback,
@@ -16,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
@@ -23,10 +25,13 @@ import { createPortal } from "react-dom";
 import type { UnifiedTab } from "@/lib/use-unified-tabs";
 import { pickFileEmoji } from "./file-tab-icon";
 import { IS_MACOS } from "@/lib/platform";
-import { FileText, Folder, GitCompareArrows, Globe, ListChecks, MessageSquare, Plus, SquareTerminal, Wrench, X } from "lucide-react";
+import { Check, ChevronDown, FileText, Folder, GitCompareArrows, Globe, ListChecks, MessageSquare, Plus, Search, SquareTerminal, Wrench, X } from "lucide-react";
 
 const DRAG_START_THRESHOLD = 4;
 const START_TAB_ID = "surface:start";
+// 每个标签预留 124px 和 4px 间距，列表两端各 2px 正好补齐最后一个间距。
+const TAB_SLOT = 124 + 4;
+const SWITCHER_SLOT = 32 + 4;
 
 function clamp(value: number, min: number, max: number): number {
   if (max < min) return min;
@@ -61,6 +66,45 @@ function pickTabIcon(tab: UnifiedTab): React.ReactNode {
   return pickFileEmoji(name);
 }
 
+function matchesTab(tab: UnifiedTab, query: string) {
+  const term = query.trim().toLowerCase();
+  return [tab.label, tab.subtitle, tab.filePath, tab.browserUrl].some(text => text?.toLowerCase().includes(term));
+}
+
+function TabSwitcher({ tabs, activeTabId, onSelect }: {
+  tabs: UnifiedTab[];
+  activeTabId?: string;
+  onSelect: (id: string) => void;
+}) {
+  return <Combobox.Root<UnifiedTab> items={tabs} value={tabs.find(tab => tab.id === activeTabId) ?? null}
+    isItemEqualToValue={(a, b) => a.id === b.id} itemToStringLabel={tab => tab.label}
+    filter={matchesTab} autoHighlight modal={false} onValueChange={tab => { if (tab) onSelect(tab.id); }}>
+    <Combobox.Trigger className="tool-side-panel__icon-btn artifact-tabs__switcher" role="button"
+      aria-label="所有标签页" data-tip="所有标签页">
+      <ChevronDown size={16} aria-hidden />
+    </Combobox.Trigger>
+    <Combobox.Portal>
+      <Combobox.Positioner positionMethod="fixed" align="end" sideOffset={6} style={{ zIndex: "var(--echo-layer-popover)" }}>
+        <Combobox.Popup className="artifact-tab-picker" aria-label="所有标签页" data-hide-browser-preview="">
+          <label className="artifact-tab-picker__search">
+            <Search size={15} aria-hidden />
+            <Combobox.Input aria-label="搜索标签页" placeholder="搜索标签页" />
+          </label>
+          <Combobox.Empty className="artifact-tab-picker__empty">没有匹配的标签页</Combobox.Empty>
+          <Combobox.List className="artifact-tab-picker__list" aria-label="已打开的标签页">
+            {(tab: UnifiedTab) => <Combobox.Item key={tab.id} value={tab} className="artifact-tab-picker__item"
+              title={fileTabTip(tab, tabs) ?? tab.subtitle ?? tab.browserUrl ?? tab.label}>
+              <span className="artifact-tab-picker__icon">{pickTabIcon(tab)}</span>
+              <span className="artifact-tab-picker__label">{tab.label}</span>
+              <Combobox.ItemIndicator className="artifact-tab-picker__check"><Check size={16} aria-hidden /></Combobox.ItemIndicator>
+            </Combobox.Item>}
+          </Combobox.List>
+        </Combobox.Popup>
+      </Combobox.Positioner>
+    </Combobox.Portal>
+  </Combobox.Root>;
+}
+
 function orderTabs(tabs: UnifiedTab[], orderedIds: string[] | null): UnifiedTab[] {
   if (!orderedIds) return tabs;
   const byId = new Map(tabs.map((t) => [t.id, t]));
@@ -82,7 +126,8 @@ function moveIdByPointer(
   tabRefs: Map<string, HTMLElement>,
 ): string[] {
   const withoutDragged = order.filter((id) => id !== draggedId);
-  let insertIndex = withoutDragged.length;
+  // 只在可见标签之间移动，保留两侧折叠的标签顺序。
+  let insertIndex = order.indexOf(draggedId);
   for (let i = 0; i < withoutDragged.length; i += 1) {
     const node = tabRefs.get(withoutDragged[i]);
     if (!node) continue;
@@ -91,6 +136,7 @@ function moveIdByPointer(
       insertIndex = i;
       break;
     }
+    insertIndex = i + 1;
   }
   const next = [...withoutDragged];
   next.splice(insertIndex, 0, draggedId);
@@ -137,8 +183,12 @@ export function ArtifactTabsBar({
   fixedTabId?: string;
   onCloseFixedTab?: () => void;
 }) {
+  const barRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef(new Map<string, HTMLElement>());
+  const [barWidth, setBarWidth] = useState(0);
+  const firstVisibleRef = useRef(0);
+  const pendingFocus = useRef<string>();
   const dragStateRef = useRef<DragState | null>(null);
   const visualOrderRef = useRef<string[] | null>(null);
   const previousRectsRef = useRef<Map<string, DOMRect> | null>(null);
@@ -160,6 +210,41 @@ export function ArtifactTabsBar({
     ? (dragStateRef.current?.id ?? activeTabId)
     : activeTabId;
 
+  // 观察整栏，避免下拉按钮占用的宽度影响收起按钮的判断。
+  const hasTabs = tabs.length > 0;
+  useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    const measure = () => setBarWidth(bar.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [hasTabs]);
+
+  const overflow = tabs.length > 1 && barWidth > 0 && barWidth < tabs.length * TAB_SLOT;
+  const capacity = overflow ? Math.max(1, Math.floor((barWidth - SWITCHER_SLOT) / TAB_SLOT)) : tabs.length;
+  const activeIndex = Math.max(0, renderedTabs.findIndex(tab => tab.id === activeTabIdForRender));
+  const firstVisible = overflow
+    ? clamp(firstVisibleRef.current, Math.max(0, activeIndex - capacity + 1), Math.min(activeIndex, tabs.length - capacity))
+    : 0;
+  const visibleTabs = renderedTabs.slice(firstVisible, firstVisible + capacity);
+
+  useLayoutEffect(() => {
+    firstVisibleRef.current = firstVisible;
+    if (pendingFocus.current && pendingFocus.current === activeTabIdForRender) {
+      tabRefs.current.get(pendingFocus.current)?.focus();
+      pendingFocus.current = undefined;
+    }
+  }, [firstVisible, activeTabIdForRender]);
+
+  const focusTab = useCallback((id: string) => {
+    const node = tabRefs.current.get(id);
+    pendingFocus.current = node ? undefined : id;
+    node?.focus();
+  }, []);
+
   // 无拖拽时清理 visual order。
   useEffect(() => {
     if (!dragStateRef.current) {
@@ -168,14 +253,6 @@ export function ArtifactTabsBar({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs]);
-
-  // 激活标签滚入视野。
-  useEffect(() => {
-    if (!activeTabId || dragStateRef.current) return;
-    const node = tabRefs.current.get(activeTabId);
-    if (!node) return;
-    node.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeTabId, tabs]);
 
   const setOrderedIds = useCallback((nextOrder: string[]) => {
     const current = visualOrderRef.current;
@@ -247,8 +324,8 @@ export function ArtifactTabsBar({
       return;
     }
     onSelect(adjacent.id);
-    tabRefs.current.get(adjacent.id)?.focus();
-  }, [onCloseFixedTab, onSelect, renderedTabs]);
+    focusTab(adjacent.id);
+  }, [onCloseFixedTab, onSelect, renderedTabs, focusTab]);
 
   const handleClose = useCallback(
     (e: React.MouseEvent, id: string) => {
@@ -264,16 +341,16 @@ export function ArtifactTabsBar({
         : renderedTabs.find((tab) => tab.id === activeTabIdForRender);
       const restoreFocus = () => {
         if (!restoreKeyboardFocus) return;
-        if (!next || !tabRefs.current.has(next.id)) {
+        if (!next) {
           requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
           return;
         }
         if (id === activeTabIdForRender) onSelect(next.id);
-        tabRefs.current.get(next.id)?.focus();
+        focusTab(next.id);
       };
       if (onClose(id, restoreFocus) !== false) restoreFocus();
     },
-    [onClose, closeFixedTab, fixedTabId, onSelect, renderedTabs, activeTabIdForRender],
+    [onClose, closeFixedTab, fixedTabId, onSelect, renderedTabs, activeTabIdForRender, focusTab],
   );
 
   const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>, id: string) => {
@@ -297,12 +374,12 @@ export function ArtifactTabsBar({
       }
       const adjacent = renderedTabs[index + 1] ?? renderedTabs[index - 1];
       const restoreFocus = () => {
-        if (!adjacent || !tabRefs.current.has(adjacent.id)) {
+        if (!adjacent) {
           requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
           return;
         }
         onSelect(adjacent.id);
-        tabRefs.current.get(adjacent.id)?.focus();
+        focusTab(adjacent.id);
       };
       if (onClose(id, restoreFocus) !== false) restoreFocus();
       return;
@@ -311,7 +388,7 @@ export function ArtifactTabsBar({
       event.preventDefault();
       const next = renderedTabs[nextIndex];
       handleSelect(next.id);
-      tabRefs.current.get(next.id)?.focus();
+      focusTab(next.id);
     }
   };
 
@@ -443,20 +520,22 @@ export function ArtifactTabsBar({
     // 空白区标记为拖拽区（拖动窗口 / 双击缩放）。tab 子元素不是拖拽目标，
     // 点击切换 / 指针拖拽排序不受影响。
     <div
+      ref={barRef}
       className="artifact-tabs"
-      role="tablist"
-      aria-label="工作区文件和预览标签"
+      style={{ "--tab-count": tabs.length } as CSSProperties}
       {...(IS_MACOS ? { "data-tauri-drag-region": true } : {})}
     >
       <div
         ref={listRef}
+        role="tablist"
+        aria-label="工作区文件和预览标签"
         className={
           "artifact-tabs__list" +
           (visualOrder ? " artifact-tabs__list--dragging" : "")
         }
         {...(IS_MACOS ? { "data-tauri-drag-region": true } : {})}
       >
-        {renderedTabs.map((tab) => (
+        {visibleTabs.map((tab) => (
           <div
             key={tab.id}
             ref={(node) => registerTabRef(tab.id, node)}
@@ -464,11 +543,11 @@ export function ArtifactTabsBar({
               "artifact-tab" +
               (tab.id === activeTabIdForRender ? " artifact-tab--active" : "") +
               (tab.id === START_TAB_ID ? " artifact-tab--start" : "") +
-              (tab.id !== fixedTabId && onReorder && tabs.length > 1 ? " artifact-tab--draggable" : "") +
+              (tab.id !== fixedTabId && onReorder && capacity > 1 ? " artifact-tab--draggable" : "") +
               (dragSnapshot?.id === tab.id ? " artifact-tab--drag-placeholder" : "")
             }
             onClick={() => handleSelect(tab.id)}
-            onPointerDown={tab.id === fixedTabId ? undefined : e => handlePointerDown(e, tab.id)}
+            onPointerDown={tab.id === fixedTabId || capacity < 2 ? undefined : e => handlePointerDown(e, tab.id)}
             onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
             role="tab"
             aria-label={tab.label}
@@ -492,6 +571,7 @@ export function ArtifactTabsBar({
           </div>
         ))}
       </div>
+      {overflow && <TabSwitcher tabs={renderedTabs} activeTabId={activeTabIdForRender} onSelect={onSelect} />}
       {dragSnapshot && draggedTab &&
         createPortal(
           <div

@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import { getFocusReturnTarget } from "./focus-visibility";
+import { isVisibleToKeyboard } from "./keyboard-scope";
 
 const FOCUSABLE_SELECTOR = [
   "button:not([disabled])",
@@ -75,15 +76,7 @@ function focusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (element) => {
       if (element.tabIndex < 0 || element.matches(':disabled, input[type="hidden"]')) return false;
-      if (element.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
-      // Checking computed visibility also works in jsdom, unlike geometry
-      // alone. Opacity is intentionally ignored: custom checkboxes retain
-      // a transparent native input so keyboard users can still toggle them.
-      for (let current: HTMLElement | null = element; current; current = current.parentElement) {
-        const style = window.getComputedStyle(current);
-        if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
-      }
-      return true;
+      return isVisibleToKeyboard(element);
     },
   );
 }

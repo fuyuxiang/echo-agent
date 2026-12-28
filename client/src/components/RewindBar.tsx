@@ -217,11 +217,16 @@ export function RewindBar({
       if (activeSessionRef.current !== sessionId || requestGenerationRef.current !== generation) return;
     }
     const noFilesToRestore = mode === "files_only" && preview?.cleanFiles.length === 0;
+    const impact = mode === "files_only"
+      ? "仅恢复下方可恢复的文件，对话保留。"
+      : preview?.cleanFiles.length
+        ? "将撤销此步骤及后续步骤的对话，并恢复下方列出的可恢复文件。"
+        : "将撤销此步骤及后续步骤的对话，文件不变。";
     requestConfirmation({
       title: `确认回溯（${MODE_LABELS[mode]}）？`,
       description: <>
         <p>回到第 {point.promptIndex + 1} 步执行前{point.promptPreview ? `：${point.promptPreview}` : ""}。</p>
-        <p>{mode === "all" ? "将撤销从这一步起的对话，并恢复下方可恢复的文件。" : mode === "files_only" ? "仅恢复下方可恢复的文件，对话保留。" : "将撤销从这一步起的对话，文件不变。"}</p>
+        <p>{impact}</p>
         {preview && <FilePreview preview={preview} />}
       </>,
       danger: !noFilesToRestore,

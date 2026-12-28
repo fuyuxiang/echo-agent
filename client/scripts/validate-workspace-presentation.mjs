@@ -26,6 +26,14 @@ export async function validateWorkspacePresentation(browser, base) {
     await entry.click();
   };
   const tab = name => panel.getByRole("tab", { name, exact: true });
+  const allTabs = panel.getByRole("button", { name: "所有标签页", exact: true });
+  const picker = page.getByRole("dialog", { name: "所有标签页", exact: true });
+  const tabSearch = picker.getByRole("combobox", { name: "搜索标签页" });
+  const pickTab = async name => {
+    await allTabs.click();
+    await picker.getByRole("option", { name, exact: true }).click();
+    await mainTabs.getByRole("tab", { name, exact: true, selected: true }).waitFor();
+  };
   const sidebarSession = id => page.locator(`.sidebar__conv[data-session-id="${id}"] .sidebar__conv-select`);
   const requestApproval = (id, owner = "review-conversation") => page.evaluate(async ({ requestId, sessionId }) => {
     const { usePermissionStore } = await import("/src/stores/permission-store.ts");
@@ -76,6 +84,7 @@ export async function validateWorkspacePresentation(browser, base) {
       && Math.abs(expandBox.width - collapseBox.width) < 1 && Math.abs(expandBox.height - collapseBox.height) < 1,
       `Workspace collapse control takes over the expand entry position: ${JSON.stringify({ expandBox, collapseBox })}`);
     assert.equal(await mainTabs.getByRole("tab").count(), 1);
+    assert.equal(await allTabs.count(), 0);
     assert.equal(await tab("新标签页").getAttribute("aria-selected"), "true");
     await panel.getByRole("button", { name: "关闭标签 新标签页", exact: true }).click();
     await panel.waitFor({ state: "hidden" });
@@ -354,10 +363,16 @@ export async function validateWorkspacePresentation(browser, base) {
     await chooseLauncher();
     await chooseFile("接口.md");
     await tab("接口.md").waitFor();
-    const tabWidths = await mainTabs.getByRole("tab").evaluateAll(elements =>
-      elements.map(element => element.getBoundingClientRect().width));
-    assert.ok(Math.max(...tabWidths) - Math.min(...tabWidths) < 1, "Workspace tabs keep the same width regardless of title");
-    await tab("说明.md").click();
+    assert.ok(await mainTabs.evaluate(list => list.scrollWidth === list.clientWidth
+      && list.scrollHeight === list.clientHeight), "The narrow workspace shows whole tabs without scrollbars");
+    await allTabs.click();
+    await tabSearch.waitFor();
+    assert.ok(await tabSearch.evaluate(input => input === document.activeElement));
+    assert.deepEqual(await picker.getByRole("option").allTextContents(), ["补充.md", "说明.md", "接口.md"]);
+    assert.equal(await picker.getByRole("option", { selected: true }).textContent(), "接口.md");
+    await tabSearch.fill("说明");
+    await tabSearch.press("Enter");
+    await mainTabs.getByRole("tab", { name: "说明.md", exact: true, selected: true }).waitFor();
     await workspaceFileAction(page, "引用到主会话");
     await page.waitForFunction(() => document.querySelector(".chatview__main .echo-composer__input")?.value.includes("说明.md"));
     assert.match(await composer.inputValue(), /审批前的草稿[\s\S]*说明\.md/);
@@ -371,17 +386,30 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" }).fill("example.com");
     await panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" }).press("Enter");
     await tab("example.com").waitFor();
-    await tab("接口.md").click();
+    const browserVisible = visible => page.waitForFunction(expected => {
+      const layout = window.workbenchCalls.filter(call => call.command === "browser_panel" && call.args.action.kind === "layout").at(-1);
+      return layout && Boolean(layout.args.action.bounds) === expected;
+    }, visible);
+    await browserVisible(true);
+    await allTabs.click();
+    await browserVisible(false);
+    assert.equal(await tabSearch.inputValue(), "");
+    assert.equal(await picker.getByRole("option").count(), 5);
+    await tabSearch.press("Escape");
+    await browserVisible(true);
+    await pickTab("接口.md");
     await sidebarSession("review-other").click();
     assert.ok(await panel.isHidden());
     await sidebarSession("review-conversation").click();
-    await tab("说明.md").waitFor();
+    await tab("接口.md").waitFor();
     assert.equal(await tab("接口.md").getAttribute("aria-selected"), "true");
-    await tab("网页验收样例").click();
+    await allTabs.click();
+    await picker.getByRole("option", { name: "说明.md", exact: true }).waitFor();
+    await picker.getByRole("option", { name: "网页验收样例", exact: true }).click();
     await page.waitForFunction(() => document.querySelector('input[aria-label="预览网址"]')?.value.includes("example.org"));
     assert.match(await panel.getByRole("textbox", { name: "预览网址" }).inputValue(), /example\.org/);
 
-    await tab("接口.md").click();
+    await pickTab("接口.md");
     const sessionTitle = await header.locator(".main-topbar__title").innerText();
     const fillWorkspace = panel.getByRole("button", { name: "铺满工作区", exact: true });
     const restoreSplit = panel.getByRole("button", { name: "恢复分屏视图", exact: true });
@@ -399,6 +427,14 @@ export async function validateWorkspacePresentation(browser, base) {
       && Math.abs(exitBox.x + exitBox.width - expandBoxAtRest.x - expandBoxAtRest.width) < 1
       && Math.abs(exitBox.y - expandBoxAtRest.y) < 1,
       `The full-width header keeps the conversation and restore control before the tabs and the exit on the right: ${JSON.stringify({ chatBox, splitBox, stripBox, exitBox })}`);
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ ...viewport, width: 1700 });
+    await allTabs.waitFor({ state: "hidden" });
+    const tabWidths = await mainTabs.getByRole("tab").evaluateAll(elements =>
+      elements.map(element => element.getBoundingClientRect().width));
+    assert.equal(tabWidths.length, 5);
+    assert.ok(Math.max(...tabWidths) - Math.min(...tabWidths) < 1, "Workspace tabs keep the same width regardless of title");
+    await page.setViewportSize(viewport);
     await restoreSplit.hover();
     await page.getByRole("tooltip").filter({ hasText: /^恢复分屏视图$/ }).waitFor();
     await restoreSplit.press("Enter");
@@ -433,10 +469,13 @@ export async function validateWorkspacePresentation(browser, base) {
     await page.reload();
     await tab("接口.md").waitFor();
     assert.equal(await tab("接口.md").getAttribute("aria-selected"), "true");
-    await tab("网页验收样例").waitFor();
-    await tab("example.com").click();
+    await allTabs.click();
+    await picker.getByRole("option", { name: "网页验收样例", exact: true }).waitFor();
+    await picker.getByRole("option", { name: "example.com", exact: true }).click();
     await page.waitForFunction(() => document.querySelector('input[aria-label="预览网址"]')?.value.includes("example.com"));
-    await tab("网页验收样例").waitFor();
+    await allTabs.click();
+    await picker.getByRole("option", { name: "网页验收样例", exact: true }).waitFor();
+    await tabSearch.press("Escape");
     await tab("example.com").press("Delete");
     await tab("example.com").waitFor({ state: "detached" });
     await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "browser_panel" && call.args.action.kind === "close"));

@@ -2788,19 +2788,17 @@ button.knowledge-trace__item:hover {
   flex: 1;
   min-width: 0;
   display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .artifact-tabs__list {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   flex: 1;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  padding: 4px 2px;
-}
-.artifact-tabs__list::-webkit-scrollbar {
-  height: 3px;
+  overflow: hidden;
+  padding: 2px;
 }
 .artifact-tabs__list--dragging {
   cursor: grabbing;

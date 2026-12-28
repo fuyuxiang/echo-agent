@@ -76,8 +76,11 @@ try {
       await page.getByRole("button",{name:"回到最新消息"}).click();
     }
     await page.getByRole("button",{name:"任务操作",exact:true}).click();
+    const taskMenu = page.getByRole("menu", {name:"当前会话操作"});
+    await taskMenu.waitFor();
     assert.equal(await page.getByRole("menuitem",{name:"历史提问",exact:true}).count(),0);
     await page.keyboard.press("Escape");
+    await taskMenu.waitFor({state:"hidden"});
     await menu("查找当前会话"); await page.getByRole("textbox",{name:"查找",exact:true}).fill("蓝牙"); await page.locator(".find-hit-active").first().waitFor(); await page.keyboard.press("Escape");
     await category("成果");
     const panel=page.getByRole("complementary",{name:"工作区面板"});
@@ -142,13 +145,21 @@ try {
   const contentTabs = page.getByRole("tablist",{name:"工作区文件和预览标签"});
   const generatedTab = contentTabs.getByRole("tab",{name:/report\.md/});
   assert.equal(await generatedTab.getAttribute("aria-selected"),"true");
-  const namesInOrder = await contentTabs.getByRole("tab").evaluateAll(tabs => tabs.map(tab => tab.getAttribute("aria-label")));
+  const allTabs = page.getByRole("button", { name: "所有标签页" });
+  const picker = page.getByRole("dialog", { name: "所有标签页" });
+  await allTabs.click();
+  await picker.waitFor();
+  const namesInOrder = await picker.getByRole("option").allTextContents();
+  await page.keyboard.press("Escape");
   const generatedIndex = namesInOrder.indexOf("report.md");
   const previousName = namesInOrder[(generatedIndex - 1 + namesInOrder.length) % namesInOrder.length];
   await generatedTab.focus(); await page.keyboard.press("ArrowLeft");
   await contentTabs.getByRole("tab", { name: previousName, exact: true }).and(page.locator('[aria-selected="true"]')).waitFor();
   const nestedTab = contentTabs.getByRole("tab", { name: "nested-35.md", exact: true });
-  await nestedTab.press("Enter");
+  await allTabs.click();
+  const tabSearch = picker.getByRole("combobox", { name: "搜索标签页" });
+  await tabSearch.fill("nested-35.md");
+  await tabSearch.press("Enter");
   await nestedTab.and(page.locator('[aria-selected="true"]')).waitFor();
   await page.screenshot({path:join(output,"nested-files-return-and-tabs.png")});
   await page.getByRole("button",{name:"返回文件列表",exact:true}).click();

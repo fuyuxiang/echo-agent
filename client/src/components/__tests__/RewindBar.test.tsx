@@ -33,10 +33,10 @@ describe("RewindBar wiring", () => {
   });
 
   it.each([
-    ["全量", "all"],
-    ["仅对话", "conversation_only"],
-    ["仅文件", "files_only"],
-  ] as const)("使用%s模式回溯时发送 Runtime 规范值", async (modeLabel, wireMode) => {
+    ["全量", "all", "将撤销此步骤及后续步骤的对话，并恢复下方列出的可恢复文件。"],
+    ["仅对话", "conversation_only", "将撤销此步骤及后续步骤的对话，文件不变。"],
+    ["仅文件", "files_only", "仅恢复下方可恢复的文件，对话保留。"],
+  ] as const)("使用%s模式回溯时显示影响范围并发送 Runtime 规范值", async (modeLabel, wireMode, impact) => {
     const onRewound = vi.fn();
     const onToast = vi.fn();
     render(
@@ -55,6 +55,7 @@ describe("RewindBar wiring", () => {
     expect(rewindExecute).not.toHaveBeenCalled();
     const confirmation = await screen.findByRole("alertdialog", { name: `确认回溯（${modeLabel}）？` });
     expect(confirmation).toHaveTextContent("第 1 步执行前：first prompt");
+    expect(confirmation).toHaveTextContent(impact);
     if (wireMode !== "conversation_only") {
       expect(rewindPreview).toHaveBeenCalledWith("s1", 0, wireMode);
       expect(confirmation).toHaveTextContent("ready.txt");
@@ -66,6 +67,16 @@ describe("RewindBar wiring", () => {
     const preview = wireMode === "conversation_only" ? [] : ["revision"];
     expect(rewindExecute).toHaveBeenCalledWith("s1", 0, wireMode, true, ...preview);
     expect(onToast).toHaveBeenCalled();
+  });
+
+  it("全量回溯没有可恢复文件时，提示只撤销对话", async () => {
+    vi.mocked(rewindPreview).mockResolvedValueOnce({ revision: "revision", cleanFiles: [], conflicts: [] });
+    render(<RewindBar sessionId="s1" action="rewind" />);
+    fireEvent.click(await screen.findByRole("button", { name: "回到此步执行前（全量）" }));
+    const confirmation = await screen.findByRole("alertdialog", { name: "确认回溯（全量）？" });
+    expect(confirmation).toHaveTextContent("将撤销此步骤及后续步骤的对话，文件不变。");
+    expect(confirmation).toHaveTextContent("没有可恢复的文件。");
+    expect(rewindExecute).not.toHaveBeenCalled();
   });
 
   it("从现有时间线预览并撤销上次文件恢复", async () => {

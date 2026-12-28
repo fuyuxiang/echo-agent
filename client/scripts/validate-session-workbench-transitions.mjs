@@ -1,4 +1,4 @@
-import { openWorkspaceView } from "./session-review-navigation.mjs";
+import { openWorkspaceView, selectWorkspaceTab } from "./session-review-navigation.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
@@ -186,13 +186,11 @@ export async function validateWorkbenchTransitions(page, base, output) {
   await page.goto(`${base}&state=files`);
   await openView("任务产物");
   await page.getByRole("menu", {name:"成果与进度"}).getByRole("menuitem", { name: /^report\.md/ }).click();
-  const reportTab = page.getByRole("tab", { name: /report\.md/ });
   await page.getByRole("button",{name:"关闭标签 report.md",exact:true}).waitFor();
   await openView("网页预览");
   await address.fill("https://example.com/workbench-review");
   await page.getByRole("button",{name:"打开网址",exact:true}).click();
-  await reportTab.click();
-  assert.equal(await reportTab.getAttribute("aria-selected"), "true");
+  assert.ok(await selectWorkspaceTab(page, "report.md"), "The report tab remains available after opening the web preview");
   await page.getByRole("button", { name: "更多文件操作", exact: true }).waitFor();
   await page.screenshot({path:join(output,"artifact-preview.png")});
   await page.getByRole("button", { name: "收起工作区", exact: true }).click();

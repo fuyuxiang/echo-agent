@@ -199,7 +199,7 @@ export function BrowserPreview({
     let lastBounds = "";
     const measure = () => {
       const rect = element.getBoundingClientRect();
-      const shellOverlay = document.querySelector('[aria-modal="true"]:not([hidden]), dialog[open]');
+      const shellOverlay = document.querySelector('[aria-modal="true"]:not([hidden]), dialog[open], [data-hide-browser-preview]');
       const x = Math.max(0, rect.left);
       const y = Math.max(0, rect.top);
       const width = Math.min(innerWidth, rect.right) - x;
