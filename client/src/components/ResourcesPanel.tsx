@@ -302,7 +302,7 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
           </p>
           <div className="resources-panel__context" aria-label="当前记忆上下文">
             <span className="resources-panel__context-label">{cwd ? "当前工作区" : "全局记忆"}</span>
-            {cwd && <code className="resources-panel__context-path" title={cwd}>{cwd}</code>}
+            {cwd && <code className="resources-panel__context-path" data-tip-overflow={cwd}>{cwd}</code>}
             <span className={sessionId
               ? "resources-panel__session-state resources-panel__session-state--connected"
               : "resources-panel__session-state"}
@@ -439,7 +439,7 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
             <div className="resources-panel__item-icon"><BookIcon size="md" /></div>
             <div className="resources-panel__item-content">
               <div className="resources-panel__item-name">
-                <span className="resources-panel__item-path" title={entry.path}>{entry.path}</span>
+                <span className="resources-panel__item-path" data-tip-overflow={entry.path}>{entry.path}</span>
                 <span className="resources-panel__item-scope">{scopeLabel(entry.scope)}</span>
               </div>
               <pre className="resources-panel__item-preview">

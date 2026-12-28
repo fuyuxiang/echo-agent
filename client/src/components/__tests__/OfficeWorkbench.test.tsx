@@ -31,8 +31,10 @@ describe('document workbench ownership and controls', () => {
     mocks.load.mockReturnValueOnce(old.promise).mockResolvedValueOnce(current);
     const view = render(<OfficeWorkbench filename="old.pptx" content="old bytes" />);
     await waitFor(() => expect(mocks.load).toHaveBeenCalledTimes(1));
-    view.rerender(<OfficeWorkbench filename="new.pptx" content="new bytes" />);
+    view.rerender(<OfficeWorkbench filename="new.pptx" path="/work/new.pptx" content="new bytes" />);
     expect(await screen.findByRole('article')).toHaveTextContent('Current document');
+    expect(screen.queryByTitle("/work/new.pptx")).toBeNull();
+    expect(screen.getByText("new.pptx")).toHaveAttribute("data-tip-overflow", "new.pptx");
     await act(async () => { old.resolve(stale); });
     expect(screen.getByRole('article')).toHaveTextContent('Current document');
     expect(stale.dispose).toHaveBeenCalledOnce();

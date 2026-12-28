@@ -520,7 +520,7 @@ function KnowledgeTrace({
                     <small>{[item.sourceLabel, lineRange].filter(Boolean).join(" · ")}</small>
                   )}
                   {item.snippet && <span>{item.snippet}</span>}
-                  {item.path && <code>{item.path}</code>}
+                  {item.path && <code data-tip-overflow={item.path}>{item.path}</code>}
                 </>
               );
               return item.path && onOpenPath ? (
@@ -528,7 +528,6 @@ function KnowledgeTrace({
                   key={`${item.path}-${index}`}
                   type="button"
                   className="knowledge-trace__item"
-                  title={`打开 ${item.path}`}
                   onClick={() => onOpenPath(item.path!)}
                 >
                   {body}

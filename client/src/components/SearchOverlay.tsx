@@ -16,10 +16,11 @@ const FULL_TEXT_PAGE_SIZE = 30;
 const MAX_AUTO_SEARCH_PAGES = 5;
 
 function SearchWorkspace({ cwd, homeCwd }: { cwd?: string; homeCwd?: string }) {
-  const label = cwd ? (isManagedTaskWorkspace(cwd, homeCwd) ? "自动工作区" : shortWorkspacePath(cwd)) : "默认工作区";
+  const managed = isManagedTaskWorkspace(cwd, homeCwd);
+  const label = cwd ? (managed ? "自动工作区" : shortWorkspacePath(cwd)) : "默认工作区";
   return (
     <>
-      <span className="conversation-search-modal__item-cwd" title={cwd} aria-hidden={cwd ? true : undefined}>{label}</span>
+      <span className="conversation-search-modal__item-cwd" title={managed ? undefined : cwd} aria-hidden={cwd ? true : undefined}>{label}</span>
       {cwd && <span className="sr-only">{cwd}</span>}
     </>
   );

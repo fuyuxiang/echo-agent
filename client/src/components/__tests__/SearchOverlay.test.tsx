@@ -100,6 +100,18 @@ describe("SearchOverlay", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
+  it("自动工作区不悬浮展示任务编号，手动选择的目录仍可核对路径", () => {
+    const managed = "/home/Tasks/c2856c21-0e33-43a3-8541-bc06cebcdc89";
+    const manual = "/home/客户/报告";
+    useSessionsStore.getState().setIndependent([
+      { sessionId: "auto", title: "日程", cwd: managed },
+      { sessionId: "manual", title: "报告", cwd: manual },
+    ]);
+    render(<SearchOverlay open onClose={vi.fn()} onSelect={vi.fn()} />);
+    expect(screen.getByText("自动工作区")).not.toHaveAttribute("title");
+    expect(screen.getByText("客户/报告")).toHaveAttribute("title", manual);
+  });
+
   it("超过 30 条本地任务可继续显示，最近任务优先且同名目录可辨识", async () => {
     useSessionsStore.getState().setIndependent(Array.from({length:65}, (_, index) => ({
       sessionId:`history-${index}`, title:"交付复盘", cwd:`/projects/${index}`,

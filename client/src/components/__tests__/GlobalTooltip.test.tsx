@@ -29,6 +29,32 @@ function ProgrammaticDialog({ children }: { children?: React.ReactNode }) {
 afterEach(() => vi.useRealTimers());
 
 describe("GlobalTooltip", () => {
+  it("仅在单行文字被截断时补全内容，显式的同名文件提示优先", () => {
+    vi.useFakeTimers();
+    const view = (path?: string) => <>
+      <button data-tip-overflow="报告.docx" data-tip={path}>报告.docx</button>
+      <GlobalTooltip />
+    </>;
+    const { rerender } = render(view());
+    const label = screen.getByRole("button");
+    Object.defineProperty(label, "clientWidth", { value: 100 });
+    Object.defineProperty(label, "scrollWidth", { configurable: true, value: 100 });
+    const hover = () => {
+      fireEvent.pointerOver(label);
+      act(() => vi.advanceTimersByTime(400));
+    };
+    hover();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerOut(label);
+    Object.defineProperty(label, "scrollWidth", { value: 145 });
+    hover();
+    expect(screen.getByRole("tooltip")).toHaveTextContent(/^报告\.docx$/);
+    fireEvent.pointerOut(label);
+    rerender(view("/work/报告.docx"));
+    hover();
+    expect(screen.getByRole("tooltip")).toHaveTextContent("/work/报告.docx");
+  });
+
   it("通过 body portal 显示 data-tip，不受父级层叠与裁剪影响", async () => {
     render(
       <>

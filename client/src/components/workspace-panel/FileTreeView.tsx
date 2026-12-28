@@ -771,7 +771,7 @@ function TreeNode({
       ? `二进制文件（${formatFileSize(entry.size)}），可尝试用系统应用打开`
       : `预览 ${entry.name}（${formatFileSize(entry.size)}）`;
     if (entry.isLarge) return `大文件：${formatFileSize(entry.size)}，超过 2 MB`;
-    return entry.path;
+    return undefined;
   })();
 
   const classes = [
@@ -844,7 +844,7 @@ function TreeNode({
           />
         ) : (
           <>
-            <span className="file-tree__name">{entry.name}</span>
+            <span className="file-tree__name" data-tip-overflow={tip ? undefined : entry.name}>{entry.name}</span>
             {/* SP5: large / binary / symlink badges, in priority order */}
             {!isSymlink && entry.isLarge ? (
               <span

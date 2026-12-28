@@ -348,6 +348,7 @@ export const MessageItem = memo(function MessageItem({
   const [speaking, setSpeaking] = useState(false);
   const [copied, setCopied] = useState(false);
   const [exportedArtifact, setExportedArtifact] = useState<SessionArtifact | null>(null);
+  const exportedName = exportedArtifact && attachmentBasename(exportedArtifact.path);
   const [exporting, setExporting] = useState<DocumentExportFormat | null>(null);
   const [preparingSkill, setPreparingSkill] = useState(false);
   const [processReveal, setProcessReveal] = useState(0);
@@ -738,8 +739,9 @@ export const MessageItem = memo(function MessageItem({
           </div>}
           <MessageTime time={endTime} label={message.stopReason === "cancelled" ? "执行停止于" : "本轮结束于"} />
         </div>}
-        {exportedArtifact && onOpenArtifact && <InlineButton type="button" className="msg__exported-artifact" title={exportedArtifact.path}
-          onClick={() => onOpenArtifact(exportedArtifact)}><FileText size={15} /><span>{attachmentBasename(exportedArtifact.path)}</span><span>查看成果 →</span></InlineButton>}
+        {exportedArtifact && onOpenArtifact && <InlineButton type="button" className="msg__exported-artifact" onClick={() => onOpenArtifact(exportedArtifact)}>
+          <FileText size={15} /><span data-tip-overflow={exportedName}>{exportedName}</span><span>查看成果 →</span>
+        </InlineButton>}
       </div>
     </div>
   );

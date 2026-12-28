@@ -129,7 +129,7 @@ export function WorkspaceGit({ sessionId, owner, active, visible, onRepositoryCh
       </div>;
     })}
     {selection && <div className="workspace-git__diff">
-      <div className="workspace-surface__bar"><strong title={selection.path}>{selection.path}</strong>
+      <div className="workspace-surface__bar"><strong data-tip-overflow={selection.path}>{selection.path}</strong>
         <Button variant="ghost" onClick={() => onOpenFile(selection.path)}>打开文件</Button>
         {onUseContext && <Button variant="ghost" onMouseDown={event => event.preventDefault()} onClick={addContext}><MessageSquarePlus size={15} />引用到会话</Button>}
       </div>

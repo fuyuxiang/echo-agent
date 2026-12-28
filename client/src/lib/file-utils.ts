@@ -1,3 +1,14 @@
+/** Only entries with the same visible name need a path to tell them apart. */
+export function duplicateFileNames(names: readonly string[]): Set<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) duplicates.add(name);
+    else seen.add(name);
+  }
+  return duplicates;
+}
+
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "-";
   if (bytes < 1024) return `${bytes} B`;

@@ -28,7 +28,7 @@ export function WorkFolderLinks({ projects }: { projects: readonly { id: string;
           <Folder aria-hidden="true" size={16} />
           <div className="work-folder-links__project">
             <span title={project.name}>{project.name}</span>
-            {folder && <small title={folder} dir="auto">{folder}</small>}
+            {folder && <small data-tip-overflow={folder} dir="auto">{folder}</small>}
           </div>
           {folder ? <span className="work-folder-links__done" ref={focusLinkedRow} tabIndex={-1}>
             <CircleCheck aria-hidden="true" size={15} />已关联

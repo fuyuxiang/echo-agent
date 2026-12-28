@@ -429,6 +429,8 @@ describe("progressive reply actions preserve business scope", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在导出 DOCX");
     await act(async()=>finish({path:"/reply-workspace/reply.docx",format:"docx"} as never));
     expect(registerSpy).toHaveBeenCalledWith(expect.objectContaining({path:"/reply-workspace/reply.docx"}),"reply-scope","**第一段**","/reply-workspace");
+    expect(screen.queryByTitle(artifact.path)).toBeNull();
+    expect(screen.getByText("reply.docx")).toHaveAttribute("data-tip-overflow", "reply.docx");
     fireEvent.click(screen.getByRole("button",{name:/reply.docx.*查看成果/}));
     expect(onOpenArtifact).toHaveBeenCalledWith(artifact);
     exportSpy.mockRestore(); registerSpy.mockRestore();

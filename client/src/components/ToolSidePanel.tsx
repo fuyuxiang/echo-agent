@@ -14,6 +14,7 @@ import { ARTIFACT_CATALOG_EVENT, authorizeDocumentArtifact, isTaskArtifact } fro
 import type { SaveProjectArtifact } from "./DeliveryCards";
 import type { FileChange } from "@/lib/file-changes";
 import { aggregateFileChanges } from "@/lib/file-changes";
+import { duplicateFileNames } from "@/lib/file-utils";
 import type { ChatMessage } from "@/stores/session-store";
 import {
   useUnifiedTabs,
@@ -461,7 +462,7 @@ export function ToolSidePanel({
   useEffect(() => { saveWorkspacePresentation(owner, "browserSelected", selectedPageKey); }, [owner, selectedPageKey]);
   const browserTabs: UnifiedTab[] = (browserState?.tabs ?? []).map(tab => ({
     id: `browser:${tab.id}`, kind: "browser", label: tab.title || (tab.url === "about:blank" ? "新网页" : tab.url),
-    subtitle: tab.artifactPath ?? tab.url, viewWhenActive: "browser",
+    subtitle: tab.artifactPath ?? tab.url, filePath: tab.artifactPath, viewWhenActive: "browser",
   }));
   const livePageKeys = new Set((browserState?.tabs ?? []).flatMap(tab => {
     const page = recoverablePage(tab);
@@ -469,7 +470,7 @@ export function ToolSidePanel({
   }));
   const dormantPages = savedPages.filter(page => !livePageKeys.has(savedPageKey(page)));
   const dormantTabs: UnifiedTab[] = dormantPages.map(page => ({
-    id: `saved-page:${savedPageKey(page)}`, kind: "browser", label: page.label, subtitle: page.path ?? page.url, viewWhenActive: "browser",
+    id: `saved-page:${savedPageKey(page)}`, kind: "browser", label: page.label, subtitle: page.path ?? page.url, filePath: page.path, viewWhenActive: "browser",
   }));
   const openSavedLocalPage = useCallback((page: SavedPage, path: string) => {
     const artifact = artifacts.find(item => artifactFileKey(item.path, cwd) === artifactFileKey(path, cwd));
@@ -1064,15 +1065,13 @@ function ArtifactsNavList({
       </p>
     );
   }
-  const names = new Map<string, number>();
-  for (const artifact of artifacts) {
-    const name = basename(artifact.path);
-    names.set(name, (names.get(name) ?? 0) + 1);
-  }
+  const duplicates = duplicateFileNames(artifacts.map(artifact => basename(artifact.path)));
   return (
     <ul className="artifacts-list">
-      {artifacts.map((a) => (
-        <li key={a.id} className="artifacts-list__item">
+      {artifacts.map((a) => {
+        const name = basename(a.path);
+        const duplicate = duplicates.has(name);
+        return <li key={a.id} className="artifacts-list__item">
           <InlineButton
             type="button"
             className={
@@ -1080,14 +1079,14 @@ function ArtifactsNavList({
               (a.id === selectedId ? " artifacts-list__main--active" : "")
             }
             onClick={() => onSelect(a)}
-            title={a.path}
+            data-tip={duplicate ? a.path : undefined}
           >
-            <span className="artifacts-list__name">{basename(a.path)}</span>
-            {(names.get(basename(a.path)) ?? 0) > 1 && <span className="artifacts-list__path">{a.path}</span>}
+            <span className="artifacts-list__name" data-tip-overflow={duplicate ? undefined : name}>{name}</span>
+            {duplicate && <span className="artifacts-list__path">{a.path}</span>}
             {a.status === "failed" && <span className="artifacts-list__meta">生成失败</span>}
           </InlineButton>
-        </li>
-      ))}
+        </li>;
+      })}
     </ul>
   );
 }
@@ -1115,10 +1114,9 @@ function ChangesNavList({
               (f.path === selectedPath ? " artifacts-list__main--active" : "")
             }
             onClick={() => onSelect(f.path)}
-            title={f.path}
           >
-            <span className="artifacts-list__name">{f.name}</span>
-            <span className="artifacts-list__path">{f.path}</span>
+            <span className="artifacts-list__name" data-tip-overflow={f.name}>{f.name}</span>
+            <span className="artifacts-list__path" data-tip-overflow={f.path}>{f.path}</span>
             <span className="artifacts-list__meta">
               {f.approximate && "约 "}
               +{f.added} / -{f.removed}

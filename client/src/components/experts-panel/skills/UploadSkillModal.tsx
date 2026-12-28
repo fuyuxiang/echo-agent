@@ -117,7 +117,7 @@ export function UploadSkillModal({
         <div className="sk-import-body">
           <div className="sk-upload-source">
             <strong>{name}</strong>
-            <span title={skill.path}>{skill.path}</span>
+            <span data-tip-overflow={skill.path}>{skill.path}</span>
           </div>
 
           {!accountChanged && (loading ? (

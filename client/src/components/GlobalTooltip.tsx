@@ -6,7 +6,7 @@ import { PointerSideHint } from "./PointerSideHint";
 
 const POINTER_SHOW_DELAY_MS = 350;
 const NATIVE_TITLE_MARKER = "data-global-tooltip-native";
-const TOOLTIP_SELECTOR = `[data-tip], [title]:not(iframe), [${NATIVE_TITLE_MARKER}]`;
+const TOOLTIP_SELECTOR = `[data-tip], [data-tip-overflow], [title]:not(iframe), [${NATIVE_TITLE_MARKER}]`;
 
 interface SuppressedNativeTitle {
   text: string;
@@ -35,7 +35,8 @@ function tooltipText(
     || element.dataset.tip?.trim()
     || element.getAttribute("title")?.trim()
     || suppressedTitles.get(element)?.text.trim()
-    || "";
+    // Opt in on the single-line label itself, so hovering the rest of a row stays quiet.
+    || (element.dataset.tipOverflow && element.scrollWidth > element.clientWidth ? element.dataset.tipOverflow.trim() : "");
 }
 
 function tooltipTarget(
@@ -314,7 +315,7 @@ export function GlobalTooltip() {
       const tooltipTextChanged = records.some((record) => {
         if (record.type !== "attributes" || !(record.target instanceof HTMLElement)) return false;
         if (!candidateSet.has(record.target)) return false;
-        if (["data-tip", "data-tip-focus", "data-tip-meta"].includes(record.attributeName ?? "")) return true;
+        if (["data-tip", "data-tip-overflow", "data-tip-focus", "data-tip-meta"].includes(record.attributeName ?? "")) return true;
         // A present title was added or changed by React. An absent title with
         // our marker is merely the mutation caused by suppressNativeTitle.
         return record.attributeName === "title" && record.target.hasAttribute("title");
@@ -336,7 +337,7 @@ export function GlobalTooltip() {
     });
     observer.observe(document.body, {
       attributes: true,
-      attributeFilter: ["data-tip", "data-tip-focus", "data-tip-meta", "title", "aria-expanded", "data-tip-disabled"],
+      attributeFilter: ["data-tip", "data-tip-overflow", "data-tip-focus", "data-tip-meta", "title", "aria-expanded", "data-tip-disabled"],
       childList: true,
       subtree: true,
     });

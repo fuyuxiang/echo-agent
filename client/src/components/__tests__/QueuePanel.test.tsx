@@ -54,6 +54,14 @@ describe("QueuePanel", () => {
     expect(useMessageQueueStore.getState().getQueue("s1")[0].text).toBe("改后");
   });
 
+  it("同一条消息中只有同名附件提示路径", () => {
+    const paths = ["/tmp/说明.md", "/a/方案.docx", "C:\\b\\方案.docx"];
+    useMessageQueueStore.getState().enqueue("s1", "请比较", paths);
+    render(<QueuePanel sessionId="s1" />);
+    expect(screen.getByText(/说明.md/).closest("[title], [data-tip]")).toBeNull();
+    expect(screen.getAllByText(/方案.docx/).map(item => item.dataset.tip)).toEqual(paths.slice(1));
+  });
+
   it("清空说明仍保留附件，只有附件的消息也可以通过键盘编辑", () => {
     useMessageQueueStore.getState().enqueue("s1", "原说明", ["/tmp/方案.docx"]);
     render(<QueuePanel sessionId="s1" />);

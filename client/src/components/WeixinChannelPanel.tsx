@@ -298,11 +298,11 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected }: {
         {workspacesError && <p role="alert">工作区列表读取失败：{workspacesError} <MaiaButton variant="secondary" type="button" className="settings-btn weixin-channel__secondary" onClick={refreshWorkspaces}>重试</MaiaButton></p>}
         {!workspacesLoading && !workspacesError && workspaces.length === 0 && <p>暂无已有工作区。先在桌面创建任务。</p>}
         {!workspacesLoading && !workspacesError && selected.filter((cwd) => !workspaces.some((space) => space.cwd === cwd)).map((cwd) => <div className="weixin-channel__workspace" key={cwd}>
-          <label className="weixin-channel__workspace-access"><input type="checkbox" checked onChange={() => toggleWorkspace(cwd, false)} /><span title={cwd}>{cwd}</span></label>
+          <label className="weixin-channel__workspace-access"><input type="checkbox" checked onChange={() => toggleWorkspace(cwd, false)} /><span data-tip-overflow={cwd}>{cwd}</span></label>
           <small>当前列表中不可用，可取消授权</small>
         </div>)}
         {!workspacesLoading && !workspacesError && workspaces.map((space) => <div className="weixin-channel__workspace" key={space.cwd}>
-          <label className="weixin-channel__workspace-access"><input type="checkbox" checked={selected.includes(space.cwd)} onChange={(event) => toggleWorkspace(space.cwd, event.target.checked)} /><span title={space.cwd}>{space.cwd}</span></label>
+          <label className="weixin-channel__workspace-access"><input type="checkbox" checked={selected.includes(space.cwd)} onChange={(event) => toggleWorkspace(space.cwd, event.target.checked)} /><span data-tip-overflow={space.cwd}>{space.cwd}</span></label>
           <small>{selected.includes(space.cwd) && `微信编号 ${selected.indexOf(space.cwd) + 1} · `}{space.sessionCount ?? 0} 个任务</small>
           <label className="weixin-channel__workspace-default"><input type="radio" name="weixin-default-workspace" checked={defaultWorkspace === space.cwd && selected.includes(space.cwd)} disabled={!selected.includes(space.cwd)} onChange={() => setDefaultWorkspace(space.cwd)} aria-label={`设为默认工作区 ${space.cwd}`} />默认</label>
         </div>)}

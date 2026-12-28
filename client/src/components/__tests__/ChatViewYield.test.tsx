@@ -1716,7 +1716,11 @@ it("恢复 Windows 网页任务时清理临时测试标签，只展示可用工�
     render(<ThemeProvider><ChatView {...baseProps} cwd={cwd} /></ThemeProvider>);
     const menu = await openConversationArtifacts();
     const work = within(await menu.findByRole("group", { name: "工作文件" }));
-    expect(work.getAllByRole("menuitem").map(item => item.title)).toEqual([cwd + "\\src\\logic.mjs"]);
+    expect(work.getAllByRole("menuitem")).toHaveLength(1);
+    const logic = work.getByRole("menuitem", { name: "logic.mjs" });
+    expect(logic).not.toHaveAttribute("title");
+    expect(logic).not.toHaveAttribute("data-tip");
+    expect(work.getByText("logic.mjs")).toHaveAttribute("data-tip-overflow", "logic.mjs");
     expect(menu.queryByRole("menuitem", { name: /helper\.js/ })).toBeNull();
     await waitFor(() => {
       expect(getWorkspacePresentation(owner, "tabs")).toEqual([]);

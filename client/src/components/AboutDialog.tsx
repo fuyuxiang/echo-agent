@@ -106,7 +106,7 @@ export function AboutDialog({ open, onClose, init, onCheckForUpdates }: AboutDia
           </div>
           <div className="about-dialog__row">
             <dt>工作目录</dt>
-            <dd title={init?.cwd}>{init?.cwd ?? "—"}</dd>
+            <dd data-tip-overflow={init?.cwd}>{init?.cwd ?? "—"}</dd>
           </div>
           <div className="about-dialog__row">
             <dt>运行时</dt>
@@ -134,7 +134,7 @@ export function AboutDialog({ open, onClose, init, onCheckForUpdates }: AboutDia
           )}
           <div className="about-dialog__row">
             <dt>诊断日志</dt>
-            <dd title={init?.logDir}>{init?.logDir ?? "未知"}</dd>
+            <dd data-tip-overflow={init?.logDir}>{init?.logDir ?? "未知"}</dd>
           </div>
         </dl>
         <p className="about-dialog__footer">

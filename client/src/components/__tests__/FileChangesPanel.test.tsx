@@ -43,9 +43,14 @@ describe("FileChangesPanel", () => {
     expect(summary?.textContent).toContain("-3");
   });
 
-  it("每个文件一行,显示 basename + 增删", () => {
-    render(<FileChangesPanel messages={[diffMsg("src/a.ts", "x\ny", "z")] } />);
-    expect(screen.getByText("a.ts")).toBeInTheDocument();
+  it("单个文件只补全文件名，同名文件可通过路径区分", () => {
+    const files = ["src/a.ts", "src/b.ts", "test/b.ts"];
+    render(<FileChangesPanel messages={files.map(path => diffMsg(path, "x\ny", "z"))} />);
+    const unique = screen.getByRole("button", { name: "a.ts" });
+    expect(unique.closest("[title], [data-tip]")).toBeNull();
+    expect(unique).toHaveAttribute("data-tip-overflow", "a.ts");
+    expect(screen.getAllByRole("button", { name: "b.ts" }).map(button => button.dataset.tip).sort())
+      .toEqual(["src/b.ts", "test/b.ts"]);
   });
 
   it("多次编辑显示 ×N", () => {

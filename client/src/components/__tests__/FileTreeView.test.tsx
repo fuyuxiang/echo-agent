@@ -51,6 +51,17 @@ function tree(overrides: Partial<Parameters<typeof FileTreeView>[0]> = {}) {
 describe("FileTreeView live refresh", () => {
   beforeEach(() => listDir.mockReset());
 
+  it("普通文件和目录只补全名称，保留特殊文件提示", async () => {
+    listDir.mockResolvedValueOnce([dir("/repo", "src"), file("/repo", "a.ts"), { ...file("/repo", "large.txt"), isLarge: true }]);
+    render(tree());
+    for (const name of ["src", "a.ts"]) {
+      const label = await screen.findByText(name);
+      expect(label.closest("[title], [data-tip]")).toBeNull();
+      expect(label).toHaveAttribute("data-tip-overflow", name);
+    }
+    expect(screen.getByText("large.txt").closest("[title]")).toHaveAttribute("title", expect.stringContaining("大文件"));
+  });
+
   it("后台刷新时保留当前文件，不闪回空树", async () => {
     const refresh = deferred<Entry[]>();
     listDir

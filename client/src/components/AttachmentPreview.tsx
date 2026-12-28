@@ -21,6 +21,7 @@ export function AttachmentPreview({ paths, path, cwd, onSelect, onClose, returnF
   const dialogRef = useModalFocus<HTMLDivElement>(true, onClose, returnFocus);
   const titleId = useId();
   const index = paths.indexOf(path);
+  const name = attachmentBasename(path);
   const kind = detectPreviewKind(path);
   const image = kind === "image";
   const file = useMemo(() => ({ path, cwd }), [path, cwd]);
@@ -78,7 +79,7 @@ export function AttachmentPreview({ paths, path, cwd, onSelect, onClose, returnF
         role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
         <header className="attachment-preview__header">
           <div className="attachment-preview__identity">
-            <span id={titleId} className="attachment-preview__title" title={attachmentBasename(path)}>{attachmentBasename(path)}</span>
+            <span id={titleId} className="attachment-preview__title" data-tip-overflow={name}>{name}</span>
             <span className="attachment-preview__kind">{previewKindLabel(detectPreviewKind(path))} · 只读预览</span>
           </div>
           {paths.length > 1 && <nav className="attachment-preview__navigation" aria-label="切换附件">
@@ -93,10 +94,10 @@ export function AttachmentPreview({ paths, path, cwd, onSelect, onClose, returnF
           {state?.error ? <div className="attachment-preview__empty" role="alert">
             <span>{state.error}</span><InlineButton type="button" onClick={retry}><RotateCw size={15} />重新加载</InlineButton>
           </div> : state?.content === undefined ? <div className="attachment-preview__empty" role="status">正在加载附件…</div>
-            : image ? <AttachmentImage key={`${path}:${attempt}`} src={state.content} name={attachmentBasename(path)}
+            : image ? <AttachmentImage key={`${path}:${attempt}`} src={state.content} name={name}
               onError={() => setLoaded({ request, error: "图片无法显示，文件可能已损坏。可重新加载或用系统应用打开原件。" })} />
               : <Suspense fallback={<div className="attachment-preview__empty" role="status">正在准备文件预览…</div>}>
-                <FilePreview key={path} filename={attachmentBasename(path)} path={path} content={state.content}
+                <FilePreview key={path} filename={name} path={path} content={state.content}
                   fileActions={originalActions} onReload={retry} embedded />
               </Suspense>}
         </div>

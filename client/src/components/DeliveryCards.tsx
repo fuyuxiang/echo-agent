@@ -52,10 +52,10 @@ export function DeliveryCards({ files, cwd, sessionId, onOpen, onToast, onSavePr
         return <div className="delivery-file delivery-file--review" key={"review:" + file.id}>
           <FileTypeIcon name={name} kind="file" size={21} />
           <div className="delivery-file__review-text">
-            <strong title={path}>{name}</strong>
+            <strong data-tip-overflow={name}>{name}</strong>
             <span>{file.removed ? (file.size ? "文件生成后被修改，请重新打开确认" : "文件已被删除") : "文件当前不可用"}</span>
           </div>
-          {file.size ? <InlineButton type="button" aria-label={"查看 " + name + " 所在位置"} title={path}
+          {file.size ? <InlineButton type="button" aria-label={"查看 " + name + " 所在位置"}
             onClick={() => void openLocalPath(path, { cwd, onToast, revealOnly: true })}>
             <FolderOpen size={15} aria-hidden="true" />查看位置
           </InlineButton> : null}
@@ -63,12 +63,12 @@ export function DeliveryCards({ files, cwd, sessionId, onOpen, onToast, onSavePr
       }
       const openPreview = () => onOpen(file);
       return <div className="delivery-file" key={file.id}>
-        <InlineButton type="button" className="delivery-file__identity" title={path} aria-label={"预览 " + name} onClick={openPreview}>
+        <InlineButton type="button" className="delivery-file__identity" aria-label={"预览 " + name} onClick={openPreview}>
           <span className="delivery-file__icon" data-extension={extOf(name).toLowerCase()}>
             <FileTypeIcon name={name} kind="file" size={20} />
           </span>
           <span className="delivery-file__details">
-            <span className="delivery-file__name">{name}</span>
+            <span className="delivery-file__name" data-tip-overflow={name}>{name}</span>
             {file.size != null && <small>{formatFileSize(file.size)}</small>}
           </span>
         </InlineButton>

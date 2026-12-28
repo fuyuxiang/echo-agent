@@ -7,6 +7,7 @@
 import { InlineButton } from "@/components/Button";
 import { useMemo, useState } from "react";
 import { aggregateFileChanges, fileIcon, changeStatus } from "@/lib/file-changes";
+import { duplicateFileNames } from "@/lib/file-utils";
 import type { ChatMessage } from "@/stores/session-store";
 
 interface FileChangesPanelProps {
@@ -17,6 +18,7 @@ interface FileChangesPanelProps {
 
 export function FileChangesPanel({ messages, onUseContext, onOpenFile }: FileChangesPanelProps) {
   const summary = useMemo(() => aggregateFileChanges(messages), [messages]);
+  const duplicates = useMemo(() => duplicateFileNames(summary.files.map(file => file.name)), [summary]);
   const [selectedPath, setSelectedPath] = useState<string>();
   const latest = useMemo(() => {
     if (!selectedPath) return undefined;
@@ -54,10 +56,11 @@ export function FileChangesPanel({ messages, onUseContext, onOpenFile }: FileCha
             <li
               key={f.path}
               className={"file-changes__row file-changes__row--" + changeStatus(f)}
-              title={f.path}
             >
               <span className="file-changes__icon">{fileIcon(f.ext)}</span>
-              <InlineButton className="file-changes__name file-changes__select" type="button" aria-expanded={selectedPath === f.path} onClick={() => setSelectedPath(selectedPath === f.path ? undefined : f.path)}>{f.name}</InlineButton>
+              <InlineButton className="file-changes__name file-changes__select" type="button" aria-expanded={selectedPath === f.path}
+                data-tip={duplicates.has(f.name) ? f.path : undefined} data-tip-overflow={f.name}
+                onClick={() => setSelectedPath(selectedPath === f.path ? undefined : f.path)}>{f.name}</InlineButton>
               {f.edits > 1 && (
                 <span className="file-changes__edits" title={`${f.edits} 次编辑`}>
                   ×{f.edits}

@@ -1963,7 +1963,7 @@ export function ChatView({
             />
           )}
           {activeDocumentEdit && !activeDocumentEdit.comment && <div className="chatview__document-context">
-            <span title={activeDocumentEdit.path}>正在修改：{activeDocumentEdit.title}{activeDocumentEdit.selectedText ? " · 已选中部分内容" : " · 全文"}</span>
+            <span data-tip-overflow={activeDocumentEdit.title}>正在修改：{activeDocumentEdit.title}{activeDocumentEdit.selectedText ? " · 已选中部分内容" : " · 全文"}</span>
             <InlineButton type="button" onClick={() => { handleSelectArtifact({id:activeDocumentEdit.path,path:activeDocumentEdit.path,kind:"file",title:activeDocumentEdit.title,toolCallId:"",status:"completed"}); }}>查看文档</InlineButton>
             <InlineButton type="button" aria-label="取消文档修改上下文" onClick={() => setDocumentEdit(null)}>取消</InlineButton>
           </div>}

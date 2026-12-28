@@ -87,7 +87,7 @@ function FilePreviewHeading({ filename, fileKey, actions, label, children }: Fil
     </div>;
   }
   return <div className="file-preview__head">
-    <span className="file-preview__name" title={filename}>{filename}</span>
+    <span className="file-preview__name" data-tip-overflow={filename}>{filename}</span>
     <span className="file-preview__kind">{label}</span>
     {children}
   </div>;

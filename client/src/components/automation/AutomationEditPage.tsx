@@ -23,6 +23,7 @@ import type {
 } from "@/lib/types";
 import type { AgentEntry, SkillInfo } from "@/lib/types";
 import { ModelSelector } from "@/components/ModelSelector";
+import { duplicateFileNames } from "@/lib/file-utils";
 import { AdditionalAutomationDirectories } from "./AdditionalAutomationDirectories";
 import { localTimeZoneLabel, workspaceName, taskNeedsModelSelection, REMOVED_TASK_MODEL_MESSAGE } from "./task-presentation";
 import {
@@ -265,6 +266,7 @@ function ExpertChip({
     ? entry.builtinId === builtinExpertId
     : entry.name === (selectedName || selectedId) && entry.path === selectedPath);
   const hasSelection = Boolean(builtinExpertId || selectedId || selectedName || selectedPath);
+  const duplicateExperts = duplicateFileNames(experts.map(expert => expert.name));
   return (
     <ToolbarDropdown
       disabled={disabled}
@@ -294,7 +296,8 @@ function ExpertChip({
         <InlineButton
           key={e.path}
           type="button"
-          title={e.path}
+          data-tip={duplicateExperts.has(e.name) ? e.path : undefined}
+          data-tip-overflow={e.name}
           className={`atm-chip-option${selected === e ? " active" : ""}`}
           onClick={() => onChange(e)}
         >
@@ -423,14 +426,13 @@ function WorkspaceInput({
               key={w.cwd}
               type="button"
               className="atm-workspace-input__option"
-              title={w.cwd}
               onClick={() => {
                 onChange(w.cwd);
                 onCommit?.(w.cwd);
                 setIsOpen(false);
               }}
             >
-              <span className="atm-workspace-input__option-path">{w.cwd}</span>
+              <span className="atm-workspace-input__option-path" data-tip-overflow={w.cwd}>{w.cwd}</span>
               {w.lastTitle && (
                 <span className="atm-workspace-input__option-title">
                   {w.lastTitle}

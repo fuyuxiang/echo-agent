@@ -13,6 +13,7 @@ import { useAppDialog } from "./AppDialog";
 import { ReplyQuotes } from "./ReplyQuotes";
 import { useMessageQueueStore, type FinishQueueEdit, type QueueItem } from "@/stores/message-queue-store";
 import { attachmentBasename } from "@/lib/user-message";
+import { duplicateFileNames } from "@/lib/file-utils";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -222,6 +223,7 @@ function QueueRow({
   const dirty = useRef(false);
   const paused = item.status === "paused";
   const sending = item.status === "sending" || sendingEdit;
+  const duplicates = item.attachments && duplicateFileNames(item.attachments.map(attachmentBasename));
 
   useEffect(() => () => finish.current?.(dirty.current), []);
 
@@ -297,11 +299,13 @@ function QueueRow({
           {item.sendError && <span className="queue-panel__hint" role="status">{item.sendError}</span>}
           {(item.attachments?.length ?? 0) > 0 && (
             <span className="queue-row__attachments" aria-label="队列附件">
-              {item.attachments!.map((path) => (
-                <span key={path} className="queue-row__attachment" title={path}>
-                  📎 {attachmentBasename(path)}
-                </span>
-              ))}
+              {item.attachments!.map(path => {
+                const name = attachmentBasename(path);
+                return <span key={path} className="queue-row__attachment"
+                  data-tip={duplicates?.has(name) ? path : undefined} data-tip-overflow={name}>
+                  📎 {name}
+                </span>;
+              })}
             </span>
           )}
         </span>

@@ -34,7 +34,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function fileTabTip(tab: UnifiedTab, tabs: UnifiedTab[]) {
-  if (tab.kind === "browser" || tab.kind === "tool") return undefined;
+  if (tab.kind === "tool" || (tab.kind === "browser" && !tab.filePath)) return undefined;
   // 同名文件仍需路径来区分，包括已收起的标签。
   const duplicate = tabs.some(other => other.id !== tab.id && other.label === tab.label);
   return duplicate ? tab.subtitle || tab.filePath || tab.label : tab.label;

@@ -41,6 +41,7 @@ describe("桌面交付", () => {
     render(<DeliveryCards files={group.get("reply")!} cwd="/work" onOpen={vi.fn()} />);
     expect(screen.getByText("文件生成后被修改，请重新打开确认")).toBeDefined();
     expect(screen.getByRole("button", { name: "查看 报告.docx 所在位置" })).toBeDefined();
+    expect(screen.queryAllByTitle(problem.path)).toHaveLength(0);
     expect(screen.queryByRole("button", { name: /预览|更多文件操作/ })).toBeNull();
   });
   it("异常文件文案不暴露回执或校验术语", () => {
@@ -64,6 +65,11 @@ describe("桌面交付", () => {
     expect(groups.has("chat")).toBe(false);
     expect(groupDeliveries([first, second], messages.slice(0, 1), "/work").size).toBe(1);
     expect(collectSessionArtifacts(messages, "/work", [first, second])).toEqual([]);
+  });
+  it("产物卡片显示文件名，不悬浮提示完整路径", () => {
+    render(<DeliveryCards files={[output]} cwd="/work" onOpen={vi.fn()} />);
+    expect(screen.getByText("报告.docx")).toBeVisible();
+    expect(screen.queryByTitle(output.path)).toBeNull();
   });
   it("文件名和打开按钮进入预览，更多菜单提供定位、另存和复制路径", async () => {
     const open = vi.fn();

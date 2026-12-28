@@ -18,7 +18,7 @@ export function AdditionalAutomationDirectories({
       <ul aria-label="附加目录">
         {paths.map((path, index) => (
           <li key={`${index}:${path}`}>
-            <span title={path}>{path}</span>
+            <span>{path}</span>
             <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={disabled}
               aria-label={`移除附加目录 ${path}`} onClick={() => onRemove(index)}>
               移除

@@ -284,8 +284,7 @@ export function ToolCallDetailBody({
             ? <p className="tool-detail__document-warning">{officeReceipt.editableSourceWarning}</p>
             : <p>已生成 {officeReceipt.format.toUpperCase()} 文件</p>}
           <InlineButton type="button" className="diff__path diff__path--clickable"
-            onClick={() => onOpenPath?.(officeReceipt.path)}
-            title={`打开：${officeReceipt.path}`}>
+            onClick={() => onOpenPath?.(officeReceipt.path)}>
             {officeReceipt.path}
           </InlineButton>
         </div>
@@ -580,7 +579,6 @@ function PersonalKnowledgeResult({
         className="personal-kb-tool-result__item"
         onClick={() => path && onOpenPath?.(path)}
         disabled={!path || !onOpenPath}
-        title={path || title}
       >
         <strong>{title}</strong>
         {(sourceLabel || location) && <small>{[sourceLabel, location].filter(Boolean).join(" · ")}</small>}
@@ -669,7 +667,6 @@ function DiffView({
       type="button"
       className="diff__path diff__path--clickable"
       onClick={() => onOpenPath?.(path)}
-      title={`打开：${path}`}
     >
       {path}
     </InlineButton>

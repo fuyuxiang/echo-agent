@@ -88,7 +88,7 @@ export function WorkspaceStart({ cwd, onView, onFile, onWeb }: {
     </form>
     {customizerTrigger ? <WorkspaceLauncherCustomizer layout={layout} onSave={save} onClose={closeCustomizer} /> : query.trim() ? !url && <>
         {matches.length > 0 && <ul className="workspace-launcher__results">{matches.map(path => <li key={path}>
-          <InlineButton type="button" onClick={() => onFile(path)} title={path}><FileText size={16} /><span>{path}</span></InlineButton>
+          <InlineButton type="button" onClick={() => onFile(path)}><FileText size={16} /><span data-tip-overflow={path}>{path}</span></InlineButton>
         </li>)}</ul>}
         {(current?.error || searchStatus) && <div className="workspace-surface__bar">
           {current?.error

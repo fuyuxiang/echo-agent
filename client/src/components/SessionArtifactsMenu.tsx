@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import type { PlanEntry } from "@/lib/types";
 import { FileTypeIcon } from "@/lib/file-type-icon";
-import { inferFileTypeFromExt } from "@/lib/file-utils";
+import { duplicateFileNames, inferFileTypeFromExt } from "@/lib/file-utils";
 import { SessionProgressMenu } from "./ActionMenu";
 
 function fileParts(artifact: SessionArtifact) {
@@ -41,11 +41,7 @@ export function SessionArtifactsMenu({
   const hasFiles = Boolean(onOpenArtifact && (deliverables.length || workFiles.length));
   const empty = !hasFiles && !onOpenTaskProgress;
   const planPreview = planText?.trim();
-  const names = new Map<string, number>();
-  for (const artifact of [...deliverables, ...workFiles]) {
-    const { name } = fileParts(artifact);
-    names.set(name, (names.get(name) ?? 0) + 1);
-  }
+  const duplicates = duplicateFileNames([...deliverables, ...workFiles].map(artifact => fileParts(artifact).name));
 
   return <SessionProgressMenu label="成果与进度" menuLabel="成果与进度" resetKey={sessionId} portalContainer={portalContainer}
     contentKey={empty ? "empty" : "overview"}
@@ -110,17 +106,17 @@ export function SessionArtifactsMenu({
             <div className="session-artifacts-menu__heading" aria-hidden="true">{label}</div>
             {files.map(artifact => {
               const { name, folder } = fileParts(artifact);
-              const duplicate = (names.get(name) ?? 0) > 1;
+              const duplicate = duplicates.has(name);
               const type = inferFileTypeFromExt(name);
               const issue = artifact.previewIssue === "unauthorized" ? "需授权" : artifact.previewIssue === "unknown" ? "待检查" : undefined;
               return <InlineButton type="button" key={artifact.id} role="menuitem" className="topbar-actions__item session-artifacts-menu__file"
-                title={artifact.path} aria-label={duplicate ? artifact.path : undefined} aria-description={issue}
+                data-tip={duplicate ? artifact.path : undefined} aria-label={duplicate ? artifact.path : undefined} aria-description={issue}
                 onClick={() => { close(true); onOpenArtifact(artifact); }}>
                 <span className="session-artifacts-menu__icon" data-type={type} aria-hidden="true">
                   {type === "presentation" ? <Presentation size={16} /> : type === "spreadsheet" ? <FileSpreadsheet size={16} />
                     : <FileTypeIcon name={name} kind="file" size={16} />}
                 </span>
-                <span className="session-artifacts-menu__name">
+                <span className="session-artifacts-menu__name" data-tip-overflow={duplicate ? undefined : name}>
                   {name}{duplicate && folder && <small> · {folder}</small>}
                 </span>
                 {issue && <small aria-hidden="true">{issue}</small>}

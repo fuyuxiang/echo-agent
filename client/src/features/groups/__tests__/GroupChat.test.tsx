@@ -39,6 +39,14 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it("没有协作目标时，标题只补全成员名", () => {
+  useGroupStore.setState({ current: { ...group, goal: "" } });
+  render(<ProjectGroup />);
+  const members = screen.getByText("协调员 · 代码专家");
+  expect(members).not.toHaveAttribute("title");
+  expect(members).toHaveAttribute("data-tip-overflow", members.textContent);
+});
+
 function historyReply(id: string, seq: number, text: string): Group["messages"][number] {
   return { ...group.messages[0], id, seq, text };
 }

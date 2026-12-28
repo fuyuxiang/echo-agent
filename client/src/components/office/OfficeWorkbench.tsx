@@ -326,7 +326,7 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     }}>
     {showFileHeader && <header className="office-workbench__header">
       <span className="office-workbench__file-icon"><Icon size={19} aria-hidden /></span>
-      <div className="office-workbench__file"><strong title={path || filename}>{title}</strong>{!customView && <span>{OFFICE_LABELS[kind]}{controls || fileEdit ? '' : ' · 只读预览'}</span>}</div>
+      <div className="office-workbench__file"><strong data-tip-overflow={title}>{title}</strong>{!customView && <span>{OFFICE_LABELS[kind]}{controls || fileEdit ? '' : ' · 只读预览'}</span>}</div>
       <div className="office-workbench__file-actions">
         {editorZoom}
         {fileMenu}

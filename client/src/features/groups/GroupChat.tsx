@@ -20,6 +20,7 @@ import { createMarkdownHostConfig, openLocalPath } from "@/lib/markdown-host";
 import { useWorkspaceMentions } from "@/lib/use-workspace-mentions";
 import { useElementSize } from "@/lib/use-element-size";
 import { attachmentBasename } from "@/lib/user-message";
+import { duplicateFileNames } from "@/lib/file-utils";
 import { preparePromptWithPersonalKnowledge } from "@/lib/knowledge-context";
 import { draftRevision, touchDraft } from "@/lib/draft-lifecycle";
 import { knowledgeSourcesForSession, organizationScopeIdsForSession } from "@/stores/knowledge-store";
@@ -65,6 +66,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
   const [visibleCount, setVisibleCount] = useState(150);
   const draft = useGroupStore(state => state.drafts[group.id] ?? "");
   const members = group.members.filter(member => !member.removed);
+  const groupDescription = group.goal || members.map(member => member.name).join(" · ");
   const mentions = useWorkspaceMentions(group.cwd);
   const mentionSelections = useRef(new Set<string>());
   const scroll = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null);
@@ -87,6 +89,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
   const sourceRequestId = !newTopic && !requestTarget ? (reply ? quotedRequest : focused?.id ?? null) : null;
   const compositionRoot = newTopic ? null : requestTarget ?? sourceRequestId;
   const availableAttachments = useMemo(() => sourceRequestId ? groupSourceAttachments(group, sourceRequestId) : [], [group.messages, sourceRequestId]);
+  const duplicateAttachments = useMemo(() => duplicateFileNames(availableAttachments.map(attachmentBasename)), [availableAttachments]);
   const sourceAttachments = availableAttachments.filter(path => attachmentSelection?.requestId !== sourceRequestId || attachmentSelection.paths.includes(path));
   const implicitOwner = (requestTarget || sourceRequestId) && !targets.length && !reply && !mentionedMembers(draft, members).length ? requests.find(request => request.id === (requestTarget ?? sourceRequestId))?.ownerId : null;
   const recipients = groupRecipients(group, draft, implicitOwner ? [implicitOwner] : targets, reply);
@@ -256,7 +259,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
     <header className="group-chat__header">
       <InlineButton type="button" className="groups-icon" aria-label={backLabel} onClick={onBack}><ArrowLeft size={18} /></InlineButton>
       <span className="group-card__icon"><Users size={22} /></span>
-      <div className="group-chat__heading"><h1>{group.name}</h1><p title={group.goal || group.cwd}>{group.goal || members.map(member => member.name).join(" · ")}</p></div>
+      <div className="group-chat__heading"><h1>{group.name}</h1><p data-tip-overflow={groupDescription}>{groupDescription}</p></div>
       <span className="group-status" data-status={groupStatus(group)}>{pending.length ? "需要你处理" : groupStatus(group)}</span>
       <InlineButton type="button" className="groups-icon" aria-label="搜索群消息" aria-expanded={searchOpen} onClick={() => setSearch(value => value === null ? "" : null)}><Search size={17} /></InlineButton>
       <GroupActionButton group={group} />
@@ -331,7 +334,15 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
           <summary>沿用附件 · {sourceAttachments.length}/{availableAttachments.length}</summary>
           <p>勾选本轮需要的资料，与新附件合计最多 20 个、64 MB。未勾选的文件仍保留在原任务记录中。</p>
           <div className="group-source-attachments__actions"><InlineButton type="button" className="groups-text-button" onClick={() => selectAttachments(availableAttachments.slice(0, 20))}>{availableAttachments.length <= 20 ? "全部沿用" : "选择前 20 个"}</InlineButton><InlineButton type="button" className="groups-text-button" onClick={() => selectAttachments([])}>不沿用附件</InlineButton></div>
-          <div className="group-source-attachments__list">{availableAttachments.map(path => <label key={path} title={path}><input type="checkbox" checked={sourceAttachments.includes(path)} onChange={event => selectAttachments(event.target.checked ? [...sourceAttachments, path] : sourceAttachments.filter(item => item !== path))} /><span>{attachmentBasename(path)}</span></label>)}</div>
+          <div className="group-source-attachments__list">{availableAttachments.map(path => {
+            const name = attachmentBasename(path);
+            const location = duplicateAttachments.has(name) ? path : undefined;
+            return <label key={path} data-tip={location}>
+              <input type="checkbox" checked={sourceAttachments.includes(path)} aria-description={location}
+                onChange={event => selectAttachments(event.target.checked ? [...sourceAttachments, path] : sourceAttachments.filter(item => item !== path))} />
+              <span>{name}</span>
+            </label>;
+          })}</div>
         </details>}
         <div className="group-recipient-row">
           {(targets.length > 0 || reply || mentionedMembers(draft, members).length > 0) && <><span>发送给</span>{recipients.map(id => <InlineButton type="button" className="group-recipient" key={id} onClick={() => removeRecipient(id)} aria-label={`发送给${members.find(member => member.id === id)?.name}，点击移除`}>{members.find(member => member.id === id)?.name}{id !== group.coordinatorId && <X size={11} />}</InlineButton>)}</>}
@@ -359,7 +370,7 @@ export function GroupChat({ group, models, onToast, onBack, backLabel = "返回�
         : tab === "work" ? <><GroupWorkList group={group} requestId={focused?.id} onSelect={selectTask} busy={busy} onOpenTool={setToolSelection} onControl={(action, id) => { if (action === "retry") retry(id); else void control(action, id); }} /><details className="group-operation-options"><summary>派发控制</summary><p>暂停后续派发时，正在执行的工作会继续完成。</p><InlineButton type="button" className="groups-text-button" disabled={busy || group.archived} onClick={() => void control(group.paused ? "resume" : "pause")}><Pause size={12} />{group.paused ? "继续派发" : "暂停后续派发"}</InlineButton>{active.length > 0 && <InlineButton type="button" className="groups-text-button" disabled={busy} onClick={() => void control("stop")}><Square size={12} />停止全部</InlineButton>}</details></>
         : tab === "results" ? <GroupResults group={group} requests={requests} requestId={focused?.id ?? null} onSelect={selectTask} onConclusion={showConclusion} onError={setError} />
         : <div className="group-members">{members.map(member => { const work = [...group.works].reverse().find(work => work.memberId === member.id && !terminalWork(work.status)); return <section key={member.id}><div className="group-member__head"><span className="group-member__avatar">{Array.from(member.name)[0]}</span><strong>{member.name}</strong>{member.id === group.coordinatorId && <small>协调员</small>}</div><p>{member.role}</p><small>{work ? workLabels[work.status] : "空闲"} · {findModelChoiceLabel(models, member.modelId)}</small><InlineButton type="button" className="groups-text-button" onClick={() => { setTargets([member.id]); setDetailOpen(false); }}>@请教此成员</InlineButton></section>; })}<DecisionList group={group} onChanged={() => void refresh()} onError={setError} /><SaveTeamButton group={group} onError={setError} /><MemberManager group={group} onChanged={() => void refresh()} onError={setError} /><details className="group-settings-options"><summary>名称、目标、模型与工作区</summary><GroupSettings group={group} models={models} onSaved={refresh} onError={setError} /></details></div>}
-      <div className="group-detail-footer"><small title={group.cwd}>{group.cwd}</small></div>
+      <div className="group-detail-footer"><small data-tip-overflow={group.cwd}>{group.cwd}</small></div>
     </aside></>}
     </div>{dialog.dialog}
   </div>;
