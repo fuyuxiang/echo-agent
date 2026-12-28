@@ -13,7 +13,7 @@ use echo_agent_tools::implementations::skills::capability::{
     ConnectorState, SkillCapabilityReport,
 };
 use echo_agent_tools::implementations::skills::discovery::desktop_skill_catalog;
-use echo_agent_tools::util::desktop_capabilities::catalog_path;
+use echo_agent_tools::util::desktop_capabilities::{catalog_path, is_internal_skill};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
@@ -283,6 +283,12 @@ pub async fn skills_list(
         .ok_or("agent not initialized")?;
     let cwd = command_cwd(&state, &access, cwd)?;
     let mut skills = skills_list_with_tx(&tx, Some(cwd)).await?;
+    skills.retain(|skill| {
+        !skill
+            .path
+            .as_deref()
+            .is_some_and(|path| is_internal_skill(Path::new(path)))
+    });
     for skill in &skills {
         if let Some(path) = skill.path.as_deref() {
             if let Err(error) = access.record_trusted_package_source(Path::new(path)) {
@@ -309,6 +315,9 @@ pub async fn skills_list(
             }
         }
         for entry in desktop_skill_catalog() {
+            if is_internal_skill(Path::new(&entry.path)) {
+                continue;
+            }
             if catalog_path(Path::new(&entry.path)).is_some_and(|path| active_paths.contains(&path))
             {
                 continue;

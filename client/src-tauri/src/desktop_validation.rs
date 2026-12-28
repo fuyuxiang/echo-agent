@@ -466,6 +466,7 @@ pub async fn desktop_validation_ready(
                 format: format.into(),
                 workbook: None,
                 slides: None,
+                slide_images: None,
                 document: None,
                 word_layout: None,
                 pdf_pages: None,

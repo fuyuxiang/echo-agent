@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "office_create",
-      "description": "Create a real file in the task workspace using the built-in generator. For a new Word document, use format docx and pass the complete body directly in markdown. Keep working drafts in memory and skip temporary files and cleanup commands. For Markdown (.md), TXT, CSV and JSON, use format md/txt/csv/json and put the full UTF-8 file text in content. Supply valid comma-separated records for CSV and a valid JSON value for JSON. Do not wrap file contents in Markdown fences. For pdf/xlsx/pptx use markdown for basic exported documents, workbook for Excel formulas/charts, slides for PPTX with an exact page count, or pdfPages to copy or reorder existing PDF pages. PDF example: {\"title\":\"Selected pages\",\"format\":\"pdf\",\"pdfPages\":[{\"path\":\"report.pdf\",\"pages\":[[2,4],[1,1]]}]}. To split into several files, use one call per output. PPTX example: {\"title\":\"Overview\",\"format\":\"pptx\",\"slides\":[{\"title\":\"Cover\",\"body\":\"Summary\"}]}. Put the cover and all other pages in slides. outputPath is relative to the task workspace, or an absolute path inside it; honor the user's output directory/name. Never overwrites existing files. Reuse requestId for retries. Returns a verified file receipt. Formulas: arithmetic, comparisons, SUM/AVERAGE/MIN/MAX/COUNT/ROUND/ABS/PRODUCT/MEDIAN/IF/IFERROR/SUMIF/SUMIFS/COUNTIF/COUNTIFS, local/cross-sheet references. Use condition-based formulas for grouped summaries that must update when categories change. No external workbooks. For Office content checks use office_verify. This file tool needs no shell or desktop mode.",
+      "description": "Create a real file in the task workspace using the built-in generator. For a new Word document, use format docx and pass the complete body directly in markdown. Keep working drafts in memory and skip temporary files and cleanup commands. For Markdown (.md), TXT, CSV and JSON, use format md/txt/csv/json and put the full UTF-8 file text in content. Supply valid comma-separated records for CSV and a valid JSON value for JSON. Do not wrap file contents in Markdown fences. Use slides for editable PPTX, workbook for Excel formulas and charts, and pdfPages to copy or reorder existing PDF pages. Markdown is available for basic conversions. PDF example: {\"title\":\"Selected pages\",\"format\":\"pdf\",\"pdfPages\":[{\"path\":\"report.pdf\",\"pages\":[[2,4],[1,1]]}]}. To split into several files, use one call per output. PPTX example: {\"title\":\"Overview\",\"format\":\"pptx\",\"slides\":[{\"title\":\"Cover\",\"body\":\"Summary\"}]}. Include the cover and choose page layouts based on content. PPTX templates and export run locally. When the task needs research or generated assets, use authorized capabilities available to the session. Embed images using an authorized workspace file or exact prompt attachment. outputPath is relative to the task workspace, or an absolute path inside it; honor the user's output directory/name. Never overwrites existing files. Reuse requestId for retries. Returns a verified file receipt. Formulas: arithmetic, comparisons, SUM/AVERAGE/MIN/MAX/COUNT/ROUND/ABS/PRODUCT/MEDIAN/IF/IFERROR/SUMIF/SUMIFS/COUNTIF/COUNTIFS, local/cross-sheet references. Use condition-based formulas for grouped summaries that must update when categories change. No external workbooks. For Office content checks use office_verify. This file tool needs no shell or desktop mode.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -207,7 +207,7 @@
           },
           "slides": {
             "type": "array",
-            "description": "PPTX pages in order including the cover. Each slide can have one native table or chart.",
+            "description": "Editable PPTX slides in order. Include the cover in the requested page count. Choose a layout per page. Without an explicit layout, the renderer infers it from the content. Templates, layout and export run locally. Images must be authorized workspace files or exact prompt attachments.",
             "minItems": 1,
             "maxItems": 100,
             "items": {
@@ -216,13 +216,104 @@
                 "title"
               ],
               "properties": {
+                "template": {
+                  "type": "string",
+                  "enum": ["business", "academic", "editorial"],
+                  "description": "Select the deck template on the first slide only. Defaults to editorial."
+                },
+                "layout": {
+                  "type": "string",
+                  "enum": ["cover", "text", "columns", "image-text", "quote", "data", "process", "timeline", "metrics"],
+                  "description": "Use cover for the introduction, text for prose, columns for parallel sections, image-text for an image next to text, quote for the closing, data for a native table or chart, process or timeline for steps, and metrics for indicator values."
+                },
                 "title": {
                   "type": "string",
                   "maxLength": 50
                 },
+                "subtitle": {
+                  "type": "string",
+                  "maxLength": 120,
+                  "description": "Optional editable subtitle, at most two lines."
+                },
                 "body": {
                   "type": "string",
-                  "description": "At most 700 characters, or 180 with a table/chart"
+                  "description": "Use concise copy. At most 180 characters on cover or component pages. Text, quote and image-text support up to 700."
+                },
+                "notes": {
+                  "type": "string",
+                  "maxLength": 2400,
+                  "description": "Optional native PowerPoint speaker notes for this slide."
+                },
+                "steps": {
+                  "type": "array",
+                  "description": "Two to five stages in process or milestones in timeline, in display order.",
+                  "minItems": 2,
+                  "maxItems": 5,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["title"],
+                    "properties": {
+                      "title": { "type": "string", "minLength": 1, "maxLength": 24 },
+                      "body": { "type": "string", "minLength": 1, "maxLength": 72 }
+                    }
+                  }
+                },
+                "metrics": {
+                  "type": "array",
+                  "description": "Two to four indicators for the metrics layout. Include units in each display value when applicable.",
+                  "minItems": 2,
+                  "maxItems": 4,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["title", "value"],
+                    "properties": {
+                      "title": { "type": "string", "minLength": 1, "maxLength": 24 },
+                      "value": { "type": "string", "minLength": 1, "maxLength": 24 },
+                      "body": { "type": "string", "minLength": 1, "maxLength": 60 }
+                    }
+                  }
+                },
+                "insights": {
+                  "type": "array",
+                  "description": "One or two conclusions displayed alongside a native chart or table on a data slide.",
+                  "minItems": 1,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["title", "body"],
+                    "properties": {
+                      "title": { "type": "string", "minLength": 1, "maxLength": 24 },
+                      "body": { "type": "string", "minLength": 1, "maxLength": 74 }
+                    }
+                  }
+                },
+                "columns": {
+                  "type": "array",
+                  "description": "Two or three parallel sections for the columns layout.",
+                  "minItems": 2,
+                  "maxItems": 3,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["title", "body"],
+                    "properties": {
+                      "title": { "type": "string", "minLength": 1, "maxLength": 36 },
+                      "body": { "type": "string", "minLength": 1, "maxLength": 220 }
+                    }
+                  }
+                },
+                "image": {
+                  "type": "string",
+                  "maxLength": 4096,
+                  "description": "Authorized local PNG or JPEG path within the current task workspace or an exact image attachment from this prompt. Optional for cover, required for image-text. The file is embedded. Supply a local path."
+                },
+                "imagePosition": {
+                  "type": "string",
+                  "enum": ["left", "right"],
+                  "description": "Image placement on an image-text slide. The default is right."
                 },
                 "table": {
                   "type": "array",

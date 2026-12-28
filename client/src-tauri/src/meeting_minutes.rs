@@ -1387,6 +1387,7 @@ pub async fn meeting_export(
                 format: format.to_string(),
                 workbook: None,
                 slides: None,
+                slide_images: None,
                 document: None,
                 word_layout: None,
                 pdf_pages: None,

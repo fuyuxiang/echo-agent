@@ -230,7 +230,7 @@ describe("Composer", () => {
   it("发送粘贴的中文技能指令，并将场景标签放在命令参数中", () => {
     const onSend = vi.fn();
     render(<Composer {...base} onSend={onSend} sceneTag={{ label: "报告", icon: FileText }} />);
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/PPT 提纲 做季度汇报" } });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "/PPT 制作 做季度汇报" } });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     expect(onSend).toHaveBeenCalledExactlyOnceWith("/echo-presentation-outline 【报告】 做季度汇报", []);
   });

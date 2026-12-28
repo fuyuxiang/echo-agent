@@ -21,7 +21,7 @@ describe("slash command helpers", () => {
     });
     expect(slashTokenAtCursor("please /comp", 12)).toBeNull();
     expect(slashTokenAtCursor("/one/two", 8)).toBeNull();
-    expect(slashTokenAtCursor("/PPT 提纲", 7)?.query).toBe("ppt 提纲");
+    expect(slashTokenAtCursor("/PPT 制作", 7)?.query).toBe("ppt 制作");
     expect(slashTokenAtCursor("/echo-presentation-outline 复盘", 29)).toBeNull();
   });
 
@@ -38,6 +38,7 @@ describe("slash command helpers", () => {
   });
 
   it("resolves an exact bundled title and preserves its multiline arguments", () => {
+    expect(resolveBuiltinSkillCommand("/ppt 制作\n季度汇报\n5 页")).toBe("/echo-presentation-outline\n季度汇报\n5 页");
     expect(resolveBuiltinSkillCommand("/ppt 提纲\n季度汇报\n5 页")).toBe("/echo-presentation-outline\n季度汇报\n5 页");
     expect(resolveBuiltinSkillCommand("/发票识别 台账")).toBe("/echo-invoice-recognition 台账");
     expect(resolveBuiltinSkillCommand("/发票识别失败")).toBeNull();

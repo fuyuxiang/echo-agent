@@ -44,6 +44,32 @@ fn clean_path(root: &Path, raw: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+pub fn slide_image_references(slides: Option<&Value>) -> impl Iterator<Item = (usize, &Value)> {
+    slides
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, slide)| slide.get("image").map(|image| (index, image)))
+}
+
+pub fn is_local_slide_image_path(raw: &str) -> bool {
+    let network_prefix = raw
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|prefix| prefix.iter().all(|byte| matches!(*byte, b'/' | b'\\')));
+    !network_prefix
+        && !raw.contains("://")
+        && Path::new(raw)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ["png", "jpg", "jpeg"]
+                    .iter()
+                    .any(|kind| ext.eq_ignore_ascii_case(kind))
+            })
+}
+
 impl OfficeCall {
     /// A malformed local request must not fall through to generic MCP dispatch.
     pub fn handles(target: &str) -> bool {
@@ -118,6 +144,15 @@ impl OfficeCall {
                 if !matches!(format, "docx" | "xlsx" | "pdf" | "pptx") && !is_text_export_format(format) {
                     return None;
                 }
+                if format == "pptx" {
+                    for (_, image) in slide_image_references(args.get("slides")) {
+                        let raw = image.as_str()?;
+                        if !is_local_slide_image_path(raw) {
+                            return None;
+                        }
+                        reads.push(clean_path(root, raw)?);
+                    }
+                }
                 // Resolve the actual destination before policy evaluation, including
                 // the default export location. Never consult the conversation.
                 let mut dest = match args.get("outputPath") {
@@ -191,8 +226,14 @@ impl OfficeCall {
                     args["path"] = serde_json::json!(source)
                 }
                 "office_create" => {
-                    for (index, path) in self.reads.iter().enumerate() {
+                    let pdf_count = self.args["pdfPages"].as_array().map_or(0, Vec::len);
+                    for (index, path) in self.reads.iter().take(pdf_count).enumerate() {
                         args["pdfPages"][index]["path"] = serde_json::json!(path);
+                    }
+                    for ((index, _), path) in slide_image_references(self.args.get("slides"))
+                        .zip(self.reads.iter().skip(pdf_count))
+                    {
+                        args["slides"][index]["image"] = serde_json::json!(path);
                     }
                 }
                 _ => {}
@@ -270,6 +311,36 @@ pub fn safe_file_title(title: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn slide_images_are_bound_to_the_local_office_read_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(directory.path()).unwrap();
+        let target = "echoagent-office__office_create";
+        let mut args = json!({
+            "title": "演示",
+            "format": "pptx",
+            "slides": [{"title": "封面"}, {"title": "图片", "image": "scene.PNG"}],
+        });
+        let call = OfficeCall::classify("test", &root, target, &args, "turn").unwrap();
+        assert_eq!(call.reads, [root.join("scene.PNG")]);
+        assert_eq!(
+            call.resolved_arguments()["slides"][1]["image"],
+            json!(root.join("scene.PNG"))
+        );
+        assert!(call.resolved_arguments().get("pdfPages").is_none());
+        for image in [
+            "https://example.invalid/scene.png",
+            "//server/share/scene.jpg",
+            r"\\server\share\scene.jpg",
+            "../scene.jpg",
+            "scene.svg",
+        ] {
+            args["slides"][1]["image"] = json!(image);
+            assert!(OfficeCall::classify("test", &root, target, &args, "turn").is_none());
+        }
+    }
+
     #[test]
     fn scope_uses_actual_arguments_and_never_grants_access() {
         let dir = tempfile::tempdir().unwrap();

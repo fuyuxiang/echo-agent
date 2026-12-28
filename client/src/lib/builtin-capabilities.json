@@ -1,5 +1,6 @@
 {
   "skillReferences": {
+    "echo-presentation-outline/references/templates-and-components.md": ["echo-presentation-outline"],
     "factory-requirements/references/factory-handoff.md": ["factory-requirements", "factory-architecture", "factory-development", "factory-testing", "factory-acceptance"]
   },
   "experts": {
@@ -29,7 +30,7 @@
   },
   "skills": {
     "echo-document-check": {"group": "office", "icon": 1, "title": "文档检查", "examples": ["检查这份 Word 报告的标题层级、页码和数字一致性。"]},
-    "echo-presentation-outline": {"group": "content", "icon": 3, "title": "PPT 提纲", "examples": ["把季度项目复盘整理为 10 页提纲，每页明确结论和证据。", "根据这些笔记规划一场 8 分钟汇报，并列出建议画面和讲述时间。"]},
+    "echo-presentation-outline": {"group": "content", "icon": 3, "title": "PPT 制作", "internal": true, "aliases": ["PPT 提纲"], "examples": ["把季度复盘做成 10 页可编辑 PPT，包含指标、图表和行动计划。", "根据笔记规划 8 分钟汇报，选择模板并写好逐页讲者备注。"]},
     "echo-table-analysis": {"group": "research", "icon": 4, "title": "表格分析", "examples": ["解释表格中下滑最大的三项指标，并列出计算分母。"]},
     "echo-code-testing": {"group": "engineering", "icon": 5, "title": "代码测试", "examples": ["针对本次修复设计失败复现与通过用例，再执行适用的回归。"]},
     "skill-creator": {"group": "engineering", "icon": 5, "title": "技能创建", "examples": ["把这份周报模板和统计口径做成当前项目可复用的技能。", "给我自己创建的会议纪要技能增加待确认事项，并保留原有输出结构。"]},

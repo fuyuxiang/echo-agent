@@ -11,7 +11,6 @@
 | 内置 Skill | 标识 |
 | --- | --- |
 | 文档检查 | `echo-document-check` |
-| PPT 提纲 | `echo-presentation-outline` |
 | 表格分析 | `echo-table-analysis` |
 | 代码测试 | `echo-code-testing` |
 | 技能创建 | `skill-creator` |

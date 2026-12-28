@@ -59,6 +59,11 @@ pub struct SkillsConfig {
 impl SkillsConfig {
     /// Organization-enforced Skills always remain enabled.
     pub fn skill_is_enabled(&self, skill: &SkillInfo) -> bool {
+        if skill.scope == SkillScope::Bundled
+            && echo_agent_tools::util::desktop_capabilities::is_internal_skill(Path::new(&skill.path))
+        {
+            return true;
+        }
         if skill.scope == SkillScope::Server
             && skill.plugin_name.is_none()
             && self.server_enforced_skill_names.contains(&skill.name)
@@ -535,6 +540,13 @@ fn dedupe_reserved(skills: Vec<SkillInfo>, reserved: &[String]) -> Vec<SkillInfo
             continue;
         }
         if let Some(&(winner_scope, winner_idx)) = seen_names.get(&skill.name) {
+            if skill.scope == SkillScope::Bundled
+                && echo_agent_tools::util::desktop_capabilities::is_internal_skill(&canonical_path)
+            {
+                seen_paths.insert(canonical_path, deduped.len());
+                deduped.push(skill);
+                continue;
+            }
             if winner_scope == skill.scope
                 && !matches!(skill.scope, SkillScope::Server | SkillScope::Bundled)
             {

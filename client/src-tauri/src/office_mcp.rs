@@ -9,10 +9,11 @@ use axum::{
     routing::post,
     Router,
 };
+use echo_agent_tools::desktop_office::{is_local_slide_image_path, slide_image_references};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tauri::{AppHandle, Manager};
@@ -488,7 +489,8 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
         .session_workspace(session_id)?;
     let access = app.state::<crate::shell_fs::FilesystemAccess>();
     let workspace = access.require_workspace(&session_cwd.to_string_lossy())?;
-    if request.pdf_pages.is_some()
+    let has_slide_images = slide_image_references(request.slides.as_ref()).next().is_some();
+    if (request.pdf_pages.is_some() || has_slide_images)
         && dunce::simplified(&workspace) != dunce::simplified(&session_cwd)
     {
         return Err("原工作目录已被链接到其他位置，请恢复原目录".into());
@@ -568,6 +570,25 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
     } else {
         None
     };
+    let slide_images = slide_image_references(request.slides.as_ref())
+        .map(|(index, image)| {
+            let raw = image
+                .as_str()
+                .filter(|raw| is_local_slide_image_path(raw))
+                .ok_or("幻灯片图片仅支持本地 PNG 或 JPEG 文件")?;
+            Ok((index, input_path(&access, session_id, &workspace, raw)?))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let _slide_inputs = if slide_images.is_empty() {
+        None
+    } else {
+        let (staging, images) =
+            tokio::task::spawn_blocking(move || stage_slide_images(&slide_images))
+                .await
+                .map_err(|error| format!("准备幻灯片图片失败：{error}"))??;
+        request.slide_images = Some(images);
+        Some(staging)
+    };
     let receipt = crate::document_export::create_for_session(
         app,
         request,
@@ -604,6 +625,46 @@ fn stage_pdf_inputs(paths: &[PathBuf]) -> Result<(tempfile::TempDir, Vec<PathBuf
         staged.push(copy);
     }
     Ok((staging, staged))
+}
+
+fn stage_slide_images(
+    paths: &[(usize, PathBuf)],
+) -> Result<(tempfile::TempDir, BTreeMap<usize, crate::document_export::SlideImage>), String> {
+    use crate::document_export::SlideImage;
+    use image::ImageFormat::{Jpeg, Png};
+
+    const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_SLIDE_IMAGE_BYTES: u64 = 24 * 1024 * 1024;
+    let staging = tempfile::tempdir().map_err(|error| error.to_string())?;
+    crate::paths::harden_private_dir(staging.path())?;
+    let mut remaining = MAX_SLIDE_IMAGE_BYTES;
+    let mut images = BTreeMap::new();
+    for (index, source) in paths {
+        let bytes = crate::shell_fs::read_regular_file_bounded(source, remaining.min(MAX_IMAGE_BYTES))
+            .map_err(|error| format!("读取第 {} 页图片失败：{error}", index + 1))?;
+        remaining -= bytes.len() as u64;
+        let (format, mime) = match image::guess_format(&bytes) {
+            Ok(Png) => (Png, "png"),
+            Ok(Jpeg) => (Jpeg, "jpeg"),
+            _ => return Err(format!("第 {} 页图片必须是 PNG 或 JPEG", index + 1)),
+        };
+        let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
+            .into_dimensions()
+            .map_err(|error| format!("第 {} 页图片无法读取：{error}", index + 1))?;
+        let path = staging.path().join(format!("slide-{}.{mime}", index + 1));
+        std::fs::write(&path, bytes).map_err(|error| format!("暂存幻灯片图片失败：{error}"))?;
+        let path = crate::office_node::node_compatible_path(&path)?;
+        images.insert(
+            *index,
+            SlideImage {
+                path,
+                mime,
+                width,
+                height,
+            },
+        );
+    }
+    Ok((staging, images))
 }
 
 async fn verify_for_session<R: tauri::Runtime>(
@@ -807,6 +868,28 @@ mod tests {
         );
         request.format = "pdf".into();
         assert!(crate::document_export::validate_request(&request).is_err());
+    }
+
+    #[test]
+    fn slide_images_are_staged_from_authorized_files_for_the_worker() {
+        let args: CreateArguments = serde_json::from_value(json!({
+            "title": "封面",
+            "format": "pptx",
+            "slides": [{"title": "封面", "image": "photo.png"}],
+            "slideImages": {"0": {"path": "/unapproved.png", "mime": "png", "width": 128, "height": 128}}
+        }))
+        .unwrap();
+        assert!(args.document.slide_images.is_none());
+
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("photo.png");
+        let png = include_bytes!("../icons/128x128.png");
+        std::fs::write(&path, png).unwrap();
+        let (_staging, images) = stage_slide_images(&[(0, path.clone())]).unwrap();
+        let image = &images[&0];
+        assert_eq!((image.mime, image.width, image.height), ("png", 128, 128));
+        assert_ne!(image.path, path);
+        assert_eq!(std::fs::read(&image.path).unwrap(), png);
     }
 
     #[test]

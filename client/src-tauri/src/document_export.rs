@@ -39,6 +39,9 @@ pub struct DocumentExportRequest {
     pub(crate) workbook: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) slides: Option<serde_json::Value>,
+    // The task-scoped Office service snapshots and authorizes image inputs.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(crate) slide_images: Option<std::collections::BTreeMap<usize, SlideImage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) document: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48,6 +51,14 @@ pub struct DocumentExportRequest {
     // paths embedded in its request.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub(crate) pdf_pages: Option<Vec<PdfPageSource>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SlideImage {
+    pub path: PathBuf,
+    pub mime: &'static str,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -362,7 +373,7 @@ fn validate_content(request: &DocumentExportRequest) -> Result<(), String> {
     }
     if request.markdown.trim().is_empty() && !structured {
         return Err(match request.format.as_str() {
-            "pptx" => "缺少 PPT 内容。请提供 slides 数组，将 title、body、table 或 chart 放在对应的页面对象中，或提供 markdown。",
+            "pptx" => "缺少 PPT 内容。请提供 slides 数组，每页填写 title 和对应的版式内容，或提供 markdown。",
             "xlsx" => "缺少表格内容。请提供 workbook 或 markdown。",
             _ => "缺少文档内容。请提供 markdown 或 document。",
         }.into());
@@ -698,6 +709,7 @@ mod tests {
             format: "md".into(),
             workbook: None,
             slides: None,
+            slide_images: None,
             document: None,
             word_layout: None,
             pdf_pages: None,
@@ -921,6 +933,7 @@ mod tests {
             format: "docx".into(),
             workbook: None,
             slides: None,
+            slide_images: None,
             document: Some(document),
             word_layout: None,
             pdf_pages: None,

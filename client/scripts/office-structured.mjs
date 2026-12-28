@@ -1,7 +1,10 @@
 import { writeFile, readFile } from "node:fs/promises";
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
-import pptxgen from "pptxgenjs";
+import {
+  addBodyLayout, addComponent, addContentSlide, addCover, addQuote, dataSlideArea,
+  newPresentation, presentationPalette, slideTableHeader, slideTableStyle,
+} from "./office-slide-layouts.mjs";
 
 const ensure = (condition, message) => { if (!condition) throw new Error(message); };
 const text = (value, limit = 20000) => {
@@ -409,26 +412,93 @@ function workbookChart(sheet, chart) {
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:lang val="zh-CN"/><c:chart>' + title + '<c:plotArea><c:layout/><c:' + tag + '>' + options + series + '<c:axId val="100"/><c:axId val="200"/></c:' + tag + '><c:catAx><c:axId val="100"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="b"/><c:tickLblPos val="nextTo"/><c:crossAx val="200"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx><c:valAx><c:axId val="200"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="l"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:tickLblPos val="nextTo"/><c:crossAx val="100"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/><c:layout/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/></c:chart></c:chartSpace>';
 }
 
-export async function createStructuredPresentation(title, slides, output) {
+function slideItems(items, label, limits) {
+  ensure(Array.isArray(items) && items.length >= limits.min && items.length <= limits.max,
+    `${label}需要 ${limits.min}–${limits.max} 项`);
+  for (const item of items) {
+    ensure(item && typeof item === "object" && typeof item.title === "string"
+      && item.title.trim() && item.title.length <= limits.title && !/[\r\n]/.test(item.title),
+      `${label}标题需要为单行且最多 ${limits.title} 字`);
+    ensure((item.body === undefined && !limits.requireBody)
+      || (typeof item.body === "string" && item.body.trim() && item.body.length <= limits.body && item.body.split("\n").length <= 3),
+      `${label}说明最多 ${limits.body} 字、3 行`);
+    if (limits.value) {
+      ensure(typeof item.value === "string" && item.value.trim() && item.value.length <= limits.value && !/[\r\n]/.test(item.value),
+        `${label}数值需要为单行且最多 ${limits.value} 字`);
+    }
+  }
+}
+
+export async function createStructuredPresentation(title, slides, output, slideImages = {}) {
   ensure(Array.isArray(slides) && slides.length > 0 && slides.length <= 100, "幻灯片需要 1–100 页，封面也应包含在列表中");
-  const deck = new pptxgen(); deck.layout = "LAYOUT_WIDE"; deck.author = "EchoAgent"; deck.title = title; deck.lang = "zh-CN";
-  deck.theme = { headFontFace: "Microsoft YaHei", bodyFontFace: "Microsoft YaHei", lang: "zh-CN" };
+  const palette = presentationPalette(slides[0]?.template);
+  const deck = newPresentation(title, palette);
   for (const [index, item] of slides.entries()) {
-    const slide = deck.addSlide();
-    slide.background = { color: "FFFFFF" };
+    ensure(item && typeof item === "object", "幻灯片参数无效");
+    ensure(index === 0 || item.template === undefined, "PPT 模板只能在第一页指定");
     const heading = text(item.title, 100);
     ensure(heading.length <= 50, "标题过长，请缩短至 50 字以内");
-    const titleUnits = [...heading].reduce((n, c) => n + (c.codePointAt(0) > 127 ? 2 : 1), 0);
     ensure(!heading.includes("\n"), "标题应为单行，请将副标题移至正文");
-    slide.addText(heading, { x: 0.65, y: 0.4, w: 12, h: 0.75, fit: "shrink", fontSize: Math.max(16, Math.min(26, Math.floor(1550 / Math.max(1,titleUnits)))), bold: true, color: "16324F" });
     const body = item.body === undefined ? "" : text(item.body, 1400);
+    const subtitle = item.subtitle === undefined ? "" : text(item.subtitle, 120);
+    const notes = item.notes === undefined ? "" : text(item.notes, 2400);
+    ensure(subtitle.split("\n").length <= 2, "副标题最多两行");
     ensure(!(item.table && item.chart), "每页支持一个表格或图表，可在 body 中添加简短说明");
+    const hasData = Boolean(item.table || item.chart);
+    const hasSteps = item.steps !== undefined;
+    const hasMetrics = item.metrics !== undefined;
+    const image = slideImages[index];
+    ensure(item.image === undefined || (typeof item.image === "string" && image), "图片必须来自当前工作区或本轮附件");
+    const coverFits = body.length <= 180 && body.split("\n").length <= 4;
+    const layout = item.layout ?? defaultSlideLayout({ hasData, hasSteps, hasMetrics, columns: item.columns, cover: index === 0 && coverFits, image });
+    ensure(["cover", "text", "columns", "image-text", "quote", "data", "process", "timeline", "metrics"].includes(layout), "幻灯片版式无效");
+    ensure((layout === "data") === hasData, "表格或图表需要使用 data 版式");
+    ensure((layout === "columns") === (item.columns !== undefined), "columns 版式需要提供两到三栏内容");
+    ensure((layout === "process" || layout === "timeline") === hasSteps, "流程和时间轴版式需要提供 steps");
+    ensure((layout === "metrics") === hasMetrics, "指标版式需要提供 metrics");
+    ensure(item.insights === undefined || hasData, "数据解读 insights 需要搭配表格或图表");
+    ensure(layout !== "image-text" || image, "图文版式需要提供本地图片");
+    ensure(!image || layout === "cover" || layout === "image-text", "本地图片适用于封面或图文版式");
+    ensure(item.imagePosition === undefined || (layout === "image-text" && ["left", "right"].includes(item.imagePosition)), "图文版式的图片位置应为 left 或 right");
     if (body) {
-      const limit = item.table || item.chart ? 180 : 700;
-      ensure(body.length <= limit && body.split("\n").length <= (item.table || item.chart ? 3 : 12), "本页文字过多，请精简或增加幻灯片");
-      slide.addText(body, { x: 0.7, y: 1.45, w: 11.9, h: item.table || item.chart ? 0.9 : 5.2, fontSize: item.table || item.chart ? 16 : 20, valign: "top", breakLine: false, margin: 0.05, fit: "shrink" });
+      const compact = hasData || layout === "columns" || hasSteps || hasMetrics;
+      ensure(body.length <= (compact ? 180 : 700) && body.split("\n").length <= (compact ? 3 : 12), "本页文字过多，请精简或增加幻灯片");
+      ensure(layout !== "cover" || coverFits, "封面正文最多 180 字、4 行");
     }
-    const y = body ? 2.6 : 1.55, height = 6.9 - y;
+    const pageNumber = index + 1;
+    if (layout === "cover") {
+      const slide = await addCover(deck, { title: heading, subtitle, body, image, palette });
+      if (notes) slide.addNotes(notes);
+      continue;
+    }
+    if (layout === "quote") {
+      const slide = addQuote(deck, { title: heading, subtitle, body, pageNumber, palette });
+      if (notes) slide.addNotes(notes);
+      continue;
+    }
+    const slide = addContentSlide(deck, heading, subtitle, pageNumber, palette);
+    if (notes) slide.addNotes(notes);
+    if (hasSteps || hasMetrics) {
+      const items = hasSteps ? item.steps : item.metrics;
+      if (hasSteps) slideItems(items, "步骤", { min: 2, max: 5, title: 24, body: 72 });
+      else slideItems(items, "指标", { min: 2, max: 4, title: 24, body: 60, value: 24 });
+      addComponent(slide, { layout, subtitle, body, items, palette });
+      continue;
+    }
+    if (!hasData) {
+      if (layout === "columns") {
+        ensure(Array.isArray(item.columns) && [2, 3].includes(item.columns.length), "请提供两到三栏内容");
+        for (const column of item.columns) {
+          ensure(column && text(column.title, 36).trim() && text(column.body, 220).trim(), "每栏需要标题和正文");
+        }
+      }
+      await addBodyLayout(slide, { layout, body, columns: item.columns, image, imagePosition: item.imagePosition, subtitle, palette });
+      continue;
+    }
+    if (item.insights !== undefined) {
+      slideItems(item.insights, "数据解读", { min: 1, max: 2, title: 24, body: 74, requireBody: true });
+    }
+    const area = dataSlideArea(slide, { subtitle, body, insights: item.insights, palette });
     if (item.table) {
       const source = item.table;
       const tableLabel = `第 ${index + 1} 页表格`;
@@ -441,15 +511,14 @@ export async function createStructuredPresentation(title, slides, output) {
           return cell;
         });
       });
-      const capacity = Math.max(1, Math.floor((11.9 / rows[0].length - 0.14) * 72 / 8));
+      const capacity = Math.max(1, Math.floor((area.w / rows[0].length - 0.14) * 72 / 8));
       const rowHeights = rows.map(row => Math.max(0.38, ...row.map(cell => cell.split("\n").reduce((lines, line) => {
         const units = [...line].reduce((n, ch) => n + (/[^\u0000-\u007f]/.test(ch) ? 2 : 1), 0);
         return lines + Math.max(1, Math.ceil(units / capacity));
       }, 0) * 0.25 + 0.14)));
-      ensure(rowHeights.reduce((a, b) => a + b, 0) <= height, "本页表格内容过多，请缩短单元格或拆成多页");
-      slide.addTable(rows.map((row, r) => row.map(v => ({ text: v, options: r === 0 ? { bold: true, color: "FFFFFF", fill: "22577A" } : {} }))), {
-        x: 0.7, y, w: 11.9, h: height, fontSize: 14, color: "263746", border: { type: "solid", pt: 0.5, color: "D9E2EC" },
-        margin: 0.07, autoPage: false, rowH: rowHeights,
+      ensure(rowHeights.reduce((a, b) => a + b, 0) <= area.h, "本页表格内容过多，请缩短单元格或拆成多页");
+      slide.addTable(rows.map((row, r) => row.map(v => ({ text: v, options: r === 0 ? slideTableHeader(palette) : {} }))), {
+        ...area, ...slideTableStyle(palette), rowH: rowHeights,
       });
     }
     if (item.chart) {
@@ -469,13 +538,26 @@ export async function createStructuredPresentation(title, slides, output) {
         return { name: text(s.name, 100), labels: c.categories, values };
       });
       slide.addChart(c.type === "bar" ? deck.ChartType.bar : deck.ChartType.line, data, {
-        x: 0.7, y, w: 11.9, h: height, showLegend: true, showTitle: Boolean(c.title), title: c.title ? text(c.title, 100) : "",
-        catAxisLabelFontSize: 12, valAxisLabelFontSize: 12, legendFontSize: 12, showValue: false, showCatName: false,
+        ...area, showLegend: data.length > 1, legendPos: "b",
+        showTitle: Boolean(c.title), title: c.title ? text(c.title, 100) : "",
+        chartColors: palette.series.slice(0, data.length),
+        valGridLine: { color: palette.rule, size: 0.5 },
+        catAxisLabelColor: palette.body, valAxisLabelColor: palette.body,
+        catAxisLabelFontSize: 12, valAxisLabelFontSize: 12, legendFontSize: 12,
+        showValue: false, showCatName: false,
       });
     }
-    slide.addText(String(index + 1) + " / " + slides.length, { x: 11.7, y: 7.08, w: 0.9, h: 0.2, fontSize: 9, color: "64748B", align: "right" });
   }
   await deck.writeFile({ fileName: output });
   const zip = await JSZip.loadAsync(await readFile(output));
   ensure(Object.keys(zip.files).filter(p => /^ppt\/slides\/slide\d+\.xml$/.test(p)).length === slides.length, "生成的幻灯片数量不符");
+}
+
+function defaultSlideLayout({ hasData, hasSteps, hasMetrics, columns, cover, image }) {
+  if (hasData) return "data";
+  if (hasSteps) return "process";
+  if (hasMetrics) return "metrics";
+  if (columns !== undefined) return "columns";
+  if (cover) return "cover";
+  return image ? "image-text" : "text";
 }

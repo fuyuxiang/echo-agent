@@ -13,7 +13,7 @@ export const capabilityGroups = {
 export type CapabilityGroup = keyof typeof capabilityGroups;
 type CatalogEntry = { group: CapabilityGroup; icon: number };
 type ExpertEntry = CatalogEntry & { overview: string; specialties: string[]; examples: string[] };
-type SkillEntry = CatalogEntry & { title: string; examples: string[] };
+type SkillEntry = CatalogEntry & { title: string; examples: string[]; internal?: boolean };
 
 const experts: Partial<Record<string, ExpertEntry>> = catalog.experts as Record<string, ExpertEntry>;
 const skills: Partial<Record<string, SkillEntry>> = catalog.skills as Record<string, SkillEntry>;

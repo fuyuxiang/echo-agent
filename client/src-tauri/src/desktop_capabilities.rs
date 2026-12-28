@@ -193,6 +193,9 @@ pub(crate) fn update(kind: BuiltinKind, name: &str, installed: bool) -> Result<b
         }
     };
     let relative = catalog::catalog_path(Path::new(&path)).ok_or("内置资源路径无效")?;
+    if matches!(kind, BuiltinKind::Skill) && catalog::is_internal_skill(Path::new(&path)) {
+        return Ok(false);
+    }
     let lock_path = installation_file.with_extension("lock");
     let parent = lock_path.parent().ok_or("内置安装目录无效")?;
     std::fs::create_dir_all(parent).map_err(|error| format!("创建内置安装目录失败：{error}"))?;

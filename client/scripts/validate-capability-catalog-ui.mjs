@@ -9,6 +9,7 @@ mkdirSync(output, { recursive: true });
 const resources = "src-tauri/resources/desktop-capabilities";
 const index = JSON.parse(readFileSync("src/lib/builtin-capabilities.json", "utf8"));
 const description = raw => JSON.parse(/^description: (.*)$/m.exec(raw)[1]);
+const visibleSkills = Object.fromEntries(Object.entries(index.skills).filter(([, item]) => !item.internal));
 const payload = {
   experts: Object.entries(index.experts).map(([name, item]) => {
     const path = join(resources, "agents", item.file ?? `${name}.md`);
@@ -16,7 +17,7 @@ const payload = {
     return { name, path, raw, description: description(raw), scope: "bundled", builtinId: item.id,
       skills: /^skills: \[([^\]]+)\]/m.exec(raw)?.[1].split(", ") ?? [] };
   }),
-  skills: Object.entries(index.skills).map(([name, item]) => {
+  skills: Object.entries(visibleSkills).map(([name, item]) => {
     const path = join(resources, "skills", name, "SKILL.md");
     const raw = readFileSync(path, "utf8");
     return { name, path, raw, qualifiedName: `bundled:${name}`, displayName: item.title,
@@ -358,19 +359,7 @@ try {
     await presentation.getByRole("heading", { name: "擅长领域" }).waitFor();
     await presentation.getByRole("heading", { name: "试试这样问我" }).waitFor();
     await page.screenshot({ path: join(output, `${width}-${theme}-expert-detail.png`) });
-    const linked = presentation.getByRole("button", { name: "PPT 提纲", exact: true });
-    await linked.focus();
-    await page.keyboard.press("Enter");
-    const outline = page.getByRole("dialog", { name: "技能详情：PPT 提纲" });
-    await outline.getByText(/先确定演示时长/).waitFor();
-    await outline.getByRole("heading", { name: "示例任务" }).waitFor();
-    await page.screenshot({ path: join(output, `${width}-${theme}-skill-detail.png`) });
-    await outline.getByRole("checkbox", { name: "停用PPT 提纲" }).uncheck();
-    await outline.getByRole("checkbox", { name: "启用PPT 提纲" }).waitFor();
-    await page.keyboard.press("Escape");
-    await outline.waitFor({ state: "hidden" });
-    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "PPT 提纲");
-    assert(await presentation.isVisible(), "one Escape closes only the linked skill");
+    assert.equal(await presentation.getByRole("button", { name: "PPT 制作", exact: true }).count(), 0);
     const example = presentation.getByRole("button", { name: /把这份季度复盘整理成 12 页汇报提纲/ });
     const expectedPrompt = await example.innerText();
     await example.click();
@@ -476,7 +465,7 @@ try {
     await page.getByRole("button", { name: "技能", exact: true }).click();
     const skills = page.getByRole("list", { name: "内置技能目录" });
     await skills.waitFor();
-    const skillFilters = await assertCatalogFilters(page, /^我的技能/, /^内置技能/, index.skills);
+    const skillFilters = await assertCatalogFilters(page, /^我的技能/, /^内置技能/, visibleSkills);
     assert.equal(await skills.getAttribute("data-view"), "cards");
     assert.equal(await page.getByRole("heading", { name: "技能", exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: /^(卡片视图|列表视图)$/ }).count(), 0);
@@ -486,11 +475,7 @@ try {
     await assertSkillCardLabels(skills);
     await page.waitForFunction(() => Array.from(document.querySelectorAll(".capability-catalog-skill-icon img")).some(img => img.naturalWidth > 0));
     await page.screenshot({ path: join(output, `${width}-${theme}-builtin-skills.png`) });
-    await page.getByRole("button", { name: "查看技能 PPT 提纲 详情" }).click();
-    const catalogOutline = page.getByRole("dialog", { name: "技能详情：PPT 提纲" });
-    await catalogOutline.getByRole("checkbox", { name: "启用PPT 提纲" }).check();
-    await catalogOutline.getByRole("checkbox", { name: "停用PPT 提纲" }).waitFor();
-    await catalogOutline.getByRole("button", { name: "关闭技能详情" }).click();
+    assert.equal(await skills.getByRole("button", { name: "查看技能 PPT 制作 详情" }).count(), 0);
     await page.getByRole("button", { name: "查看技能 录音转写 详情" }).click();
     const transcription = page.getByRole("dialog", { name: "技能详情：录音转写" });
     assert.equal(await transcription.getByRole("button", { name: "打开会议纪要" }).count(), 0);
@@ -519,8 +504,8 @@ try {
     await skills.getByRole("button", { name: "查看技能 表格分析 详情" }).waitFor();
     assert.equal(await skillFilters.personal.getAttribute("aria-pressed"), "false");
     await skillFilters.personal.click();
-    await skillSearch.fill("PPT 提纲");
-    await page.getByRole("list", { name: "技能搜索结果" }).getByRole("button", { name: "查看技能 PPT 提纲 详情" }).waitFor();
+    await skillSearch.fill("PPT 制作");
+    assert.equal(await page.getByRole("button", { name: "查看技能 PPT 制作 详情" }).count(), 0);
     await skillSearch.fill("项目术语检查");
     const skillResults = page.getByRole("list", { name: "技能搜索结果" });
     await skillResults.getByRole("button", { name: "查看技能 项目术语检查 详情" }).waitFor();

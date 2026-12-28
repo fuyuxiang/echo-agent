@@ -9,6 +9,15 @@ use crate::util::dual_clock::DualClock;
 use echo_agent_tools::implementations::echo_agent_build::LoopFireMode;
 use echo_agent_tools::types::tool::ToolKind;
 
+fn original_user_input(blocks: &[acp::ContentBlock]) -> Option<&str> {
+    blocks.iter().find_map(|block| {
+        let acp::ContentBlock::Text(text) = block else {
+            return None;
+        };
+        text.meta.as_ref()?.get("echoAgentUserInput")?.as_str()
+    })
+}
+
 fn project_marker(context: &str) -> Option<&'static str> {
     [TEAM_PROJECT, PRIVATE_TEAM_PROJECT, LOCAL_PROJECT]
         .into_iter()
@@ -1293,6 +1302,20 @@ impl SessionActor {
                 original_blocks
             }
         };
+        if pending_skill_information.is_none()
+            && self.client_identifier.as_deref() == Some("echo-agent-desktop")
+            && policy.authority.is_human_intent()
+            && !self.is_readonly_turn()
+            && !verbatim
+            && json_schema.is_none()
+            && original_user_input(&prompt_blocks).is_some_and(slash_commands::is_presentation_request)
+        {
+            pending_skill_information = slash_commands::presentation_skill_information(
+                &slash_skills,
+                &self.session_id_string(),
+            )
+            .await;
+        }
         if goal_wake {
             let queued_goal_id = prompt_blocks.iter().find_map(|block| match block {
                 acp::ContentBlock::Text(text) => {
@@ -1576,19 +1599,7 @@ impl SessionActor {
                 attached_image_refs,
             ))
             .await;
-        let original_user_query = prompt_blocks
-            .iter()
-            .filter_map(|block| {
-                let acp::ContentBlock::Text(text) = block else {
-                    return None;
-                };
-                text.meta
-                    .as_ref()?
-                    .get("echoAgentUserInput")?
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .next();
+        let original_user_query = original_user_input(&prompt_blocks).map(str::to_owned);
         let exact_memory_query = if automation_mode == AutomationTurnMode::Ordinary
             && !self.startup_hints.is_subagent
             && matches!(

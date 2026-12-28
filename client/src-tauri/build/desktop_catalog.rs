@@ -45,13 +45,18 @@ pub(crate) fn write_desktop_catalog(
     };
     let skill_index = index["skills"].as_object().ok_or("missing skill index")?;
     let mut skills = Vec::new();
-    for name in skill_index.keys() {
+    for (name, row) in skill_index {
         if !valid_id(name) {
             return Err(format!("invalid built-in skill ID: {name}").into());
         }
         let path = format!("skills/{name}/SKILL.md");
         if entry(&path, name)?.is_some() {
-            skills.push(json!({ "name": name, "path": path }));
+            let internal = row
+                .get("internal")
+                .map(|value| value.as_bool().ok_or("invalid internal skill flag"))
+                .transpose()?
+                .unwrap_or(false);
+            skills.push(json!({ "name": name, "path": path, "internal": internal }));
         }
     }
     // Embed the exact packaged text so a read authorized for a reference never

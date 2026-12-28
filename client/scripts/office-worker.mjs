@@ -1,10 +1,10 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { lexDocumentMarkdown } from "../src/lib/document-markdown.ts";
 import ExcelJS from "exceljs";
-import pptxgen from "pptxgenjs";
 import { PDFDocument, rgb } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import { createStructuredWorkbook, createStructuredPresentation } from "./office-structured.mjs";
+import { addBodyText, addContentSlide, addCover, newPresentation, slideTableHeader, slideTableStyle } from "./office-slide-layouts.mjs";
 import { renderDocument, documentBlocks } from "./office-document.mjs";
 import { markdownToDocument, normalizeDocument } from "../src/lib/document-model.ts";
 
@@ -294,32 +294,20 @@ async function createXlsx() {
 }
 
 async function createPptx() {
-  const deck = new pptxgen();
-  deck.layout = "LAYOUT_WIDE";
-  deck.author = "EchoAgent";
-  deck.subject = title;
-  deck.title = title;
-  deck.lang = "zh-CN";
-  deck.theme = { headFontFace: "Microsoft YaHei", bodyFontFace: "Microsoft YaHei", lang: "zh-CN" };
-  const cover = deck.addSlide();
-  cover.background = { color: "F7FAFC" };
-  cover.addText(title, { x: 0.8, y: 2.4, w: 11.6, h: 1.6, fit: "shrink", fontSize: 32, bold: true, color: "16324F" });
+  const deck = newPresentation(title);
+  await addCover(deck, { title });
   let sectionTitle = "";
   let sectionNeedsSlide = false;
   let lines = [];
   const addSectionSlide = () => {
-    const slide = deck.addSlide();
-    slide.background = { color: "FFFFFF" };
-    slide.addShape(deck.ShapeType.rect, { x: 0, y: 0, w: 0.18, h: 7.5, line: { color: "2F7C92" }, fill: { color: "2F7C92" } });
-    slide.addText(sectionTitle || title, { x: 0.65, y: 0.45, w: 12, h: 0.85, fit: "shrink", fontSize: 25, bold: true, color: "16324F" });
     sectionNeedsSlide = false;
-    return slide;
+    return addContentSlide(deck, sectionTitle || title);
   };
   const flush = () => {
     if (!lines.length && !sectionNeedsSlide) return;
     const slide = addSectionSlide();
     if (lines.length) {
-      slide.addText(lines.join("\n"), { x: 0.72, y: 1.45, w: 11.9, h: 5.35, fit: "shrink", fontSize: 18, color: "263746", valign: "top", margin: 0.08 });
+      addBodyText(slide, lines.join("\n"), 1.45);
     }
     lines = [];
   };
@@ -367,14 +355,13 @@ async function createPptx() {
       }
       const table = columns.map((row, index) => row.map(text => ({
         text,
-        ...(index === 0 ? { options: { bold: true, color: "FFFFFF", fill: { color: "22577A" } } } : {}),
+        ...(index === 0 ? { options: slideTableHeader() } : {}),
       })));
       let pageRows = [table[0]];
       let pageHeights = [headerHeight];
       let height = headerHeight;
       const drawTable = () => addSectionSlide().addTable(pageRows, {
-        x: 0.72, y: 1.45, w: width, h: height, rowH: pageHeights, fontSize: 14, color: "263746", margin: 0.07,
-        border: { type: "solid", pt: 0.5, color: "D9E2EC" }, autoPage: false,
+        ...slideTableStyle(), x: 0.78, y: 1.45, w: width, h: height, rowH: pageHeights,
       });
       for (const [index, rowHeight] of rowHeights.entries()) {
         if (height + rowHeight > maxHeight) {
@@ -409,7 +396,7 @@ async function createPptx() {
 
 try {
   if (format === "xlsx" && request.workbook) await createStructuredWorkbook(request.workbook, outputPath);
-  else if (format === "pptx" && request.slides) await createStructuredPresentation(title, request.slides, outputPath);
+  else if (format === "pptx" && request.slides) await createStructuredPresentation(title, request.slides, outputPath, request.slideImages);
   else if (format === "docx") {
     if (wordLayout) {
       const previous = editableDocument.attrs?.wordLayout;

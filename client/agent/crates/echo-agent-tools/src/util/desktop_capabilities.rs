@@ -18,6 +18,8 @@ pub struct Expert {
 struct Skill {
     name: String,
     path: PathBuf,
+    #[serde(default)]
+    internal: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -125,7 +127,7 @@ impl SkillReference {
         available: &[SkillInfo],
     ) -> Option<ReadSnapshot> {
         let catalog = CATALOG.get()?;
-        let installations = Installations::read().ok()?;
+        let installations = Installations::read().unwrap_or_default();
         self.snapshot_in(
             catalog,
             &installations,
@@ -154,7 +156,7 @@ impl SkillReference {
         }
         let active = catalog.manifest.skills.iter().any(|skill| {
             if !self.skills.contains(&skill.name)
-                || !installations.contains(&skill.path)
+                || !(skill.internal || installations.contains(&skill.path))
                 || !entry_exists(&catalog.root, &skill.path)
             {
                 return false;
@@ -212,6 +214,21 @@ pub fn skill_paths() -> impl Iterator<Item = (&'static str, PathBuf)> {
     })
 }
 
+/// Internal desktop skills ship with the application and require no installation state.
+pub fn is_internal_skill(path: &Path) -> bool {
+    catalog_path(path).is_some_and(|relative| is_internal_catalog_path(&relative))
+}
+
+fn is_internal_catalog_path(relative: &Path) -> bool {
+    CATALOG.get().is_some_and(|catalog| {
+        catalog
+            .manifest
+            .skills
+            .iter()
+            .any(|skill| skill.internal && skill.path == relative)
+    })
+}
+
 pub fn root() -> Option<&'static Path> {
     CATALOG.get().map(|catalog| catalog.root.as_path())
 }
@@ -255,7 +272,7 @@ impl Installations {
     }
 
     pub fn contains(&self, relative_path: &Path) -> bool {
-        self.0.contains(relative_path)
+        self.0.contains(relative_path) || is_internal_catalog_path(relative_path)
     }
 
     pub fn set(&mut self, relative_path: PathBuf, installed: bool) {
@@ -277,7 +294,8 @@ pub fn is_available(path: &Path) -> bool {
         return true;
     }
     catalog_path(path).is_some_and(|path| {
-        Installations::read().is_ok_and(|installations| installations.contains(&path))
+        is_internal_catalog_path(&path)
+            || Installations::read().is_ok_and(|installations| installations.contains(&path))
     })
 }
 

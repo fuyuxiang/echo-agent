@@ -56,7 +56,8 @@ export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
 
 const CLIENT_COMMAND_NAMES = new Set(CLIENT_SLASH_COMMANDS.map((command) => command.name));
 const BUILTIN_SKILL_COMMANDS = Object.entries(builtinCapabilities.skills)
-  .map(([name, { title }]) => ({ command: `/${name}`, title: title.toLowerCase() }));
+  .flatMap(([name, skill]) => [skill.title, ...("aliases" in skill ? skill.aliases : [])]
+    .map(title => ({ command: `/${name}`, title: title.toLowerCase() })));
 const SPACED_SKILL_TITLES = BUILTIN_SKILL_COMMANDS
   .map(({ title }) => title)
   .filter(title => title.includes(" "));

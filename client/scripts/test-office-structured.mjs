@@ -150,7 +150,10 @@ try {
   const pptx = join(directory, "briefing.pptx");
   createViaWorker({ title: "六页汇报", format: "pptx", slides: [
     { title: "季度经营汇报", body: "收入 802，成本 480，利润 322。" },
-    { title: "关键结论", body: "所有指标来自同一份已核对的数据。" },
+    { title: "关键结论", layout: "columns", columns: [
+      { title: "来源", body: "所有指标来自同一份已核对的数据。" },
+      { title: "口径", body: "金额以万元计。" },
+    ] },
     { title: "气温趋势", chart: { type: "line", categories: ["1月", "2月", "3月"], series: [{ name: "气温", values: ["-5", "6.5", 14] }] } },
     { title: "收入与成本", chart: { type: "bar", categories: ["1月", "2月"], series: [{ name: "收入", values: [100, 120] }, { name: "成本", values: [60, 72] }] } },
     { title: "气温记录", table: [["月份", "气温"], ["一月", -5], ["二月", "6.5℃"], ["三月", 14]] },
@@ -159,6 +162,11 @@ try {
   const deck = await JSZip.loadAsync(await readFile(pptx));
   const slideNames = Object.keys(deck.files).filter(p => /^ppt\/slides\/slide\d+\.xml$/.test(p));
   assert.equal(slideNames.length, 6);
+  const coverXml = await deck.file("ppt/slides/slide1.xml").async("string");
+  assert.match(coverXml, /<a:t>季度经营汇报<\/a:t>/);
+  assert.match(coverXml, /name="Title"/);
+  const columnsXml = await deck.file("ppt/slides/slide2.xml").async("string");
+  assert.equal(columnsXml.match(/name="Column text"/g).length, 2);
   assert.equal(Object.keys(deck.files).filter(p => /^ppt\/charts\/chart\d+\.xml$/.test(p)).length, 2);
   const chartXml = await deck.file("ppt/charts/chart1.xml").async("string");
   assert.match(chartXml, /<c:v>-5<\/c:v>/);
@@ -168,7 +176,83 @@ try {
   assert.match(tableXml, /<a:t>-5<\/a:t>/);
   assert.match(tableXml, /<a:t>6\.5℃<\/a:t>/);
 
+  const componentPptx = join(directory, "component-briefing.pptx");
+  createViaWorker({ title: "试点项目复盘", format: "pptx", slides: [
+    { title: "试点项目复盘", template: "business", layout: "cover", notes: "说明试点范围和本次的讨论目标。" },
+    { title: "记录试点里程碑", layout: "timeline", steps: [{ title: "四月启动" }, { title: "六月复盘", body: "汇总试用反馈。" }] },
+    { title: "验证与复查", steps: [{ title: "验证样本" }, { title: "复查问题" }] },
+    { title: "试点覆盖范围", metrics: [{ title: "参与团队", value: "6 个" }, { title: "观察周期", value: "3 个月" }] },
+    { title: "月度试用团队数", chart: { type: "bar", categories: ["四月", "五月", "六月"], series: [{ name: "团队数", values: [2, 4, 6] }] },
+      insights: [{ title: "覆盖范围扩大", body: "六月达到四月的三倍。" }] },
+    { title: "待确认事项", table: [["任务", "状态"], ["访谈", "待开始"]], insights: [{ title: "补齐反馈", body: "安排访谈。" }] },
+  ] }, componentPptx);
+  const componentDeck = await JSZip.loadAsync(await readFile(componentPptx));
+  const slideXml = page => componentDeck.file(`ppt/slides/slide${page}.xml`).async("string");
+  assert.match(await slideXml(1), /<a:srgbClr val="132B42"/);
+  assert.match(await componentDeck.file("ppt/slides/_rels/slide1.xml.rels").async("string"), /Target="\.\.\/slideLayouts\/slideLayout2\.xml"/);
+  assert.match(await componentDeck.file("ppt/slideLayouts/slideLayout2.xml").async("string"), /<p:cSld name="封面">/);
+  assert.match(await componentDeck.file("ppt/notesSlides/notesSlide1.xml").async("string"), /说明试点范围和本次的讨论目标/);
+  assert.match(await slideXml(2), /<a:prstGeom prst="ellipse"/);
+  assert.match(await slideXml(3), /name="Process arrow"/);
+  assert.match(await slideXml(4), /<a:t>6 个<\/a:t>/);
+  assert.match(await slideXml(5), /<p:graphicFrame>/);
+  assert.match(await slideXml(5), /<a:t>覆盖范围扩大<\/a:t>/);
+  assert.match(await slideXml(6), /<a:tbl>/);
+  assert.match(await slideXml(6), /<a:t>补齐反馈<\/a:t>/);
+  assert.ok(componentDeck.file(/^ppt\/embeddings\/.*\.xlsx$/).length > 0, "native chart can edit its embedded data");
+  for (const relationship of componentDeck.file(/\.rels$/)) {
+    assert.doesNotMatch(await relationship.async("string"), /TargetMode="External"/);
+  }
+  for (const [template, color] of [["academic", "FBF9FC"], ["editorial", "19352C"]]) {
+    const path = join(directory, template + ".pptx");
+    createViaWorker({ title: "模板核验", format: "pptx", slides: [{ title: "模板核验", template }] }, path);
+    const themedDeck = await JSZip.loadAsync(await readFile(path));
+    assert.match(await themedDeck.file("ppt/slides/slide1.xml").async("string"), new RegExp(`<a:srgbClr val="${color}"`));
+  }
+
+  const illustrated = join(directory, "illustrated.pptx");
+  const image = "src-tauri/icons/128x128.png";
+  createViaWorker({
+    title: "图文手册",
+    format: "pptx",
+    slides: [
+      { title: "图文手册", subtitle: "示例副标题", image },
+      { title: "活动场景", layout: "image-text", body: "图片旁边的文字可编辑。", image, imagePosition: "left" },
+      { title: "课程总结", layout: "quote", body: "在实践中复习。" },
+    ],
+    slideImages: Object.fromEntries([0, 1].map(index => [
+      index, { path: join(root, image), mime: "png", width: 128, height: 128 },
+    ])),
+  }, illustrated);
+  const illustratedDeck = await JSZip.loadAsync(await readFile(illustrated));
+  for (const page of [1, 2]) {
+    const xml = await illustratedDeck.file(`ppt/slides/slide${page}.xml`).async("string");
+    const relationships = await illustratedDeck.file(`ppt/slides/_rels/slide${page}.xml.rels`).async("string");
+    assert.match(xml, /<p:pic>/);
+    assert.match(xml, /<a:blip r:embed=/);
+    assert.match(xml, /<p:txBody>/);
+    assert.doesNotMatch(relationships, /TargetMode="External"/);
+  }
+  const unapprovedImage = runWorker({
+    title: "图文手册",
+    format: "pptx",
+    slides: [{ title: "封面", image: "https://example.invalid/cover.png" }],
+  }, join(directory, "unapproved-image.pptx"));
+  assert.equal(unapprovedImage.status, 1);
+  assert.match(unapprovedImage.stderr, /图片必须来自当前工作区或本轮附件/);
+
   const invalidPptx = join(directory, "invalid.pptx");
+  for (const [slides, error] of [
+    [[{ title: "封面", template: "toString" }], /模板无效/],
+    [[{ title: "封面" }, { title: "第二页", template: "academic" }], /只能在第一页/],
+    [[{ title: "流程", layout: "process", steps: [{ title: "验证样本" }] }], /步骤需要 2–5 项/],
+    [[{ title: "解读", insights: [{ title: "结论", body: "说明" }] }], /需要搭配表格或图表/],
+  ]) {
+    const result = runWorker({ title: "版式错误", format: "pptx", slides }, invalidPptx);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    await assert.rejects(access(invalidPptx));
+  }
   for (const value of ["", "6℃", "0x10", "1e999", null, false]) {
     const result = runWorker({ title: "汇报", format: "pptx", slides: [
       { title: "封面" },
@@ -199,7 +283,7 @@ try {
   }
   await assert.rejects(createStructuredPresentation("标题", [{ title: "过密", body: "字".repeat(701) }], join(directory, "overflow.pptx")), /过多/);
   await assert.rejects(createStructuredPresentation("标题", [{ title: "过密表格", table: Array.from({ length: 12 }, () => Array(8).fill("很长的内容".repeat(15))) }], join(directory, "overflow-table.pptx")), /过多/);
-  console.log("Structured Office passed: real formulas/caches, zero-income/cross-sheet cases, native chart relationships, exact 6 slides, 2 charts, table, invalid-input rejection.");
+  console.log("Structured Office passed: formulas, slide templates, editable components, native charts and tables, notes, local images and invalid-input rejection.");
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

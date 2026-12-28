@@ -411,7 +411,7 @@ function ExpertDetailsDialog({
   const headingId = useId();
   const dialogRef = useModalFocus<HTMLElement>(true, onClose, invoker, fallbackFocus);
   const description = guide?.overview ?? agent.description;
-  const linkedSkills = Array.from(new Set(agent.skills));
+  const linkedSkills = Array.from(new Set(agent.skills)).filter(name => !builtinSkill(name.replace(/^bundled:/, ""))?.internal);
 
   useLayoutEffect(() => {
     // The portal sits outside the app root, so the directory and its toolbar stay mounted behind it.

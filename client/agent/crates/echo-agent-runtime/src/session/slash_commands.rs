@@ -756,8 +756,13 @@ pub(super) fn available_commands(
             }))
             .meta(exact_workflow_projection(builtin, workflows).map(workflow_meta))
     }));
-    commands.extend(catalog.skills.iter().map(|command| {
+    for command in &catalog.skills {
         let skill = command.skill;
+        if echo_agent_tools::util::desktop_capabilities::is_internal_skill(
+            std::path::Path::new(&skill.path),
+        ) {
+            continue;
+        }
         let mut meta_map = serde_json::Map::new();
         meta_map.insert("scope".into(), serde_json::json!(skill.scope));
         meta_map.insert("path".into(), serde_json::json!(skill.path));
@@ -779,7 +784,7 @@ pub(super) fn available_commands(
                 }
             }
         }
-        acp::AvailableCommand::new(
+        commands.push(acp::AvailableCommand::new(
             command.name.clone(),
             skill
                 .short_description
@@ -792,8 +797,8 @@ pub(super) fn available_commands(
                 hint.clone(),
             ))
         }))
-        .meta(Some(meta_map))
-    }));
+        .meta(Some(meta_map)));
+    }
     commands.extend(catalog.workflows.iter().map(|workflow| {
         let meta = serde_json::json!({
             "workflowSource": workflow.source,
@@ -1472,14 +1477,63 @@ fn parse_skill_references_with_catalog(
             .collect(),
     )
 }
-/// Load each parsed skill's SKILL.md, apply substitutions, and build the
-/// `<skill_information>` envelope.
-///
-/// Shared by turn start (prompt assembly in `process_conversation_turn`) and
-/// the mid-turn interjection drain, so a skill delivers identically whether
-/// it starts a turn or is force-sent into a running one. Returns `None` when
-/// no skill content loads (missing files are logged and skipped; the
-/// `<skills_referenced>` index still lists every parsed ref).
+/// Load the packaged PPT workflow for a matched desktop request.
+pub(super) async fn presentation_skill_information(
+    skills: &[SkillInfo],
+    session_id: &str,
+) -> Option<String> {
+    let skill = skills.iter().find(|skill| {
+        skill.enabled
+            && skill.name == "echo-presentation-outline"
+            && echo_agent_tools::util::desktop_capabilities::is_internal_skill(
+                std::path::Path::new(&skill.path),
+            )
+    })?;
+    let reference = ParsedSkillRef {
+        name: skill.name.clone(),
+        args: String::new(),
+        skill_path: skill.path.clone(),
+        qualified_name: format_skill_name(skill),
+        plugin_name: None,
+    };
+    build_skill_information_for_refs(&[reference], skills, session_id).await
+}
+
+pub(super) fn is_presentation_request(text: &str) -> bool {
+    use std::sync::LazyLock;
+
+    static CREATE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:制作|生成|新建|创建|做|出|导出|转成|转换成|整理成|给我(?:一份|一个|一套|[0-9]+页))",
+            r"[^，,]{0,42}(?:pptx?(?-u:\b)|幻灯片|演示文稿|演示稿|演示课件)",
+            r"|\b(?:make|create|generate|build|export|prepare|design)\b.{0,60}",
+            r"\b(?:pptx?|slides?|powerpoint|slide deck|presentation)\b",
+        ))
+        .expect("valid presentation request pattern")
+    });
+    static EXCLUSIONS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^(?:/|>|[`]+|先回答)|怎么|如何|能不能自动|会不会|是不是|是否默认|什么是|先别|暂不",
+            r"|(?:不用|不要|不必|无需|不需要|不想)(?:帮我|先|现在|再|自动|真的|实际|直接)?(?:制作|生成|做|导出)",
+            r"|\b(?:how (?:do|can|to)|do not|don['’]t|what is)\b",
+        ))
+        .expect("valid presentation exclusion pattern")
+    });
+
+    let text = text.trim_start();
+    if text.starts_with(['/', '>', '`']) {
+        return false;
+    }
+    text.split(['。', '！', '？', '\n', '；', ';', '!', '?'])
+        .take(6)
+        .take_while(|clause| !clause.trim_start().starts_with(['>', '`']))
+        .any(|clause| {
+            let clause = clause.trim();
+            !EXCLUSIONS.is_match(clause) && CREATE.is_match(clause)
+        })
+}
+
+/// Load each parsed SKILL.md, apply substitutions and assemble the shared skill envelope.
 pub(super) async fn build_skill_information_for_refs(
     parsed_skills: &[ParsedSkillRef],
     slash_skills: &[SkillInfo],

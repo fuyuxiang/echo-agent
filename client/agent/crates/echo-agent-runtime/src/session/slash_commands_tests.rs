@@ -1,6 +1,34 @@
 use super::*;
 use echo_agent_tools::implementations::skills::types::SkillScope;
 
+#[test]
+fn presentation_requests_match_creation_intent() {
+    for input in [
+        "帮我做个 PPT",
+        "请根据这份材料生成一份八页的PPTX",
+        "把这些笔记整理成幻灯片",
+        "给我一份关于秋天的演示文稿",
+        "能帮我做个 PPT 吗？",
+        "Make an editable PowerPoint for the quarterly review",
+    ] {
+        assert!(is_presentation_request(input), "{input}");
+    }
+    for input in [
+        "怎么做 PPT？",
+        "PPT 制作是不是默认启用？",
+        "不要生成PPT，先讨论一下",
+        "先回答能不能做 PPT",
+        "能不能自动生成PPT？先回答",
+        "核对这份汇报.pptx的数字",
+        "帮我生成 Word 文件",
+        "How do I make a PowerPoint?",
+        "/plan 帮我做一个 PPT",
+        "> 帮我做个 PPT",
+    ] {
+        assert!(!is_presentation_request(input), "{input}");
+    }
+}
+
 /// Shadows [`super::resolve`] for the cases that route something other
 /// than `/loop`: they are indifferent to the fire mode, and pinning it
 /// here keeps a plumbing change out of every unrelated call site. Tests

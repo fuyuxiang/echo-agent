@@ -242,10 +242,17 @@ impl SessionActor {
     /// conversation as a standalone synthetic user message
     /// text references no known skill.
     async fn interjection_skill_information(&self, text: &str) -> Option<String> {
-        // Mirror turn-start gating (`parse_slash_prefix`): only a leading
-        // slash invokes skills — "don't run /commit yet" is steering text,
-        // not an invocation.
         if !text.trim_start().starts_with('/') {
+            if self.client_identifier.as_deref() == Some("echo-agent-desktop")
+                && !self.is_readonly_turn()
+                && slash_commands::is_presentation_request(text)
+            {
+                return slash_commands::presentation_skill_information(
+                    &self.slash_skills_for_resolve().await,
+                    &self.session_id_string(),
+                )
+                .await;
+            }
             return None;
         }
         let slash_skills = self.slash_skills_for_resolve().await;

@@ -1,0 +1,35 @@
+{
+  "business": {
+    "name": "商务决策",
+    "use": "经营汇报、项目复盘、方案提案",
+    "layouts": ["cover", "metrics", "data", "columns", "process", "quote"],
+    "palette": {
+      "paper": "F6F8FB", "ink": "172D46", "body": "344A63", "muted": "526A82",
+      "rule": "CDD8E5", "accent": "165A73", "dark": "132B42", "light": "F6FAFF",
+      "highlight": "94DBEA", "soft": "E7EEF6",
+      "series": ["176883", "B36829", "78639A", "487F64", "88565A", "3D64A1", "6C6156", "525777"]
+    }
+  },
+  "academic": {
+    "name": "学术教学",
+    "use": "研究答辩、课堂课件、技术培训",
+    "layouts": ["cover", "text", "process", "data", "columns", "quote"],
+    "palette": {
+      "paper": "FBF9FC", "ink": "302749", "body": "473D5C", "muted": "645973",
+      "rule": "DBD4E4", "accent": "64448A", "dark": "302344", "light": "FDF9FF",
+      "highlight": "DCC4F1", "soft": "EFE9F4", "lightCover": true,
+      "series": ["6D5097", "328075", "BC763C", "4B648D", "A74F6C", "6C753B", "85705C", "574A70"]
+    }
+  },
+  "editorial": {
+    "name": "叙事图文",
+    "use": "品牌介绍、文化分享、图文随笔",
+    "layouts": ["cover", "image-text", "columns", "timeline", "quote"],
+    "palette": {
+      "paper": "F9F7F0", "ink": "21382F", "body": "3D5047", "muted": "55675C",
+      "rule": "D3D9CF", "accent": "996124", "dark": "19352C", "light": "FCF8EC",
+      "highlight": "E8BC79", "soft": "EBEEE6",
+      "series": ["2F6955", "B57B37", "5D7C8A", "A75A43", "6D665F", "8D9C59", "866385", "464D70"]
+    }
+  }
+}

@@ -176,14 +176,22 @@ async fn resident_reload_child() {
         let catalog = skills_list_with_tx(&handle.tx, Some(cwd.to_string_lossy().into_owned()))
             .await
             .unwrap();
-        assert!(catalog.iter().all(|skill| !skill.desktop_builtin));
-        let packaged_command = "echo-presentation-outline";
+        let presentation = catalog
+            .iter()
+            .find(|skill| skill.desktop_builtin && skill.name == "echo-presentation-outline")
+            .expect("the internal PPT workflow is active on a fresh profile");
+        assert!(presentation.enabled);
+        assert!(!command_names()
+            .await
+            .iter()
+            .any(|name| name.ends_with("echo-presentation-outline")));
+        let packaged_command = "echo-document-check";
         assert!(!command_names()
             .await
             .iter()
             .any(|name| name.trim_start_matches('/') == packaged_command));
         // Installing the expert also installs its bundled skill in one update.
-        assert!(desktop_capabilities::update(BuiltinKind::Expert, "汇报 PPT 制作", true).unwrap());
+        assert!(desktop_capabilities::update(BuiltinKind::Expert, "文档审校", true).unwrap());
         refresh_skills_with_tx(&handle.tx).await.unwrap();
         assert!(command_names()
             .await
@@ -194,18 +202,18 @@ async fn resident_reload_child() {
             .unwrap();
         assert_eq!(
             catalog.iter().filter(|skill| skill.desktop_builtin).count(),
-            1
+            3
         );
         let packaged = catalog
             .iter()
-            .find(|skill| skill.name == "echo-presentation-outline")
+            .find(|skill| skill.name == "echo-document-check")
             .unwrap();
         assert!(packaged.desktop_builtin);
         assert_eq!(
             packaged.qualified_name.as_deref(),
-            Some("bundled:echo-presentation-outline")
+            Some("bundled:echo-document-check")
         );
-        let raw = std::fs::read_to_string(resources.join("agents/汇报 PPT 制作.md")).unwrap();
+        let raw = std::fs::read_to_string(resources.join("agents/文档审校.md")).unwrap();
         let (profile, model) =
             crate::agents_store::resolve_profile(&raw, "review/mock", None).unwrap();
         let expert_id = uuid::Uuid::now_v7().to_string();
@@ -223,22 +231,22 @@ async fn resident_reload_child() {
             echo_agent_runtime::session::persistence::find_session_dir_by_id(&expert_id).unwrap();
         let system_prompt =
             || std::fs::read_to_string(history_dir.join("system_prompt.txt")).unwrap();
-        assert!(system_prompt().contains("<skill name=\"echo-presentation-outline\""));
+        assert!(system_prompt().contains("<skill name=\"echo-document-check\""));
         for enabled in [false, true] {
             let _: serde_json::Value = call_ext(
                 &handle.tx,
                 "echo.agent/skills/toggle",
-                raw_params(&serde_json::json!({"name": "bundled:echo-presentation-outline", "enabled": enabled, "cwd": cwd})),
+                raw_params(&serde_json::json!({"name": "bundled:echo-document-check", "enabled": enabled, "cwd": cwd})),
             )
             .await
             .unwrap();
             refresh_skills_with_tx(&handle.tx).await.unwrap();
             let prompt = system_prompt();
             assert_eq!(
-                prompt.contains("<skill name=\"echo-presentation-outline\""),
+                prompt.contains("<skill name=\"echo-document-check\""),
                 enabled
             );
-            assert!(prompt.contains("你是 EchoPilot 的汇报 PPT 制作"));
+            assert!(prompt.contains("你是 EchoPilot 的文档审校"));
         }
         assert!(desktop_capabilities::update(BuiltinKind::Skill, packaged_command, false).unwrap());
         refresh_skills_with_tx(&handle.tx).await.unwrap();
@@ -246,10 +254,10 @@ async fn resident_reload_child() {
             .await
             .iter()
             .any(|name| name.trim_start_matches('/') == packaged_command));
-        assert!(!system_prompt().contains("<skill name=\"echo-presentation-outline\""));
+        assert!(!system_prompt().contains("<skill name=\"echo-document-check\""));
         assert!(desktop_capabilities::update(BuiltinKind::Skill, packaged_command, true).unwrap());
         refresh_skills_with_tx(&handle.tx).await.unwrap();
-        assert!(system_prompt().contains("<skill name=\"echo-presentation-outline\""));
+        assert!(system_prompt().contains("<skill name=\"echo-document-check\""));
         let skill = cwd.join(".agents/skills/reload-marker");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "---\nname: reload-marker\ndescription: Controlled reload marker\n---\nUse the synthetic marker.\n").unwrap();
