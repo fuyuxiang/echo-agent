@@ -5,9 +5,9 @@ import { FileTypeIcon } from "@/lib/file-type-icon";
 import { builtinExpertAvatar } from "@/lib/builtin-capabilities";
 import { ExpertAvatar } from "./experts-panel/experts/ExpertAvatar";
 import type { ProjectChatAuthor, ProjectChatComposition, ProjectChatDraft, ProjectChatMessage, ProjectChatReference } from "@/lib/project-conversation";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 import { Select } from "./Select";
-import { Button, IconButton } from "./Button";
+import { InlineButton, Button, IconButton } from "./Button";
 import { ProjectCollaboration } from "./ProjectCollaboration";
 import { Markdown } from "./Markdown";
 import { isNearScrollBottom, useStickToBottom } from "./use-stick-to-bottom";
@@ -540,39 +540,39 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
                   {actions && <ActionMenu label={`操作 ${message.author.name} 的消息`} menuLabel="项目消息操作" resetKey={scope}
                     trigger={<MoreHorizontal size={16} aria-hidden="true" />} triggerClassName="project-conversation__actions-trigger">
                     {({ close }) => <>
-                      {normalActions && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); selectReply(message.id); }}><Reply size={15} aria-hidden="true" />引用回复</button>}
-                      {canCopy && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); void copyMessage(message.text); }}><Copy size={15} aria-hidden="true" />复制消息</button>}
-                      {normalActions && recipients.some(item => item.kind === "expert") && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+                      {normalActions && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); selectReply(message.id); }}><Reply size={15} aria-hidden="true" />引用回复</ActionMenuItem>}
+                      {canCopy && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); void copyMessage(message.text); }}><Copy size={15} aria-hidden="true" />复制消息</ActionMenuItem>}
+                      {normalActions && recipients.some(item => item.kind === "expert") && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
                         close(); selectReply(message.id); insertMention(true);
-                      }}><Sparkles size={15} aria-hidden="true" />交给专家分析</button>}
-                      {normalActions && onProposeDecision && message.text.trim() && <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onProposeDecision(message); }}><ListChecks size={15} aria-hidden="true" />提议为项目决定</button>}
+                      }}><Sparkles size={15} aria-hidden="true" />交给专家分析</ActionMenuItem>}
+                      {normalActions && onProposeDecision && message.text.trim() && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onProposeDecision(message); }}><ListChecks size={15} aria-hidden="true" />提议为项目决定</ActionMenuItem>}
                       {normalActions && onSchedule && /每(?:个?工作日|天|日|周|星期|月)|定期|定时|周期性/.test(message.text) &&
-                        <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog"
-                          onClick={() => { close(true); onSchedule(message); }}><CalendarClock size={15} />创建定时工作</button>}
-                      {normalActions && message.text.trim() && onExecuteMessage && <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onExecuteMessage(message); }}><CheckSquare size={15} aria-hidden="true" />交给 Echo 执行</button>}
-                      {normalActions && onCreateTask && <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onCreateTask(message); }}><ArrowUpRight size={15} aria-hidden="true" />从消息创建任务</button>}
+                        <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog"
+                          onClick={() => { close(true); onSchedule(message); }}><CalendarClock size={15} />创建定时工作</ActionMenuItem>}
+                      {normalActions && message.text.trim() && onExecuteMessage && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onExecuteMessage(message); }}><CheckSquare size={15} aria-hidden="true" />交给 Echo 执行</ActionMenuItem>}
+                      {normalActions && onCreateTask && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onCreateTask(message); }}><ArrowUpRight size={15} aria-hidden="true" />从消息创建任务</ActionMenuItem>}
                       {normalActions && tasks.size > 0 && !pending && taskIds.length < 10 &&
-                        <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+                        <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
                           close(); selectReply(message.id); setChooseTask(true);
-                        }}><Link2 size={15} aria-hidden="true" />关联已有任务</button>}
-                      {normalActions && onPlanTasks && !selecting && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+                        }}><Link2 size={15} aria-hidden="true" />关联已有任务</ActionMenuItem>}
+                      {normalActions && onPlanTasks && !selecting && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
                         close(true); pauseFollowing(); setSelecting(new Map([[message.id, message.revision]]));
-                      }}><ListTodo size={15} aria-hidden="true" />多选提取任务</button>}
-                      {edit && <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); edit(message); }}><Pencil size={15} aria-hidden="true" />编辑消息</button>}
-                      {retract && <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); retract(message); }}><Trash2 size={15} aria-hidden="true" />撤回消息</button>}
+                      }}><ListTodo size={15} aria-hidden="true" />多选提取任务</ActionMenuItem>}
+                      {edit && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); edit(message); }}><Pencil size={15} aria-hidden="true" />编辑消息</ActionMenuItem>}
+                      {retract && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); retract(message); }}><Trash2 size={15} aria-hidden="true" />撤回消息</ActionMenuItem>}
                     </>}
                   </ActionMenu>}
                 </header>
                 {message.retracted && <span className="project-conversation__retracted">消息已撤回</span>}
-                {!message.retracted && message.replyTo && <button type="button" className="project-conversation__quoted" disabled={!quoted && !onOpenMessage} onClick={() => jumpToMessage(message.replyTo!)}>
+                {!message.retracted && message.replyTo && <InlineButton type="button" className="project-conversation__quoted" disabled={!quoted && !onOpenMessage} onClick={() => jumpToMessage(message.replyTo!)}>
                   <Reply size={13} aria-hidden="true" /><span>{quoted ? `${quoted.author.name} · ${messageSummary(quoted)}` : "查看原消息"}</span>
-                </button>}
+                </InlineButton>}
                 {!message.retracted && message.text && <div className="project-conversation__text"><MessageText kind={message.author.kind} text={message.text} /></div>}
                 {!message.retracted && !!message.attachments?.length && <div className="project-conversation__attachments" aria-label="附加文档">
-                  {message.attachments.map(file => <button className="project-conversation__file" type="button" key={`${file.id}:${file.version ?? ""}`} disabled={!onOpenAttachment}
+                  {message.attachments.map(file => <InlineButton className="project-conversation__file" type="button" key={`${file.id}:${file.version ?? ""}`} disabled={!onOpenAttachment}
                     aria-label={`查看文档 ${file.title}${file.version != null ? ` 版本 ${file.version}` : ""}`} onClick={() => onOpenAttachment?.(file.id)}>
                     <FileTypeIcon name={file.title} kind="file" size={17} /><span>{file.title}{file.version != null && <small>版本 {file.version}</small>}</span><span className="project-conversation__file-action">查看文档</span>
-                  </button>)}
+                  </InlineButton>)}
                 </div>}
                 {!message.retracted && message.missingDocuments && <span className="project-conversation__retracted">部分资料已移除或不可访问，请重新选择任务输入。</span>}
                 {!message.retracted && references.length > 0 && <div className="project-conversation__references" aria-label="引用来源">

@@ -96,7 +96,9 @@ describe("资源视图偏好与操作", () => {
     trigger.focus();
     await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("menuitem", { name: "编辑" })).toHaveFocus();
-    expect(screen.getByRole("menuitem", { name: "删除" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "删除" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
+    expect(select).not.toHaveBeenCalled();
     await user.keyboard("{Escape}");
     expect(trigger).toHaveFocus();
     expect(screen.queryByRole("menu")).toBeNull();

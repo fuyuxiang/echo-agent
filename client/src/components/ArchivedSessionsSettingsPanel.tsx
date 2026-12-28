@@ -1,3 +1,6 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { InlineButton } from "@/components/Button";
 import type { SessionHistoryControls } from "@/lib/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -339,7 +342,7 @@ export function ArchivedSessionsSettingsPanel({
     <SettingsSection back={back} title="已归档会话" busy={busy}
       desc="恢复会话可让它重新出现在原任务或项目中。"
       actions={archived.length > 0 && (
-        <button
+        <MaiaButton variant="secondary"
           type="button"
           className="settings-btn"
           onClick={toggleSelectionMode}
@@ -348,12 +351,12 @@ export function ArchivedSessionsSettingsPanel({
         >
           {selectionMode ? <X size={15} /> : <ListChecks size={15} />}
           {selectionMode ? "完成" : "批量管理"}
-        </button>
+        </MaiaButton>
       )}>
       {archived.length > 0 && <div className="archived-settings__toolbar">
         <label className="archived-settings__search">
           <Search size={16} aria-hidden="true" />
-          <input
+          <Input embedded
             type="search"
             aria-label="搜索已归档会话"
             value={query}
@@ -368,7 +371,7 @@ export function ArchivedSessionsSettingsPanel({
             ["standalone", `独立任务 ${standaloneCount}`],
             ["project", `项目 ${projectCount}`],
           ] as const).map(([value, label]) => (
-            <button
+            <InlineButton
               key={value}
               type="button"
               aria-pressed={scope === value}
@@ -377,7 +380,7 @@ export function ArchivedSessionsSettingsPanel({
               disabled={bulkBusy}
             >
               {label}
-            </button>
+            </InlineButton>
           ))}
         </div>
       </div>}
@@ -385,7 +388,7 @@ export function ArchivedSessionsSettingsPanel({
       {selectionMode && archived.length > 0 && (
         <div className="archived-settings__bulk-bar" aria-label="批量管理已归档会话">
           <div className="archived-settings__bulk-selection">
-            <button
+            <MaiaButton variant="secondary"
               type="button"
               className="settings-btn archived-settings__select-all"
               aria-pressed={allVisibleSelected}
@@ -394,17 +397,17 @@ export function ArchivedSessionsSettingsPanel({
             >
               {allVisibleSelected ? <CheckSquare2 size={15} /> : <Square size={15} />}
               {allVisibleSelected ? `取消选择当前 ${visible.length} 项` : `选择当前 ${visible.length} 项`}
-            </button>
+            </MaiaButton>
             <span className="archived-settings__selected-count" aria-live="polite">
               已选 {selectedEntries.length} 项
             </span>
           </div>
           <div className="archived-settings__bulk-actions">
-            <button type="button" className="settings-btn" disabled={busy || !selectedEntries.length}
+            <MaiaButton variant="secondary" type="button" className="settings-btn" disabled={busy || !selectedEntries.length}
               onClick={() => openWorkBackup({ mode: "export", sessionIds: selectedEntries.map(entry => entry.sessionId) })}>
               <Download size={15} aria-hidden="true" />备份所选
-            </button>
-            <button
+            </MaiaButton>
+            <MaiaButton variant="default"
               type="button"
               className="settings-btn settings-btn--primary"
               onClick={requestBulkRestore}
@@ -412,8 +415,8 @@ export function ArchivedSessionsSettingsPanel({
             >
               {bulkAction === "restore" ? <Loader2 size={15} className="archive-spin" /> : <ArchiveRestore size={15} />}
               {bulkAction === "restore" ? "恢复中…" : "恢复所选"}
-            </button>
-            <button
+            </MaiaButton>
+            <MaiaButton variant="destructive"
               type="button"
               className="settings-btn settings-btn--danger archived-settings__bulk-delete"
               onClick={requestBulkDelete}
@@ -421,7 +424,7 @@ export function ArchivedSessionsSettingsPanel({
             >
               {bulkAction === "delete" ? <Loader2 size={15} className="archive-spin" /> : <Trash2 size={15} />}
               {bulkAction === "delete" ? "删除中…" : "永久删除"}
-            </button>
+            </MaiaButton>
           </div>
         </div>
       )}
@@ -475,12 +478,12 @@ export function ArchivedSessionsSettingsPanel({
                   <span className="archived-settings__item-time">{formatRecentActivity(entry.updatedAt)}</span>
                 </div>
                 {!selectionMode && <div className="archived-settings__item-actions">
-                  <button type="button" className="settings-btn" disabled={busy || bulkBusy}
+                  <MaiaButton variant="secondary" type="button" className="settings-btn" disabled={busy || bulkBusy}
                     aria-label={`备份此对话 ${entry.title}`}
                     onClick={() => openWorkBackup({ mode: "export", sessionIds: [entry.sessionId] })}>
                     <Download size={14} aria-hidden="true" />备份此对话
-                  </button>
-                  <button
+                  </MaiaButton>
+                  <MaiaButton variant="default"
                     type="button"
                     className="settings-btn settings-btn--primary"
                     onClick={() => void restore(entry, true)}
@@ -488,16 +491,16 @@ export function ArchivedSessionsSettingsPanel({
                   >
                     {busy ? <Loader2 size={14} className="archive-spin" /> : <ArchiveRestore size={14} />}
                     恢复并打开
-                  </button>
-                  <button
+                  </MaiaButton>
+                  <MaiaButton variant="secondary"
                     type="button"
                     className="settings-btn"
                     onClick={() => void restore(entry, false)}
                     disabled={busy || bulkBusy || !onRestoreSession}
                   >
                     仅恢复
-                  </button>
-                  <button
+                  </MaiaButton>
+                  <MaiaButton variant="destructive" size="sm"
                     type="button"
                     className="settings-btn settings-btn--ghost settings-btn--danger settings-btn--compact settings-btn--icon-only archived-settings__delete"
                     aria-label={`永久删除 ${entry.title}`}
@@ -506,7 +509,7 @@ export function ArchivedSessionsSettingsPanel({
                     disabled={busy || bulkBusy || !onDeleteSession}
                   >
                     <Trash2 size={16} />
-                  </button>
+                  </MaiaButton>
                 </div>}
               </li>
             );
@@ -514,14 +517,14 @@ export function ArchivedSessionsSettingsPanel({
         </ul>
       )}
       {sessionHistory?.hasMore && (
-        <button type="button" className="settings-btn" disabled={sessionHistory.loading || bulkBusy}
+        <MaiaButton variant="secondary" type="button" className="settings-btn" disabled={sessionHistory.loading || bulkBusy}
           onClick={sessionHistory.loadMore}>
           {sessionHistory.loading ? "正在加载历史…" : "加载更多历史"}
-        </button>
+        </MaiaButton>
       )}
       {sessionHistory?.incomplete && <p role="status">部分历史暂未列出，可刷新历史后重试。</p>}
       {sessionHistory?.incomplete && (
-        <button type="button" className="settings-btn" disabled={sessionHistory.loading} onClick={sessionHistory.refresh}>刷新历史</button>
+        <MaiaButton variant="secondary" type="button" className="settings-btn" disabled={sessionHistory.loading} onClick={sessionHistory.refresh}>刷新历史</MaiaButton>
       )}
       {dialog}
     </SettingsSection>

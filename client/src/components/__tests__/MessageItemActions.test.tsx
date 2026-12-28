@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { installFocusVisibility } from "@/lib/focus-visibility";
 import { MessageItem } from "../MessageItem";
 import { ThemeProvider } from "../ThemeProvider";
 import type { ChatMessage } from "@/stores/session-store";
@@ -265,48 +267,58 @@ describe("assistant message actions", () => {
   it("导出格式菜单支持键盘导航与 Escape 返回", async () => {
     renderMessage();
     const trigger = screen.getByRole("button", { name: "更多" });
-    const menu = within(openReplyExportMenu());
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const menu = within(screen.getByRole("menu", { name: "导出当前回复" }));
     const markdown = menu.getByRole("menuitem", { name: "导出为Markdown" });
     const word = menu.getByRole("menuitem", { name: "导出为Word" });
-    expect(markdown).toHaveFocus();
+    await waitFor(() => expect(markdown).toHaveFocus());
     fireEvent.keyDown(markdown, { key: "ArrowDown" });
-    expect(word).toHaveFocus();
+    await waitFor(() => expect(word).toHaveFocus());
     fireEvent.keyDown(word, { key: "ArrowDown" });
-    expect(menu.getByRole("menuitem", { name: "导出为PDF" })).toHaveFocus();
-    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(menu.getByRole("menuitem", { name: "导出为PDF" })).toHaveFocus());
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("menu", { name: "导出当前回复" })).toBeNull();
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 
-  it("导出菜单只包含五种可选格式", () => {
+  it("导出菜单只包含五种可选格式", async ({ onTestFinished }) => {
+    onTestFinished(installFocusVisibility());
+    const user = userEvent.setup();
     renderMessage();
-    const menu = openReplyExportMenu();
+    await user.click(screen.getByRole("button", { name: "更多" }));
+    const menu = await screen.findByRole("menu", { name: "导出当前回复" });
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual(["导出为Markdown", "导出为Word", "导出为PDF", "导出为PPT", "导出为Excel"]);
     expect(Array.from(menu.children)).toEqual(items);
     for (const item of items) {
       expect(item).toBeEnabled();
+      expect(item).not.toHaveAttribute("aria-disabled", "true");
     }
-    expect(items[0]).toHaveFocus();
+    await waitFor(() => expect(items[0]).toHaveFocus());
   });
 
-  it("支持导出菜单首尾导航及离开时的焦点行为", () => {
+  it("支持导出菜单首尾导航及离开时的焦点行为", async () => {
     renderMessage();
-    const menu = within(openReplyExportMenu());
+    const trigger = screen.getByRole("button", { name: "更多" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const menu = within(screen.getByRole("menu", { name: "导出当前回复" }));
     const markdown = menu.getByRole("menuitem", { name: "导出为Markdown" });
     const excel = menu.getByRole("menuitem", { name: "导出为Excel" });
+    await waitFor(() => expect(markdown).toHaveFocus());
     fireEvent.keyDown(markdown, { key: "End" });
-    expect(excel).toHaveFocus();
+    await waitFor(() => expect(excel).toHaveFocus());
     fireEvent.keyDown(excel, { key: "ArrowDown" });
-    expect(markdown).toHaveFocus();
+    await waitFor(() => expect(markdown).toHaveFocus());
     fireEvent.keyDown(markdown, { key: "ArrowUp" });
-    expect(excel).toHaveFocus();
+    await waitFor(() => expect(excel).toHaveFocus());
     fireEvent.keyDown(excel, { key: "Home" });
-    expect(markdown).toHaveFocus();
+    await waitFor(() => expect(markdown).toHaveFocus());
 
     const nextAction = screen.getByRole("button", { name: "复制纯文本" });
     act(() => nextAction.focus());
-    expect(screen.queryByRole("menu", { name: "导出当前回复" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "导出当前回复" })).toBeNull());
     expect(nextAction).toHaveFocus();
   });
 

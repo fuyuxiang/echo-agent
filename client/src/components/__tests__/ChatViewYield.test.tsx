@@ -1121,7 +1121,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
     expect(screen.queryByRole("menuitem", { name: "历史提问" })).toBeNull();
     expect(screen.queryByRole("dialog", { name: "历史提问" })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "查找当前会话" })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("menuitem", { name: "查找当前会话" })).toBeVisible());
   });
 
   it("只有运行时目标事件能显示目标栏，暂停目标不会变成普通续做", async () => {
@@ -1967,8 +1967,8 @@ describe("session workbench entry paths", () => {
     expect(screen.queryByRole("button",{name:"查找当前会话"})).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
     expect(screen.queryByRole("menuitem", { name: "历史提问" })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "导出整个会话…" })).toBeVisible();
-    fireEvent.keyDown(document,{key:"Escape"});
+    await waitFor(() => expect(screen.getByRole("menuitem", { name: "导出整个会话…" })).toBeVisible());
+    fireEvent.keyDown(screen.getByRole("menu"),{key:"Escape"});
     expect(screen.queryByRole("dialog",{name:"历史提问"})).toBeNull();
     await waitFor(()=>expect(screen.getByRole("button",{name:"任务操作"})).toHaveFocus());
   });
@@ -2172,8 +2172,8 @@ describe("session workbench entry paths", () => {
       expect(screen.queryByRole("button", { name: "确认回溯" })).toBeNull();
       expect(screen.queryByRole("button", { name: "创建分叉" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
-      expect(screen.getByRole("menuitem", { name: "回溯…" })).toBeDisabled();
-      expect(screen.getByRole("menuitem", { name: "从这里新建对话" })).toBeDisabled();
+      expect(screen.getByRole("menuitem", { name: "回溯…" })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByRole("menuitem", { name: "从这里新建对话" })).toHaveAttribute("aria-disabled", "true");
       setStore({ streaming: false, sendNowPending: false, control: undefined });
       view.rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
       await act(async () => {});

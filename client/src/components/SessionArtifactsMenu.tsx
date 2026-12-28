@@ -1,10 +1,11 @@
+import { InlineButton } from "@/components/Button";
 import { ArrowLeft, Check, ChevronRight, Circle, CircleDot, FileSpreadsheet, FolderOpen, ListChecks, Presentation, X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import type { PlanEntry } from "@/lib/types";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { inferFileTypeFromExt } from "@/lib/file-utils";
-import { ActionMenu } from "./ActionMenu";
+import { SessionProgressMenu } from "./ActionMenu";
 
 const fileName = (artifact: SessionArtifact) => artifact.path.split(/[\\/]/).pop() || artifact.title;
 const planStatus = {
@@ -41,7 +42,7 @@ export function SessionArtifactsMenu({
     names.set(name, (names.get(name) ?? 0) + 1);
   }
 
-  return <ActionMenu label="成果与进度" menuLabel="成果与进度" resetKey={sessionId} portalContainer={portalContainer}
+  return <SessionProgressMenu label="成果与进度" menuLabel="成果与进度" resetKey={sessionId} portalContainer={portalContainer}
     contentKey={empty ? "empty" : "overview"}
     triggerClassName="main-topbar__btn session-header__artifact-toggle" menuClassName="topbar-actions__menu session-artifacts-menu"
     dialog={progress && {
@@ -52,13 +53,13 @@ export function SessionArtifactsMenu({
       render: ({ back, close }) => <section id="session-task-progress" className="session-task-progress"
         aria-label="任务进度" hidden={!progress.open}>
         <div className="session-task-progress__header">
-          <button type="button" className="main-topbar__btn" aria-label="返回成果与进度" onClick={back}>
+          <InlineButton type="button" className="main-topbar__btn" aria-label="返回成果与进度" onClick={back}>
             <ArrowLeft size={16} aria-hidden="true" />
-          </button>
+          </InlineButton>
           <strong>任务进度</strong>
-          <button type="button" className="main-topbar__btn" aria-label="收起任务进度" onClick={() => close(true)}>
+          <InlineButton type="button" className="main-topbar__btn" aria-label="收起任务进度" onClick={() => close(true)}>
             <X size={16} aria-hidden="true" />
-          </button>
+          </InlineButton>
         </div>
         {progress.tabs}
         {progress.body}
@@ -68,10 +69,10 @@ export function SessionArtifactsMenu({
     {({ close }) => <>
       <div className="session-artifacts-menu__header">
         <strong>成果与进度</strong>
-        {onOpenWorkspaceDirectory && <button type="button" role="menuitem" className="topbar-actions__item session-artifacts-menu__directory"
+        {onOpenWorkspaceDirectory && <InlineButton type="button" role="menuitem" className="topbar-actions__item session-artifacts-menu__directory"
           onClick={() => { close(true); onOpenWorkspaceDirectory(); }}>
           打开工作目录 <FolderOpen size={15} aria-hidden="true" />
-        </button>}
+        </InlineButton>}
       </div>
       {empty && <div role="menuitem" aria-disabled="true" tabIndex={-1} className="session-artifacts-menu__empty">
         暂无成果和任务进度
@@ -89,14 +90,14 @@ export function SessionArtifactsMenu({
             })}
           </ol>
         ) : planPreview && <p className="session-artifacts-menu__plan-text">{planPreview}</p>}
-        <button type="button" role="menuitem" className="topbar-actions__item session-artifacts-menu__progress-entry"
+        <InlineButton type="button" role="menuitem" className="topbar-actions__item session-artifacts-menu__progress-entry"
           aria-label="任务进度" aria-description={taskProgressHint} aria-controls="session-task-progress"
           onClick={onOpenTaskProgress}>
           <ListChecks size={17} aria-hidden="true" />
           <span>任务进度</span>
           {taskProgressHint && <span className="session-artifacts-menu__progress-hint" aria-hidden="true">{taskProgressHint}</span>}
           <ChevronRight size={14} aria-hidden="true" />
-        </button>
+        </InlineButton>
       </div>}
       {hasFiles && onOpenArtifact && <div className="session-artifacts-menu__files">
         {([{ label: "最终成果", files: deliverables }, { label: "工作文件", files: workFiles }]).map(({ label, files }) =>
@@ -105,17 +106,17 @@ export function SessionArtifactsMenu({
             {files.map(artifact => {
               const name = fileName(artifact);
               const type = inferFileTypeFromExt(name);
-              return <button type="button" key={artifact.id} role="menuitem" className="topbar-actions__item session-artifacts-menu__file"
+              return <InlineButton type="button" key={artifact.id} role="menuitem" className="topbar-actions__item session-artifacts-menu__file"
                 title={artifact.path} onClick={() => { close(true); onOpenArtifact(artifact); }}>
                 <span className="session-artifacts-menu__icon" data-type={type} aria-hidden="true">
                   {type === "presentation" ? <Presentation size={16} /> : type === "spreadsheet" ? <FileSpreadsheet size={16} />
                     : <FileTypeIcon name={name} kind="file" size={16} />}
                 </span>
                 <span className="session-artifacts-menu__name">{(names.get(name) ?? 0) > 1 ? artifact.path : name}</span>
-              </button>;
+              </InlineButton>;
             })}
           </div>)}
       </div>}
     </>}
-  </ActionMenu>;
+  </SessionProgressMenu>;
 }

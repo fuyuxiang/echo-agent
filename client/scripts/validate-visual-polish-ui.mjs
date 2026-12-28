@@ -22,7 +22,7 @@ const snapshots = new Map();
 writeFileSync(join(output, "run.json"), JSON.stringify({
   startedAt: new Date().toISOString(),
   revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-  diffSha256: createHash("sha256").update(execFileSync("git", ["diff", "HEAD"])).digest("hex"),
+  diffSha256: createHash("sha256").update(execFileSync("git", ["diff", "HEAD"], { maxBuffer: 32 * 1024 * 1024 })).digest("hex"),
   browser: browser.version(), layouts, surfaces,
 }, null, 2));
 

@@ -5,6 +5,7 @@
  * 提示词工具条上的 chip 触发器（警告/盾牌图标 + 文案 + ⇕），
  * 下拉项带勾选列 + 图标 + 标题/描述。
  */
+import { InlineButton } from "@/components/Button";
 import { useEffect, useRef, useState } from "react";
 import {
   CheckIcon,
@@ -49,7 +50,7 @@ export function AutomationPermissionPicker({
 
   return (
     <div className="automation-permission-picker" ref={containerRef}>
-      <button
+      <InlineButton
         type="button"
         className={`automation-permission-picker__trigger ${isFullAccess ? "automation-permission-picker__trigger--warning" : "automation-permission-picker__trigger--safe"}`}
         disabled={disabled}
@@ -63,7 +64,7 @@ export function AutomationPermissionPicker({
         <span className="automation-permission-picker__caret">
           <ChevronsUpDownIcon size="sm" />
         </span>
-      </button>
+      </InlineButton>
       {isOpen && (
         <div className="automation-permission-picker__dropdown" role="menu">
           <div

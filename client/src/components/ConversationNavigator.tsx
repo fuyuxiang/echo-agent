@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useEffect, useState, type RefObject } from "react";
 import { readingTurnIndex, type ConversationTurn } from "@/lib/conversation-navigation";
 
@@ -63,15 +64,15 @@ export function ConversationNavigator({ turns, scrollRef, contentRef, onSelect }
           : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
         buttons[next]?.focus();
       }}>
-      {visible.map(turn => <button key={turn.id} type="button" className="conversation-nav__mark" aria-label={`第 ${turn.order} 轮：${turn.preview}`}
+      {visible.map(turn => <InlineButton key={turn.id} type="button" className="conversation-nav__mark" aria-label={`第 ${turn.order} 轮：${turn.preview}`}
         aria-current={turn.id === activeId ? "step" : undefined}
         onMouseEnter={() => setPreviewId(turn.id)} onFocus={() => setPreviewId(turn.id)}
-        onClick={() => { setPreviewId(null); onSelect(turn.id); }}><span /></button>)}
+        onClick={() => { setPreviewId(null); onSelect(turn.id); }}><span /></InlineButton>)}
       {preview && <div className="conversation-nav__preview" role="group" aria-label={`第 ${preview.order} 轮预览`}>
         <span className="conversation-nav__meta">第 {preview.order} 轮 · {preview.status}</span>
         <strong>{preview.preview}</strong>
         {preview.answer && <p>{preview.answer}</p>}
-        <button type="button" onClick={() => { setPreviewId(null); onSelect(preview.id); }}>查看该轮 <span aria-hidden="true">→</span></button>
+        <InlineButton type="button" onClick={() => { setPreviewId(null); onSelect(preview.id); }}>查看该轮 <span aria-hidden="true">→</span></InlineButton>
       </div>}
     </nav>
   );

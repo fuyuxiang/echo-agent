@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
@@ -33,12 +35,12 @@ export function GroupActionButton({ group }: { group: Group }) {
       if (useActions.getState().menu?.trigger === trigger) useActions.setState({ menu: null });
     };
   }, []);
-  return <button ref={triggerRef} type="button" className="groups-icon group-action-trigger"
+  return <InlineButton ref={triggerRef} type="button" className="groups-icon group-action-trigger"
     aria-label={`管理专家团 ${group.name}`} aria-haspopup="menu" aria-expanded={expanded}
     aria-controls={expanded ? "group-action-menu" : undefined}
     disabled={busy} onClick={event => openGroupMenu(group.id, event)}>
     <MoreHorizontal size={16} />
-  </button>;
+  </InlineButton>;
 }
 
 async function refreshGroup(id: string) {
@@ -135,15 +137,15 @@ export function GroupActionsHost({ onFeedback }: { onFeedback?: (message: string
       if (event.key === "Escape" || event.key === "Tab") { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); } close(); }
       else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); items[event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus(); }
     }}>
-      <button role="menuitem" className="context-menu__item" onClick={() => request("rename")}><Pencil size={14} />重命名</button>
-      <button role="menuitem" className="context-menu__item" onClick={() => { const target = group; close(); perform(() => run(target.id, async () => { await groupMetadata(target.id, { pinned: !target.pinned }); await refreshGroup(target.id); })); }}><Pin size={14} />{group.pinned ? "取消置顶" : "置顶"}</button>
-      <button role="menuitem" className="context-menu__item" onClick={() => request("save")}><CopyPlus size={14} />保存为模板</button>
+      <InlineButton role="menuitem" className="context-menu__item" onClick={() => request("rename")}><Pencil size={14} />重命名</InlineButton>
+      <InlineButton role="menuitem" className="context-menu__item" onClick={() => { const target = group; close(); perform(() => run(target.id, async () => { await groupMetadata(target.id, { pinned: !target.pinned }); await refreshGroup(target.id); })); }}><Pin size={14} />{group.pinned ? "取消置顶" : "置顶"}</InlineButton>
+      <InlineButton role="menuitem" className="context-menu__item" onClick={() => request("save")}><CopyPlus size={14} />保存为模板</InlineButton>
       <div className="context-menu__divider" role="separator" />
-      <button role="menuitem" className="context-menu__item" onClick={() => { if (!group.archived) request("archive"); else { const target = group; close(); perform(() => run(target.id, async () => { await groupMetadata(target.id, { archived: false }); await refreshGroup(target.id); })); } }}>{group.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}{group.archived ? "恢复专家团" : "归档专家团"}</button>
-      <button role="menuitem" className="context-menu__item context-menu__item--danger" onClick={() => request("delete")}><Trash2 size={14} />删除专家团…</button>
+      <InlineButton role="menuitem" className="context-menu__item" onClick={() => { if (!group.archived) request("archive"); else { const target = group; close(); perform(() => run(target.id, async () => { await groupMetadata(target.id, { archived: false }); await refreshGroup(target.id); })); } }}>{group.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}{group.archived ? "恢复专家团" : "归档专家团"}</InlineButton>
+      <InlineButton role="menuitem" className="context-menu__item context-menu__item--danger" onClick={() => request("delete")}><Trash2 size={14} />删除专家团…</InlineButton>
     </div>, document.body)}
     {dialog.dialog}
-    {cleanupError && <div className="group-cleanup-notice" role="alert"><span>{cleanupError}</span><button type="button" className="btn btn--ghost" disabled={cleaning} onClick={() => { setCleaning(true); void useGroupStore.getState().retryCleanup().finally(() => setCleaning(false)); }}>{cleaning ? "正在清理…" : "重试清理"}</button></div>}
+    {cleanupError && <div className="group-cleanup-notice" role="alert"><span>{cleanupError}</span><MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={cleaning} onClick={() => { setCleaning(true); void useGroupStore.getState().retryCleanup().finally(() => setCleaning(false)); }}>{cleaning ? "正在清理…" : "重试清理"}</MaiaButton></div>}
     {!cleanupError && toasts.length > 0 && <div className="toast-stack" aria-label="操作提示">
       {toasts.map(toast => <Toast key={toast.id} message={toast.message} actions={toast.actions} kind={toast.kind} stacked
         onDismiss={() => dismissToast(toast.id)} onPause={paused => pauseToast(toast.id, paused)}

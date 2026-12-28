@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useState, type ReactNode } from "react";
 import { ChevronLeftIcon } from "@/foundation/components/Icon/icons";
 import { ManagementToolbar, NestedPageChrome } from "./PageToolbar";
@@ -16,11 +17,11 @@ export function CapabilitySection({ active, onNavigate, onBack, children, hideNa
   return <CapabilityToolbarContext.Provider value={hideNavigation ? null : toolbarHost}><div className="panel-section panel-section--capabilities">
     {!hideNavigation && <ManagementToolbar className={`panel-navigation panel-navigation--capabilities${directoryClass}`}><nav aria-label={`${CAPABILITY_SECTION_LABEL}管理`}>
       <div className="panel-navigation__links">
-        {onBack && <button type="button" autoFocus onClick={onBack}><ChevronLeftIcon size="sm" />返回输入</button>}
+        {onBack && <InlineButton type="button" autoFocus onClick={onBack}><ChevronLeftIcon size="sm" />返回输入</InlineButton>}
         {CAPABILITY_NAV_ITEMS.map(({ route, title }) => {
           return (
-            <button key={route} type="button" aria-current={route === active ? "page" : undefined}
-              onClick={() => onNavigate?.(route)}>{title}</button>
+            <InlineButton key={route} type="button" aria-current={route === active ? "page" : undefined}
+              onClick={() => onNavigate?.(route)}>{title}</InlineButton>
           );
         })}
       </div>

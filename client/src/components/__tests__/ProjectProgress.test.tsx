@@ -52,7 +52,9 @@ it("只统计可见共享任务，分清执行结束、提交审核、验收与�
   };
   render(progress(snapshot, local));
   expect(screen.getByText("2 / 5 项已验收")).toBeVisible();
-  expect(screen.getByRole("progressbar")).toHaveAttribute("value", "2");
+  const indicator = screen.getByRole("progressbar", { name: "任务验收进度" });
+  expect(indicator).toHaveAttribute("aria-valuenow", "2");
+  expect(indicator).toHaveAttribute("aria-valuemax", "5");
   expect(screen.queryByText(/个人会话|我的项目会话|个人原稿/)).toBeNull();
   expect(screen.getByRole("region", { name: "待我处理" })).toHaveTextContent("待提交成果");
   const review = within(screen.getByRole("region", { name: "待验收" }));

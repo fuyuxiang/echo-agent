@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import {
   useId,
   useRef,
@@ -67,13 +68,13 @@ function ImagePreviewDialog({
         <div className="md-image-preview__toolbar">
           <span className="md-image-preview__title" title={title}>{title}</span>
           <div className="md-image-preview__actions">
-            <button type="button" onClick={() => viewport.changeZoom(0.8)} disabled={!ready || scale! <= viewport.minScale} aria-label="缩小图片">−</button>
+            <InlineButton type="button" onClick={() => viewport.changeZoom(0.8)} disabled={!ready || scale! <= viewport.minScale} aria-label="缩小图片">−</InlineButton>
             <span className="md-image-preview__scale">{scale === null ? "适应窗口" : scale < 0.01 ? "<1%" : `${Math.round(scale * 100)}%`}</span>
-            <button type="button" onClick={() => viewport.changeZoom(1.25)} disabled={!ready || scale! >= viewport.maxScale} aria-label="放大图片">+</button>
-            <button type="button" onClick={() => viewport.zoomAt(null)} disabled={!ready} aria-pressed={zoom === null}>适应窗口</button>
-            <button type="button" onClick={() => viewport.zoomAt(1)} disabled={!ready} aria-pressed={zoom === 1}>原始大小</button>
-            <button type="button" onClick={() => viewport.setWheelPan(!viewport.wheelPan)} disabled={!ready} aria-label={viewport.wheelPan ? "切换为滚轮缩放" : "切换为滚轮平移"} aria-pressed={viewport.wheelPan} title="切换滚轮操作；触控板可选平移，捏合始终缩放">{viewport.wheelPan ? "滚轮平移" : "滚轮缩放"}</button>
-            <button type="button" className="md-image-preview__close" onClick={onClose} aria-label="关闭图片预览">✕</button>
+            <InlineButton type="button" onClick={() => viewport.changeZoom(1.25)} disabled={!ready || scale! >= viewport.maxScale} aria-label="放大图片">+</InlineButton>
+            <InlineButton type="button" onClick={() => viewport.zoomAt(null)} disabled={!ready} aria-pressed={zoom === null}>适应窗口</InlineButton>
+            <InlineButton type="button" onClick={() => viewport.zoomAt(1)} disabled={!ready} aria-pressed={zoom === 1}>原始大小</InlineButton>
+            <InlineButton type="button" onClick={() => viewport.setWheelPan(!viewport.wheelPan)} disabled={!ready} aria-label={viewport.wheelPan ? "切换为滚轮缩放" : "切换为滚轮平移"} aria-pressed={viewport.wheelPan} title="切换滚轮操作；触控板可选平移，捏合始终缩放">{viewport.wheelPan ? "滚轮平移" : "滚轮缩放"}</InlineButton>
+            <InlineButton type="button" className="md-image-preview__close" onClick={onClose} aria-label="关闭图片预览">✕</InlineButton>
           </div>
         </div>
         <div

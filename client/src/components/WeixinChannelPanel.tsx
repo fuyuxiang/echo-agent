@@ -1,3 +1,5 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { SettingsDisclosure } from "./SettingsDisclosure";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -268,32 +270,32 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected }: {
 
   return <div className="weixin-channel">
 
-    {error && <div className="panel-inline-error" role="alert">{error}<button type="button" className="settings-btn" onClick={() => setError("")}>关闭</button></div>}
-    {!status && <div className={pairingOnly ? undefined : "weixin-channel__card"} role="status">{statusError ? <>绑定状态读取失败：{statusError}<div className="weixin-channel__recovery"><button type="button" className="settings-btn" onClick={refreshStatus}>重试</button>{!pairingOnly && <button type="button" className="settings-btn settings-btn--danger weixin-channel__secondary" onClick={disconnect}>清除本机绑定</button>}</div></> : "正在读取绑定状态…"}</div>}
+    {error && <div className="panel-inline-error" role="alert">{error}<MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => setError("")}>关闭</MaiaButton></div>}
+    {!status && <div className={pairingOnly ? undefined : "weixin-channel__card"} role="status">{statusError ? <>绑定状态读取失败：{statusError}<div className="weixin-channel__recovery"><MaiaButton variant="secondary" type="button" className="settings-btn" onClick={refreshStatus}>重试</MaiaButton>{!pairingOnly && <MaiaButton variant="destructive" type="button" className="settings-btn settings-btn--danger weixin-channel__secondary" onClick={disconnect}>清除本机绑定</MaiaButton>}</div></> : "正在读取绑定状态…"}</div>}
     {status && (!status.connected || replacing) && <section className={pairingOnly ? "weixin-channel__pairing" : "weixin-channel__card"}>
       {!pairingOnly && <h3>{replacing ? "重新绑定微信" : "绑定微信"}</h3>}
       <p>用微信扫码并确认，二维码仅在本机显示。</p>
       {qrImage && <img className="weixin-channel__qr" src={qrImage} alt="微信绑定二维码" />}
       {qrUrl && <p aria-live="polite">{STATUS[qrStatus] ?? qrStatus}</p>}
-      {qrStatus === "need_verifycode" && <div className="weixin-channel__code"><input className="form-control" aria-label="微信配对码" inputMode="numeric" value={verifyCode} onChange={(event) => setVerifyCode(event.target.value)} placeholder="微信显示的配对码" disabled={checkingCode} /><button type="button" className="settings-btn settings-btn--primary" onClick={submitCode} disabled={checkingCode}>{checkingCode ? "正在验证…" : "提交配对码"}</button></div>}
-      <button type="button" className="settings-btn settings-btn--primary" onClick={() => void start()} disabled={busy}>{busy ? "正在获取…" : qrUrl ? "刷新二维码" : "获取绑定二维码"}</button>
-      {replacing && !pairingOnly && <button type="button" className="settings-btn" onClick={cancelRebind}>取消换绑</button>}
+      {qrStatus === "need_verifycode" && <div className="weixin-channel__code"><Input className="form-control" aria-label="微信配对码" inputMode="numeric" value={verifyCode} onChange={(event) => setVerifyCode(event.target.value)} placeholder="微信显示的配对码" disabled={checkingCode} /><MaiaButton variant="default" type="button" className="settings-btn settings-btn--primary" onClick={submitCode} disabled={checkingCode}>{checkingCode ? "正在验证…" : "提交配对码"}</MaiaButton></div>}
+      <MaiaButton variant="default" type="button" className="settings-btn settings-btn--primary" onClick={() => void start()} disabled={busy}>{busy ? "正在获取…" : qrUrl ? "刷新二维码" : "获取绑定二维码"}</MaiaButton>
+      {replacing && !pairingOnly && <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={cancelRebind}>取消换绑</MaiaButton>}
     </section>}
     {!pairingOnly && status?.connected && !replacing && <>
-      <section className="weixin-channel__card"><div className="weixin-channel__card-header"><h3>{status.online && !statusError ? "已连接" : "已绑定，连接中"}</h3><button type="button" className="settings-btn weixin-channel__secondary" onClick={refreshStatus}>刷新状态</button></div>
+      <section className="weixin-channel__card"><div className="weixin-channel__card-header"><h3>{status.online && !statusError ? "已连接" : "已绑定，连接中"}</h3><MaiaButton variant="secondary" type="button" className="settings-btn weixin-channel__secondary" onClick={refreshStatus}>刷新状态</MaiaButton></div>
         <p>连接状态：{statusError ? `无法确认 · ${statusError}` : status.online ? "正在接收微信消息" : "暂时无法接收消息，等待自动恢复"}{status.lastError && !statusError ? ` · ${status.lastError}` : ""}</p>
         {status.pendingReplies > 0 && <p role="status">{status.pendingReplies} 条消息或附件等待发送。</p>}
         {status.contextReady === false && <p>请先在微信给 ClawBot 发一条消息，以启用微信接收。</p>}
 
         <p>当前会话：{status.activeSession ? `${status.activeSessionTitle ?? "任务"}` : "Echo"}</p>
         <p>右键任务并选择「在微信继续」可切换会话。在微信发送「返回助理」可回到 Echo。</p>
-        <button type="button" className="settings-btn" onClick={() => setReplacing(true)}>重新绑定</button>
-        {initialMode === "disconnect" && <button type="button" className="settings-btn settings-btn--danger" onClick={disconnect}>解除绑定</button>}
+        <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => setReplacing(true)}>重新绑定</MaiaButton>
+        {initialMode === "disconnect" && <MaiaButton variant="destructive" type="button" className="settings-btn settings-btn--danger" onClick={disconnect}>解除绑定</MaiaButton>}
       </section>
       <section className="weixin-channel__card"><h3>授权工作区</h3>
         <p>微信可访问授权目录中的任务，新任务默认在标记的目录创建。</p>
         {workspacesLoading && <p role="status">正在读取工作区…</p>}
-        {workspacesError && <p role="alert">工作区列表读取失败：{workspacesError} <button type="button" className="settings-btn weixin-channel__secondary" onClick={refreshWorkspaces}>重试</button></p>}
+        {workspacesError && <p role="alert">工作区列表读取失败：{workspacesError} <MaiaButton variant="secondary" type="button" className="settings-btn weixin-channel__secondary" onClick={refreshWorkspaces}>重试</MaiaButton></p>}
         {!workspacesLoading && !workspacesError && workspaces.length === 0 && <p>暂无已有工作区。先在桌面创建任务。</p>}
         {!workspacesLoading && !workspacesError && selected.filter((cwd) => !workspaces.some((space) => space.cwd === cwd)).map((cwd) => <div className="weixin-channel__workspace" key={cwd}>
           <label className="weixin-channel__workspace-access"><input type="checkbox" checked onChange={() => toggleWorkspace(cwd, false)} /><span title={cwd}>{cwd}</span></label>
@@ -304,13 +306,13 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected }: {
           <small>{selected.includes(space.cwd) && `微信编号 ${selected.indexOf(space.cwd) + 1} · `}{space.sessionCount ?? 0} 个任务</small>
           <label className="weixin-channel__workspace-default"><input type="radio" name="weixin-default-workspace" checked={defaultWorkspace === space.cwd && selected.includes(space.cwd)} disabled={!selected.includes(space.cwd)} onChange={() => setDefaultWorkspace(space.cwd)} aria-label={`设为默认工作区 ${space.cwd}`} />默认</label>
         </div>)}
-        <button type="button" className="settings-btn settings-btn--primary" onClick={() => void saveWorkspaces()} disabled={busy || workspacesLoading || !!workspacesError || (selected.join("\0") === status.allowedWorkspaces.join("\0") && defaultWorkspace === (status.defaultWorkspace ?? status.allowedWorkspaces[0] ?? ""))}>保存访问范围</button>
+        <MaiaButton variant="default" type="button" className="settings-btn settings-btn--primary" onClick={() => void saveWorkspaces()} disabled={busy || workspacesLoading || !!workspacesError || (selected.join("\0") === status.allowedWorkspaces.join("\0") && defaultWorkspace === (status.defaultWorkspace ?? status.allowedWorkspaces[0] ?? ""))}>保存访问范围</MaiaButton>
       </section>
       {status.sharedSessions.length > 0 && <section className="weixin-channel__card"><h3>单独交接的任务</h3>
         <p>撤销交接后，仍可通过已授权的工作区访问该任务。</p>
         {status.sharedSessions.map((session) => <div className="weixin-channel__shared" key={session.sessionId}>
           <div><strong>{session.title}</strong><small>#{session.sessionId.slice(-8)}{session.cwd && ` · ${session.cwd}`}</small>{status.allowedWorkspaces.includes(session.cwd) && <small>所属工作区已授权，撤销交接后仍可访问</small>}</div>
-          <button type="button" className="settings-btn" onClick={() => void revokeSession(session.sessionId)} disabled={busy} aria-label={`撤销 ${session.title} 的单独交接授权`}>撤销交接</button>
+          <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => void revokeSession(session.sessionId)} disabled={busy} aria-label={`撤销 ${session.title} 的单独交接授权`}>撤销交接</MaiaButton>
         </div>)}
       </section>}
       <SettingsDisclosure title="连接详情" description="查看微信 Bot 标识和当前会话编号。">
@@ -322,7 +324,7 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected }: {
         <p>发送「/文件 相对路径」可取回当前工作区内不超过 20 MB 的文件。</p>
         <p>发送文字、语音转写、图片或文档可继续当前会话。任务沿用桌面权限，待确认的请求会带编号。</p>
       </details>
-      {initialMode !== "disconnect" && <button type="button" className="settings-btn settings-btn--danger weixin-channel__disconnect" onClick={disconnect}>解除绑定</button>}
+      {initialMode !== "disconnect" && <MaiaButton variant="destructive" type="button" className="settings-btn settings-btn--danger weixin-channel__disconnect" onClick={disconnect}>解除绑定</MaiaButton>}
     </>}
     {dialog}
   </div>;

@@ -8,10 +8,11 @@
  *  - 进度追踪：每个 in_progress 任务显示耗时
  *  - Plan mode 开关按钮
  */
+import { Input } from "@/components/ui/input";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useSessionStore } from "@/stores/session-store";
-import { Button } from "./Button";
+import { InlineButton, Button } from "./Button";
 import { Markdown } from "./Markdown";
 import { exportDocument } from "@/lib/document-export";
 import { registerDocumentArtifact } from "@/lib/artifact-catalog";
@@ -439,9 +440,9 @@ export function PlanPanel({
         )}
         {approvalActions}
         {storedPlan}
-        <button className="plan-panel__mode-btn" onClick={handleTogglePlanMode}>
+        <InlineButton className="plan-panel__mode-btn" onClick={handleTogglePlanMode}>
           退出计划模式
-        </button>
+        </InlineButton>
       </div>
     );
   }
@@ -474,25 +475,25 @@ export function PlanPanel({
         </h3>
         <div className="plan-panel__header-actions">
           {dirty && (
-            <button
+            <InlineButton
               className="plan-panel__sync-btn"
               onClick={() => void syncPlan(false)}
               disabled={approvalBusy || hasUncommittedInput || hasEmptyRevision}
               title="将当前编辑后的计划发送给 Agent"
             >
               同步修订
-            </button>
+            </InlineButton>
           )}
           <span className="plan-panel__progress-text">
             {completed}/{total}
           </span>
-          <button
+          <InlineButton
             className={`plan-panel__mode-toggle ${planMode ? "plan-panel__mode-toggle--active" : ""}`}
             onClick={handleTogglePlanMode}
             title={planMode ? "退出计划模式" : "进入计划模式"}
           >
             计划模式
-          </button>
+          </InlineButton>
         </div>
       </div>
 
@@ -512,11 +513,11 @@ export function PlanPanel({
         <div className="plan-panel__hint" role="status">
           <p>计划已清空，请新增步骤后同步修订，或放弃当前计划。空计划不会提交执行。</p>
           {lastDeletedPlanRef.current && (
-            <button type="button" className="plan-panel__sync-btn" onClick={() => {
+            <InlineButton type="button" className="plan-panel__sync-btn" onClick={() => {
               const previous = lastDeletedPlanRef.current;
               if (previous) updateLocalPlan(previous);
               lastDeletedPlanRef.current = null;
-            }}>撤销删除</button>
+            }}>撤销删除</InlineButton>
           )}
         </div>
       )}
@@ -567,7 +568,7 @@ export function PlanPanel({
 
       {/* 新增步骤(对齐 EchoAgent plan-editor) */}
       <div className="plan-panel__add">
-        <input
+        <Input embedded
           className="plan-panel__add-input"
           value={newStep}
           onChange={(e) => setNewStep(e.target.value)}
@@ -581,14 +582,14 @@ export function PlanPanel({
           placeholder="新增一个步骤…"
           aria-label="新增步骤"
         />
-        <button
+        <InlineButton
           className="plan-panel__add-btn"
           onClick={handleAddStep}
           disabled={!newStep.trim()}
           title="新增步骤"
         >
           <AddIcon size="sm" /> 添加
-        </button>
+        </InlineButton>
       </div>
     </div>
   );
@@ -715,7 +716,7 @@ function PlanRow({
       <div className="plan-panel__row-body">
         {editing ? (
           <div className="plan-panel__row-edit">
-            <input
+            <Input embedded
               className="plan-panel__row-edit-input"
               value={editText}
               onChange={(e) => onEditTextChange(e.target.value)}
@@ -729,9 +730,9 @@ function PlanRow({
               }}
               autoFocus
             />
-            <button className="plan-panel__row-edit-save" onClick={onSaveEdit}>
+            <InlineButton className="plan-panel__row-edit-save" onClick={onSaveEdit}>
               保存
-            </button>
+            </InlineButton>
           </div>
         ) : (
           <div
@@ -743,21 +744,21 @@ function PlanRow({
           </div>
         )}
         <div className="plan-panel__row-meta">
-          <button
+          <InlineButton
             className="plan-panel__row-priority plan-panel__row-priority--clickable"
             onClick={onCyclePriority}
             title="点击切换优先级"
           >
             {PRIORITY_LABEL[entry.priority]}
-          </button>
-          <button
+          </InlineButton>
+          <InlineButton
             type="button"
             className="plan-panel__row-status plan-panel__row-status--clickable"
             onClick={onCycleStatus}
             title="点击切换状态"
           >
             {STATUS_LABEL[entry.status]}
-          </button>
+          </InlineButton>
           {elapsed !== undefined && (
             <span className="plan-panel__row-elapsed">
               ⏱ {formatElapsed(elapsed)}
@@ -768,7 +769,7 @@ function PlanRow({
       </div>
       {/* Row actions */}
       <div className="plan-panel__row-actions">
-        <button
+        <InlineButton
           className="plan-panel__row-action"
           onClick={onMoveUp}
           disabled={index === 0}
@@ -776,8 +777,8 @@ function PlanRow({
           aria-label="上移"
         >
           <ArrowUpIcon size="sm" />
-        </button>
-        <button
+        </InlineButton>
+        <InlineButton
           className="plan-panel__row-action"
           onClick={onMoveDown}
           disabled={index === total - 1}
@@ -785,23 +786,23 @@ function PlanRow({
           aria-label="下移"
         >
           <ChevronDownIcon size="sm" />
-        </button>
+        </InlineButton>
         {entry.status === "pending" && (
-          <button
+          <InlineButton
             className="plan-panel__row-action"
             onClick={onSkip}
             title="跳过此任务"
           >
             跳过
-          </button>
+          </InlineButton>
         )}
-        <button
+        <InlineButton
           className="plan-panel__row-action plan-panel__row-action--danger"
           onClick={onDelete}
           title="删除此任务"
         >
           <DeleteIcon size="sm" />
-        </button>
+        </InlineButton>
       </div>
     </li>
   );

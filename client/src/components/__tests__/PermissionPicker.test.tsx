@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { PermissionMode, PermissionModeStatus } from "@/lib/agent-client";
 import { syncPendingTaskPermission, usePermissionModeStore } from "@/stores/permission-mode-store";
@@ -36,6 +36,23 @@ function status(mode: PermissionMode = "ask", overrides: Partial<PermissionModeS
   };
 }
 
+// Base UI waits for the browser to focus the trigger before showing its menu.
+async function openMenu(user: ReturnType<typeof userEvent.setup>, trigger: HTMLElement) {
+  await user.click(trigger);
+  await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "true"));
+  await screen.findByRole("menu", { name: "权限模式" });
+}
+
+// Disabled menu items stay focusable so their lock reason can be read.
+function expectLockedOptions() {
+  for (const option of screen.getAllByRole("menuitemradio")) {
+    expect(option).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(option);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(mocks.write).not.toHaveBeenCalled();
+  }
+}
+
 describe("desktop permission mode", () => {
   beforeEach(() => {
     usePermissionModeStore.setState({ capabilityStatus: null, projectPermissionRead: null, statuses: {}, pending: {} });
@@ -54,7 +71,7 @@ describe("desktop permission mode", () => {
   it("updates the active task and new-task default without altering a historical task", async () => {
     const user = userEvent.setup();
     render(<><PermissionPicker sessionId="task-b" /><PermissionPicker sessionId="task-a" triggerLabel="历史任务" /><PermissionPicker triggerLabel="设置页权限" /></>);
-    await user.click(screen.getByRole("button", { name: "请求批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "请求批准" }));
     const menu = screen.getByRole("menu");
     expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(3);
     expect(within(menu).getByText("编辑外部文件和使用互联网时始终询问")).toBeVisible();
@@ -69,9 +86,9 @@ describe("desktop permission mode", () => {
     expect(mocks.write).not.toHaveBeenCalled();
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await screen.findByRole("button", { name: "帮我批准" });
-    await user.click(screen.getByRole("button", { name: "历史任务" }));
+    await openMenu(user, screen.getByRole("button", { name: "历史任务" }));
     expect(screen.getByRole("menuitemradio", { name: /^请求批准/ })).toHaveAttribute("aria-checked", "true");
-    await user.click(screen.getByRole("button", { name: "设置页权限" }));
+    await openMenu(user, screen.getByRole("button", { name: "设置页权限" }));
     expect(screen.getByRole("menuitemradio", { name: /^帮我批准/ })).toHaveAttribute("aria-checked", "true");
   });
 
@@ -79,7 +96,7 @@ describe("desktop permission mode", () => {
     const user = userEvent.setup();
     usePermissionModeStore.getState().setStatus(status("auto"));
     render(<PermissionPicker sessionId="old-task" />);
-    await user.click(screen.getByRole("button", { name: "请求批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "请求批准" }));
     expect(usePermissionModeStore.getState().capabilityStatus?.permissionMode).toBe("auto");
     await user.click(screen.getByRole("menuitemradio", { name: /^请求批准/ }));
     expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("old-task", "ask", false, 1);
@@ -89,7 +106,7 @@ describe("desktop permission mode", () => {
   it("keeps a confirmed history-only choice local to its task until attachment", async () => {
     const user = userEvent.setup();
     const view = render(<PermissionPicker sessionId="history" deferred />);
-    await user.click(screen.getByRole("button", { name: "请求批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "请求批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
     expect(screen.getByRole("alertdialog")).toHaveTextContent("下次发送时生效");
     expect(usePermissionModeStore.getState().pending.history).toBeUndefined();
@@ -112,10 +129,10 @@ describe("desktop permission mode", () => {
   it("replaces an earlier pending choice when the workspace has already been restored", async () => {
     const user = userEvent.setup();
     const view = render(<PermissionPicker sessionId="history" deferred />);
-    await user.click(screen.getByRole("button", { name: "请求批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "请求批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^帮我批准/ }));
     view.rerender(<PermissionPicker sessionId="history" />);
-    await user.click(screen.getByRole("button", { name: "帮我批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "帮我批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^请求批准/ }));
     await syncPendingTaskPermission("history");
     expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("history", "ask", false, 1);
@@ -139,7 +156,7 @@ describe("desktop permission mode", () => {
     usePermissionModeStore.getState().setPending("history", { mode: "auto", confirmed: false, expectedRevision: 1 });
     mocks.taskWrite.mockRejectedValueOnce(new Error("未保存权限"));
     render(<PermissionPicker sessionId="history" />);
-    await user.click(screen.getByRole("button", { name: "帮我批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "帮我批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
     await user.click(screen.getByRole("button", { name: "开启完全访问" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("未保存权限");
@@ -159,9 +176,9 @@ describe("desktop permission mode", () => {
     render(<PermissionPicker sessionId="history" />);
     let sync!: Promise<void>;
     act(() => { sync = syncPendingTaskPermission("history"); });
-    await user.click(screen.getByRole("button", { name: "帮我批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "帮我批准" }));
     expect(screen.getByRole("button", { name: "取消待生效设置" })).toBeDisabled();
-    for (const option of screen.getAllByRole("menuitemradio")) expect(option).toBeDisabled();
+    expectLockedOptions();
     await expect(syncPendingTaskPermission("history")).rejects.toThrow("正在同步任务权限");
     await act(async () => { finish(); await sync; });
     expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("history", "auto", false, 1);
@@ -172,12 +189,12 @@ describe("desktop permission mode", () => {
     const user = userEvent.setup();
     mocks.read.mockImplementation(async sessionId => status(sessionId === "a" ? "always-approve" : "ask", { sessionId }));
     const view = render(<PermissionPicker sessionId="a" />);
-    await user.click(await screen.findByRole("button", { name: "完全访问权限" }));
+    await openMenu(user, await screen.findByRole("button", { name: "完全访问权限" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
     expect(screen.getByRole("alertdialog")).toHaveTextContent("其他已有任务不受影响");
     view.rerender(<PermissionPicker sessionId="b" />);
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    await user.click(await screen.findByRole("button", { name: "请求批准" }));
+    await openMenu(user, await screen.findByRole("button", { name: "请求批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
     await user.click(screen.getByRole("button", { name: "开启完全访问" }));
     expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("b", "always-approve", true, 1);
@@ -187,7 +204,7 @@ describe("desktop permission mode", () => {
     const user = userEvent.setup();
     usePermissionModeStore.getState().setStatus(status("ask"));
     render(<PermissionPicker groupId="g" />);
-    await user.click(await screen.findByRole("button", { name: "专家团权限：帮我批准" }));
+    await openMenu(user, await screen.findByRole("button", { name: "专家团权限：帮我批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
     await user.click(screen.getByRole("button", { name: "开启完全访问" }));
     expect(mocks.groupWrite).toHaveBeenCalledExactlyOnceWith("g", "always-approve", true, 1);
@@ -198,7 +215,7 @@ describe("desktop permission mode", () => {
   it("keeps the group revision captured before full access confirmation", async () => {
     const user = userEvent.setup();
     render(<PermissionPicker groupId="g" groupPermissionRevision={1} />);
-    await user.click(await screen.findByRole("button", { name: "专家团权限：帮我批准" }));
+    await openMenu(user, await screen.findByRole("button", { name: "专家团权限：帮我批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
     mocks.groupRead.mockResolvedValue(status("ask", { modeRevision: 2 }));
     mocks.groupWrite.mockRejectedValue(new Error("专家团权限已变化，请重新确认"));
@@ -216,7 +233,7 @@ describe("desktop permission mode", () => {
       finish = () => resolve(status("ask", { modeRevision: 2 }));
     }));
     const view = render(<PermissionPicker groupId="g" groupPermissionRevision={1} />);
-    await user.click(await screen.findByRole("button", { name: "专家团权限：帮我批准" }));
+    await openMenu(user, await screen.findByRole("button", { name: "专家团权限：帮我批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^请求批准/ }));
     mocks.groupRead.mockResolvedValue(status("always-approve", { modeRevision: 3 }));
     view.rerender(<PermissionPicker groupId="g" groupPermissionRevision={3} />);
@@ -241,7 +258,7 @@ describe("desktop permission mode", () => {
         defaultStatus: status(to, { modeRevision: 9 }) });
     }));
     render(<PermissionPicker sessionId="live" />);
-    await user.click(await screen.findByRole("button", { name: labels[from] }));
+    await openMenu(user, await screen.findByRole("button", { name: labels[from] }));
     await user.click(screen.getByRole("menuitemradio", { name: new RegExp(`^${labels[to]}`) }));
     if (to === "always-approve") {
       expect(mocks.taskWrite).not.toHaveBeenCalled();
@@ -258,10 +275,10 @@ describe("desktop permission mode", () => {
     const user = userEvent.setup();
     mocks.read.mockResolvedValueOnce(status("always-approve"));
     render(<PermissionPicker sessionId="history" />);
-    await user.click(screen.getByRole("button", { name: "请求批准" }));
-    expect(screen.getByRole("menuitemradio", { name: /^完全访问/ })).toBeDisabled();
+    await openMenu(user, screen.getByRole("button", { name: "请求批准" }));
+    expect(screen.getByRole("menuitemradio", { name: /^完全访问/ })).toHaveAttribute("aria-disabled", "true");
     await user.click(await screen.findByRole("button", { name: "重试读取权限" }));
-    expect(screen.getByRole("menuitemradio", { name: /^帮我批准/ })).toBeEnabled();
+    expect(screen.getByRole("menuitemradio", { name: /^帮我批准/ })).not.toHaveAttribute("aria-disabled", "true");
     expect(usePermissionModeStore.getState().capabilityStatus).toBeNull();
   });
 
@@ -269,7 +286,7 @@ describe("desktop permission mode", () => {
     const user = userEvent.setup();
     mocks.read.mockResolvedValue(status("ask", { sessionId: "live", runtimeSyncState: "failed", runtimeSyncError: "请重新选择" }));
     render(<PermissionPicker sessionId="live" />);
-    await user.click(screen.getByRole("button", { name: "请求批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "请求批准" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("请重新选择");
     await user.click(screen.getByRole("menuitemradio", { name: /^请求批准/ }));
     expect(mocks.taskWrite).toHaveBeenCalledExactlyOnceWith("live", "ask", false, 1);
@@ -284,7 +301,7 @@ describe("desktop permission mode", () => {
         defaultStatus: status("auto", { modeRevision: 2 }) });
     }));
     const view = render(<PermissionPicker sessionId="task-a" />);
-    await user.click(screen.getByRole("button", { name: "请求批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "请求批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^帮我批准/ }));
     view.rerender(<PermissionPicker sessionId="task-b" />);
     await waitFor(() => expect(usePermissionModeStore.getState().statuses["task-b"]).toBeDefined());
@@ -304,7 +321,7 @@ describe("desktop permission mode", () => {
     const user = userEvent.setup();
     render(<PermissionPicker />);
     const open = async () => {
-      await user.click(screen.getByRole("button", { name: "请求批准" }));
+      await openMenu(user, screen.getByRole("button", { name: "请求批准" }));
       await user.click(screen.getByRole("menuitemradio", { name: /^完全访问/ }));
       return screen.getByRole("alertdialog", { name: "开启完全访问权限？" });
     };
@@ -317,7 +334,7 @@ describe("desktop permission mode", () => {
     await user.click(within(await open()).getByRole("button", { name: "开启完全访问" }));
     expect(mocks.write).toHaveBeenCalledExactlyOnceWith("always-approve", true, 1);
     await screen.findByRole("button", { name: "完全访问权限" });
-    await user.click(screen.getByRole("button", { name: "完全访问权限" }));
+    await openMenu(user, screen.getByRole("button", { name: "完全访问权限" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^请求批准/ }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(mocks.write).toHaveBeenLastCalledWith("ask", false, 1);
@@ -327,9 +344,9 @@ describe("desktop permission mode", () => {
     const user = userEvent.setup();
     mocks.read.mockResolvedValue(status("auto", { locked: true, lockedReason: "组织策略锁定" }));
     render(<PermissionPicker />);
-    await user.click(await screen.findByRole("button", { name: "帮我批准" }));
+    await openMenu(user, await screen.findByRole("button", { name: "帮我批准" }));
     expect(screen.getByRole("menu")).toHaveTextContent("组织策略锁定");
-    for (const option of screen.getAllByRole("menuitemradio")) expect(option).toBeDisabled();
+    expectLockedOptions();
     expect(mocks.write).not.toHaveBeenCalled();
   });
 
@@ -342,16 +359,16 @@ describe("desktop permission mode", () => {
     act(() => usePermissionModeStore.getState().setStatus(status("always-approve")));
     expect(mocks.read).toHaveBeenCalledTimes(1);
     act(() => usePermissionModeStore.getState().setStatus(status("ask", { locked: true })));
-    await user.click(await screen.findByRole("button", { name: "请求批准" }));
+    await openMenu(user, await screen.findByRole("button", { name: "请求批准" }));
     expect(mocks.read).toHaveBeenLastCalledWith("live");
-    for (const option of screen.getAllByRole("menuitemradio")) expect(option).toBeDisabled();
+    expectLockedOptions();
   });
 
   it("preserves the current mode when the native write fails", async () => {
     const user = userEvent.setup();
     mocks.write.mockRejectedValue(new Error("配置无法保存"));
     render(<PermissionPicker />);
-    await user.click(screen.getByRole("button", { name: "请求批准" }));
+    await openMenu(user, screen.getByRole("button", { name: "请求批准" }));
     await user.click(screen.getByRole("menuitemradio", { name: /^帮我批准/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("配置无法保存");
     expect(screen.getByRole("menuitemradio", { name: /^请求批准/ })).toHaveAttribute("aria-checked", "true");

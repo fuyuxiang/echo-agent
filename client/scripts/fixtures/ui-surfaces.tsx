@@ -1347,6 +1347,7 @@ function Fixture() {
     <GlobalTooltip />
   </div>;
   if (surface === "conversation-layout" || surface === "workbench") return <ConversationLayoutFixture />;
+  if (surface === "modal-select") return <ModalReview variant="select" />;
   if (surface.startsWith("modal-")) return <ModalReview variant={surface === "modal-short" ? "short" : surface === "modal-error" ? "error" : "long"} />;
   if (surface === "results") return <ResultReviewFixture />;
   if (surface === "details") return <DetailReview />;

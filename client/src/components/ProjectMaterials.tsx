@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { useEffect, useRef, useState } from "react";
 import { FileText, FolderOpen, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import type { TaskArtifact } from "@/lib/artifact-catalog";
@@ -10,7 +12,7 @@ import { deliveryIsCurrent, isProjectOriginVisible, projectAssetRows, unarchived
 import { projectPublicationLinks } from "@/lib/project-sharing";
 import type { ProjectWorkspace } from "@/lib/use-project-workspace";
 import { useAppDialog } from "./AppDialog";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 import { findProjectConversationDocuments } from "@/lib/project-conversation";
 import { authorizeProjectCopy, importProjectOutput, isPersonalProjectDocument, shareProjectAsset } from "@/lib/project-files";
 import { FileTypeIcon } from "@/lib/file-type-icon";
@@ -242,27 +244,27 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
     if (changes.length) return <details className="project-material-changes">
       <summary>需核对输入资料（{changes.length}）</summary>
       {changes.map((change, index) => <small key={index}>{change}</small>)}
-      {onPreview && Array.from(replacements, ([id, asset]) => <button type="button" key={id} className="project-check-inputs"
-        onClick={() => onPreview({ asset })}>查看新版「{asset.name}」</button>)}
+      {onPreview && Array.from(replacements, ([id, asset]) => <InlineButton type="button" key={id} className="project-check-inputs"
+        onClick={() => onPreview({ asset })}>查看新版「{asset.name}」</InlineButton>)}
     </details>;
-    if (Object.keys(revisions).length) return <button type="button" className="project-check-inputs" disabled={busy} onClick={() => void run(async () => {
+    if (Object.keys(revisions).length) return <InlineButton type="button" className="project-check-inputs" disabled={busy} onClick={() => void run(async () => {
       await flushProjectPersistence();
       await projectAssetsUse(project.id, Object.keys(revisions), undefined, revisions);
       if (current.current.scope === scope) setNotice(`「${task.title}」的 ${Object.keys(revisions).length} 份本机输入与任务记录的版本一致。`);
-    })}>核对本机输入版本</button>;
+    })}>核对本机输入版本</InlineButton>;
     return null;
   };
   return <div className="project-unified-materials">
     <div className="project-material-toolbar">
       <div className="project-state-filters" role="group" aria-label="资料分类">
         {categories.filter(([id]) => id !== "work" || (!onAttach && !searchContent)).map(([value, label]) =>
-          <button key={value} className="pd-btn pd-btn--ghost" aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
+          <InlineButton key={value} className="pd-btn pd-btn--ghost" aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</InlineButton>)}
       </div>
-      <button className="pd-btn" disabled={busy || !writable} onClick={() => void upload()}><Plus size={14} />添加资料</button>
+      <InlineButton className="pd-btn" disabled={busy || !writable} onClick={() => void upload()}><Plus size={14} />添加资料</InlineButton>
     </div>
     <div className="project-material-search">
       <span>{sharedId ? writable ? "确认共享后，项目成员可访问文件" : "可查看项目成员共享的资料" : "本机资料仅自己可见"}</span>
-      <input className="pd-search-inline" aria-label="搜索资料" placeholder={canSearch ? "搜索文件名或正文…" : "搜索文件…"} maxLength={120} value={query} onChange={e => setQuery(e.target.value)} />
+      <Input embedded className="pd-search-inline" aria-label="搜索资料" placeholder={canSearch ? "搜索文件名或正文…" : "搜索文件…"} maxLength={120} value={query} onChange={e => setQuery(e.target.value)} />
     </div>
     {canSearch && needle && !matches && <p className="project-workspace-hint" role="status">正在搜索文档正文…</p>}
     {matches?.incomplete && <p className="project-workspace-hint" role="status">部分文档正文暂不可搜索，仍可按文件名查询。</p>}
@@ -274,8 +276,8 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
         <small>{project.cwd ? displayPath(project.cwd) : "新任务使用自动分配的本机目录"}</small>
       </div>
       <div className="project-material-actions">
-        {project.cwd && <button className="pd-btn pd-btn--small" disabled={busy} onClick={() => void run(() => openLocalPath(project.cwd!))}><FolderOpen size={15} />打开目录</button>}
-        {onWorkspaceSettings && <button className="pd-btn pd-btn--small" onClick={onWorkspaceSettings}>{project.cwd ? "更换目录" : "关联目录"}</button>}
+        {project.cwd && <InlineButton className="pd-btn pd-btn--small" disabled={busy} onClick={() => void run(() => openLocalPath(project.cwd!))}><FolderOpen size={15} />打开目录</InlineButton>}
+        {onWorkspaceSettings && <InlineButton className="pd-btn pd-btn--small" onClick={onWorkspaceSettings}>{project.cwd ? "更换目录" : "关联目录"}</InlineButton>}
       </div>
     </section>}
     {!rows.length && !visibleOutputs.length && !showWorkspace && <div className="project-workspace-empty">
@@ -288,15 +290,15 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
       return <article className="project-material-row" key={`${output.sessionId}:${output.id}`}>
         <FileGlyph name={name} />
         <div className="project-material-name">
-          <button className="project-file-title" disabled={!onPreview} onClick={() => onPreview?.({ output })}>{name}</button>
+          <InlineButton className="project-file-title" disabled={!onPreview} onClick={() => onPreview?.({ output })}>{name}</InlineButton>
           <small>{["任务成果", "仅自己可见", modified(output.producedAt ?? output.updatedAt)].filter(Boolean).join(" · ")}</small>
           <small>来源任务 · {task?.title ?? output.sessionTitle}</small>
           {inputStatus(task)}
         </div>
         <div className="project-material-actions">
-          {onPreview && <button className="pd-btn pd-btn--small" disabled={busy} onClick={() => onPreview({ output })}>预览</button>}
-          {sharedId && writable && !onAttach && !searchContent && <button type="button" className="pd-btn pd-btn--small" disabled={busy} onClick={() => void shareOutput(output)}>共享成果</button>}
-          {onUseOutput && <button className="pd-btn pd-btn--small" disabled={busy} onClick={() => void run(() => onUseOutput(output))}>用于新任务</button>}
+          {onPreview && <InlineButton className="pd-btn pd-btn--small" disabled={busy} onClick={() => onPreview({ output })}>预览</InlineButton>}
+          {sharedId && writable && !onAttach && !searchContent && <InlineButton type="button" className="pd-btn pd-btn--small" disabled={busy} onClick={() => void shareOutput(output)}>共享成果</InlineButton>}
+          {onUseOutput && <InlineButton className="pd-btn pd-btn--small" disabled={busy} onClick={() => void run(() => onUseOutput(output))}>用于新任务</InlineButton>}
         </div>
       </article>;
     })}
@@ -319,8 +321,8 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
       return <article className="project-material-row" key={row.id}>
         <FileGlyph name={row.name} folder={folder} />
         <div className="project-material-name">
-          <button className="project-file-title" disabled={folder ? !local.path : !onPreview}
-            onClick={() => folder ? void run(() => openLocalPath(local.path!)) : onPreview?.({ asset: row })}>{row.name}</button>
+          <InlineButton className="project-file-title" disabled={folder ? !local.path : !onPreview}
+            onClick={() => folder ? void run(() => openLocalPath(local.path!)) : onPreview?.({ asset: row })}>{row.name}</InlineButton>
           <small>{metadata.filter(Boolean).join(" · ")}</small>
           {linked ? <small>来源任务 · {linked.title}</small> : local?.sourceSessionId && <small>来自原任务 · 可在预览中打开来源</small>}
           {oldCopy && <small className="project-material-notice">本机副本为旧版，预览和下载使用团队版本。</small>}
@@ -329,34 +331,34 @@ export function ProjectMaterials({ project, account, sharedId, workspace, select
           {inputStatus(linked)}
         </div>
         <div className="project-material-actions">
-          {onPreview && !folder && <button className="pd-btn pd-btn--small" disabled={busy || (!remote && !local?.path)} onClick={() => onPreview({ asset: row })}>预览</button>}
-          {remote && <button className="pd-btn pd-btn--small" disabled={busy} onClick={() => void run(async () => {
+          {onPreview && !folder && <InlineButton className="pd-btn pd-btn--small" disabled={busy || (!remote && !local?.path)} onClick={() => onPreview({ asset: row })}>预览</InlineButton>}
+          {remote && <InlineButton className="pd-btn pd-btn--small" disabled={busy} onClick={() => void run(async () => {
             const identity = captureTeamProjectOperation();
             await orgDownloadDocument(remote.id, false, row.name, identity.expectedGeneration);
-          })}>下载</button>}
-          {onAttach && (sharedId ? ready : local?.kind === "file" && local.path) && <button type="button" className="pd-btn pd-btn--small" disabled={busy}
-            onClick={() => onAttach({ id: remote?.id ?? local!.id, title: row.name, version: remote?.version })}>添加到消息</button>}
-          {onPreview && remote && (!local?.path || oldCopy) && <button className="pd-btn pd-btn--small" disabled={busy || !ready} onClick={() => onPreview({ asset: row })}>用于新任务</button>}
-          {onUseAsset && local?.path && !folder && !(oldCopy && local.originShared?.documentId) && <button className="pd-btn pd-btn--small" disabled={busy || selectedAssetIds.includes(local.id)} onClick={() => onUseAsset(local)}>
-            {selectedAssetIds.includes(local.id) ? "已选入任务" : oldCopy ? "用于任务（本机旧版）" : "用于任务"}</button>}
-          {sharedId && writable && !remote && local?.path && !folder && <button className="pd-btn pd-btn--small" disabled={busy} onClick={() => void shareLocal(local)}>共享到项目</button>}
-          {remote && writable && <button className="pd-btn pd-btn--small" disabled={busy} onClick={() => void upload(remote)}>更新版本</button>}
+          })}>下载</InlineButton>}
+          {onAttach && (sharedId ? ready : local?.kind === "file" && local.path) && <InlineButton type="button" className="pd-btn pd-btn--small" disabled={busy}
+            onClick={() => onAttach({ id: remote?.id ?? local!.id, title: row.name, version: remote?.version })}>添加到消息</InlineButton>}
+          {onPreview && remote && (!local?.path || oldCopy) && <InlineButton className="pd-btn pd-btn--small" disabled={busy || !ready} onClick={() => onPreview({ asset: row })}>用于新任务</InlineButton>}
+          {onUseAsset && local?.path && !folder && !(oldCopy && local.originShared?.documentId) && <InlineButton className="pd-btn pd-btn--small" disabled={busy || selectedAssetIds.includes(local.id)} onClick={() => onUseAsset(local)}>
+            {selectedAssetIds.includes(local.id) ? "已选入任务" : oldCopy ? "用于任务（本机旧版）" : "用于任务"}</InlineButton>}
+          {sharedId && writable && !remote && local?.path && !folder && <InlineButton className="pd-btn pd-btn--small" disabled={busy} onClick={() => void shareLocal(local)}>共享到项目</InlineButton>}
+          {remote && writable && <InlineButton className="pd-btn pd-btn--small" disabled={busy} onClick={() => void upload(remote)}>更新版本</InlineButton>}
           {local && <ActionMenu label={`${row.name} 更多操作`} menuLabel="本机副本操作" resetKey={scope} busy={busy}
             menuZIndex="var(--echo-layer-dialog-popover)" triggerClassName="pd-btn pd-btn--small pd-btn--ghost" trigger={<MoreHorizontal size={16} aria-hidden="true" />}>
             {({ close }) => <>
-              {local.path && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+              {local.path && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
                 close(true); void openCopy(local);
-              }}><FolderOpen size={15} />{oldCopy ? "打开本机旧版" : "打开本机副本"}</button>}
-              <button type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => {
+              }}><FolderOpen size={15} />{oldCopy ? "打开本机旧版" : "打开本机副本"}</ActionMenuItem>}
+              <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => {
                 close(true); removeLocal(local);
-              }}><Trash2 size={15} />移除副本</button>
+              }}><Trash2 size={15} />移除副本</ActionMenuItem>
             </>}
           </ActionMenu>}
         </div>
         {!!row.previousLocals?.length && <details className="project-material-history">
           <summary>本机历史版本（{row.previousLocals.length}）</summary>
           {row.previousLocals.map(file => <div key={file.id}><span>{file.name}</span>
-            <button className="pd-btn pd-btn--small" disabled={!file.path || busy} onClick={() => void openCopy(file)}>打开旧副本</button>
+            <InlineButton className="pd-btn pd-btn--small" disabled={!file.path || busy} onClick={() => void openCopy(file)}>打开旧副本</InlineButton>
           </div>)}
         </details>}
       </article>;

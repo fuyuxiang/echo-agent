@@ -1,3 +1,5 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { InlineButton } from "@/components/Button";
 import { ResourceDescription, ResourceIcon, ResourceList, ResourceMenu, ResourceRow } from "./ResourceList";
 /**
  * 插件面板 - 对接 EchoAgent 的 echo.agent/plugins/list + echo.agent/plugins/action
@@ -172,14 +174,14 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
     <CapabilityPage title="已安装插件" className="capability-page--plugins"
       search={{ value: search, onChange: setSearch, label: "搜索插件", placeholder: "搜索插件…" }}
       actions={
-        <button
+        <MaiaButton variant="secondary"
           type="button" className="capability-button"
           onClick={() => void reload(true)}
           disabled={loading || busy !== null}
           title="刷新"
         >
           <RefreshCwIcon size="sm" /> 刷新
-        </button>
+        </MaiaButton>
       }
       summary={loadError && plugins.length === 0
           ? "插件列表未加载"
@@ -237,7 +239,7 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
               </div>
             </div>
             <div className="plugins-panel__item-actions resource-row__actions">
-              <button
+              <InlineButton
                 type="button"
                 aria-pressed={p.enabled}
                 aria-label={`${p.enabled ? "禁用" : "启用"}插件 ${p.name}`}
@@ -247,7 +249,7 @@ export function PluginsPanel({ sessionId, onToast }: PluginsPanelProps) {
                 title={p.enabled ? "禁用" : "启用"}
               >
                 {busy === (p.id ?? p.name) ? "…" : p.enabled ? "已启用" : "已禁用"}
-              </button>
+              </InlineButton>
               <ResourceMenu label={`插件 ${p.name}`} disabled={loading || busy !== null} actions={[
                 ...(p.root && p.id ? [{ label: "打开来源目录", onSelect: () => { void openSource(p.id!); } }] : []),
                 ...(p.management?.uninstallable || p.management?.removable ? [{ label: `${p.management.uninstallable ? "卸载" : "移除"}插件 ${p.name}`, text: p.management.uninstallable ? "卸载插件" : "移除插件", danger: true, onSelect: () => removePlugin(p) }] : []),

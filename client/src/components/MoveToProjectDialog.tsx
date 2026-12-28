@@ -1,3 +1,5 @@
+import { Input } from "@/components/ui/input";
+import { InlineButton } from "@/components/Button";
 import { useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ProjectMeta } from "@/stores/projects-store";
@@ -73,7 +75,7 @@ export function MoveToProjectDialog({
         </p>
         <label className="app-dialog__field project-move-dialog__search">
           <span>搜索项目</span>
-          <input
+          <Input embedded
             type="search"
             value={query}
             onChange={(event) => { setQuery(event.target.value); setSelectedId(null); }}
@@ -100,7 +102,7 @@ export function MoveToProjectDialog({
             <div className="project-move-dialog__empty">
               <p>{projects.length ? "没有匹配的项目" : "还没有项目"}</p>
               {!projects.length && onCreateProject && (
-                <button type="button" className="app-dialog__button app-dialog__button--cancel" onClick={onCreateProject}>新建项目</button>
+                <InlineButton type="button" className="app-dialog__button app-dialog__button--cancel" onClick={onCreateProject}>新建项目</InlineButton>
               )}
             </div>
           )}
@@ -113,10 +115,10 @@ export function MoveToProjectDialog({
         {error && <div id={errorId} className="app-dialog__error" role="alert">{error}</div>}
         </div>
         <div className="app-dialog__actions">
-          <button type="button" className="app-dialog__button app-dialog__button--cancel" onClick={close} disabled={busy}>取消</button>
-          <button type="button" className="app-dialog__button app-dialog__button--primary" onClick={() => void move()} disabled={busy || !selectedId}>
+          <InlineButton type="button" className="app-dialog__button app-dialog__button--cancel" onClick={close} disabled={busy}>取消</InlineButton>
+          <InlineButton type="button" className="app-dialog__button app-dialog__button--primary" onClick={() => void move()} disabled={busy || !selectedId}>
             {busy ? "保存中…" : "移入项目"}
-          </button>
+          </InlineButton>
         </div>
       </div>
     </div>,

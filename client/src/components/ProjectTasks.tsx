@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { Select } from "@/components/Select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -547,12 +548,12 @@ export function ProjectTasks(props: Props) {
     if (!(state(current) === "review" && canReview) && !(output && shareAction)) return null;
     return <div className="project-task-actions project-task-review" role="group" aria-label="审核任务成果">
       {state(current) === "review" && canReview && <>
-        {(current.private || props.sharedConversationEnabled) && <button className="pd-btn" type="button" onClick={() => returnForRework(current)}>退回修改</button>}
-        <button className="pd-btn pd-btn--primary" type="button" disabled={waiting} onClick={() => accept(current)}>确认验收</button>
+        {(current.private || props.sharedConversationEnabled) && <InlineButton className="pd-btn" type="button" onClick={() => returnForRework(current)}>退回修改</InlineButton>}
+        <InlineButton className="pd-btn pd-btn--primary" type="button" disabled={waiting} onClick={() => accept(current)}>确认验收</InlineButton>
       </>}
       {output && shareAction &&
-        <button className={state(current) === "review" && canReview ? "pd-btn" : "pd-btn pd-btn--primary"} type="button"
-          onClick={() => props.onPublishOutput?.(output, current)}>{shareAction}</button>}
+        <InlineButton className={state(current) === "review" && canReview ? "pd-btn" : "pd-btn pd-btn--primary"} type="button"
+          onClick={() => props.onPublishOutput?.(output, current)}>{shareAction}</InlineButton>}
       {dialog}
     </div>;
   }
@@ -573,7 +574,7 @@ export function ProjectTasks(props: Props) {
         <span className="project-status" data-state={state(current)}><span aria-hidden />{taskStatus(current)}</span>
         <span>{current.private ? "仅自己" : current.remote ? "项目成员可见" : "待同步至项目"}</span>
       </div>
-      {originalDiscussion && !originalDiscussion.shared && props.onOpenSourceMessage && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => props.onOpenSourceMessage?.(originalDiscussion.id, false)}>查看本机来源讨论<ArrowUpRight size={14} /></button>}
+      {originalDiscussion && !originalDiscussion.shared && props.onOpenSourceMessage && <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={() => props.onOpenSourceMessage?.(originalDiscussion.id, false)}>查看本机来源讨论<ArrowUpRight size={14} /></InlineButton>}
       {current.sessionId && <SessionInteractionNotice sessionId={current.sessionId} />}
       <p className="project-task-description">{description || "尚未填写任务说明"}</p>
       {current.remote?.executionGrant ? <div className="project-task-note">
@@ -583,40 +584,40 @@ export function ProjectTasks(props: Props) {
       </div>}
       {waiting && trace}
       {current.remote && workspace.snapshot && canChangeTaskInputs(workspace.snapshot, current.remote, actor) &&
-        <button type="button" className="pd-btn" disabled={busy} onClick={() => editInputs(current)}>调整前置任务和资料</button>}
+        <InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => editInputs(current)}>调整前置任务和资料</InlineButton>}
       {reviewPanel}
       {(current.remote?.reviewNote || current.local?.reviewNote) && <section><h4>验收反馈</h4><p className="project-task-description">{current.remote?.reviewNote || current.local?.reviewNote}</p></section>}
       {!reviewDocuments && current.needsDeliveryCheck && canManage && <div className="project-task-note">
         任务版本已变化或缺少回执，请核对本次验收的文件后再用于后续任务。
-        <button type="button" className="pd-btn pd-btn--small" disabled={busy} onClick={() => submit(current, true)}>核对交付文件</button>
+        <InlineButton type="button" className="pd-btn pd-btn--small" disabled={busy} onClick={() => submit(current, true)}>核对交付文件</InlineButton>
       </div>}
-      {!reviewDocuments && current.local?.delivery && (current.private || current.remote && current.local.originShared) && <button type="button" className="project-task-link" disabled={!props.onOpenAsset || !taskDocuments(project, current.private ? null : workspace.snapshot).some(file => sameDocument(file, current.local!.delivery!))}
+      {!reviewDocuments && current.local?.delivery && (current.private || current.remote && current.local.originShared) && <InlineButton type="button" className="project-task-link" disabled={!props.onOpenAsset || !taskDocuments(project, current.private ? null : workspace.snapshot).some(file => sameDocument(file, current.local!.delivery!))}
         onClick={() => props.onOpenAsset?.(current.local!.delivery!.id, !current.private)}>
         交付文件 · {current.local.delivery.title}<ArrowUpRight size={14} />
-      </button>}
-      {!!props.outputs?.some(o => o.sessionId === current.sessionId) && <section><h4>交付成果</h4><div className="project-output-grid">{props.outputs.filter(o => o.sessionId === current.sessionId).map(o => <div key={o.id}><button className="project-output-card" onClick={() => props.onPreviewOutput?.(o)}><FileText size={21} /><span><strong>{o.path.replace(/\\/g, "/").split("/").pop()}</strong><small>打开文件预览</small></span></button>{shareAction && currentOutputs.includes(o) && <button type="button" className="pd-btn pd-btn--small" onClick={() => props.onPublishOutput?.(o, current)}>{shareAction}</button>}</div>)}</div></section>}
+      </InlineButton>}
+      {!!props.outputs?.some(o => o.sessionId === current.sessionId) && <section><h4>交付成果</h4><div className="project-output-grid">{props.outputs.filter(o => o.sessionId === current.sessionId).map(o => <div key={o.id}><InlineButton className="project-output-card" onClick={() => props.onPreviewOutput?.(o)}><FileText size={21} /><span><strong>{o.path.replace(/\\/g, "/").split("/").pop()}</strong><small>打开文件预览</small></span></InlineButton>{shareAction && currentOutputs.includes(o) && <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => props.onPublishOutput?.(o, current)}>{shareAction}</InlineButton>}</div>)}</div></section>}
       {(current.remote?.acceptance || current.local?.acceptance) && <section><h4>验收要求</h4><p>{current.remote?.acceptance ?? current.local?.acceptance}</p></section>}
-      {originalSessionId && onOpenSession && <section aria-label="本机原会话"><h4>本机原会话</h4><p className="project-workspace-hint">原讨论上下文保留在本机。共享任务与公开执行报告可在本页查看。</p><button className="pd-btn" disabled={busy} onClick={() => void run(async () => {
+      {originalSessionId && onOpenSession && <section aria-label="本机原会话"><h4>本机原会话</h4><p className="project-workspace-hint">原讨论上下文保留在本机。共享任务与公开执行报告可在本页查看。</p><InlineButton className="pd-btn" disabled={busy} onClick={() => void run(async () => {
         if (originalArchived) {
           if (!onArchiveSession) throw new Error("原会话已归档，请先恢复后打开。");
           await onArchiveSession(originalSessionId, false);
         }
         onOpenSession(originalSessionId);
-      })}>{originalArchived ? "恢复并打开本机原会话" : "打开本机原会话"}</button></section>}
+      })}>{originalArchived ? "恢复并打开本机原会话" : "打开本机原会话"}</InlineButton></section>}
       <div className="project-task-actions">
         {canManage && current.remote && !activeRun && ["pending", "blocked"].includes(current.remote.status) &&
           (!current.remote.assigneeId || workspace.snapshot?.role === "admin" || current.remote.assignmentId && current.remote.assigneeId === actor) &&
-          <button className="pd-btn" disabled={busy} onClick={() => transfer(current)}>{current.remote.assigneeId ? "转交任务" : "认领任务"}</button>}
+          <InlineButton className="pd-btn" disabled={busy} onClick={() => transfer(current)}>{current.remote.assigneeId ? "转交任务" : "认领任务"}</InlineButton>}
         {!reviewDocuments && canLaunch && (current.private || !!props.sharedConversationEnabled && current.remote?.assigneeId === actor) &&
-          <button className="pd-btn" disabled={busy || waiting} onClick={() => submit(current)}>提交成果</button>}
-        {current.sessionId && current.private && onOpenSession && <button className={state(current) === "review" ? "pd-btn" : "pd-btn pd-btn--primary"} disabled={busy} onClick={() => void run(() => continueLocalTask(current, current.sessionId!))}>{archived(current) ? "恢复并继续任务" : "继续任务"}</button>}
-        {canPause(current) && (current.private || current.remote && writable) && <button className="pd-btn" disabled={busy} onClick={() => void run(() => pauseProjectSession(current.sessionId!))}><Pause size={14} />暂停任务</button>}
-        {canPause(current) && canManage && <button type="button" className="pd-btn" disabled={busy}
+          <InlineButton className="pd-btn" disabled={busy || waiting} onClick={() => submit(current)}>提交成果</InlineButton>}
+        {current.sessionId && current.private && onOpenSession && <InlineButton className={state(current) === "review" ? "pd-btn" : "pd-btn pd-btn--primary"} disabled={busy} onClick={() => void run(() => continueLocalTask(current, current.sessionId!))}>{archived(current) ? "恢复并继续任务" : "继续任务"}</InlineButton>}
+        {canPause(current) && (current.private || current.remote && writable) && <InlineButton className="pd-btn" disabled={busy} onClick={() => void run(() => pauseProjectSession(current.sessionId!))}><Pause size={14} />暂停任务</InlineButton>}
+        {canPause(current) && canManage && <InlineButton type="button" className="pd-btn" disabled={busy}
           onClick={() => requestConfirmation({ title: "停止本轮执行？", description: "原会话和工作记录保留。", confirmLabel: "停止",
-            action: async () => { ensureCurrent(current); await pauseProjectSession(current.sessionId!, "stop"); } })}><Square size={14} />停止执行</button>}
-        {canReview && state(current) === "review" && <button className="pd-btn pd-btn--primary" disabled={busy || waiting} onClick={() => accept(current)}>确认验收</button>}
-        {canReview && (current.private || props.sharedConversationEnabled || legacyReview && reviewDocuments) && ["review", "completed"].includes(state(current)) && <button type="button" className="pd-btn" disabled={busy} onClick={() => returnForRework(current)}>退回修改</button>}
-        {!current.private && !current.remote && current.local?.sharedTasks?.[account]?.requestId && <button className="pd-btn" disabled={busy || !writable} onClick={() => void run(() => publishTask(current.local!.id))}>重试同步</button>}
+            action: async () => { ensureCurrent(current); await pauseProjectSession(current.sessionId!, "stop"); } })}><Square size={14} />停止执行</InlineButton>}
+        {canReview && state(current) === "review" && <InlineButton className="pd-btn pd-btn--primary" disabled={busy || waiting} onClick={() => accept(current)}>确认验收</InlineButton>}
+        {canReview && (current.private || props.sharedConversationEnabled || legacyReview && reviewDocuments) && ["review", "completed"].includes(state(current)) && <InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => returnForRework(current)}>退回修改</InlineButton>}
+        {!current.private && !current.remote && current.local?.sharedTasks?.[account]?.requestId && <InlineButton className="pd-btn" disabled={busy || !writable} onClick={() => void run(() => publishTask(current.local!.id))}>重试同步</InlineButton>}
         {(current.private && !current.sessionId || current.remote && writable && !reviewDocuments) && <label>工作项状态<Select aria-label="任务状态" disabled={busy || waiting || activeRun || state(current) === "running" || state(current) === "attention"} value={current.remote?.status ?? (state(current) === "review" ? "review" : current.local?.status)} onChange={e => {
           const status = e.target.value;
           if (status === "in_progress" || (status === "accepted" || status === "completed") && !canReview) return;
@@ -632,10 +633,10 @@ export function ProjectTasks(props: Props) {
           if (status === "accepted" || status === "completed") accept(current); else void run(save);
         }}>{current.remote ? Object.entries(TEAM_TASK_LABELS).map(([value,label]) => <option value={value} key={value} disabled={value === "in_progress" || workspace.snapshot?.role !== "admin" && (value === "accepted" || !!props.sharedConversationEnabled && ["review", "accepted"].includes(current.remote!.status) && ["pending", "blocked"].includes(value))}>{label}</option>) : <><option value="pending">待开始</option>{state(current) === "review" && <option value="review">待验收</option>}<option value="completed">已验收</option></>}</Select></label>}
       </div>
-      {canLaunch && <section><h4>交给 Agent</h4>{props.onSelectExecutionWorkspace && (!current.private || !current.sessionId) && <div className="project-task-actions"><span className="project-workspace-hint">执行目录：{props.executionCwd ? displayPath(props.executionCwd) : "自动分配独立任务目录"}</span><button type="button" className="pd-btn" disabled={busy} onClick={() => void run(props.onSelectExecutionWorkspace!)}>选择执行目录</button></div>}<div className="project-task-actions"><ModelSelector models={models} modelId={modelOverride ?? current.local?.modelId ?? defaultModelId} onModelChange={setModelOverride} ariaLabel="任务执行模型" menuZIndex="var(--echo-layer-dialog-popover)" /><button className="pd-btn pd-btn--primary" disabled={busy || waiting || runDisabled || (current.remote ? !onStartTeamWork || current.remote.status === "accepted" : !onRun || !!current.sessionId)} onClick={() => requestStart(current)}>开始执行</button></div></section>}
+      {canLaunch && <section><h4>交给 Agent</h4>{props.onSelectExecutionWorkspace && (!current.private || !current.sessionId) && <div className="project-task-actions"><span className="project-workspace-hint">执行目录：{props.executionCwd ? displayPath(props.executionCwd) : "自动分配独立任务目录"}</span><InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => void run(props.onSelectExecutionWorkspace!)}>选择执行目录</InlineButton></div>}<div className="project-task-actions"><ModelSelector models={models} modelId={modelOverride ?? current.local?.modelId ?? defaultModelId} onModelChange={setModelOverride} ariaLabel="任务执行模型" menuZIndex="var(--echo-layer-dialog-popover)" /><InlineButton className="pd-btn pd-btn--primary" disabled={busy || waiting || runDisabled || (current.remote ? !onStartTeamWork || current.remote.status === "accepted" : !onRun || !!current.sessionId)} onClick={() => requestStart(current)}>开始执行</InlineButton></div></section>}
       {props.executionGrant?.(current)}
       {!waiting && trace}
-      {current.remote && <section><h4>执行记录与成果</h4>{!workspace.snapshot?.runs?.some(r => r.taskId === current.remote?.id) && <p className="project-collaboration-hint">执行后，进展和报告会显示在这里。</p>}{workspace.snapshot?.runs?.filter(r => r.taskId === current.remote?.id).map((execution, i) => <article className="project-task-run" key={execution.id}><strong>{({ running:"执行中",completed:"本轮已结束",failed:"执行失败",cancelled:"已取消" })[execution.status]}</strong><small>{workspace.snapshot?.members.find(m => m.userId === execution.actorId)?.displayName ?? "原项目成员"} · {new Date(execution.updatedAt).toLocaleString()}</small>{execution.summary && <details open={i === 0}><summary>执行报告</summary><Markdown complete>{execution.summary}</Markdown></details>}{onOpenTeamExecution && writable && execution.actorId === session?.user?.id && (execution.status === "running" || !activeRun && !waiting) && <button className="pd-btn" disabled={busy} onClick={() => void run(() => onOpenTeamExecution(workspace.snapshot!, execution))}>打开并继续任务</button>}</article>)}</section>}
+      {current.remote && <section><h4>执行记录与成果</h4>{!workspace.snapshot?.runs?.some(r => r.taskId === current.remote?.id) && <p className="project-collaboration-hint">执行后，进展和报告会显示在这里。</p>}{workspace.snapshot?.runs?.filter(r => r.taskId === current.remote?.id).map((execution, i) => <article className="project-task-run" key={execution.id}><strong>{({ running:"执行中",completed:"本轮已结束",failed:"执行失败",cancelled:"已取消" })[execution.status]}</strong><small>{workspace.snapshot?.members.find(m => m.userId === execution.actorId)?.displayName ?? "原项目成员"} · {new Date(execution.updatedAt).toLocaleString()}</small>{execution.summary && <details open={i === 0}><summary>执行报告</summary><Markdown complete>{execution.summary}</Markdown></details>}{onOpenTeamExecution && writable && execution.actorId === session?.user?.id && (execution.status === "running" || !activeRun && !waiting) && <InlineButton className="pd-btn" disabled={busy} onClick={() => void run(() => onOpenTeamExecution(workspace.snapshot!, execution))}>打开并继续任务</InlineButton>}</article>)}</section>}
       {canManage && (canEdit || state(current) === "completed" && (props.onDecision || props.onScheduleTask)
         || unchanged && current.remote && description !== current.remote.description) && <details className="project-task-secondary">
         <summary>更多操作</summary>
@@ -643,14 +644,14 @@ export function ProjectTasks(props: Props) {
           <summary>查看完整共享说明</summary><p>{current.remote.description}</p>
         </details>}
         <div className="project-task-actions">
-        {canManage && canEdit && <button className="pd-btn" disabled={busy || activeRun} onClick={() => edit(current)}>编辑任务</button>}
+        {canManage && canEdit && <InlineButton className="pd-btn" disabled={busy || activeRun} onClick={() => edit(current)}>编辑任务</InlineButton>}
         {canManage && state(current) === "completed" && <>
-          {!reviewDocuments && current.remote && current.local?.originShared && !current.needsDeliveryCheck && <button className="pd-btn" disabled={busy} onClick={() => submit(current, true)}>核对交付文件</button>}
-          {props.onScheduleTask && <button className="pd-btn" disabled={busy} onClick={() => props.onScheduleTask?.(current)}>设为定时工作</button>}
-          {props.onDecision && <button className="pd-btn" disabled={busy} onClick={() => props.onDecision?.(current)}>记录项目决定</button>}
+          {!reviewDocuments && current.remote && current.local?.originShared && !current.needsDeliveryCheck && <InlineButton className="pd-btn" disabled={busy} onClick={() => submit(current, true)}>核对交付文件</InlineButton>}
+          {props.onScheduleTask && <InlineButton className="pd-btn" disabled={busy} onClick={() => props.onScheduleTask?.(current)}>设为定时工作</InlineButton>}
+          {props.onDecision && <InlineButton className="pd-btn" disabled={busy} onClick={() => props.onDecision?.(current)}>记录项目决定</InlineButton>}
         </>}
-      {current.private && current.sessionId && onArchiveSession && <button className="pd-btn" disabled={busy} onClick={() => void run(() => onArchiveSession(current.sessionId!, !archived(current)))}>{archived(current) ? "恢复任务" : "归档任务"}</button>}
-      {current.private && current.local && <button className="pd-btn" disabled={busy} onClick={() => requestConfirmation({ title: "从项目移除任务？", description: "仅解除项目关联，会话和原文件保留。", confirmLabel: "移除", danger: true, action: () => { useProjectsStore.getState().removeTask(project.id, current.local!.id); select(undefined); } })}>移除任务</button>}
+      {current.private && current.sessionId && onArchiveSession && <InlineButton className="pd-btn" disabled={busy} onClick={() => void run(() => onArchiveSession(current.sessionId!, !archived(current)))}>{archived(current) ? "恢复任务" : "归档任务"}</InlineButton>}
+      {current.private && current.local && <InlineButton className="pd-btn" disabled={busy} onClick={() => requestConfirmation({ title: "从项目移除任务？", description: "仅解除项目关联，会话和原文件保留。", confirmLabel: "移除", danger: true, action: () => { useProjectsStore.getState().removeTask(project.id, current.local!.id); select(undefined); } })}>移除任务</InlineButton>}
         </div>
       </details>}
       {error && <p role="alert" className="project-inline-error">{error}</p>}
@@ -659,9 +660,9 @@ export function ProjectTasks(props: Props) {
 }
 function TaskSurface({ inline, panel, title, children, onClose }: { inline: boolean; panel: boolean; title: string; children: React.ReactNode; onClose: () => void }) {
   if (!inline) return <TaskDrawer title={title} onClose={onClose}>{children}</TaskDrawer>;
-  return <section className="project-task-inline" aria-label={`任务：${title}`}>{!panel && <button className="pd-btn pd-btn--ghost" onClick={onClose}><ArrowLeft size={15} />返回任务列表</button>}<h2>{title}</h2>{children}</section>;
+  return <section className="project-task-inline" aria-label={`任务：${title}`}>{!panel && <InlineButton className="pd-btn pd-btn--ghost" onClick={onClose}><ArrowLeft size={15} />返回任务列表</InlineButton>}<h2>{title}</h2>{children}</section>;
 }
 export function TaskDrawer({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
   const ref = useModalFocus<HTMLDivElement>(true, onClose);
-  return createPortal(<div className="modal-overlay" onClick={onClose}><div ref={ref} className="create-colleague-dialog project-task-drawer" role="dialog" aria-modal="true" aria-label={`任务：${title}`} tabIndex={-1} onClick={e => e.stopPropagation()}><div className="create-colleague-header"><h3>{title}</h3><button className="create-colleague-close" aria-label="关闭任务详情" onClick={onClose}>×</button></div><div className="create-colleague-body">{children}</div></div></div>, document.body);
+  return createPortal(<div className="modal-overlay" onClick={onClose}><div ref={ref} className="create-colleague-dialog project-task-drawer" role="dialog" aria-modal="true" aria-label={`任务：${title}`} tabIndex={-1} onClick={e => e.stopPropagation()}><div className="create-colleague-header"><h3>{title}</h3><InlineButton className="create-colleague-close" aria-label="关闭任务详情" onClick={onClose}>×</InlineButton></div><div className="create-colleague-body">{children}</div></div></div>, document.body);
 }

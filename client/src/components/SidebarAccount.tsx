@@ -1,7 +1,8 @@
+import { InlineButton } from "@/components/Button";
 import { useRef } from "react";
 import { Building2, ChevronDown, LogOut } from "lucide-react";
 import { organizationKnowledgeStatus, useOrgSessionStore } from "@/stores/org-session-store";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 
 interface SidebarAccountProps {
   onOpenOrganization: () => void;
@@ -17,7 +18,7 @@ export function SidebarAccount({ onOpenOrganization, onToast }: SidebarAccountPr
   if (!session?.loggedIn) {
     return (
       <div className="sidebar__account">
-        <button
+        <InlineButton
           ref={node => {
             if (!node || !focusAfterLogout.current) return;
             focusAfterLogout.current = false;
@@ -31,7 +32,7 @@ export function SidebarAccount({ onOpenOrganization, onToast }: SidebarAccountPr
         >
           <span className="sidebar__account-avatar"><Building2 size={16} aria-hidden="true" /></span>
           <span className="sidebar__user-label">连接组织</span>
-        </button>
+        </InlineButton>
       </div>
     );
   }
@@ -89,12 +90,12 @@ export function SidebarAccount({ onOpenOrganization, onToast }: SidebarAccountPr
               {status}
             </span>
           </div>
-          <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onOpenOrganization(); }}>
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onOpenOrganization(); }}>
             <Building2 size={15} aria-hidden="true" />打开组织
-          </button>
-          <button type="button" role="menuitem" className="topbar-actions__item sidebar-account-menu__logout" onClick={() => { close(); void signOut(); }}>
+          </ActionMenuItem>
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item sidebar-account-menu__logout" onClick={() => { close(); void signOut(); }}>
             <LogOut size={15} aria-hidden="true" />退出登录
-          </button>
+          </ActionMenuItem>
         </>}
       </ActionMenu>
     </div>

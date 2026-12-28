@@ -1,3 +1,5 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { InlineButton } from "@/components/Button";
 import { activeRequest, requestLabels } from "./group-presentation";
 import { autoBlockedGroupWorks, failedGroupWorks, terminalWork, type Group, type GroupRequest } from "./group-client";
 
@@ -30,8 +32,8 @@ export function GroupTaskNotice({ group, request, busy, onControl, onDetails }: 
   return <section className="group-result-notice" role={failures.length ? "alert" : "status"}>
     <strong>{title}</strong><p>{detail}</p>
     <div className="group-result-notice__actions">
-      <button type="button" className="btn btn--primary" disabled={disabled} onClick={() => onControl(action, work?.id ?? request.workId)}>{action === "summarize" ? "整理已有结果" : "检查后继续"}</button>
-      <button type="button" className="groups-text-button" onClick={onDetails}>查看工作详情</button>
+      <MaiaButton variant="default" type="button" className="btn btn--primary" disabled={disabled} onClick={() => onControl(action, work?.id ?? request.workId)}>{action === "summarize" ? "整理已有结果" : "检查后继续"}</MaiaButton>
+      <InlineButton type="button" className="groups-text-button" onClick={onDetails}>查看工作详情</InlineButton>
     </div>
   </section>;
 }

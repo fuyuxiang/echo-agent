@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input";
 import type { ReactNode } from "react";
 import { Button } from "../Button";
 import { modelDisplayName } from "@/lib/model-presentation";
@@ -237,7 +238,7 @@ export function ModelLimitFields({ draft, onChange, connectionContextWindow, fie
     <div className="models-settings-panel__field-row model-connection-editor__limits">
       <div className="models-settings-panel__field">
         <label className="models-settings-panel__label" htmlFor="manual-model-context-window">{layout === "directions" ? "输入" : "上下文窗口（tokens）"}</label>
-        <input id="manual-model-context-window" aria-label={layout === "directions" ? "输入，上下文窗口（tokens）" : undefined}
+        <Input id="manual-model-context-window" aria-label={layout === "directions" ? "输入，上下文窗口（tokens）" : undefined}
           {...fieldA11y?.("manual-model-context-window")} className="form-control models-settings-panel__input" type="number" min={1}
           value={draft.contextWindow} onChange={event => onChange({ ...draft, contextWindow: event.target.value })}
           placeholder={connectionContextWindow ? `${connectionContextWindow.toLocaleString()}（连接默认）` : "使用默认值"} />
@@ -247,7 +248,7 @@ export function ModelLimitFields({ draft, onChange, connectionContextWindow, fie
       </div>
       <div className="models-settings-panel__field">
         <label className="models-settings-panel__label" htmlFor="manual-model-max-output">{layout === "directions" ? "输出" : "最大输出（tokens）"}</label>
-        <input id="manual-model-max-output" aria-label={layout === "directions" ? "输出，最大输出（tokens）" : undefined}
+        <Input id="manual-model-max-output" aria-label={layout === "directions" ? "输出，最大输出（tokens）" : undefined}
           {...fieldA11y?.("manual-model-max-output")} className="form-control models-settings-panel__input" type="number" min={1} step={1} max={4294967295}
           value={draft.maxOutputTokens} onChange={event => onChange({ ...draft, maxOutputTokens: event.target.value })} placeholder="使用默认值" />
         {fieldError?.("manual-model-max-output")}

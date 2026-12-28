@@ -97,7 +97,9 @@ describe("记忆设置与二级管理", () => {
     expect(screen.queryByText("已固定")).toBeNull();
     expect(screen.queryByRole("tab")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
-    expect(screen.getByRole("menu", { name: "记忆操作" })).toHaveStyle({ zIndex: "var(--echo-layer-dialog-popover)" });
+    const menu = screen.getByRole("menu", { name: "记忆操作" });
+    await waitFor(() => expect(menu).toBeVisible());
+    expect(menu.parentElement).toHaveStyle({ zIndex: "var(--echo-layer-dialog-popover)" });
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
     openAction("原有记忆文档");
     expect(screen.getByText("原有文档内容")).toBeInTheDocument();
@@ -149,7 +151,7 @@ describe("记忆设置与二级管理", () => {
     expect(screen.getByLabelText("记忆内容")).toHaveValue("先给结论");
     fireEvent.click(screen.getByRole("button", { name: "返回记忆设置" }));
     fireEvent.click(screen.getByRole("button", { name: "舍弃" }));
-    expect(screen.getByRole("button", { name: "管理" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "管理" })).toBeInTheDocument();
     expect(api.memoryRecordSave).not.toHaveBeenCalled();
   });
 

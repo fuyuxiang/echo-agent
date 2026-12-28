@@ -16,7 +16,7 @@
 }
 .data-settings__actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .data-settings__actions .echo-button,
-.work-backup > footer .echo-button { min-height: 38px; min-width: 76px; font-size: var(--echo-ui-text-size); border-radius: 8px; }
+.work-backup > footer .echo-button { min-height: 38px; min-width: 76px; font-size: var(--echo-ui-text-size); }
 .data-settings__actions .echo-button { min-width: 116px; }
 .data-settings .data-settings__other > .settings-group__content { padding: 0; border: 0; background: transparent; }
 .data-settings__other details { border-top: 1px solid var(--ui-line); }

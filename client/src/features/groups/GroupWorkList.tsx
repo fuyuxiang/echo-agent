@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { Select } from "@/components/Select";
 import { useMemo, useState } from "react";
 import type { ToolCallView } from "@/stores/session-store";
@@ -39,7 +40,7 @@ export function GroupWorkList({ group, requestId, onSelect, busy, onControl, onO
     {!requests.length && <p className="groups-muted">提出目标后，这里会显示成员的工作与进度。</p>}
     {[...requests].reverse().filter(request => !requestId || request.id === requestId).filter((request,index) => index < visibleRequests || ["working","waiting","summarizing","queued","needs_check"].includes(request.state)).map(request => <div className="group-work-request" key={request.id}>
       <header><strong>{group.messages.find(message => message.id === request.id)?.text.slice(0, 100) || "协作任务"}</strong><small>{requestLabels[request.state]}</small></header>
-      {(byRoot.get(request.id)?.length ?? 0) > (visibleWorks[request.id] ?? 30) && <button className="groups-text-button" onClick={() => setVisibleWorks(values => ({...values,[request.id]:(values[request.id] ?? 30)+30}))}>加载更早工作</button>}
+      {(byRoot.get(request.id)?.length ?? 0) > (visibleWorks[request.id] ?? 30) && <InlineButton className="groups-text-button" onClick={() => setVisibleWorks(values => ({...values,[request.id]:(values[request.id] ?? 30)+30}))}>加载更早工作</InlineButton>}
       {(byRoot.get(request.id) ?? []).filter((work,index,works) => index >= works.length - (visibleWorks[request.id] ?? 30) || !terminalWork(work.status)).map(work => {
         const resultOnly = resultOnlyIds.has(work.id);
         const blocked = work.status === "completed" && groupWorkAutoBlocked(group, work.id);
@@ -48,15 +49,15 @@ export function GroupWorkList({ group, requestId, onSelect, busy, onControl, onO
           <p>{work.summary ? "整理本次结论" : work.resultRepair ? "只读核对并补充已有结果" : work.prompt.slice(0, 180)}</p>
           {work.error && <p className="groups-error">{work.error}</p>}
           <small>{work.discussion || work.summary || work.resultRepair ? "只读处理" : "协作执行"}{work.tokens ? ` · ${work.tokens.toLocaleString()} Token` : ""}</small>
-          {blocked && !resultOnly && <button type="button" className="groups-text-button" disabled={busy || group.archived || group.works.some(item => !terminalWork(item.status))} onClick={() => onControl("retry", work.id)}>检查后继续</button>}
-          {tools.size > 0 && <details className="group-work-records"><summary>执行记录（{tools.size}）</summary>{[...tools.values()].map(tool => <button type="button" className="group-work-tool" key={tool.toolCallId} onClick={() => onOpenTool({ workId: work.id, toolCallId: tool.toolCallId })}><span>{tool.title}</span><small>{tool.status === "completed" ? "已完成" : tool.status === "failed" ? "失败" : "处理中"}</small></button>)}</details>}
+          {blocked && !resultOnly && <InlineButton type="button" className="groups-text-button" disabled={busy || group.archived || group.works.some(item => !terminalWork(item.status))} onClick={() => onControl("retry", work.id)}>检查后继续</InlineButton>}
+          {tools.size > 0 && <details className="group-work-records"><summary>执行记录（{tools.size}）</summary>{[...tools.values()].map(tool => <InlineButton type="button" className="group-work-tool" key={tool.toolCallId} onClick={() => onOpenTool({ workId: work.id, toolCallId: tool.toolCallId })}><span>{tool.title}</span><small>{tool.status === "completed" ? "已完成" : tool.status === "failed" ? "失败" : "处理中"}</small></InlineButton>)}</details>}
           {["failed", "cancelled", "uncertain"].includes(work.status)
-            ? <button className="groups-text-button" disabled={busy || group.paused && work.status !== "uncertain" || group.archived} onClick={() => onControl(resultOnly && work.status !== "uncertain" ? "summarize" : "retry", work.id)}>{resultOnly ? work.status === "uncertain" ? "核对并整理结果" : "重新整理结果" : "检查后重试"}</button>
-            : !terminalWork(work.status) && <button className="groups-text-button" disabled={busy || work.status === "stopping"} onClick={() => onControl("stop", work.id)}>停止此项工作</button>}
+            ? <InlineButton className="groups-text-button" disabled={busy || group.paused && work.status !== "uncertain" || group.archived} onClick={() => onControl(resultOnly && work.status !== "uncertain" ? "summarize" : "retry", work.id)}>{resultOnly ? work.status === "uncertain" ? "核对并整理结果" : "重新整理结果" : "检查后重试"}</InlineButton>
+            : !terminalWork(work.status) && <InlineButton className="groups-text-button" disabled={busy || work.status === "stopping"} onClick={() => onControl("stop", work.id)}>停止此项工作</InlineButton>}
         </section>;
       })}
-      {["missing_result", "failed", "partial", "stopped"].includes(request.state) && <button type="button" className="groups-text-button" disabled={busy || group.paused || group.archived} onClick={() => onControl("summarize", request.workId)}>根据已有记录整理结果</button>}
+      {["missing_result", "failed", "partial", "stopped"].includes(request.state) && <InlineButton type="button" className="groups-text-button" disabled={busy || group.paused || group.archived} onClick={() => onControl("summarize", request.workId)}>根据已有记录整理结果</InlineButton>}
     </div>)}
-    {!requestId && requests.length > visibleRequests && <button className="groups-text-button" onClick={() => setVisibleRequests(count=>count+24)}>加载更早任务</button>}
+    {!requestId && requests.length > visibleRequests && <InlineButton className="groups-text-button" onClick={() => setVisibleRequests(count=>count+24)}>加载更早任务</InlineButton>}
   </div>;
 }

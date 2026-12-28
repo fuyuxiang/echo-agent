@@ -1,3 +1,5 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { InlineButton } from "@/components/Button";
 import type { AssistantChatUpdate, AssistantLegacyMessage } from "@/lib/assistant-client";
 import { documentEditFromPrompt, documentEditPrompt, documentSession, InlineDocumentFeedback, PendingDocumentFeedback, refreshDocumentEdit, rewriteDocument, type DocumentEditContext, type InlineDocumentRequest } from "@/lib/document-workspace";
 import { manualSendQuotaError } from "@/lib/usage-quota";
@@ -1563,9 +1565,9 @@ export function ChatView({
         {controlPhase === "stopped" && stoppedTaskLabel(stoppedCategory)}
       </span>
       {controlPhase === "paused" && pausedByAccessSwitch && onOpenSecuritySettings &&
-        <button type="button" className="btn btn--ghost" onClick={onOpenSecuritySettings}>查看操作权限</button>}
-      {controlPhase === "paused" && !continuationNeedsScope && automationMode==="default" && <button type="button" className="btn btn--ghost" disabled={continuing || streaming || sendNowPending || replacingTurn || continuationPending || !workspace.available || workspace.busy || !apiReady || modelLoading || awaitingQuestion || awaitingDecision || awaitingPlan}
-        aria-label={continuing ? "正在继续…" : "继续任务"} onClick={() => void continueTask()}><Play size={14} />{continuing ? "正在继续…" : "继续"}</button>}
+        <MaiaButton variant="ghost" type="button" className="btn btn--ghost" onClick={onOpenSecuritySettings}>查看操作权限</MaiaButton>}
+      {controlPhase === "paused" && !continuationNeedsScope && automationMode==="default" && <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={continuing || streaming || sendNowPending || replacingTurn || continuationPending || !workspace.available || workspace.busy || !apiReady || modelLoading || awaitingQuestion || awaitingDecision || awaitingPlan}
+        aria-label={continuing ? "正在继续…" : "继续任务"} onClick={() => void continueTask()}><Play size={14} />{continuing ? "正在继续…" : "继续"}</MaiaButton>}
     </div>
   ) : null;
   useEffect(() => {
@@ -1723,8 +1725,8 @@ export function ChatView({
         month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
       })}</time>
       <p>{entry.body}</p>
-      {sourceSession && onOpenAssistantTask && <button type="button" className="btn btn--ghost"
-        onClick={() => onOpenAssistantTask(sourceSession)}>查看相关任务</button>}
+      {sourceSession && onOpenAssistantTask && <MaiaButton variant="ghost" type="button" className="btn btn--ghost"
+        onClick={() => onOpenAssistantTask(sourceSession)}>查看相关任务</MaiaButton>}
       {entry.delivery === "waiting" && <small>等待送达微信{entry.deliveryError ? ` · ${entry.deliveryError}` : ""}</small>}
       {entry.delivery === "queued" && <small>{entry.deliveryError ? `微信发送将在恢复后重试 · ${entry.deliveryError}` : "已加入微信发送队列"}</small>}
       {entry.delivery === "sent" && <small>已发送到微信</small>}
@@ -1765,11 +1767,11 @@ export function ChatView({
       });
     };
     return <>
-      {page.hasEarlier && <button type="button" className="btn btn--ghost chatview__history-page" data-history-earlier
-        onClick={event => changePage("earlier", event)}>查看更早消息</button>}
+      {page.hasEarlier && <MaiaButton variant="ghost" type="button" className="btn btn--ghost chatview__history-page" data-history-earlier
+        onClick={event => changePage("earlier", event)}>查看更早消息</MaiaButton>}
       {content}
-      {page.hasLater && <button type="button" className="btn btn--ghost chatview__history-page" data-history-later
-        onClick={event => changePage("later", event)}>查看较新消息</button>}
+      {page.hasLater && <MaiaButton variant="ghost" type="button" className="btn btn--ghost chatview__history-page" data-history-later
+        onClick={event => changePage("later", event)}>查看较新消息</MaiaButton>}
     </>;
   };
 
@@ -1816,12 +1818,12 @@ export function ChatView({
         </header> : sessionId && <SessionHeader key={`header:${sessionId}`} sessionId={sessionId} title={title || "新任务"}
           onRename={onRename} navigation={navigation ?? { onNewTask }} leading={headerLeading}
           projectBreadcrumb={projectBreadcrumb}
-          projectActions={projectGroup && <button type="button" className="main-topbar__btn session-header__project-group" aria-label="项目群" title="项目群"
+          projectActions={projectGroup && <InlineButton type="button" className="main-topbar__btn session-header__project-group" aria-label="项目群" title="项目群"
             aria-description={projectGroup.unread > 0 ? `${projectGroup.unread} 条未读消息` : undefined}
             aria-expanded={Boolean(projectGroup.panel)} onClick={projectGroup.onToggle}>
               <MessagesSquare size={17} aria-hidden="true" />
               {projectGroup.unread > 0 && <b className="project-group-unread" aria-hidden="true">{projectGroup.unread > 99 ? "99+" : projectGroup.unread}</b>}
-            </button>}
+            </InlineButton>}
           summary={summaryPopover}
           actions={{ onToast,
             onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
@@ -1844,27 +1846,27 @@ export function ChatView({
         {continuationFeedback && <div className="conversation-continuation-feedback" role={continuationFeedback.pending ? "status" : "alert"}>
           <span>{continuationFeedback.pending ? continuationFeedback.refreshing ? "正在刷新原对话…" : "正在创建新对话…" : `创建接续对话失败：${continuationFeedback.error}`}</span>
           {!continuationFeedback.pending && <>
-            <button type="button" disabled={retryBlocked} onClick={() => { void startContinuation(undefined, true); }}>重试创建</button>
-            {onRewound && <button type="button" disabled={retryBlocked} onClick={() => { void refreshContinuationSource(); }}>刷新原对话</button>}
-            <button type="button" onClick={() => { if (sessionId) continuationOperations.current.delete(sessionId); refreshContinuation(value => value + 1); }}>关闭</button>
+            <InlineButton type="button" disabled={retryBlocked} onClick={() => { void startContinuation(undefined, true); }}>重试创建</InlineButton>
+            {onRewound && <InlineButton type="button" disabled={retryBlocked} onClick={() => { void refreshContinuationSource(); }}>刷新原对话</InlineButton>}
+            <InlineButton type="button" onClick={() => { if (sessionId) continuationOperations.current.delete(sessionId); refreshContinuation(value => value + 1); }}>关闭</InlineButton>
           </>}
         </div>}
         {sessionRestoreError && sessionRestoreError !== workspace.value?.message && <div className="chatview__error-banner" role="alert">
           <span className="chatview__error-text">{formatAgentError(sessionRestoreError) ?? sessionRestoreError}</span>
-          <button type="button" onClick={onRetrySessionRestore}>重试恢复会话</button>
+          <InlineButton type="button" onClick={onRetrySessionRestore}>重试恢复会话</InlineButton>
         </div>}
         {error && !inlineRuntimeError && error !== workspace.value?.message && (
           <div className="chatview__error-banner" role="alert">
             <span className="chatview__error-text" style={{ whiteSpace: "pre-wrap" }}>
               {formatAgentError(error) ?? error}
             </span>
-            <button
+            <InlineButton
               className="chatview__error-close"
               onClick={() => useSessionStore.getState().setError(null)}
               aria-label="关闭错误提示"
             >
               ×
-            </button>
+            </InlineButton>
           </div>
         )}
         <FindBar
@@ -1898,12 +1900,12 @@ export function ChatView({
               </> : renderHistoryPage(mainPage, renderConversation())}
               {!feedbackTarget && taskFeedback}
               {!streaming && sessionId && activeBackgroundOwner === sessionId && hasExecutionProgress && taskView !== "subagents" &&
-                <button type="button" className="btn btn--ghost" onClick={() => openTaskProgress("subagents")}>
+                <MaiaButton variant="ghost" type="button" className="btn btn--ghost" onClick={() => openTaskProgress("subagents")}>
                   仍有后台任务在运行，查看进度
-                </button>}
+                </MaiaButton>}
               {automation.error && automationMode !== "default" && <div className="chatview__error-banner" role="alert">
                 <span>任务状态暂时无法同步：{automation.error}</span>
-                <button type="button" onClick={automation.reconnect}>重新连接</button>
+                <InlineButton type="button" onClick={automation.reconnect}>重新连接</InlineButton>
               </div>}
             </div>
           </div>
@@ -1912,23 +1914,23 @@ export function ChatView({
             onAskInSideChat={askAboutAnswer}
             onToast={onToast} />}
           {(!following || mainPage.hasLater) && (displayMessages.length > 0 || !!assistantUpdates?.length) && (
-            <button
+            <InlineButton
               type="button"
               className="chatview__jump-latest"
               onClick={goToLatest}
               aria-label="回到最新消息"
             >
               <ArrowDown size={20} strokeWidth={1.75} aria-hidden="true" />
-            </button>
+            </InlineButton>
           )}
         </div>
         <div className="chatview__footer" ref={trayAttentionRef}>
           {sessionId && <SessionInteractionNotice sessionId={sessionId} />}
           {/* Inline permission / question cards: session-scoped, never block sidebar. */}
           {attentionItems.length > 1 && <div className="chatview__attention-tabs" role="group" aria-label="待处理事项">
-            {attentionItems.map(item => <button type="button" key={item.kind}
+            {attentionItems.map(item => <MaiaButton variant="ghost" type="button" key={item.kind}
               className="btn btn--ghost" aria-pressed={selectedAttention === item.kind}
-              onClick={() => setAttentionChoice({ sessionId, kind: item.kind })}>{item.label}</button>)}
+              onClick={() => setAttentionChoice({ sessionId, kind: item.kind })}>{item.label}</MaiaButton>)}
           </div>}
           <div className="chatview__attention-item" hidden={selectedAttention !== "permission"}>
             {!pendingPermission && <AutomationApprovalCard automation={workspaceView === "browser" ? {
@@ -1940,8 +1942,8 @@ export function ChatView({
             <QuestionInlineCard sessionId={sessionId} />
           </div>
           {awaitingPlan && <div className="chatview__attention-item" hidden={selectedAttention !== "plan"}>
-            <div className="yield-banner" role="status"><span>待确认计划</span><button type="button" className="btn btn--ghost"
-              onClick={() => openTaskProgress("plan")}>审阅计划</button></div>
+            <div className="yield-banner" role="status"><span>待确认计划</span><MaiaButton variant="ghost" type="button" className="btn btn--ghost"
+              onClick={() => openTaskProgress("plan")}>审阅计划</MaiaButton></div>
           </div>}
           {/* 消息队列(对齐 EchoAgent message-queue):流式时可继续排队 prompt。
               非流式时面板为空(QueuePanel 内部 queue.length===0 直接 return null)。 */}
@@ -1958,8 +1960,8 @@ export function ChatView({
           )}
           {activeDocumentEdit && !activeDocumentEdit.comment && <div className="chatview__document-context">
             <span title={activeDocumentEdit.path}>正在修改：{activeDocumentEdit.title}{activeDocumentEdit.selectedText ? " · 已选中部分内容" : " · 全文"}</span>
-            <button type="button" onClick={() => { handleSelectArtifact({id:activeDocumentEdit.path,path:activeDocumentEdit.path,kind:"file",title:activeDocumentEdit.title,toolCallId:"",status:"completed"}); }}>查看文档</button>
-            <button type="button" aria-label="取消文档修改上下文" onClick={() => setDocumentEdit(null)}>取消</button>
+            <InlineButton type="button" onClick={() => { handleSelectArtifact({id:activeDocumentEdit.path,path:activeDocumentEdit.path,kind:"file",title:activeDocumentEdit.title,toolCallId:"",status:"completed"}); }}>查看文档</InlineButton>
+            <InlineButton type="button" aria-label="取消文档修改上下文" onClick={() => setDocumentEdit(null)}>取消</InlineButton>
           </div>}
           {visibleGoal && <div className="chatview__goal" role="group" aria-label="长期目标">
             <span title={goalObjective}>
@@ -1967,19 +1969,19 @@ export function ChatView({
               {" · "}{goalObjective}
             </span>
             {visibleGoal.status === "active" ?
-              <button type="button" className="btn btn--ghost"
+              <MaiaButton variant="ghost" type="button" className="btn btn--ghost"
                 disabled={cancellationPending || (streaming ? !goalOwnsRunningTurn : goalBusy)}
                 title={streaming && !goalOwnsRunningTurn ? "当前正在处理另一项任务" : undefined}
-                onClick={() => void controlGoal("pause")}>暂停目标</button>
+                onClick={() => void controlGoal("pause")}>暂停目标</MaiaButton>
               : <>
-                {visibleGoal.status !== "budget_limited" && <button type="button" className="btn btn--ghost"
+                {visibleGoal.status !== "budget_limited" && <MaiaButton variant="ghost" type="button" className="btn btn--ghost"
                   disabled={goalBusy || anotherTaskPaused} title={anotherTaskPaused ? "请先处理已暂停的普通任务" : undefined}
-                  onClick={() => void controlGoal("resume")}>恢复目标</button>}
-                <button type="button" className="btn btn--ghost" disabled={goalBusy || Boolean(draft?.trim()) || hasReplyQuotes || Boolean(activeDocumentEdit)}
-                  title="在输入框中修改，发送后将开始新目标" onClick={() => void controlGoal("edit")}>编辑</button>
-                <button type="button" className="btn btn--ghost" disabled={goalBusy || anotherTaskPaused}
+                  onClick={() => void controlGoal("resume")}>恢复目标</MaiaButton>}
+                <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={goalBusy || Boolean(draft?.trim()) || hasReplyQuotes || Boolean(activeDocumentEdit)}
+                  title="在输入框中修改，发送后将开始新目标" onClick={() => void controlGoal("edit")}>编辑</MaiaButton>
+                <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={goalBusy || anotherTaskPaused}
                   title={anotherTaskPaused ? "请先处理已暂停的普通任务" : undefined}
-                  onClick={() => void controlGoal("clear")}>清除目标</button>
+                  onClick={() => void controlGoal("clear")}>清除目标</MaiaButton>
               </>}
           </div>}
           <Composer
@@ -2038,10 +2040,10 @@ export function ChatView({
             draftKey={sessionId ?? undefined}
             draftAttachmentControls={<>
               {activeDocumentEdit?.comment && <div className="chatview__document-feedback" role="group" aria-label="待发送的文档修改意见">
-                <button type="button" title={activeDocumentEdit.comment.instruction} onClick={() => handleSelectArtifact({
+                <InlineButton type="button" title={activeDocumentEdit.comment.instruction} onClick={() => handleSelectArtifact({
                   id: activeDocumentEdit.path, path: activeDocumentEdit.path, kind: "file", title: activeDocumentEdit.title, toolCallId: "", status: "completed",
-                })}><MessageSquarePlus size={14} aria-hidden />1 条修改意见</button>
-                <button type="button" aria-label="移除修改意见" onClick={() => setDocumentEdit(null)}><X size={14} aria-hidden /></button>
+                })}><MessageSquarePlus size={14} aria-hidden />1 条修改意见</InlineButton>
+                <InlineButton type="button" aria-label="移除修改意见" onClick={() => setDocumentEdit(null)}><X size={14} aria-hidden /></InlineButton>
               </div>}
               {draftReplyQuotes?.length ? <ReplyQuotes key={`reply-quotes:${sessionId}`}
                 quotes={draftReplyQuotes} onRemove={removeReplyQuote} /> : null}

@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import {
   ExpertTabIcon, SkillTabIcon, ConnectorTabIcon,
 } from "@/foundation/components/Icon/icons";
@@ -20,7 +21,7 @@ export function CapabilityPills({
   return (
     <div className="um-pills" role="tablist" aria-label="扩展分类">
       {TABS.map(({ key, label, Icon }) => (
-        <button
+        <InlineButton
           key={key}
           type="button"
           role="tab"
@@ -30,7 +31,7 @@ export function CapabilityPills({
         >
           <Icon size="sm" />
           <span>{label}</span>
-        </button>
+        </InlineButton>
       ))}
     </div>
   );

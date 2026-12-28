@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, FolderOpen, MessagesSquare, PanelRightOpen, Save } from "lucide-react";
 import { FileOpenMenu } from "./FileOpenMenu";
@@ -54,15 +55,15 @@ export function DeliveryCards({ files, cwd, sessionId, onOpen, onToast, onSavePr
             <strong title={path}>{name}</strong>
             <span>{file.removed ? (file.size ? "文件生成后被修改，请重新打开确认" : "文件已被删除") : "文件当前不可用"}</span>
           </div>
-          {file.size ? <button type="button" aria-label={"查看 " + name + " 所在位置"} title={path}
+          {file.size ? <InlineButton type="button" aria-label={"查看 " + name + " 所在位置"} title={path}
             onClick={() => void openLocalPath(path, { cwd, onToast, revealOnly: true })}>
             <FolderOpen size={15} aria-hidden="true" />查看位置
-          </button> : null}
+          </InlineButton> : null}
         </div>;
       }
       const openPreview = () => onOpen(file);
       return <div className="delivery-file" key={file.id}>
-        <button type="button" className="delivery-file__identity" title={path} aria-label={"预览 " + name} onClick={openPreview}>
+        <InlineButton type="button" className="delivery-file__identity" title={path} aria-label={"预览 " + name} onClick={openPreview}>
           <span className="delivery-file__icon" data-extension={extOf(name).toLowerCase()}>
             <FileTypeIcon name={name} kind="file" size={20} />
           </span>
@@ -70,12 +71,12 @@ export function DeliveryCards({ files, cwd, sessionId, onOpen, onToast, onSavePr
             <span className="delivery-file__name">{name}</span>
             {file.size != null && <small>{formatFileSize(file.size)}</small>}
           </span>
-        </button>
+        </InlineButton>
         <div className="delivery-file__actions">
           <div className="delivery-file__open-control">
-            <button type="button" className="delivery-file__open" aria-label={"打开 " + name} onClick={openPreview}>
+            <InlineButton type="button" className="delivery-file__open" aria-label={"打开 " + name} onClick={openPreview}>
               <PanelRightOpen size={16} aria-hidden="true" /><span>打开</span>
-            </button>
+            </InlineButton>
             <FileOpenMenu file={file} name={name} cwd={cwd} sessionId={sessionId} onPreview={openPreview} onToast={onToast} />
           </div>
           <FilePreviewMenu fileKey={file.id} variant="delivery" actions={[

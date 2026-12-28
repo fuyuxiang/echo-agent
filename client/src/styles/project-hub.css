@@ -170,4 +170,3 @@ button.project-person:hover { color:var(--project-brand); }
   display: block; font-size: .8rem; line-height: 1.5; color: var(--echo-text-medium); margin-top: .25rem;
 }
 .project-reminder-dialog .sk-toggle:focus-within { outline: 2px solid var(--echo-control-selected-fg); outline-offset: 3px; border-radius: 999px; }
-.project-reminder-dialog .sk-toggle:has(input:disabled) { cursor: not-allowed; opacity: .55; }

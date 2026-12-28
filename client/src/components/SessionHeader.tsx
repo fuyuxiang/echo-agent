@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useContext, type ReactNode } from "react";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
 import { PanelRight } from "lucide-react";
@@ -24,11 +25,11 @@ export function SessionNavigation({ sidebarCollapsed, onToggleSidebar, onNewTask
   const layout = useContext(SidebarLayoutContext);
   if (!sidebarCollapsed || layout?.windowNavigationMounted) return null;
   return <>
-    {onToggleSidebar && <button type="button" className="main-topbar__btn" aria-label="展开侧边栏"
+    {onToggleSidebar && <InlineButton type="button" className="main-topbar__btn" aria-label="展开侧边栏"
       aria-expanded={false} aria-controls="app-sidebar" onClick={onToggleSidebar} data-tip="展开侧边栏">
       <SidebarToggleIcon size="md" />
-    </button>}
-    {onNewTask && <button type="button" className="main-topbar__btn" aria-label="新建任务" data-tip="新建任务" onClick={onNewTask}><EchoNewTaskIcon size="md" /></button>}
+    </InlineButton>}
+    {onNewTask && <InlineButton type="button" className="main-topbar__btn" aria-label="新建任务" data-tip="新建任务" onClick={onNewTask}><EchoNewTaskIcon size="md" /></InlineButton>}
   </>;
 }
 
@@ -62,14 +63,14 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
     <div className="session-header__navigation"><SessionNavigation {...navigation} />{leading}</div>
     {projectBreadcrumb ? (
       <nav className="session-header__project-path" aria-label="项目会话路径">
-        <button type="button" className="session-header__project-list" onClick={projectBreadcrumb.onOpenProjects}>
+        <InlineButton type="button" className="session-header__project-list" onClick={projectBreadcrumb.onOpenProjects}>
           <FolderIcon size="sm" aria-hidden="true" />
           项目
-        </button>
+        </InlineButton>
         <span aria-hidden="true">/</span>
-        <button type="button" className="session-header__project-name" title={projectBreadcrumb.name} onClick={projectBreadcrumb.onOpenProject}>
+        <InlineButton type="button" className="session-header__project-name" title={projectBreadcrumb.name} onClick={projectBreadcrumb.onOpenProject}>
           {projectBreadcrumb.name}
-        </button>
+        </InlineButton>
         <span aria-hidden="true">/</span>
         <span className="session-header__project-current" aria-current="page">{sessionTitle}</span>
       </nav>
@@ -79,12 +80,12 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
       <TopbarActions key={sessionId} sessionId={sessionId} title={title} {...actions} historyDisabled={historyDisabled}
         onFind={searchable ? onFind : undefined} findOpen={findOpen} />
       {summary}
-      {!activeView && <button type="button" className="main-topbar__btn session-header__workspace-toggle"
+      {!activeView && <InlineButton type="button" className="main-topbar__btn session-header__workspace-toggle"
         aria-label="展开工作区" data-tip="展开工作区"
         aria-expanded={false} aria-controls="session-workspace"
         onClick={onToggleWorkspace ?? (() => onView("start"))}>
         <PanelRight size={18} aria-hidden="true" />
-      </button>}
+      </InlineButton>}
     </div>
   </header>;
 }

@@ -1,3 +1,4 @@
+import { Button as MaiaButton } from "@/components/ui/button";
 import { ProjectExecutionGrant } from "./ProjectExecutionGrant";
 import { ProjectParticipantsButton } from "./ProjectParticipantsButton";
 import { ProjectTasks } from "./ProjectTasks";
@@ -23,8 +24,8 @@ import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/priva
 import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, type TeamProjectSnapshot, type StartTeamWork, type OpenTeamExecution, type ProjectConversationSettings } from "@/lib/team-project-client";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { isConfiguredModelId, resolveConfiguredModelId } from "@/lib/model-selection";
-import { Button } from "./Button";
-import { ActionMenu } from "./ActionMenu";
+import { InlineButton, Button } from "./Button";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 import { useSessionsStore } from "@/stores/sessions-store";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -669,10 +670,10 @@ export function ProjectDetailView({
     card: <div className="project-decision-suggestion">
       {suggestedChange ? <span>项目要求可能有变更　<s>{suggestedChange.from}</s> → <strong>{suggestedChange.to}</strong></span>
         : <span>后续任务需要遵循这条约定吗？</span>}
-      <button type="button" className="pd-btn pd-btn--small" onClick={() => openChatLibrary("memory", false, undefined, suggested)}>
+      <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => openChatLibrary("memory", false, undefined, suggested)}>
         {chatSharedId && workspace.snapshot?.role !== "admin" ? "提议项目决定" : suggestedChange ? "核对变更" : "核对并记录"}
-      </button>
-      <button type="button" className="pd-btn pd-btn--ghost" onClick={() => setDismissedDecision(suggestionKey)}>忽略</button>
+      </InlineButton>
+      <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={() => setDismissedDecision(suggestionKey)}>忽略</InlineButton>
     </div>,
   } : undefined;
 
@@ -993,8 +994,8 @@ export function ProjectDetailView({
   ];
   const menu = typeof actions === "function" ? actions(menuItems) : <>{actions}<ActionMenu label="项目更多操作"
     menuLabel="项目操作菜单" trigger={<Settings2 size={17} />} triggerClassName="pd-btn pd-btn--ghost">
-    {({ close }) => menuItems.map(item => <button type="button" role="menuitem" className="topbar-actions__item" key={item.label}
-      disabled={item.disabled} onClick={() => { close(true); item.action(); }}>{item.label}</button>)}
+    {({ close }) => menuItems.map(item => <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" key={item.label}
+      disabled={item.disabled} onClick={() => { close(true); item.action(); }}>{item.label}</ActionMenuItem>)}
   </ActionMenu></>;
   // Linking a personal project changes its shared ID, but the invitation should stay open.
   const inviteScope = JSON.stringify([live.id, sharingAccount, organizationBoundary, deletedSharedId]);
@@ -1052,11 +1053,11 @@ export function ProjectDetailView({
     const state = status(row);
     const name = chatSharedId ? row.title : row.local!.title;
     const output = cardOutputs.get(row.id);
-    return <button className="project-linked-task" aria-label={`任务 · ${name}`} onClick={() => openTask(id)}>
+    return <InlineButton className="project-linked-task" aria-label={`任务 · ${name}`} onClick={() => openTask(id)}>
       <SquareCheck size={16} /><strong>{name}</strong><ProjectStatus status={state} />
       <small>{[row.remote?.assigneeName, row.local?.dueAt, row.local?.delivery?.title,
         output && output.path.split(/[\\/]/).pop(), row.dependencyStatus?.issue].filter(Boolean).join(" · ")}</small>
-    </button>;
+    </InlineButton>;
   };
   const previewSession = resource?.value.output?.sessionId ?? resource?.value.asset?.local?.sourceSessionId;
   const previewFile = resource?.value.asset;
@@ -1094,13 +1095,13 @@ export function ProjectDetailView({
   const groupContent = <>
     {sharingDeleted && <ProjectConnectionNotice error={PROJECT_DELETED_MESSAGE} localRecord />}
     {chatSharedId && workspace.error && <ProjectConnectionNotice error={workspace.error} loading={workspace.loading} localRecord openingProject onRetry={() => void workspace.refresh()} onOpenOrganization={onOpenOrganization} />}
-    {chatSharedId && capability?.error && <p className="project-inline-error" role="alert">{capability.error}<button className="pd-btn" type="button" onClick={() => setSupportAttempt(attempt => attempt + 1)}>重试</button></p>}
+    {chatSharedId && capability?.error && <p className="project-inline-error" role="alert">{capability.error}<InlineButton className="pd-btn" type="button" onClick={() => setSupportAttempt(attempt => attempt + 1)}>重试</InlineButton></p>}
     {chatSharedId && !workspace.error && !capability?.error && capability?.supported === undefined && <p className="project-workspace-hint" role="status">正在连接共享项目…</p>}
     {chatSharedId && capability?.supported === false && <p className="project-workspace-hint">组织服务尚未启用项目群。
       <Button variant="ghost" size="compact" onClick={() => setSupportAttempt(attempt => attempt + 1)}>重新检查</Button>
     </p>}
-    {conversationEnabled && !!missed.length && <button className="pd-btn pd-btn--ghost project-unread-jump" onClick={() => openChatSource(missed[0].id)}>
-      从上次已读位置继续 · 已加载 {missed.length} 条新消息</button>}
+    {conversationEnabled && !!missed.length && <InlineButton className="pd-btn pd-btn--ghost project-unread-jump" onClick={() => openChatSource(missed[0].id)}>
+      从上次已读位置继续 · 已加载 {missed.length} 条新消息</InlineButton>}
     {conversationEnabled && <ProjectConversation key={chatScope} scopeKey={chatScope} messages={chatMessages} members={chatMembers} memberDetails={memberDetails} currentUserId={chatSharedId ? actorId : "self"}
       visibilityLabel={chatSharedId ? "消息对项目成员可见" : "消息仅自己可见"} canSend={canSendChat} draft={chatDraft}
       composition={readProjectChatComposition(composition, chatDraft)}
@@ -1141,19 +1142,19 @@ export function ProjectDetailView({
       loading={conversation.loading} error={conversation.error} onRetry={() => void conversation.refresh()}
     />}
     {conversationEnabled && canSendChat && conversation.replyFailures?.filter(failure => !conversation.messages.some(message => message.id === failure.messageId && message.collaboration)).map(failure => <p key={failure.messageId} className="project-inline-error" role="status">
-      {failure.error ?? "有专家回复未完成。"}<button type="button" className="pd-btn pd-btn--small" onClick={() => {
+      {failure.error ?? "有专家回复未完成。"}<InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => {
         if (failure.uncertain) requestConfirmation({ title: "重新生成这条回复？", description: "请先核对原讨论。Echo 或专家将以只读方式回复。", confirmLabel: "重新生成", action: () => retryChatReply(failure.messageId) });
         else void retryChatReply(failure.messageId).catch(error => onToast?.(friendlyError(error)));
-      }}>{failure.uncertain ? "核对后重试回复" : "重试回复"}</button>
+      }}>{failure.uncertain ? "核对后重试回复" : "重试回复"}</InlineButton>
     </p>)}
   </>;
   const projectNotices = <>
-    {persistError && <p className="project-inline-error" role="alert">保存失败：{persistError}<button className="pd-btn" disabled={persisting} onClick={() => void useProjectsStore.getState().retryPersist().catch(() => {})}>重试保存</button></p>}
+    {persistError && <p className="project-inline-error" role="alert">保存失败：{persistError}<InlineButton className="pd-btn" disabled={persisting} onClick={() => void useProjectsStore.getState().retryPersist().catch(() => {})}>重试保存</InlineButton></p>}
     {sharingDeleted && <ProjectConnectionNotice error={PROJECT_DELETED_MESSAGE} localRecord />}
     {live.needsWorkspaceLink && <WorkFolderNotice project={live} />}
     {sharedId && workspace.error && <ProjectConnectionNotice error={workspace.error} loading={workspace.loading} localRecord openingProject onRetry={() => void workspace.refresh()} onOpenOrganization={onOpenOrganization} />}
     {sharedId && capability?.supported === false && <p className="project-workspace-hint">
-      组织服务尚未启用项目对话。 <button type="button" className="pd-btn pd-btn--small" onClick={() => setSupportAttempt(attempt => attempt + 1)}>重新检查</button>
+      组织服务尚未启用项目对话。 <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => setSupportAttempt(attempt => attempt + 1)}>重新检查</InlineButton>
     </p>}
     {workspace.snapshot?.syncWarning && <p className="project-inline-error" role="alert">{workspace.snapshot.syncWarning}</p>}
     {workspace.snapshot && !canEditTeamProject(workspace.snapshot.role) && workspace.snapshot.role !== "viewer" && <p className="project-inline-error" role="status">{projectRoleUnavailable}</p>}
@@ -1189,14 +1190,14 @@ export function ProjectDetailView({
         {!onCloseEmbeddedGroup && <div className={`pd-main project-workspace-main${taskListOpen ? "" : " project-workspace-main--home"}`} hidden={inlinePanel || expandedGroup}>
           {taskListOpen && <div className="pd-tab-content">
             {projectNotices}
-            <button type="button" className="pd-btn pd-btn--ghost project-session-back" onClick={startDraft}>
-              <ArrowLeft size={15} />返回任务会话</button>
+            <InlineButton type="button" className="pd-btn pd-btn--ghost project-session-back" onClick={startDraft}>
+              <ArrowLeft size={15} />返回任务会话</InlineButton>
             {sessionStatusRequest?.loading && (
               <p className="project-workspace-hint" role="status">正在读取项目任务状态…</p>
             )}
             {sessionStatusRequest?.error && (
               <p className="project-inline-error" role="alert">部分项目任务状态读取失败：{sessionStatusRequest.error}
-                <button type="button" className="pd-btn" onClick={() => setSessionStatusAttempt(attempt => attempt + 1)}>重试读取状态</button>
+                <InlineButton type="button" className="pd-btn" onClick={() => setSessionStatusAttempt(attempt => attempt + 1)}>重试读取状态</InlineButton>
               </p>
             )}
             {<ProjectTasks key={scopeKey} {...taskProps} mode="list"
@@ -1208,18 +1209,18 @@ export function ProjectDetailView({
               <ProjectTaskHome
                 beforeComposer={<>{pin ? <div className="project-composer-visibility" role="status">
                   {pinnedDecision ? `引用决定 · ${parseProjectMemory(pinnedDecision.content).content.slice(0, 65)}` : "所选决定已更新或不可用，请移除后重新选择。"}
-                  <button type="button" className="pd-btn pd-btn--ghost" onClick={() => setPinned(undefined)}>移除引用</button>
+                  <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={() => setPinned(undefined)}>移除引用</InlineButton>
                 </div> : teamDraft ? <div className="project-composer-visibility" role="status"><Users size={14} />
                   任务描述和执行报告对项目成员可见{selectedAssets.length > 0 && "，可能包含所选资料的内容"}
-                  <button type="button" className="pd-btn pd-btn--ghost" onClick={startDraft}>返回个人任务</button></div> : sharedId ? <div className="project-draft-visibility">
+                  <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={startDraft}>返回个人任务</InlineButton></div> : sharedId ? <div className="project-draft-visibility">
                   {workspace.snapshot?.role === "viewer" ? "查看权限 · 可浏览项目资料和群消息" : "本次任务仅自己可见"}
                 </div> : undefined}
                   {(workspaceMessage || sendError || unavailableModelMessage) && (
                     <div className="pd-composer-warning" role="alert">
                       <span>{workspaceMessage ?? sendError ?? unavailableModelMessage}</span>
-                      {workspaceMessage ? <button type="button" onClick={openWorkspaceDialog}>重新选择工作目录</button>
+                      {workspaceMessage ? <InlineButton type="button" onClick={openWorkspaceDialog}>重新选择工作目录</InlineButton>
                         : models.length === 0 && onOpenModelSettings && (
-                          <button type="button" onClick={onOpenModelSettings}>前往设置模型</button>
+                          <InlineButton type="button" onClick={onOpenModelSettings}>前往设置模型</InlineButton>
                         )}
                     </div>
                   )}
@@ -1269,7 +1270,7 @@ export function ProjectDetailView({
             onClick={() => setResourceExpanded(!resourceExpanded)}>
             {resourceExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
           </Button> : undefined}>
-          {panel.type === "materials" && <><ProjectMaterials key={scopeKey} onWorkspaceSettings={settingsDisabled ? undefined : openSettings} project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} selectedAssetIds={selectedAssetIds} onUseAsset={asset => { selectAsset(asset.id); startDraft(); }} outputs={outputs} onPreview={openResource} onUseOutput={useOutput} initialFilter={assetFilter} />{outputError && <p className="project-inline-error" role="alert">部分成果读取失败：{outputError}<button className="pd-btn" onClick={refreshOutputs}>重试读取成果</button></p>}</>}
+          {panel.type === "materials" && <><ProjectMaterials key={scopeKey} onWorkspaceSettings={settingsDisabled ? undefined : openSettings} project={live} account={sharingAccount} sharedId={sharedId} workspace={workspace} selectedAssetIds={selectedAssetIds} onUseAsset={asset => { selectAsset(asset.id); startDraft(); }} outputs={outputs} onPreview={openResource} onUseOutput={useOutput} initialFilter={assetFilter} />{outputError && <p className="project-inline-error" role="alert">部分成果读取失败：{outputError}<InlineButton className="pd-btn" onClick={refreshOutputs}>重试读取成果</InlineButton></p>}</>}
           {panel.type === "progress" && <ProjectProgress project={live} sharedId={sharedId} workspace={workspace} rows={rows}
             sessions={sessions} actorId={actorId} onOpenTask={openTask} onTasks={showTasks} onCreate={sharedId ? startTeamDraft : startDraft}
             onReport={preparePrivateDraft} onCoordinate={canSendChat && !!chatSharedId === !!sharedId ? row => {
@@ -1292,7 +1293,7 @@ export function ProjectDetailView({
             onAssign={!onCloseEmbeddedGroup && canSendChat && chatSharedId ? id => { setMemberRequest({ id }); showTasks(); } : undefined}
             onAddFiles={() => openChatLibrary("documents", true)} onFiles={() => showFiles()} folder={live.cwd && displayPath(live.cwd)} instructions={live.instructions}
             onSettings={openSettings} onSharedSettings={chatSharedId ? openSharedSettings : undefined} onDocuments={() => openChatLibrary("documents")} onDocument={openChatDocument}
-            invite={<button type="button" className="capability-button project-participants-trigger" onClick={() => setInviting(inviteScope)}><Users size={16} aria-hidden="true" />邀请同事</button>} onSaveExpert={conversation.saveExpert} onRemoveExpert={conversation.removeExpert} onClearMemory={conversation.clearExpertMemory} />}
+            invite={<MaiaButton variant="secondary" type="button" className="capability-button project-participants-trigger" onClick={() => setInviting(inviteScope)}><Users size={16} aria-hidden="true" />邀请同事</MaiaButton>} onSaveExpert={conversation.saveExpert} onRemoveExpert={conversation.removeExpert} onClearMemory={conversation.clearExpertMemory} />}
           {resource && <ProjectResourcePreview project={live} resource={resource.value} organization={resource.organization}
             reviewActions={previewTask && <ProjectTasks {...taskProps} mode="review" selectedTaskId={previewTask.id}
               reviewOutput={resource.value.output} reviewDocument={previewDocument} />}

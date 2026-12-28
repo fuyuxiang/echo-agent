@@ -7,6 +7,7 @@
  *
  * 通过 `filename` + `content`(文本或 data: URL)渲染;`onCopyText` 提供复制回调。
  */
+import { InlineButton } from "@/components/Button";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense, type ReactNode } from "react";
 const OfficeWorkbench = lazy(() => import("./office/OfficeWorkbench"));
 
@@ -282,11 +283,11 @@ function MarkdownFilePreview({ heading, content, onCopyText, fileEdit, notices }
   const theme = useSyncExternalStore<"light" | "dark">(subscribePreviewTheme, getPreviewTheme, () => "light");
   return <div className="file-preview file-preview--markdown">
     <FilePreviewHeading {...heading} label="Markdown">
-      {canViewSource && <button type="button" className="file-preview__copy" aria-pressed={sourceView}
-        onClick={() => setShowSource(value => !value)}>{sourceView ? "查看预览" : "查看源码"}</button>}
-      <button type="button" className="file-preview__copy" onClick={() => void copy()} aria-label="复制 Markdown 内容" disabled={status === "copying" || !content} aria-busy={status === "copying"}>
+      {canViewSource && <InlineButton type="button" className="file-preview__copy" aria-pressed={sourceView}
+        onClick={() => setShowSource(value => !value)}>{sourceView ? "查看预览" : "查看源码"}</InlineButton>}
+      <InlineButton type="button" className="file-preview__copy" onClick={() => void copy()} aria-label="复制 Markdown 内容" disabled={status === "copying" || !content} aria-busy={status === "copying"}>
         {status === "copying" ? "复制中…" : status === "copied" ? "已复制" : "复制"}
-      </button>
+      </InlineButton>
     </FilePreviewHeading>
     {notices}
     <CopyFeedback status={status} />
@@ -324,7 +325,7 @@ function CodePreview({
   return (
     <div className="file-preview file-preview--code" data-preview-kind={kind}>
       <FilePreviewHeading {...heading} label={lang === "text" ? "纯文本" : lang}>
-        <button
+        <InlineButton
           type="button"
           className="file-preview__copy"
           onClick={() => void copy()}
@@ -333,7 +334,7 @@ function CodePreview({
           aria-busy={status === "copying"}
         >
           {status === "copying" ? "复制中…" : status === "copied" ? "已复制" : "复制"}
-        </button>
+        </InlineButton>
       </FilePreviewHeading>
       <CopyFeedback status={status} />
       {content ? <pre className="file-preview__code">
@@ -370,7 +371,7 @@ function DocPreview({
         <span className="file-preview__name">{filename}</span>
         <span className="file-preview__kind">{previewKindLabel(kind)}</span>
         {text?.trim() && (
-          <button
+          <InlineButton
             type="button"
             className="file-preview__copy"
             onClick={() => void copy()}
@@ -379,7 +380,7 @@ function DocPreview({
             aria-busy={status === "copying"}
           >
             {status === "copying" ? "复制中…" : status === "copied" ? "已复制" : "复制文本"}
-          </button>
+          </InlineButton>
         )}
       </div>
       <CopyFeedback status={status} />

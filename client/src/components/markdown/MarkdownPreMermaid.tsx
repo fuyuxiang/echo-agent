@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useId, useState, type ReactNode } from "react";
 import { CodeBlockActions } from "./CodeBlockActions";
@@ -172,7 +173,7 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
           <strong className="md-code-lang">mermaid</strong>
           <div className="md-mermaid-toolbar">
             {mode === "diagram" && svgUrl ? (
-              <button
+              <InlineButton
                 type="button"
                 className="md-code-action"
                 onClick={(event) => {
@@ -182,10 +183,10 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
                 title="放大预览图表"
               >
                 <span className="md-code-action-label">放大</span>
-              </button>
+              </InlineButton>
             ) : null}
             {complete ? (
-              <button
+              <InlineButton
                 type="button"
                 className="md-code-action"
                 onClick={() => setMode((m) => (m === "diagram" ? "code" : "diagram"))}
@@ -194,12 +195,12 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
                 <span className="md-code-action-label">
                   {mode === "diagram" ? "源码" : "图表"}
                 </span>
-              </button>
+              </InlineButton>
             ) : (
               <span className="md-mermaid-pending">生成中…</span>
             )}
             {svg ? (
-              <button
+              <InlineButton
                 type="button"
                 className="md-code-action"
                 onClick={() => void handleDownload()}
@@ -207,7 +208,7 @@ export const MarkdownPreMermaid = memo(function MarkdownPreMermaid({
                 title="下载 SVG"
               >
                 <span className="md-code-action-label">{downloading === diagram ? "保存中…" : "下载"}</span>
-              </button>
+              </InlineButton>
             ) : null}
             <CodeBlockActions
               code={code}

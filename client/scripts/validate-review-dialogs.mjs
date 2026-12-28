@@ -52,6 +52,20 @@ try {
         await page.locator(".app-dialog").waitFor({ state: "hidden" });
       }
     }
+    if (!baseline) {
+      await page.goto(`http://127.0.0.1:1439/__ui-review?surface=modal-select&theme=${theme}`);
+      const field = page.getByRole("combobox", { name: "专家" });
+      await field.click();
+      const option = page.getByRole("listbox").getByRole("option", { name: "验收专家" });
+      await option.waitFor();
+      await page.keyboard.press("Escape");
+      await option.waitFor({ state: "hidden" });
+      assert(await field.evaluate(element => document.activeElement === element));
+      await field.click();
+      await option.click();
+      await page.getByRole("button", { name: "确定", exact: true }).click();
+      await page.getByRole("status").filter({ hasText: "review" }).waitFor();
+    }
     for (const variant of ["upload"]) {
       await page.goto(`http://127.0.0.1:1439/__ui-review?surface=details&detailVariant=${variant}&theme=${theme}`);
       await page.locator(".sk-upload").waitFor();
@@ -94,7 +108,12 @@ try {
         await page.getByRole("button", { name: "自定义接口", exact: true }).click();
         await page.locator(shell).getByText("高级配置", { exact: true }).click();
       }
-      if (form !== "model") await page.locator(`${shell} textarea`).first().fill("项目约束、结果要求与操作说明。".repeat(45));
+      if (form !== "model") {
+        const instructions = form === "expert" && !baseline
+          ? page.locator(shell).getByRole("textbox", { name: "专家指令", exact: true })
+          : page.locator(`${shell} textarea:visible`).first();
+        await instructions.fill("项目约束、结果要求与操作说明。".repeat(45));
+      }
       await inspect(`form-${form}-${width}-${theme}`, shell, header, footer, body);
       if (!baseline) {
         await page.locator(body).evaluate(el => { el.scrollTop = el.scrollHeight; });
@@ -139,7 +158,8 @@ try {
     await page.evaluate(() => { document.documentElement.style.fontSize = "22px"; });
     await inspect("modal-long-scaled-1024-dark", ".app-dialog", ".app-dialog__header", ".app-dialog__actions", ".app-dialog__body");
     await page.goto("http://127.0.0.1:1439/__ui-review?surface=details&detailVariant=knowledge&theme=dark");
-    await page.getByRole("button", { name: /知识来源/ }).press("ArrowDown");
+    await page.getByRole("button", { name: "添加", exact: true }).press("Enter");
+    await page.getByRole("menuitem", { name: "知识来源", exact: true }).press("ArrowRight");
     const menu = page.getByRole("menu", { name: "选择知识来源" });
     await menu.waitFor();
     const box = await menu.boundingBox();

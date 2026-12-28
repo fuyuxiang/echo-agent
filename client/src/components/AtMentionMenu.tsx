@@ -4,7 +4,7 @@ import { FileText, Users } from "lucide-react";
 
 import { atTokenAtCursor } from "@/lib/at-commands";
 import { useAnchoredFloating } from "@/lib/use-anchored-floating";
-import { Button } from "./Button";
+import { InlineButton, Button } from "./Button";
 
 interface AtMentionResultsProps {
   anchorRef: RefObject<HTMLElement>;
@@ -210,7 +210,7 @@ const AtMentionResults = forwardRef<AtMentionHandle, AtMentionResultsProps & { q
               const active = match.key === results.activeKey;
               return (
                 <li key={match.key} role="presentation">
-                  <button
+                  <InlineButton
                     type="button"
                     className={`at-menu__item${active ? " at-menu__item--active" : ""}`}
                     role="option"
@@ -229,7 +229,7 @@ const AtMentionResults = forwardRef<AtMentionHandle, AtMentionResultsProps & { q
                     <span className="at-menu__label">{match.label}</span>
                     {match.hint && <span className="at-menu__hint">{match.hint}</span>}
                     <span className="at-menu__kind" aria-hidden="true">{match.kind === "member" ? "成员" : "文件"}</span>
-                  </button>
+                  </InlineButton>
                 </li>
               );
             })}

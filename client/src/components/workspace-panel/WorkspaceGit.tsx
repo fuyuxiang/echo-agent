@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FileText, MessageSquarePlus, RefreshCw } from "lucide-react";
-import { Button } from "@/components/Button";
+import { InlineButton, Button } from "@/components/Button";
 import { friendlyError } from "@/lib/error-format";
 import { getWorkspacePresentation, saveWorkspacePresentation } from "@/lib/workspace-presentation";
 
@@ -123,9 +123,9 @@ export function WorkspaceGit({ sessionId, owner, active, visible, onRepositoryCh
     {files && scopes.map(([scope, label]) => {
       const group = files.filter(file => applies(file, scope));
       return group.length > 0 && <div className="workspace-git__group" key={scope}><h4>{label}</h4>
-        {group.map(file => <button className="workspace-git__file" type="button" key={file.path}
+        {group.map(file => <InlineButton className="workspace-git__file" type="button" key={file.path}
           aria-pressed={selection?.path === file.path && selection.scope === scope}
-          onClick={() => setSelection({ path: file.path, scope })}><FileText size={15} /><span>{file.path}</span></button>)}
+          onClick={() => setSelection({ path: file.path, scope })}><FileText size={15} /><span>{file.path}</span></InlineButton>)}
       </div>;
     })}
     {selection && <div className="workspace-git__diff">

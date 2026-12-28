@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input";
 import { Select } from "@/components/Select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, Eye, EyeOff, RefreshCw, X } from "lucide-react";
@@ -410,7 +411,7 @@ export function ConnectionEditor({
 
   const baseUrlField = <div className="models-settings-panel__field">
     <label className="models-settings-panel__label" htmlFor="model-base-url">接口地址</label>
-    <input id="model-base-url" {...fieldA11y("model-base-url", true)} className="form-control models-settings-panel__input"
+    <Input id="model-base-url" {...fieldA11y("model-base-url", true)} className="form-control models-settings-panel__input"
       value={draft.baseUrl} onChange={event => updateAddress(event.target.value)} placeholder="https://api.example.com/v1" inputMode="url" />
     {fieldError("model-base-url")}
     {draft.baseUrl.trim().toLowerCase().startsWith("http://") && <label className="model-connection-editor__help model-connection-editor__http-consent">
@@ -429,7 +430,7 @@ export function ConnectionEditor({
     </div>
     <div className="model-connection-editor__input-action">
       <div className="models-settings-panel__input-shell">
-        <input id="model-api-key" {...fieldA11y("model-api-key", true)}
+        <Input id="model-api-key" {...fieldA11y("model-api-key", true)}
           className="form-control models-settings-panel__input models-settings-panel__input--with-trailing-icon"
           type={showKey ? "text" : "password"} value={draft.apiKey}
           onChange={event => {
@@ -482,7 +483,7 @@ export function ConnectionEditor({
     <label className="models-settings-panel__label" htmlFor="model-id-input">模型 ID</label>
     <div className="model-connection-editor__input-action">
       <div className="models-settings-panel__input-shell">
-        <input id="model-id-input" {...fieldA11y("model-id-input")}
+        <Input id="model-id-input" {...fieldA11y("model-id-input")}
           className={`form-control models-settings-panel__input${discovered.length ? " models-settings-panel__input--with-trailing-icon" : ""}`}
           value={modelInput} onChange={event => { setModelInput(event.target.value); setError(null); }}
           placeholder={editingModel ? "服务商的模型 ID" : "手动填写或从服务商获取"} autoComplete="off" />
@@ -500,7 +501,7 @@ export function ConnectionEditor({
     </span>}
     {!editingModel && discoveryMessage && <p className={`model-connections__message model-connections__message--${discoveryMessage.kind}`} role="status">{discoveryMessage.text}</p>}
     {choicesOpen && discovered.length > 0 && <div id="model-id-choices" className="model-connection-editor__discovered">
-      {discovered.length > 8 && <input className="form-control models-settings-panel__input" type="search" value={search} onChange={event => setSearch(event.target.value)} aria-label="筛选已获取的模型" placeholder="查找模型" />}
+      {discovered.length > 8 && <Input className="form-control models-settings-panel__input" type="search" value={search} onChange={event => setSearch(event.target.value)} aria-label="筛选已获取的模型" placeholder="查找模型" />}
       <div className="model-connection-editor__model-picker" role="group" aria-label="从服务选择模型">
         {visibleModels.map(model => <label key={model.id}>
           <input type="radio" name="discovered-model" checked={modelInput.trim() === model.id}
@@ -518,7 +519,7 @@ export function ConnectionEditor({
     <div className="models-settings-panel__field-row">
       <div className="models-settings-panel__field">
         <label className="models-settings-panel__label" htmlFor="model-display-name">显示名称（可选）</label>
-        <input id="model-display-name" aria-label="模型显示名称" className="form-control models-settings-panel__input" value={modelName}
+        <Input id="model-display-name" aria-label="模型显示名称" className="form-control models-settings-panel__input" value={modelName}
           placeholder="默认使用模型 ID" onChange={event => setModelName(event.target.value)} />
       </div>
       {customSetup ? authField : !original && !reused && baseUrlField}

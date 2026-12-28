@@ -1,3 +1,4 @@
+import { Kbd } from "@/components/ui/kbd";
 import { useWorkspaceMentions } from "@/lib/use-workspace-mentions";
 import { normalizeWorkspacePath } from "@/lib/windows-path";
 import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -12,7 +13,7 @@ import { isGlobalShortcutBlocked } from "@/lib/keyboard-scope";
 import { ArrowUp, AudioLines, ListPlus, Pause, Square, Mic, X, type LucideIcon } from "lucide-react";
 import { ChevronDownIcon } from "@/foundation/components/Icon/icons";
 import { ModelSelector, type ModelOption } from "./ModelSelector";
-import { Button } from "./Button";
+import { InlineButton, Button } from "./Button";
 import { ThumbImg } from "./experts-panel/shared/ThumbImg";
 import { ContextUsagePill } from "./ContextUsagePill";
 import { estimateSendCost } from "@/lib/token-estimate";
@@ -1677,7 +1678,7 @@ export function Composer({
             <ThumbImg name={activeExpertName} local={activeExpertAvatar} size={18} shape="circle" />
             <span className="echo-composer__expert-badge__name">{activeExpertName}</span>
             {onDismissExpert && (
-              <button
+              <InlineButton
                 type="button"
                 className="echo-composer__expert-badge__remove"
                 onClick={(event) => {
@@ -1689,7 +1690,7 @@ export function Composer({
                 title="移除已选专家"
               >
                 <X size={11} strokeWidth={2} />
-              </button>
+              </InlineButton>
             )}
           </span>
         )}
@@ -1723,7 +1724,7 @@ export function Composer({
               <sceneTag.icon size={14} />
             </span>
             <span className="echo-composer__scene-tag-text">{sceneTag.label}</span>
-            <button
+            <InlineButton
               type="button"
               className="echo-composer__scene-tag-remove"
               aria-label={`移除 ${sceneTag.label}`}
@@ -1733,7 +1734,7 @@ export function Composer({
               }}
             >
               <X size={12} strokeWidth={2} />
-            </button>
+            </InlineButton>
           </div>
         )}
 
@@ -1816,13 +1817,13 @@ export function Composer({
           </div>}
           {visiblePrediction && <span className="sr-only" id={predictionDescriptionId} role="status">输入建议「{visiblePrediction.text}」。按 Tab、右方向键或 Enter 填入草稿。</span>}
         </div>
-        {visiblePrediction && <button type="button" className="echo-composer__prediction-accept"
-          onClick={() => acceptPrediction(visiblePrediction.text)}><kbd>Tab</kbd> 填入建议</button>}
-        {(text.length > 400 || text.split("\n").length > 8) && <button type="button" className="composer-expand-draft"
+        {visiblePrediction && <InlineButton type="button" className="echo-composer__prediction-accept"
+          onClick={() => acceptPrediction(visiblePrediction.text)}><Kbd>Tab</Kbd> 填入建议</InlineButton>}
+        {(text.length > 400 || text.split("\n").length > 8) && <InlineButton type="button" className="composer-expand-draft"
           disabled={!apiReady || awaitingQuestion || disabled} onClick={event => {
             event.stopPropagation();
             setExpandedDraft({ scope: draftKey === undefined ? undefined : String(draftKey), selection: inputSelection() });
-          }}>展开编辑</button>}
+          }}>展开编辑</InlineButton>}
         {!workspaceInHeader && slashCommands}
         {mentionsEnabled && <AtMentionMenu
           key={JSON.stringify([draftKey, mentionCwd])}
@@ -1906,7 +1907,7 @@ export function Composer({
                   onModelChange={onModelChange!}
                 />
               ) : onOpenSettings && (apiReady || !openSetup) ? (
-                <button
+                <InlineButton
                   type="button"
                   className="echo-composer__model"
                   onClick={(e) => {
@@ -1915,10 +1916,10 @@ export function Composer({
                   }}
                 >
                   {modelSummary ?? "模型设置"} <ChevronDownIcon size="sm" />
-                </button>
+                </InlineButton>
               ) : (apiReady || !openSetup) && <span className="echo-composer__model-summary">{modelSummary ?? "自动选择"}</span>}
             </>}
-            <button
+            <InlineButton
               className={
                 "echo-composer__tool" + (voiceActive ? " echo-composer__tool--active" : "")
               }
@@ -1933,15 +1934,15 @@ export function Composer({
               title={voiceTitle}
             >
               {voiceActive ? <Square size={16} /> : <Mic size={16} />}
-            </button>
-            {streaming && !stopAction && <button type="button"
+            </InlineButton>
+            {streaming && !stopAction && <InlineButton type="button"
               className="echo-composer__send echo-composer__send--stop"
               onClick={event => { event.stopPropagation(); if (event.detail <= 1) void stop(); }}
               disabled={stopDisabled} aria-label={stopBusy ? "正在停止" : "停止任务"} aria-busy={stopBusy}
               title="停止当前执行，保留草稿和附件">
               <Square size={13} fill="currentColor" />
-            </button>}
-            <button type="button"
+            </InlineButton>}
+            <InlineButton type="button"
               className={"echo-composer__send" + (stopAction ? " echo-composer__send--stop" : streaming ? " echo-composer__send--queue" : !hasDraft ? " echo-composer__send--empty" : "")}
               onClick={event => {
                 event.stopPropagation();
@@ -1957,7 +1958,7 @@ export function Composer({
               {stopAction || controlCommand === "stop" ? <Square size={13} fill="currentColor" />
                 : controlCommand === "pause" ? <Pause size={16} />
                 : streaming ? <ListPlus size={18} /> : <ArrowUp size={19} />}
-            </button>
+            </InlineButton>
           </div>
         </div>
       </section>

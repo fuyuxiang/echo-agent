@@ -4,6 +4,7 @@
  * 从会话消息的 tool_call diff 聚合出「每个文件的净变更」,展示文件类型图标、
  * 路径、增删行(+绿/-红)、编辑次数。
  */
+import { InlineButton } from "@/components/Button";
 import { useMemo, useState } from "react";
 import { aggregateFileChanges, fileIcon, changeStatus } from "@/lib/file-changes";
 import type { ChatMessage } from "@/stores/session-store";
@@ -56,7 +57,7 @@ export function FileChangesPanel({ messages, onUseContext, onOpenFile }: FileCha
               title={f.path}
             >
               <span className="file-changes__icon">{fileIcon(f.ext)}</span>
-              <button className="file-changes__name file-changes__select" type="button" aria-expanded={selectedPath === f.path} onClick={() => setSelectedPath(selectedPath === f.path ? undefined : f.path)}>{f.name}</button>
+              <InlineButton className="file-changes__name file-changes__select" type="button" aria-expanded={selectedPath === f.path} onClick={() => setSelectedPath(selectedPath === f.path ? undefined : f.path)}>{f.name}</InlineButton>
               {f.edits > 1 && (
                 <span className="file-changes__edits" title={`${f.edits} 次编辑`}>
                   ×{f.edits}
@@ -73,8 +74,8 @@ export function FileChangesPanel({ messages, onUseContext, onOpenFile }: FileCha
       )}
       {latest && selectedPath && <div className="workspace-git__diff">
         <div className="workspace-surface__bar"><strong title={selectedPath}>{latest.title}</strong>
-          {onOpenFile && <button type="button" className="task-details__back-list" onClick={() => onOpenFile(selectedPath)}>打开文件</button>}
-          {onUseContext && <button type="button" className="task-details__back-list" onClick={() => onUseContext(`请参考本任务对 ${JSON.stringify(selectedPath)} 的变更。\n\n${rendered.slice(0, 3500)}`)}>引用到会话</button>}
+          {onOpenFile && <InlineButton type="button" className="task-details__back-list" onClick={() => onOpenFile(selectedPath)}>打开文件</InlineButton>}
+          {onUseContext && <InlineButton type="button" className="task-details__back-list" onClick={() => onUseContext(`请参考本任务对 ${JSON.stringify(selectedPath)} 的变更。\n\n${rendered.slice(0, 3500)}`)}>引用到会话</InlineButton>}
         </div>
         <pre tabIndex={0}>{rendered}</pre>
       </div>}

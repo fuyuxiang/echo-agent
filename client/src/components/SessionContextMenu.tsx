@@ -1,3 +1,5 @@
+import { Input } from "@/components/ui/input";
+import { InlineButton } from "@/components/Button";
 import {
   useEffect,
   useLayoutEffect,
@@ -201,7 +203,7 @@ export function SessionContextMenu({
     >
       {renaming ? (
         <div className="context-menu__rename" role="none">
-          <input
+          <Input embedded
             ref={inputRef}
             id={`rename-${sessionId}`}
             type="text"
@@ -224,75 +226,75 @@ export function SessionContextMenu({
             className="context-menu__rename-input"
           />
           <div className="context-menu__rename-actions">
-            <button type="button" onClick={() => setRenaming(false)}>取消</button>
-            <button type="button" className="context-menu__rename-save" onClick={submitRename} disabled={!newTitle.trim()}>
+            <InlineButton type="button" onClick={() => setRenaming(false)}>取消</InlineButton>
+            <InlineButton type="button" className="context-menu__rename-save" onClick={submitRename} disabled={!newTitle.trim()}>
               保存
-            </button>
+            </InlineButton>
           </div>
         </div>
       ) : (
         <>
           {onRename && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => setRenaming(true)}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => setRenaming(true)}>
               <EditToolIcon size="sm" />
               <span>重命名</span>
-            </button>
+            </InlineButton>
           )}
           {onPin && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onPin(sessionId, !isPinned); onClose(); }}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onPin(sessionId, !isPinned); onClose(); }}>
               {isPinned ? <EchoUnpinIcon size="sm" /> : <EchoPinIcon size="sm" />}
               <span>{isPinned ? "取消置顶" : "置顶"}</span>
-            </button>
+            </InlineButton>
           )}
           {weixinAction && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void weixinAction(sessionId); onClose(); }}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void weixinAction(sessionId); onClose(); }}>
               <MessageCircle size={16} strokeWidth={1.75} aria-hidden="true" />
               <span>在微信继续</span>
-            </button>
+            </InlineButton>
           )}
           {hasTaskActions && hasOrganizeActions && <div className="context-menu__divider" role="separator" />}
           {onDetach && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onDetach(sessionId); onClose(); }}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onDetach(sessionId); onClose(); }}>
               <FolderOutput size={16} strokeWidth={1.75} aria-hidden="true" />
               <span>移出项目</span>
-            </button>
+            </InlineButton>
           )}
           {onMoveToProject && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onMoveToProject(sessionId); onClose(); }}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onMoveToProject(sessionId); onClose(); }}>
               <FolderInput size={16} strokeWidth={1.75} aria-hidden="true" />
               <span>移入项目…</span>
-            </button>
+            </InlineButton>
           )}
           {onOpenWorkspace && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onOpenWorkspace(); onClose(); }}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onOpenWorkspace(); onClose(); }}>
               <FolderOpen size={16} strokeWidth={1.75} aria-hidden="true" />
               <span>打开工作文件夹</span>
-            </button>
+            </InlineButton>
           )}
           {onBackup && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onClose(false); onBackup(sessionId); }}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onClose(false); onBackup(sessionId); }}>
               <Download size={16} strokeWidth={1.75} aria-hidden="true" />
               <span>备份此对话…</span>
-            </button>
+            </InlineButton>
           )}
           {onBatch && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onBatch(sessionId); onClose(); }}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { onBatch(sessionId); onClose(); }}>
               <ListChecks size={16} strokeWidth={1.75} aria-hidden="true" />
               <span>批量操作</span>
-            </button>
+            </InlineButton>
           )}
           {hasArchiveActions && (hasTaskActions || hasOrganizeActions) && <div className="context-menu__divider" role="separator" />}
           {onArchive && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onArchive(sessionId, !isArchived); onClose(); }}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item" onClick={() => { void onArchive(sessionId, !isArchived); onClose(); }}>
               <ArchiveIcon size="sm" />
               <span>{isArchived ? "恢复会话" : "归档"}</span>
-            </button>
+            </InlineButton>
           )}
           {onDelete && (
-            <button type="button" role="menuitem" tabIndex={-1} className="context-menu__item context-menu__item--danger" onClick={() => { onDelete(sessionId); onClose(); }}>
+            <InlineButton type="button" role="menuitem" tabIndex={-1} className="context-menu__item context-menu__item--danger" onClick={() => { onDelete(sessionId); onClose(); }}>
               <DeleteIcon size="sm" />
               <span>永久删除</span>
-            </button>
+            </InlineButton>
           )}
         </>
       )}

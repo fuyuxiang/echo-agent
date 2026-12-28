@@ -963,7 +963,7 @@ describe("Sidebar", () => {
     expect(screen.queryByText("项目对话", { exact: true })).toBeNull();
   });
 
-  it("共享项目没有本机记录时单击名称即可进入，建立本机关联后只显示一行", () => {
+  it("共享项目没有本机记录时单击名称即可进入，建立本机关联后只显示一行", async () => {
     sharedCatalogReview.enabled = true;
     sharedCatalogReview.projects = [{ id: "remote-1", name: "组织协作项目", goal: "协作", scopeId: "scope", ownerId: "owner", revision: 1, updatedAt: 1, role: "viewer", unreadCount: 3 }];
     const onOpenProject = vi.fn();
@@ -986,7 +986,7 @@ describe("Sidebar", () => {
     expect(within(heading).getByText("3", { exact: true })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "组织协作项目 项目操作" }));
     const menu = screen.getByRole("menu", { name: "组织协作项目 项目菜单" });
-    expect(within(menu).getByRole("menuitem", { name: "移除本机记录" })).toBeVisible();
+    await waitFor(() => expect(within(menu).getByRole("menuitem", { name: "移除本机记录" })).toBeVisible());
     expect(within(menu).queryByRole("menuitem", { name: "删除共享项目" })).not.toBeInTheDocument();
   });
 

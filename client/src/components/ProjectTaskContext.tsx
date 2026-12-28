@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input";
 import { useState } from "react";
 import { sourceDocuments, validateProjectDependencies } from "@/lib/project-assignment";
 import type { ProjectChatAttachment, ProjectChatExpert, ProjectChatMessage } from "@/lib/project-conversation";
@@ -30,7 +31,7 @@ function Choices({ label, options, selected, onCheck }: { label: string; options
   if (!options.length) return null;
   return <details className="project-task-choices" open={!!selected.size}>
     <summary>{label}</summary>
-    {options.length > 8 && <input type="search" aria-label={"搜索" + label} placeholder="搜索…" value={query} onChange={e => setQuery(e.target.value)} />}
+    {options.length > 8 && <Input embedded type="search" aria-label={"搜索" + label} placeholder="搜索…" value={query} onChange={e => setQuery(e.target.value)} />}
     <div>{options.filter(o => o.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(option =>
       <label key={option.id}>
         <input type="checkbox" defaultChecked={selected.has(option.id)}
@@ -152,7 +153,7 @@ export function taskContextForm(scope: Scope, source?: ProjectChatMessage, editi
       <Choices label="关联讨论、任务与决定" options={references.map(r => ({ id: r.kind + ":" + r.id, title: r.title }))} selected={links} />
       <Choices label="前置任务" options={Array.from(candidates, ([id, title]) => ({ id, title }))} selected={dependencies} />
       {(!scope.snapshot || structured) && <details className="project-task-choices" open={!!dueAt}>
-        <summary>截止日期</summary><input aria-label="截止日期" type="date" defaultValue={dueAt} onChange={e => { dueAt = e.target.value; }} />
+        <summary>截止日期</summary><Input embedded aria-label="截止日期" type="date" defaultValue={dueAt} onChange={e => { dueAt = e.target.value; }} />
       </details>}
       {!!scope.snapshot && <small>{structured ? "分工、资料引用和前置任务会同步给项目成员。" :
         "负责人会同步给团队。资料、协作成员与专家的选择保留在本机，其他成员可从来源讨论核对。"}</small>}

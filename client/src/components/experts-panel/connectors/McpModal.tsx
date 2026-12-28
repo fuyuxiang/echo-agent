@@ -1,3 +1,7 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Select } from "@/components/Select";
 import { ResourceIcon, ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
 import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
@@ -275,7 +279,7 @@ export function McpModal({
             return (
               <ResourceRow key={server.name} className={`mcp-item-wrap resource-row--expandable${isExpanded ? " mcp-item-wrap--expanded" : ""}`}>
                 <div className="mcp-item">
-                  <button type="button" className="mcp-item-main" aria-label={server.displayName || server.name} aria-expanded={isExpanded} aria-controls={detailsId}
+                  <InlineButton type="button" className="mcp-item-main" aria-label={server.displayName || server.name} aria-expanded={isExpanded} aria-controls={detailsId}
                     ref={pendingServerFocus.current === server.name ? (element) => {
                       if (!element) return;
                       pendingServerFocus.current = undefined;
@@ -291,7 +295,7 @@ export function McpModal({
                       <div className="mcp-item-transport">{transportLabel(server.transport)}</div>
                     </div>
                     <ChevronDownIcon size="sm" className="mcp-item-chevron" aria-hidden="true" />
-                  </button>
+                  </InlineButton>
                   <div className="mcp-item-health">
                     <div className="mcp-item-meta" role="status" aria-label={`连接器 ${server.displayName || server.name} 的连接状态`}>
                       <span className={`mcp-state mcp-state--${state.tone}`}><span aria-hidden="true" className={`mcp-dot mcp-dot--${state.tone}`} />{state.label}</span>
@@ -299,17 +303,17 @@ export function McpModal({
                     </div>
                   </div>
                   <div className="resource-row__actions mcp-item-actions">
-                    {server.authRequired ? <button type="button" className="um-btn um-btn--primary"
+                    {server.authRequired ? <MaiaButton variant="default" type="button" className="um-btn um-btn--primary"
                       aria-label={`授权 MCP 服务 ${server.displayName || server.name}`}
                       disabled={mutating !== null || !server.enabled || server.setupRequired}
                       title={mutating === `auth:${server.name}` ? "等待浏览器授权…" : "授权连接"}
                       onClick={() => void handleAuthorize(server)}>
                       {mutating === `auth:${server.name}` ? "授权中…" : "授权"}
-                    </button> : <button type="button" className="capability-button" aria-expanded={isExpanded} aria-controls={detailsId}
+                    </MaiaButton> : <MaiaButton variant="secondary" type="button" className="capability-button" aria-expanded={isExpanded} aria-controls={detailsId}
                       aria-label={`${server.setupRequired ? "配置" : "查看详情"} ${server.displayName || server.name}`}
                       onClick={() => setExpanded(isExpanded ? null : server.name)}>
                       {server.setupRequired ? "配置" : isExpanded ? "收起详情" : "查看详情"}
-                    </button>}
+                    </MaiaButton>}
                   </div>
                   <div className="mcp-item-more">
                     <ResourceMenu label={`连接器 ${server.displayName || server.name}`} disabled={mutating !== null}
@@ -317,21 +321,18 @@ export function McpModal({
                   </div>
                 </div>
                 {toggleWarning?.name === server.name && <div className="ec-error" role="alert">
-                  {toggleWarning.message} <button type="button" className="um-btn" disabled={mutating !== null}
-                    onClick={() => void handleToggle(server, toggleWarning.enabled)}>重试切换</button>
+                  {toggleWarning.message} <MaiaButton variant="secondary" type="button" className="um-btn" disabled={mutating !== null}
+                    onClick={() => void handleToggle(server, toggleWarning.enabled)}>重试切换</MaiaButton>
                 </div>}
                 {authError?.name === server.name && <div className="ec-error" role="alert">授权失败：{authError.message}。可点击「授权连接」重试。</div>}
                 {isExpanded && (
                   <div className="mcp-item-details" id={detailsId}>
                     <div className="mcp-service-preference">
                       <div><strong>{server.enabled ? "服务已启用" : "服务已停用"}</strong><span>对本机任务生效</span></div>
-                      <label className="sk-toggle" title={server.enabled ? "停用本机各任务中的此连接器" : "在允许使用的任务中启用此连接器"}>
-                        <input type="checkbox" checked={server.enabled}
+                      <Switch className="sk-toggle" title={server.enabled ? "停用本机各任务中的此连接器" : "在允许使用的任务中启用此连接器"} role="checkbox" checked={server.enabled}
                           aria-label={`${server.enabled ? "停用" : "启用"} MCP 服务 ${server.displayName || server.name}`}
                           disabled={mutating !== null || server.setupRequired}
-                          onChange={() => void handleToggle(server, !server.enabled)} />
-                        <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
-                      </label>
+                          onCheckedChange={() => void handleToggle(server, !server.enabled)} />
                     </div>
                     <div className="mcp-detail-grid">
                       {server.target && <><span>地址 / 命令</span><strong className="mcp-detail-target">{server.target}</strong></>}
@@ -370,11 +371,11 @@ export function McpModal({
                             </Select>
                           </label>
                         ))}
-                        <button type="button" className="um-btn um-btn--primary"
+                        <MaiaButton variant="default" type="button" className="um-btn um-btn--primary"
                           disabled={mutating !== null}
                           onClick={() => void handleSetup(server)}>
                           {mutating === `setup:${server.name}` ? "应用中…" : server.setupRequired ? "应用并启动" : "更新配置"}
-                        </button>
+                        </MaiaButton>
                       </div>
                     )}
                     {server.tools.length > 0 ? (
@@ -385,13 +386,10 @@ export function McpModal({
                               <strong>{tool.displayName || tool.name}</strong>
                               {tool.description && <span>{tool.description}</span>}
                             </div>
-                            <label className="sk-toggle mcp-tool-toggle" title="仅影响当前会话">
-                              <input type="checkbox" checked={tool.enabled}
+                            <Switch className="sk-toggle mcp-tool-toggle" title="仅影响当前会话" role="checkbox" checked={tool.enabled}
                                 aria-label={`${tool.enabled ? "停用" : "启用"}工具 ${tool.displayName || tool.name}`}
                                 disabled={mutating !== null}
-                                onChange={() => void handleToolToggle(server, tool.name, !tool.enabled)} />
-                              <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
-                            </label>
+                                onCheckedChange={() => void handleToolToggle(server, tool.name, !tool.enabled)} />
                           </div>
                         ))}
                       </div>
@@ -418,11 +416,11 @@ export function McpModal({
     return <CapabilityPage title="已配置连接器" hideHeading className="capability-page--connectors"
       search={{ value: search, onChange: setSearch, label: "搜索连接器", placeholder: "搜索名称、命令或 URL…" }}
       actions={<>
-        <button type="button" className="capability-button capability-toolbar-refresh" aria-label={refreshing ? "诊断中…" : "刷新诊断"}
+        <MaiaButton variant="secondary" type="button" className="capability-button capability-toolbar-refresh" aria-label={refreshing ? "诊断中…" : "刷新诊断"}
           aria-busy={refreshing} title="重新检查连接状态"
           disabled={loading || refreshing || mutating !== null} onClick={() => void reload(true)}>
           <RefreshCwIcon size="sm" /><span>{refreshing ? "诊断中…" : "刷新"}</span>
-        </button>
+        </MaiaButton>
         <ManagementAction disabled={mutating !== null} onClick={() => setEditing(true)}>
           <EditToolIcon size="md" aria-hidden="true" />编辑配置
         </ManagementAction>
@@ -446,16 +444,16 @@ export function McpModal({
           </div>
           <div className="mcp-modal-headright">
             {!editing && <>
-              <button type="button" className="um-btn um-btn--grey" disabled={refreshing} onClick={() => void reload(true)}>
+              <MaiaButton variant="secondary" type="button" className="um-btn um-btn--grey" disabled={refreshing} onClick={() => void reload(true)}>
                 <RefreshCwIcon size="sm" /><span>{refreshing ? "诊断中…" : "刷新诊断"}</span>
-              </button>
-              <button type="button" className="um-btn um-btn--grey" onClick={() => setEditing(true)}>
+              </MaiaButton>
+              <MaiaButton variant="secondary" type="button" className="um-btn um-btn--grey" onClick={() => setEditing(true)}>
                 <ConfigureIcon size="sm" /><span>配置 MCP</span>
-              </button>
+              </MaiaButton>
             </>}
-            <button type="button" className="mcp-modal-close" onClick={onClose} aria-label="关闭" data-modal-initial-focus>
+            <InlineButton type="button" className="mcp-modal-close" onClick={onClose} aria-label="关闭" data-modal-initial-focus>
               <XCloseIcon size="md" />
-            </button>
+            </InlineButton>
           </div>
         </div>
         <div className="mcp-modal-body">
@@ -463,7 +461,7 @@ export function McpModal({
             <div className="mcp-panel-searchrow">
               <div className="um-search um-search--flex">
                 <SearchIcon size="sm" className="um-search-icon" />
-                <input className="um-search-input" value={search} placeholder="搜索名称、命令或 URL…"
+                <Input embedded className="um-search-input" value={search} placeholder="搜索名称、命令或 URL…"
                   aria-label="搜索 MCP 服务" onChange={(event) => setSearch(event.target.value)} />
               </div>
               <span className="mcp-summary">{summary}</span>

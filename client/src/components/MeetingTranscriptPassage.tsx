@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { memo } from "react";
 import { formatMeetingDuration, type TranscriptSegment } from "@/lib/meeting-minutes";
 
@@ -17,11 +19,11 @@ export const MeetingTranscriptPassage = memo(function MeetingTranscriptPassage({
   onRenameSpeaker: (from: string, to: string) => void;
 }) {
   return <div ref={node => register(segment.id, node)} className={`meeting-transcript__passage${active ? " is-playing" : ""}`}>
-    <div className="meeting-transcript__metadata"><button type="button" disabled={recording} aria-label={`播放 ${formatMeetingDuration(segment.start)} 的原文`} onClick={() => onSeek(segment.start, true)}>{formatMeetingDuration(segment.start)}</button>
+    <div className="meeting-transcript__metadata"><InlineButton type="button" disabled={recording} aria-label={`播放 ${formatMeetingDuration(segment.start)} 的原文`} onClick={() => onSeek(segment.start, true)}>{formatMeetingDuration(segment.start)}</InlineButton>
       {editing ? <>
-        <input aria-label={`第 ${index + 1} 段说话人`} placeholder="说话人未确定" value={segment.speaker} disabled={disabled} onChange={event => onSpeaker(segment.id, event.target.value)} />
+        <Input embedded aria-label={`第 ${index + 1} 段说话人`} placeholder="说话人未确定" value={segment.speaker} disabled={disabled} onChange={event => onSpeaker(segment.id, event.target.value)} />
         {originalSpeaker && segment.speaker.trim() && segment.speaker.trim() !== originalSpeaker &&
-          <button type="button" disabled={disabled} onClick={() => onRenameSpeaker(originalSpeaker, segment.speaker.trim())}>应用到所有「{originalSpeaker}」段落</button>}
+          <InlineButton type="button" disabled={disabled} onClick={() => onRenameSpeaker(originalSpeaker, segment.speaker.trim())}>应用到所有「{originalSpeaker}」段落</InlineButton>}
       </> : <span>{segment.speaker || "说话人未确定"}</span>}
     </div>
     {editing ? <textarea aria-label={`第 ${index + 1} 段转写`} rows={Math.max(2, Math.ceil(segment.text.length / 50))} value={segment.text} disabled={disabled} onChange={event => onText(segment.id, event.target.value)} /> : <p>{segment.text}</p>}

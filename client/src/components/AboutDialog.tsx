@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { modelDisplayName, modelSourceLabel } from "@/lib/model-presentation";
 /**
  * 关于 EchoPilot 对话框 - 显示版本、运行时和模型配置状态。
@@ -55,9 +57,9 @@ export function AboutDialog({ open, onClose, init, onCheckForUpdates }: AboutDia
         aria-label="关于 EchoPilot"
         tabIndex={-1}
       >
-        <button className="about-dialog__close" onClick={onClose} aria-label="关闭" data-modal-initial-focus>
+        <InlineButton className="about-dialog__close" onClick={onClose} aria-label="关闭" data-modal-initial-focus>
           <XCloseIcon size="md" />
-        </button>
+        </InlineButton>
         <div className="about-dialog__header">
           <img
             src={logoMarkUrl}
@@ -140,7 +142,7 @@ export function AboutDialog({ open, onClose, init, onCheckForUpdates }: AboutDia
           <code>THIRD_PARTY_NOTICES</code>。
         </p>
         {onCheckForUpdates && (
-          <button
+          <MaiaButton variant="secondary"
             className="settings-btn about-dialog__update"
             onClick={() => {
               onClose();
@@ -148,7 +150,7 @@ export function AboutDialog({ open, onClose, init, onCheckForUpdates }: AboutDia
             }}
           >
             检查更新…
-          </button>
+          </MaiaButton>
         )}
       </div>
     </div>

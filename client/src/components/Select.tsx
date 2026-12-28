@@ -1,3 +1,4 @@
+import { NativeSelect } from "./ui/native-select";
 import {
   forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState,
   type CSSProperties, type SelectHTMLAttributes,
@@ -94,26 +95,28 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
       return copy.textContent?.trim();
     }).filter(Boolean).join(" ") || undefined);
 
+    if (nativeList) return <select {...props} ref={field} className={`echo-select ${className}`}
+      onMouseDown={onMouseDown} onClick={onClick} onBlur={onBlur} onKeyDown={onKeyDown}>{children}</select>;
     return <>
-      <select {...props} ref={field} className={`echo-select${density === "compact" ? " echo-select--compact" : ""} ${className}`}
-        aria-haspopup={nativeList ? undefined : "listbox"}
-        aria-expanded={nativeList ? undefined : expanded}
+      <NativeSelect {...props} ref={field} className={`echo-select${density === "compact" ? " echo-select--compact" : ""} ${className}`}
+        aria-haspopup="listbox"
+        aria-expanded={expanded}
         aria-controls={expanded ? listId : undefined}
         aria-activedescendant={expanded && active >= 0 ? `${listId}-${active}` : undefined}
         onMouseDown={event => {
           onMouseDown?.(event);
-          if (!nativeList && !event.defaultPrevented && event.button === 0) {
+          if (!event.defaultPrevented && event.button === 0) {
             event.preventDefault(); field.current?.focus();
           }
         }}
         onClick={event => {
           onClick?.(event);
-          if (!nativeList && !event.defaultPrevented) { event.preventDefault(); if (expanded) setOpen(false); else show(); }
+          if (!event.defaultPrevented) { event.preventDefault(); if (expanded) setOpen(false); else show(); }
         }}
         onBlur={event => { onBlur?.(event); setOpen(false); }}
         onKeyDown={event => {
           onKeyDown?.(event);
-          if (event.defaultPrevented || nativeList || event.nativeEvent.isComposing) return;
+          if (event.defaultPrevented || event.nativeEvent.isComposing) return;
           if (event.key === "Tab") { setOpen(false); return; }
           if (event.key === "Escape") {
             if (expanded) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
@@ -145,7 +148,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
               ?? ordered.find(choice => choice.label.toLocaleLowerCase().startsWith(event.key.toLocaleLowerCase()));
             if (match) setActive(match.index);
           }
-        }}>{children}</select>
+        }}>{children}</NativeSelect>
       {expanded && createPortal(<div ref={menu} id={listId} role="listbox"
         aria-label={label}
         aria-labelledby={props["aria-labelledby"]}

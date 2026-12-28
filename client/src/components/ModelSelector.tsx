@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Check, Search, Settings2 } from "lucide-react";
@@ -214,7 +216,7 @@ export function ModelSelector({
 
   return (
     <div className="model-selector" ref={ref}>
-      <button
+      <InlineButton
         className="model-selector__trigger"
         onClick={(event) => {
           event.stopPropagation();
@@ -242,7 +244,7 @@ export function ModelSelector({
         <span className="model-selector__label">{triggerLabel}</span>
         {hasModels || modelLoading ? <ChevronDown size={14} strokeWidth={1.75} className="model-selector__arrow" aria-hidden="true" />
           : <Settings2 size={14} strokeWidth={1.75} className="model-selector__arrow" aria-hidden="true" />}
-      </button>
+      </InlineButton>
       {open && !modelLoading && typeof document !== "undefined" && createPortal(
         <div
           ref={menuRef}
@@ -257,7 +259,7 @@ export function ModelSelector({
         >
           {searchable ? <label className="model-selector__search">
             <Search size={15} aria-hidden="true" />
-            <input ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); setFocusedId(undefined); }}
+            <Input embedded ref={searchRef} value={query} onChange={event => { setQuery(event.target.value); setFocusedId(undefined); }}
               aria-label="搜索模型" placeholder="搜索模型" aria-controls={listboxId}
               onKeyDown={event => {
                 if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -275,7 +277,7 @@ export function ModelSelector({
             <ul role="group" aria-labelledby={groups.length > 1 ? `${listboxId}-group-${index}` : undefined} aria-label={groups.length === 1 ? group.label : undefined}>
           {group.models.map((m) => (
             <li key={m.id} role="none">
-              <button
+              <InlineButton
                 type="button"
                 className={
                   "model-selector__item" +
@@ -301,16 +303,16 @@ export function ModelSelector({
                 <span className="model-selector__item-label">{modelDisplayName(m)}</span>
                 {connectionLabel(m) && <span className="model-selector__connection">{connectionLabel(m)}</span>}
                 {m.id === modelId && <Check size={14} className="model-selector__check" />}
-              </button>
+              </InlineButton>
             </li>
           ))}
             </ul>
           </li>)}
           </ul>
           {manageModels && <div className="model-selector__footer">
-            <button type="button" className="model-selector__manage" onClick={openManagement}>
+            <InlineButton type="button" className="model-selector__manage" onClick={openManagement}>
               <Settings2 size={15} strokeWidth={1.6} aria-hidden="true" />管理模型
-            </button>
+            </InlineButton>
           </div>}
         </div>,
         document.body,

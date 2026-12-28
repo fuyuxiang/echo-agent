@@ -41,20 +41,13 @@
   accent-color: var(--echo-control-accent);
 }
 .settings-modal input[type="range"] { accent-color: var(--echo-brand); }
-.settings-modal .sk-toggle input:checked + .sk-toggle-track { background: var(--echo-control-selected-bg); }
-.settings-modal .sk-toggle-thumb { background: var(--echo-text-medium); }
-.settings-modal .sk-toggle input:checked + .sk-toggle-track .sk-toggle-thumb { background: var(--echo-control-selected-fg); }
-.settings-modal .sk-toggle:has(input:disabled) { opacity: 1; cursor: not-allowed; }
-.settings-modal .sk-toggle:has(input:disabled) .sk-toggle-track { background: var(--echo-control-disabled-bg); box-shadow: inset 0 0 0 1px var(--echo-border-default); }
-.settings-modal .sk-toggle:has(input:disabled) .sk-toggle-thumb { background: var(--echo-control-disabled-fg); }
-.settings-modal .sk-toggle:has(input:focus-visible) { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 3px; border-radius: 999px; }
 .settings-modal .notify-panel__btn[role="switch"][aria-checked="true"] {
   --button-bg: var(--echo-brand-soft);
   --button-fg: var(--echo-color-text-brand-default);
 }
 
 /* Preserve field adornment and editor layout when using the common controls. */
-.settings-modal .resources-panel__search-input { padding-left: 36px; border-radius: var(--echo-radius-control); }
+.settings-modal .resources-panel__search-input { padding-left: 36px; }
 .settings-modal .models-settings-panel__input--with-trailing-icon { padding-right: 42px; }
 .settings-modal .models-settings-panel__advanced-toggle { align-self: flex-start; }
 .settings-modal .memory-editor__content { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -79,7 +72,12 @@
   border-radius: 14px;
   background: var(--ui-surface);
 }
-.settings-disclosure > summary {
+.settings-disclosure > [data-slot="collapsible-trigger"] {
+  width: 100%;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: left;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -89,8 +87,7 @@
   list-style: none;
   color: var(--echo-text-medium);
 }
-.settings-disclosure > summary::-webkit-details-marker { display: none; }
-.settings-disclosure > summary:focus-visible {
+.settings-disclosure > [data-slot="collapsible-trigger"]:focus-visible {
   outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring);
   outline-offset: 3px;
   border-radius: 12px;
@@ -103,9 +100,9 @@
   line-height: 1.5;
 }
 .settings-disclosure__heading > span { font-size: var(--echo-caption-size); line-height: 1.6; }
-.settings-disclosure > summary > svg { flex-shrink: 0; transition: transform 160ms ease; }
-.settings-disclosure[open] > summary > svg { transform: rotate(180deg); }
-.settings-disclosure[open] > summary { border-bottom: 1px solid var(--ui-line); }
+.settings-disclosure > [data-slot="collapsible-trigger"] > svg { flex-shrink: 0; transition: transform 160ms ease; }
+.settings-disclosure[data-open] > [data-slot="collapsible-trigger"] > svg { transform: rotate(180deg); }
+.settings-disclosure[data-open] > [data-slot="collapsible-trigger"] { border-bottom: 1px solid var(--ui-line); }
 .settings-disclosure__body { display: flex; flex-direction: column; gap: 18px; min-width: 0; padding: 20px; }
 .settings-disclosure__body > .settings-group > .settings-group__content {
   padding: 0;
@@ -122,9 +119,9 @@
 .quota-panel__section .quota-panel__feedback { margin: 10px 0; color: var(--echo-text-medium); overflow-wrap: anywhere; }
 .settings-modal .help-grid { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 800px) {
-  .settings-disclosure > summary, .settings-disclosure__body { padding: 16px; }
+  .settings-disclosure > [data-slot="collapsible-trigger"], .settings-disclosure__body { padding: 16px; }
   .settings-modal .quota-panel__stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .settings-disclosure > summary > svg { transition: none; }
+  .settings-disclosure > [data-slot="collapsible-trigger"] > svg { transition: none; }
 }

@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Copy, FileSpreadsheet, FileText, Maximize2, Minimize2, Minus, PanelLeft, Plus, Presentation, RotateCw, Search, Scan, X } from 'lucide-react';
@@ -79,11 +81,11 @@ function PageThumbnail({ model, index, selected, onSelect }: { model: OfficePrev
     observer.observe(node); return () => observer?.disconnect();
   }, [model, index]);
   useEffect(() => { if (selected) ref.current?.scrollIntoView({ block: 'nearest' }); }, [selected]);
-  return <button type="button" ref={ref} className={`office-thumbnail${selected ? ' office-thumbnail--selected' : ''}`} aria-label={`查看第 ${index + 1} 页：${model.pages[index].label}`} aria-current={selected ? 'page' : undefined} onClick={onSelect}>
+  return <InlineButton type="button" ref={ref} className={`office-thumbnail${selected ? ' office-thumbnail--selected' : ''}`} aria-label={`查看第 ${index + 1} 页：${model.pages[index].label}`} aria-current={selected ? 'page' : undefined} onClick={onSelect}>
     <span className="office-thumbnail__number">{index + 1}</span>
     <span className="office-thumbnail__paper">{visible ? <OfficePage model={model} index={index} width={116} thumbnail /> : <span style={{ display: 'block', width: 116, height: 116 * model.pages[index].height / model.pages[index].width }} />}</span>
     <span className="office-thumbnail__title">{model.pages[index].label}</span>
-  </button>;
+  </InlineButton>;
 }
 
 function SlideTextSelection({ text, edit, id }: { text: SlideText[]; edit: FilePreviewEdit; id: string }) {
@@ -296,9 +298,9 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     changePage(index);
     closeNarrowNavigation();
   };
-  const fullscreenButton = <button ref={expandButton} type="button" aria-label={expanded ? customView ? '返回对话' : '退出全屏预览' : '全屏预览'} data-modal-initial-focus={expanded || undefined} onClick={() => setExpanded(value => !value)}>
+  const fullscreenButton = <InlineButton ref={expandButton} type="button" aria-label={expanded ? customView ? '返回对话' : '退出全屏预览' : '全屏预览'} data-modal-initial-focus={expanded || undefined} onClick={() => setExpanded(value => !value)}>
     {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}{expanded && customView && '返回对话'}
-  </button>;
+  </InlineButton>;
   const zoomPercent = Math.round(zoom * 100);
   const editorZoom = customView && <Select className="office-workbench__editor-zoom" density="compact" aria-label="文档缩放"
     value={manualZoom === null ? 'fit' : String(zoomPercent)}
@@ -332,12 +334,12 @@ export default function OfficeWorkbench({ filename, content, path, active = true
       </div>
     </header>}
     {(!customView || !showFileHeader) && <div className={`office-workbench__toolbar${controls && !customView ? ' office-workbench__toolbar--document' : ''}`} role="toolbar" aria-label="文档查看工具">
-      {!customView && <><button ref={navigationToggle} type="button" aria-label={kind === 'sheet' ? '切换工作表导航' : '切换页面缩略图'} title={kind === 'sheet' ? '工作表导航' : '页面缩略图'} aria-pressed={Boolean(showNavigation)} aria-controls={showNavigation ? navigationId : undefined} onClick={() => setNavigation(v => !v)}><PanelLeft size={17} /></button><span className="office-workbench__separator" />
-        <button type="button" aria-label={kind === 'sheet' ? '上一个工作表' : '上一页'} disabled={!total || page === 0} onClick={() => changePage(page - 1)}><ChevronLeft size={17} /></button>
+      {!customView && <><InlineButton ref={navigationToggle} type="button" aria-label={kind === 'sheet' ? '切换工作表导航' : '切换页面缩略图'} title={kind === 'sheet' ? '工作表导航' : '页面缩略图'} aria-pressed={Boolean(showNavigation)} aria-controls={showNavigation ? navigationId : undefined} onClick={() => setNavigation(v => !v)}><PanelLeft size={17} /></InlineButton><span className="office-workbench__separator" />
+        <InlineButton type="button" aria-label={kind === 'sheet' ? '上一个工作表' : '上一页'} disabled={!total || page === 0} onClick={() => changePage(page - 1)}><ChevronLeft size={17} /></InlineButton>
         <span className="office-workbench__page-count" aria-live="polite">{total ? `${page + 1} / ${total}` : '—'}</span>
-        <button type="button" aria-label={kind === 'sheet' ? '下一个工作表' : '下一页'} disabled={!total || page + 1 >= total} onClick={() => changePage(page + 1)}><ChevronRight size={17} /></button>
-        <span className="office-workbench__separator" /><button type="button" aria-label="搜索文档" title="搜索文档" aria-pressed={searchOpen} onClick={() => { setSearchOpen(value => !value); setNavigation(true); }}><Search size={16} /></button>
-        {!controls && !hideCopyControl && <button type="button" aria-label="复制文档文本" title="复制文本" disabled={!model || copyStatus === 'copying'} onClick={() => void copy()}><Copy size={16} /></button>}</>}
+        <InlineButton type="button" aria-label={kind === 'sheet' ? '下一个工作表' : '下一页'} disabled={!total || page + 1 >= total} onClick={() => changePage(page + 1)}><ChevronRight size={17} /></InlineButton>
+        <span className="office-workbench__separator" /><InlineButton type="button" aria-label="搜索文档" title="搜索文档" aria-pressed={searchOpen} onClick={() => { setSearchOpen(value => !value); setNavigation(true); }}><Search size={16} /></InlineButton>
+        {!controls && !hideCopyControl && <InlineButton type="button" aria-label="复制文档文本" title="复制文本" disabled={!model || copyStatus === 'copying'} onClick={() => void copy()}><Copy size={16} /></InlineButton>}</>}
       {controls && <div className="office-workbench__controls">{controls}</div>}
       <span className="office-workbench__toolbar-spacer" />
       <span className="office-workbench__copy-status" role="status">{copyStatus === 'copying' ? '正在复制…' : copyStatus === 'copied' ? '已复制文本' : copyStatus === 'failed' ? '复制失败，请重试' : ''}</span>
@@ -347,15 +349,15 @@ export default function OfficeWorkbench({ filename, content, path, active = true
     <div className="office-workbench__body">
       {showNavigation && <aside id={navigationId} className="office-workbench__navigation" aria-label={kind === 'sheet' ? '工作表导航' : '文档页面导航'}>
         <div className="office-workbench__navigation-head"><strong>{query.trim() ? '搜索结果' : kind === 'sheet' ? '工作表' : kind === 'pptx' ? '幻灯片' : '页面'}</strong><span>{query.trim() ? `${matches.length}${searchTruncated ? '+' : ''}` : total}</span></div>
-        {searchOpen && <div className="office-workbench__search"><Search size={14} /><input ref={searchInput} aria-label="搜索文档内容" placeholder="搜索文档内容" value={query} onChange={event => setQuery(event.target.value)} /><button type="button" aria-label="关闭文档搜索" onClick={() => { setSearchOpen(false); setQuery(''); }}><X size={13} /></button></div>}
+        {searchOpen && <div className="office-workbench__search"><Search size={14} /><Input embedded ref={searchInput} aria-label="搜索文档内容" placeholder="搜索文档内容" value={query} onChange={event => setQuery(event.target.value)} /><InlineButton type="button" aria-label="关闭文档搜索" onClick={() => { setSearchOpen(false); setQuery(''); }}><X size={13} /></InlineButton></div>}
         <div className="office-workbench__navigation-scroll">
-          {query.trim() ? <>{searching ? <p role="status">正在搜索…</p> : searchError ? <p role="status">{searchError}</p> : matches.length ? <>{matches.map(match => <button className="office-search-result" type="button" key={`${match.page}:${match.cell ?? ''}`} aria-current={page === match.page && (!match.cell || sheetTarget?.address === match.cell && sheetTarget.page === match.page) ? 'page' : undefined} onClick={() => selectMatch(match)}><strong>{kind === 'sheet' ? `${model?.pages[match.page].label} · ${match.cell}` : `第 ${match.page + 1} 页`}</strong><span>{match.excerpt}</span></button>)}{searchTruncated && <p role="status">仅显示前 {SEARCH_RESULT_LIMIT} 条结果，请输入更具体的关键词。</p>}</> : <p role="status">没有找到匹配内容</p>}</>
-            : model?.pages.map((item, index) => kind === 'sheet' ? <button type="button" key={index} className="office-sheet-tab-nav" aria-current={page === index ? 'page' : undefined} onClick={() => selectNavigationPage(index)}><FileSpreadsheet size={15} /><span>{item.label}</span></button>
+          {query.trim() ? <>{searching ? <p role="status">正在搜索…</p> : searchError ? <p role="status">{searchError}</p> : matches.length ? <>{matches.map(match => <InlineButton className="office-search-result" type="button" key={`${match.page}:${match.cell ?? ''}`} aria-current={page === match.page && (!match.cell || sheetTarget?.address === match.cell && sheetTarget.page === match.page) ? 'page' : undefined} onClick={() => selectMatch(match)}><strong>{kind === 'sheet' ? `${model?.pages[match.page].label} · ${match.cell}` : `第 ${match.page + 1} 页`}</strong><span>{match.excerpt}</span></InlineButton>)}{searchTruncated && <p role="status">仅显示前 {SEARCH_RESULT_LIMIT} 条结果，请输入更具体的关键词。</p>}</> : <p role="status">没有找到匹配内容</p>}</>
+            : model?.pages.map((item, index) => kind === 'sheet' ? <InlineButton type="button" key={index} className="office-sheet-tab-nav" aria-current={page === index ? 'page' : undefined} onClick={() => selectNavigationPage(index)}><FileSpreadsheet size={15} /><span>{item.label}</span></InlineButton>
               : <PageThumbnail key={index} model={model} index={index} selected={page === index} onSelect={() => selectNavigationPage(index)} />)}
         </div>
       </aside>}
       <main className={`office-workbench__viewport${stableGutter ? ' office-workbench__viewport--stable-gutter' : ''}`} ref={viewport} aria-label="文档画布">
-        {customView ? <div className="office-workbench__custom" style={editorPaperStyle}>{children}</div> : error ? <div className="office-workbench__empty" role="alert"><FileText size={30} /><strong>暂时无法显示版式预览</strong><p>{error}</p><button type="button" onClick={reload}>重试预览</button>{fallback && <details><summary>查看可读取的内容</summary>{fallback}</details>}</div>
+        {customView ? <div className="office-workbench__custom" style={editorPaperStyle}>{children}</div> : error ? <div className="office-workbench__empty" role="alert"><FileText size={30} /><strong>暂时无法显示版式预览</strong><p>{error}</p><InlineButton type="button" onClick={reload}>重试预览</InlineButton>{fallback && <details><summary>查看可读取的内容</summary>{fallback}</details>}</div>
           : !model ? <div className="office-workbench__empty" role="status"><span className="office-workbench__spinner" /><strong>正在打开{OFFICE_LABELS[kind]}…</strong><p>正在读取页面与原始格式</p></div>
           : model.kind === 'sheet' && model.sheets ? <SpreadsheetCanvas key={page} sheet={model.sheets[page]} zoom={zoom} target={cellTarget} fileEdit={sheetEdit} />
           : metadata ? <div className={`office-workbench__stage${selectSlideText && slideText?.length ? ' office-workbench__stage--text' : ''}`} style={compactMargins ? { paddingInline: 0 } : undefined}>
@@ -365,11 +367,11 @@ export default function OfficeWorkbench({ filename, content, path, active = true
           </div> : null}
       </main>
     </div>
-    {model?.kind === 'sheet' && <div className="office-workbench__sheet-tabs" role="tablist" aria-label="工作表">{model.pages.map((sheet, i) => <button type="button" key={i} role="tab" aria-selected={page === i} onClick={() => changePage(i)}>{sheet.label}</button>)}</div>}
+    {model?.kind === 'sheet' && <div className="office-workbench__sheet-tabs" role="tablist" aria-label="工作表">{model.pages.map((sheet, i) => <InlineButton type="button" key={i} role="tab" aria-selected={page === i} onClick={() => changePage(i)}>{sheet.label}</InlineButton>)}</div>}
     {!customView && <footer className="office-workbench__footer">
       <span className="office-workbench__document-status" title={model?.notes.join(' ')}>{model?.notes.length ? model.notes[0] : total ? `${total} ${kind === 'sheet' ? '个工作表' : '页'}${kind === 'pptx' ? ` · ${Math.abs((metadata?.width ?? 1280) / (metadata?.height ?? 720) - 16/9) < .02 ? '16:9' : Math.abs((metadata?.width ?? 1280) / (metadata?.height ?? 720) - 4/3) < .02 ? '4:3' : '自定义画布'}` : ''}` : OFFICE_LABELS[kind]}</span>
-      {total > 0 && <label className="office-workbench__page-jump"><span>{kind === 'sheet' ? '工作表' : '页码'}</span><input type="number" aria-label={kind === 'sheet' ? '跳转到工作表' : '跳转到页码'} min={1} max={total} value={page + 1} onChange={e => { const n = Number(e.target.value); if (Number.isInteger(n) && n > 0) changePage(n - 1); }} /><span>/ {total}</span></label>}
-      <div className="office-workbench__zoom"><button type="button" aria-label="缩小文档" disabled={zoom <= 0.1} onClick={() => changeZoom(zoom - 0.1)}><Minus size={14} /></button><input type="range" aria-label="文档缩放" min={10} max={250} step={5} value={Math.round(zoom * 100)} onChange={e => changeZoom(Number(e.target.value) / 100)} /><button type="button" aria-label="放大文档" disabled={zoom >= 2.5} onClick={() => changeZoom(zoom + 0.1)}><Plus size={14} /></button><span>{Math.round(zoom * 100)}%</span><button type="button" aria-label={kind === 'pptx' ? '适合窗口' : kind === 'sheet' ? '实际大小' : '适合宽度'} title={kind === 'pptx' ? '适合窗口' : kind === 'sheet' ? '实际大小' : '适合宽度'} onClick={() => setManualZoom(null)}><Scan size={15} /></button></div>
+      {total > 0 && <label className="office-workbench__page-jump"><span>{kind === 'sheet' ? '工作表' : '页码'}</span><Input embedded type="number" aria-label={kind === 'sheet' ? '跳转到工作表' : '跳转到页码'} min={1} max={total} value={page + 1} onChange={e => { const n = Number(e.target.value); if (Number.isInteger(n) && n > 0) changePage(n - 1); }} /><span>/ {total}</span></label>}
+      <div className="office-workbench__zoom"><InlineButton type="button" aria-label="缩小文档" disabled={zoom <= 0.1} onClick={() => changeZoom(zoom - 0.1)}><Minus size={14} /></InlineButton><input type="range" aria-label="文档缩放" min={10} max={250} step={5} value={Math.round(zoom * 100)} onChange={e => changeZoom(Number(e.target.value) / 100)} /><InlineButton type="button" aria-label="放大文档" disabled={zoom >= 2.5} onClick={() => changeZoom(zoom + 0.1)}><Plus size={14} /></InlineButton><span>{Math.round(zoom * 100)}%</span><InlineButton type="button" aria-label={kind === 'pptx' ? '适合窗口' : kind === 'sheet' ? '实际大小' : '适合宽度'} title={kind === 'pptx' ? '适合窗口' : kind === 'sheet' ? '实际大小' : '适合宽度'} onClick={() => setManualZoom(null)}><Scan size={15} /></InlineButton></div>
     </footer>}
   </div>;
   return <WorkbenchSurface expanded={expanded}>{workbench}</WorkbenchSurface>;

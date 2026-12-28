@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -13,7 +14,7 @@ import {
   type WorkBackupRequest, type WorkCatalog, type WorkImportResult, type WorkPreview,
   type WorkSelection, type WorkSession,
 } from "@/lib/work-backup";
-import { Button, IconButton } from "./Button";
+import { InlineButton, Button, IconButton } from "./Button";
 import { WorkFolderLinks } from "./WorkFolderLinks";
 import "@/styles/work-backup.css";
 
@@ -96,10 +97,10 @@ function GroupChoices({ group, chosen, toggle, initialOpen }: {
         {excludedOrganizationTasks > 0 && <small>不含 {excludedOrganizationTasks} 条组织任务</small>}
         {metadataOnly && !excludedOrganizationTasks && <small>暂无对话</small>}
         {!metadataOnly &&
-          <button type="button" aria-expanded={open} aria-label={`${open ? "收起" : "展开"}${name}`} onClick={() => setOpen(!open)}>
+          <InlineButton type="button" aria-expanded={open} aria-label={`${open ? "收起" : "展开"}${name}`} onClick={() => setOpen(!open)}>
             {count} / {total}
             {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          </button>}
+          </InlineButton>}
       </div>
       {!metadataOnly && open && choices.map(item => (
         <label key={item.kind + item.id} className="work-backup__child">
@@ -214,9 +215,9 @@ function ExportForm({ catalog, request, busy, perform, onClose, onSaved }: {
           </div>
           <p>导出和还原时需登录原组织账号并验证项目权限。密码仅保护组织任务，遗失后无法找回。</p>
           <div className="work-backup__passwords">
-            <input type="password" autoComplete="new-password" aria-label="备份密码" placeholder="备份密码（10–128 个字符）"
+            <Input embedded type="password" autoComplete="new-password" aria-label="备份密码" placeholder="备份密码（10–128 个字符）"
               value={password} onChange={event => setPassword(event.target.value)} />
-            <input type="password" autoComplete="new-password" aria-label="确认备份密码" placeholder="再次输入备份密码"
+            <Input embedded type="password" autoComplete="new-password" aria-label="确认备份密码" placeholder="再次输入备份密码"
               value={confirmation} onChange={event => setConfirmation(event.target.value)} />
           </div>
           {password && !validPassword(password)
@@ -284,7 +285,7 @@ function ImportForm({ preview, busy, onUnlock, onImport, onClose }: {
         <strong><LockKeyhole size={16} aria-hidden="true" />{organizationCount} 条组织任务待解锁</strong>
         <p>请登录原组织账号并输入备份密码，验证项目权限后可一起导入。{hasPersonal && "也可以先导入个人记录，稍后再打开同一份 ZIP。"}</p>
         <div className="work-backup__passwords">
-          <input type="password" autoComplete="off" aria-label="备份密码" placeholder="输入导出时设置的备份密码"
+          <Input embedded type="password" autoComplete="off" aria-label="备份密码" placeholder="输入导出时设置的备份密码"
             disabled={busy} value={password} onChange={event => setPassword(event.target.value)}
             onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) unlock(); }} />
         </div>

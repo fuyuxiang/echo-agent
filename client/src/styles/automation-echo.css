@@ -10,6 +10,7 @@
 .automation-panel,
 .echo-agent-automation,
 .atm-floating-layer,
+.atm-custom-select-dropdown,
 .atm-modal-scope {
   --atm-surface: var(--echo-bg-primary);
   --atm-surface-muted: var(--echo-bg-secondary);
@@ -1011,13 +1012,14 @@
   outline: none;
 }
 .atm-custom-select-trigger-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.atm-custom-select-trigger-arrow { flex-shrink: 0; color: var(--atm-text-muted); transition: transform 0.15s ease; }
-.atm-custom-select-trigger.open .atm-custom-select-trigger-arrow { transform: rotate(180deg); }
+.atm-custom-select-trigger > svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--atm-text-muted); transition: transform 0.15s ease; }
+.atm-custom-select-trigger[aria-expanded="true"] > svg { transform: rotate(180deg); }
 .atm-custom-select-trigger:hover { border-color: var(--atm-border-hover); }
-.atm-custom-select-trigger.open { border-color: var(--atm-border-focus); }
+.atm-custom-select-trigger[aria-expanded="true"] { border-color: var(--atm-border-focus); }
 .atm-custom-select-trigger.placeholder { color: var(--atm-text-placeholder); }
 .atm-custom-select-dropdown {
-  max-height: 220px;
+  min-width: var(--anchor-width);
+  max-height: min(220px, var(--available-height));
   overflow-y: auto;
   border: 1px solid var(--echo-border-control);
   border-radius: 8px;
@@ -1039,8 +1041,8 @@
   text-align: left;
   box-sizing: border-box;
 }
-.atm-custom-select-option:hover { background: var(--atm-surface-hover); }
-.atm-custom-select-option.active { background: var(--atm-surface-active); font-weight: 500; }
+.atm-custom-select-option:is(:hover, [data-highlighted]) { background: var(--atm-surface-hover); }
+.atm-custom-select-option[data-selected] { background: var(--atm-surface-active); font-weight: 500; }
 
 .atm-yearly-selectors { display: flex; gap: 8px; flex-wrap: wrap; }
 
@@ -1416,32 +1418,6 @@
   opacity: 0.7;
 }
 .atm-push-info-icon:hover { opacity: 1; }
-.echo-switch {
-  position: relative;
-  width: 36px;
-  height: 20px;
-  border: none;
-  border-radius: 999px;
-  background: var(--echo-border-control);
-  cursor: pointer;
-  padding: 2px;
-  box-sizing: border-box;
-  transition: background 0.15s ease;
-  flex-shrink: 0;
-}
-.echo-switch--checked { background: var(--echo-control-selected-bg); box-shadow: inset 0 0 0 1px var(--echo-control-selected-fg); }
-.echo-switch--disabled { opacity: 0.5; cursor: not-allowed; }
-.echo-switch-thumb {
-  display: block;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--atm-switch-thumb);
-  box-shadow: var(--atm-switch-thumb-shadow);
-  transition: transform 0.15s ease;
-}
-.echo-switch--checked .echo-switch-thumb { transform: translateX(16px); background: var(--echo-control-selected-fg); }
-
 .atm-detail-created-at {
   color: var(--echo-color-text-tertiary, rgba(0, 0, 0, 0.5));
   font-size: var(--echo-body-size);
@@ -1783,22 +1759,6 @@
   user-select: none;
 }
 .echo-checkbox--disabled { opacity: 0.5; cursor: not-allowed; }
-.echo-checkbox-input { position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none; }
-.echo-checkbox-box {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border: 1px solid var(--echo-border-control);
-  border-radius: 4px;
-  background: var(--atm-surface, #fff);
-  color: var(--atm-primary-btn-text, #fff);
-  flex-shrink: 0;
-  transition: background 0.15s ease, border-color 0.15s ease;
-  box-sizing: border-box;
-}
-.echo-checkbox--checked .echo-checkbox-box { background: var(--echo-control-selected-bg); color: var(--echo-control-selected-fg); border-color: var(--echo-control-selected-fg); }
 .echo-checkbox-label { font-size: var(--echo-ui-text-size); line-height: 1.5; color: var(--atm-text-primary); }
 
 /* Scheduled tasks: readable plans, scoped results and a focused editor. */

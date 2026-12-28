@@ -61,12 +61,15 @@ describe("当前任务的网页侧栏",()=>{
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(client.automationClearBrowserData).not.toHaveBeenCalled();
 
-    fireEvent.click(clear());
+    const clearButton = clear();
+    fireEvent.click(clearButton);
     const confirm = screen.getByRole("button", { name: "清除" });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
     expect(client.automationClearBrowserData).toHaveBeenCalledExactlyOnceWith("b");
-    expect(clear()).toBeDisabled();
+    // The modal hides controls outside the dialog from the accessibility tree.
+    expect(clearButton).toBeInTheDocument();
+    expect(clearButton).toBeDisabled();
     await act(async () => finish({ ...status, sessionId: "b", browserHasData: false }));
     expect(await screen.findByText("该任务的浏览器数据已清除。")).toBeVisible();
     expect(clear()).toBeDisabled();

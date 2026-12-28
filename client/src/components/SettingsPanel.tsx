@@ -33,7 +33,7 @@ import { useAppDialog } from "./AppDialog";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { SettingsDraftContext, type SettingsDraftState } from "@/lib/settings-drafts";
 import { SettingsSearch } from "./SettingsSearch";
-import { Button } from "./Button";
+import { InlineButton, Button } from "./Button";
 import { KeyboardShortcutsPanel } from "./KeyboardShortcutsPanel";
 import { friendlyError } from "@/lib/error-format";
 
@@ -308,7 +308,7 @@ export function SettingsPanel({
                     const Icon = item.icon;
                     return (
                       <li key={item.id}>
-                        <button
+                        <InlineButton
                           className={
                             "settings-navigation__item" +
                             (category === item.id ? " settings-navigation__item--active" : "")
@@ -326,7 +326,7 @@ export function SettingsPanel({
                               {archivedCount > 99 ? "99+" : archivedCount}
                             </span>
                           )}
-                        </button>
+                        </InlineButton>
                       </li>
                     );
                   })}
@@ -351,7 +351,7 @@ export function SettingsPanel({
               if (resolveSection(entry.section).section === active && active !== "memory" && active !== "model") navigate();
               else confirmLeave(navigate);
             }} />
-            <button
+            <InlineButton
               type="button"
               className="settings-modal__close"
               onClick={requestClose}
@@ -360,7 +360,7 @@ export function SettingsPanel({
               data-modal-initial-focus
             >
               <X size={16} strokeWidth={1.75} />
-            </button>
+            </InlineButton>
           </div>
           {leaveFeedback && <p className="settings-navigation-feedback" role="status">{leaveFeedback}</p>}
           <div className="settings-modal__panel" key={active}>

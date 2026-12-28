@@ -5,6 +5,8 @@
  * 同一条消息中多次命中会展开为多次 occurrence,跨消息累计总命中数。
  * 调用方提供按消息顺序排列的命中，支持尚未挂载的历史页面。
  */
+import { Input } from "@/components/ui/input";
+import { InlineButton } from "@/components/Button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDownIcon,
@@ -93,7 +95,7 @@ export function FindBar({
 
   return (
     <div className="findbar" role="search">
-      <input
+      <Input embedded
         ref={inputRef}
         className="findbar__input"
         type="text"
@@ -106,7 +108,7 @@ export function FindBar({
       <span className="findbar__count">
         {query ? (total > 0 ? `${effectiveActiveIdx + 1}/${total}` : "0/0") : ""}
       </span>
-      <button
+      <InlineButton
         type="button"
         className="findbar__btn"
         onClick={() => step(-1)}
@@ -115,8 +117,8 @@ export function FindBar({
         aria-label="上一个"
       >
         <ChevronLeftIcon size="sm" />
-      </button>
-      <button
+      </InlineButton>
+      <InlineButton
         type="button"
         className="findbar__btn"
         onClick={() => step(1)}
@@ -125,8 +127,8 @@ export function FindBar({
         aria-label="下一个"
       >
         <ChevronDownIcon size="sm" />
-      </button>
-      <button
+      </InlineButton>
+      <InlineButton
         type="button"
         className="findbar__btn"
         onClick={onClose}
@@ -134,7 +136,7 @@ export function FindBar({
         aria-label="关闭查找"
       >
         <XCloseIcon size="sm" />
-      </button>
+      </InlineButton>
     </div>
   );
 }

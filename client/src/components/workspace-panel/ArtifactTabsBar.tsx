@@ -8,6 +8,7 @@
  *  - 指针拖拽排序（threshold 4px，FLIP 动画过渡）
  *  - 跟随激活标签滚入视野
  */
+import { InlineButton } from "@/components/Button";
 import {
   useCallback,
   useEffect,
@@ -470,7 +471,7 @@ export function ArtifactTabsBar({
           >
             <span className="artifact-tab__icon">{pickTabIcon(tab)}</span>
             <span className="artifact-tab__name">{tab.label}</span>
-            {(tab.id !== fixedTabId || onCloseFixedTab) && <button
+            {(tab.id !== fixedTabId || onCloseFixedTab) && <InlineButton
               type="button"
               className="artifact-tab__close"
               onClick={(e) => handleClose(e, tab.id)}
@@ -478,7 +479,7 @@ export function ArtifactTabsBar({
               aria-label={`关闭标签 ${tab.label}`}
             >
               <X size={12} aria-hidden />
-            </button>}
+            </InlineButton>}
           </div>
         ))}
       </div>

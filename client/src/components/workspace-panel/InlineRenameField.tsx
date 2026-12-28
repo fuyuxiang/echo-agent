@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input";
 import { useEffect, useRef, useState } from "react";
 
 export interface InlineRenameFieldProps {
@@ -53,7 +54,7 @@ export function InlineRenameField({
   };
 
   return (
-    <input
+    <Input embedded
       ref={inputRef}
       className="file-tree__rename-input"
       type="text"

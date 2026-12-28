@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Clock3, MessageCircleQuestion, PencilLine, X } from "lucide-react";
 import {
@@ -226,23 +228,23 @@ export function QuestionInlineCard({ sessionId }: { sessionId: string | null }) 
             </span>
           )}
           <nav className="question-inline__navigation" aria-label="问题导航">
-            {head.questions.length > 1 && <button type="button" className="question-inline__icon-button"
+            {head.questions.length > 1 && <InlineButton type="button" className="question-inline__icon-button"
               aria-label="上一题" title="上一题" disabled={busy || expired || questionIndex === 0}
-              onClick={() => navigate(questionIndex - 1)}><ChevronLeft size={16} aria-hidden="true" /></button>}
+              onClick={() => navigate(questionIndex - 1)}><ChevronLeft size={16} aria-hidden="true" /></InlineButton>}
             <span className="question-inline__count" role="status" aria-live="polite"
               aria-label={`第 ${question ? questionIndex + 1 : 0} 题，共 ${head.questions.length} 题`}>
               {question ? questionIndex + 1 : 0} / {head.questions.length}
             </span>
-            {head.questions.length > 1 && <button type="button" className="question-inline__icon-button"
+            {head.questions.length > 1 && <InlineButton type="button" className="question-inline__icon-button"
               aria-label="下一题" title="下一题" disabled={busy || expired || lastQuestion}
-              onClick={() => navigate(questionIndex + 1)}><ChevronRight size={16} aria-hidden="true" /></button>}
+              onClick={() => navigate(questionIndex + 1)}><ChevronRight size={16} aria-hidden="true" /></InlineButton>}
           </nav>
         </div>
-        <button type="button" className="question-inline__icon-button question-inline__close"
+        <InlineButton type="button" className="question-inline__icon-button question-inline__close"
           aria-label="取消" title="取消本次提问" disabled={busy || expired}
           onClick={() => void resolve({ outcome: "cancelled", cancelled: true })}>
           <X size={16} aria-hidden="true" />
-        </button>
+        </InlineButton>
       </div>
       <div
         ref={bodyRef}
@@ -267,7 +269,7 @@ export function QuestionInlineCard({ sessionId }: { sessionId: string | null }) 
                   const recommended = /[（(]\s*(推荐|recommended)\s*[）)]\s*$/i.test(option.label);
                   const label = recommended ? option.label.replace(/[（(]\s*(推荐|recommended)\s*[）)]\s*$/i, "").trim() : option.label;
                   return (
-                    <button
+                    <InlineButton
                       key={option.id ?? option.label}
                       type="button"
                       className={
@@ -285,7 +287,7 @@ export function QuestionInlineCard({ sessionId }: { sessionId: string | null }) 
                         {option.description && <span className="question-inline__option-description">{option.description}</span>}
                       </span>
                       <span className="question-inline__option-check" aria-hidden="true">{selected && <Check size={16} />}</span>
-                    </button>
+                    </InlineButton>
                   );
                 })}
               </div>
@@ -299,7 +301,7 @@ export function QuestionInlineCard({ sessionId }: { sessionId: string | null }) 
         <div className="question-inline__answer-row">
           {question && <label className="question-inline__custom">
             <PencilLine size={16} aria-hidden="true" />
-            <input
+            <Input embedded
               type="text" className="question-inline__custom-input"
               aria-label={question.multiSelect ? "补充回答" : "自定义回答"}
               placeholder={question.multiSelect ? "也可以补充说明…" : "或自行填写回复…"}
@@ -316,19 +318,19 @@ export function QuestionInlineCard({ sessionId }: { sessionId: string | null }) 
             />
           </label>}
           <div className="question-inline__actions">
-            {!hasCurrentAnswer && <button type="button" className="question-inline__action"
+            {!hasCurrentAnswer && <InlineButton type="button" className="question-inline__action"
               onClick={advance} disabled={busy || expired || !question}>
               {lastQuestion && head.questions.length > 1 ? "跳过并提交" : "跳过"}
-            </button>}
-            <button type="button" className="question-inline__action question-inline__action--primary"
+            </InlineButton>}
+            <InlineButton type="button" className="question-inline__action question-inline__action--primary"
               onClick={advance} disabled={busy || expired || !hasCurrentAnswer}>
               {busy ? "提交中…" : lastQuestion ? "提交" : "下一步"}
-            </button>
+            </InlineButton>
           </div>
         </div>
         {head.mode === "plan" && (
           <div className="question-inline__plan-actions">
-            <button
+            <InlineButton
               type="button" className="question-inline__plan-action"
               onClick={() => void resolve({
                 outcome: "chat_about_this",
@@ -337,8 +339,8 @@ export function QuestionInlineCard({ sessionId }: { sessionId: string | null }) 
               disabled={busy || expired}
             >
               聊聊这些选择
-            </button>
-            <button
+            </InlineButton>
+            <InlineButton
               type="button" className="question-inline__plan-action"
               aria-label="跳过访谈直接规划" title="跳过剩余问题，使用已填写的选择直接规划"
               onClick={() => void resolve({
@@ -348,7 +350,7 @@ export function QuestionInlineCard({ sessionId }: { sessionId: string | null }) 
               disabled={busy || expired}
             >
               直接规划
-            </button>
+            </InlineButton>
           </div>
         )}
       </div>

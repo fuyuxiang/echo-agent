@@ -26,6 +26,8 @@ function rect(left: number, top: number, width = 32, height = 32): DOMRect {
 
 function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: width });
+  Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: height });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
 }
 
@@ -66,7 +68,7 @@ describe("TopbarActions", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
-  it("通过 body portal 以 fixed 浮层渲染，不受顶栏层叠上下文和裁剪影响", () => {
+  it("通过 body portal 以 fixed 浮层渲染，不受顶栏层叠上下文和裁剪影响", async () => {
     render(<TopbarActions sessionId="session-1" title="测试会话" />);
     const trigger = screen.getByRole("button", { name: "任务操作" });
     vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(rect(400, 20));
@@ -74,10 +76,11 @@ describe("TopbarActions", () => {
     fireEvent.click(trigger);
 
     const menu = screen.getByRole("menu", { name: "当前会话操作" });
-    expect(menu.parentElement).toBe(document.body);
+    const positioner = menu.parentElement!;
+    expect(positioner.parentElement?.parentElement).toBe(document.body);
     expect(menu.closest(".topbar-actions")).toBeNull();
-    expect(menu).toHaveStyle({ position: "fixed", zIndex: "var(--echo-layer-popover)" });
-    expect(menu).toHaveAttribute("data-placement", "bottom");
+    expect(positioner).toHaveStyle({ position: "fixed", zIndex: "var(--echo-layer-popover)" });
+    await waitFor(() => expect(positioner).toHaveAttribute("data-side", "bottom"));
     expect(within(menu).getByRole("menuitem", { name: "导出整个会话…" })).toBeVisible();
   });
 
@@ -96,7 +99,7 @@ describe("TopbarActions", () => {
     await waitFor(() => expect(screen.queryByRole("menu", { name: "当前会话操作" })).toBeNull());
   });
 
-  it("视口底部空间不足时向上展开并保持在可视区域", () => {
+  it("视口底部空间不足时向上展开并保持在可视区域", async () => {
     render(<TopbarActions sessionId="session-1" title="测试会话" />);
     const trigger = screen.getByRole("button", { name: "任务操作" });
     vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(rect(960, 560));
@@ -104,9 +107,18 @@ describe("TopbarActions", () => {
     fireEvent.click(trigger);
 
     const menu = screen.getByRole("menu");
-    expect(menu).toHaveAttribute("data-placement", "top");
-    expect(Number.parseFloat(menu.style.top)).toBeLessThan(560);
-    expect(Number.parseFloat(menu.style.left)).toBeGreaterThanOrEqual(8);
+    const positioner = menu.parentElement!;
+    // jsdom has no layout. Supply the size that the browser would measure.
+    Object.defineProperties(positioner, { offsetHeight: { value: 120 }, offsetWidth: { value: 224 } });
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => expect(positioner).toHaveAttribute("data-side", "top"));
+    // Floating UI positions the fixed layer with translate(x, y).
+    const offset = positioner.style.transform.match(/^translate\(([-.\d]+)px, ([-.\d]+)px\)$/);
+    expect(offset).not.toBeNull();
+    const left = Number(offset![1]), top = Number(offset![2]);
+    expect(top + positioner.offsetHeight).toBeLessThan(560);
+    expect(left).toBeGreaterThanOrEqual(8);
+    expect(left + positioner.offsetWidth).toBeLessThanOrEqual(992);
   });
 
   it("从顶栏移除已有侧栏和导航入口的操作，只显示当前会话工具", () => {
@@ -132,13 +144,13 @@ describe("TopbarActions", () => {
     fireEvent.keyDown(trigger, { key: "ArrowUp" });
     const menu = screen.getByRole("menu");
     const items = within(menu).getAllByRole("menuitem");
-    expect(items[items.length - 1]).toHaveFocus();
+    await waitFor(() => expect(items[items.length - 1]).toHaveFocus());
 
-    fireEvent.keyDown(menu, { key: "Home" });
-    expect(items[0]).toHaveFocus();
-    fireEvent.keyDown(menu, { key: "ArrowUp" });
-    expect(items[items.length - 1]).toHaveFocus();
-    fireEvent.keyDown(menu, { key: "Escape" });
+    fireEvent.keyDown(document.activeElement!, { key: "Home" });
+    await waitFor(() => expect(items[0]).toHaveFocus());
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    await waitFor(() => expect(items[items.length - 1]).toHaveFocus());
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
 
     expect(screen.queryByRole("menu")).toBeNull();
     await waitFor(() => expect(trigger).toHaveFocus());
@@ -181,8 +193,12 @@ describe("session menu migration", () => {
     select("从这里新建对话"); expect(onFork).toHaveBeenCalledOnce();
     view.rerender(<TopbarActions sessionId="scope-a" title="A" onRewind={onRewind} onFork={onFork} historyDisabled />);
     fireEvent.click(screen.getByRole("button", { name: "任务操作" }));
-    expect(screen.getByRole("menuitem", { name: "回溯…" })).toBeDisabled();
-    expect(screen.getByRole("menuitem", { name: "从这里新建对话" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "回溯…" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("menuitem", { name: "从这里新建对话" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByRole("menuitem", { name: "回溯…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "从这里新建对话" }));
+    expect(onRewind).toHaveBeenCalledOnce();
+    expect(onFork).toHaveBeenCalledOnce();
     view.rerender(<TopbarActions sessionId="scope-b" title="B" />);
     expect(screen.queryByRole("menu")).toBeNull();
   });

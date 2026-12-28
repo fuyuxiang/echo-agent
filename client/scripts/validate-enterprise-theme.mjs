@@ -15,7 +15,7 @@ const evidence = [], screenshots = [], errors = [];
 writeFileSync(join(output, "run.json"), JSON.stringify({
   startedAt: new Date().toISOString(), baseline, currentFixtures: true,
   revision: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-  workingDiffSha256: createHash("sha256").update(execFileSync("git", ["diff", "HEAD"])).digest("hex"),
+  workingDiffSha256: createHash("sha256").update(execFileSync("git", ["diff", "HEAD"], { maxBuffer: 32 * 1024 * 1024 })).digest("hex"),
   fontScale: "root = 16 * preference / 13", quick,
 }, null, 2));
 const servers = [];

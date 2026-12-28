@@ -1,3 +1,6 @@
+import { Textarea } from "@/components/ui/textarea";
+import { Button as MaiaButton } from "@/components/ui/button";
+import { InlineButton } from "@/components/Button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeftIcon } from "@/foundation/components/Icon/icons";
 import { mcpConfigPath, mcpConfigRead, mcpConfigSave } from "@/lib/agent-client";
@@ -116,7 +119,7 @@ export function McpConfigEditor({
                 <div key={i} className="mcp-code-ln">{i + 1}</div>
               ))}
             </div>
-            <textarea
+            <Textarea embedded
               ref={taRef}
               className="mcp-code-input"
               aria-label="MCP 配置内容"
@@ -133,13 +136,13 @@ export function McpConfigEditor({
       {dialog}
   </>;
   const actions = <>
-    {embedded ? <button type="button" className="capability-button" disabled={saving} onClick={doBack}>
+    {embedded ? <MaiaButton variant="secondary" type="button" className="capability-button" disabled={saving} onClick={doBack}>
       <ChevronLeftIcon size="sm" /><span>返回连接器列表</span>
-    </button> : <button type="button" className="um-btn um-btn--grey" onClick={doBack} disabled={saving}>取消</button>}
-    <button type="button" className={embedded ? "capability-button capability-button--primary" : "um-btn um-btn--primary"}
+    </MaiaButton> : <MaiaButton variant="secondary" type="button" className="um-btn um-btn--grey" onClick={doBack} disabled={saving}>取消</MaiaButton>}
+    <MaiaButton variant="default" type="button" className={embedded ? "capability-button capability-button--primary" : "um-btn um-btn--primary"}
       disabled={!hasChanges || saving || loading || Boolean(loadError)} onClick={() => void doSave()}>
       {saving ? "保存中…" : "保存"}
-    </button>
+    </MaiaButton>
   </>;
   if (embedded) return <CapabilityPage title="配置连接器" className="capability-page--connector-editor"
     description="保存后会立即应用到活动任务。" actions={actions}>
@@ -149,9 +152,9 @@ export function McpConfigEditor({
   return (
     <div className="mcp-editor">
       <div className="mcp-editor-head">
-        <button type="button" className="mcp-editor-back" disabled={saving} onClick={doBack}>
+        <InlineButton type="button" className="mcp-editor-back" disabled={saving} onClick={doBack}>
           <ChevronLeftIcon size="sm" /><span>返回 MCP 列表</span>
-        </button>
+        </InlineButton>
         <div className="mcp-editor-actions">{actions}</div>
       </div>
       {contentBody}

@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import type { KeyboardEvent } from "react";
 import type { WorkspaceView } from "@/lib/use-unified-tabs";
 
@@ -22,7 +23,7 @@ export function ViewSelector({ view, onChange, showPlan = true, showExecution = 
     onChange(available[next].value);
   };
   return <div className="workspace-task-tabs" role="tablist" aria-label="任务视图" onKeyDown={selectByKey}>
-    {available.map(item => <button type="button" role="tab" key={item.value} aria-selected={view === item.value}
-      tabIndex={view === item.value ? 0 : -1} onClick={() => onChange(item.value)}>{item.label}</button>)}
+    {available.map(item => <InlineButton type="button" role="tab" key={item.value} aria-selected={view === item.value}
+      tabIndex={view === item.value ? 0 : -1} onClick={() => onChange(item.value)}>{item.label}</InlineButton>)}
   </div>;
 }

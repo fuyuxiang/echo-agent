@@ -56,7 +56,9 @@ describe("ToolCallCard", () => {
     } };
     const { rerender } = render(<><ToolCallCard tc={tc} /><ToolCallDetailBody tc={tc} /></>);
     expect(screen.getByRole("status", { name: "资料读取进度" })).toHaveTextContent("已保存 2 份阶段记录");
-    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "12");
+    const progress = screen.getByRole("progressbar", { name: "比赛.xlsx 读取进度" });
+    expect(progress).toHaveAttribute("aria-valuenow", "12");
+    expect(progress).toHaveAttribute("aria-valuemax", "100");
     expect(screen.queryByText("已分析全部内容")).not.toBeInTheDocument();
     rerender(<ToolCallCard tc={tc} appearance="activity" activityLabel="比赛.xlsx" />);
     expect(screen.getByRole("button", { name: "read_file 比赛.xlsx · 已读取 12 / 100 段内容" })).toBeVisible();
@@ -70,7 +72,9 @@ describe("ToolCallCard", () => {
     } }} />);
     expect(screen.getByRole("status", { name: "资料读取进度" })).toHaveTextContent("已读取 1 / 5 页");
     expect(screen.getByText("本次范围：第 1 页")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "1");
+    const progress = screen.getByRole("progressbar", { name: "扫描.pdf 读取进度" });
+    expect(progress).toHaveAttribute("aria-valuenow", "1");
+    expect(progress).toHaveAttribute("aria-valuemax", "5");
     fireEvent.click(screen.getByRole("button", { name: "查看阶段记录" }));
     expect(onOpenPath).toHaveBeenCalledWith("/tmp/session/findings.md");
   });

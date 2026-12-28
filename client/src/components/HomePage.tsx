@@ -1,3 +1,4 @@
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useModalPresence } from "@/lib/use-modal-focus";
 import { AttachmentList } from "./AttachmentList";
@@ -151,9 +152,9 @@ export function HomePage({
       hidden={Boolean(pendingTask)}
       beforeComposer={hasDraft && pendingExpert?.quickPrompt && <div className="home__expert-example">
         <p>{pendingExpert.quickPrompt}</p>
-        <button type="button" className="capability-button" disabled={creatingSession} onClick={insertExpertExample}>
+        <MaiaButton variant="secondary" type="button" className="capability-button" disabled={creatingSession} onClick={insertExpertExample}>
           添加示例到草稿
-        </button>
+        </MaiaButton>
       </div>}
       streaming={streaming}
       disabled={creatingSession}

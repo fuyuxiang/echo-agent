@@ -1,3 +1,6 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/Select";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -126,12 +129,12 @@ export function ProjectAutomationsDialog({ project, seed, data, models, defaultM
     if (editing) requestConfirmation({ title: "舍弃定时工作草稿？", description: "关闭后将丢失本次修改。", confirmLabel: "舍弃", action: onClose }); else onClose();
   };
   return <><TaskDrawer title="项目定时工作" onClose={close}><p className="project-workspace-hint">「{project.name}」在本机定时执行，需保持客户端运行。新建计划的成果保留在任务工作目录，需手动发布到项目。</p>
-    {data.loading && <p role="status">正在读取定时工作…</p>}{data.error && <p role="alert">{data.error}<button className="pd-btn" onClick={() => void data.refresh()}>重试</button></p>}
-    {!editing ? <><button className="pd-btn" onClick={() => edit()}><Plus size={15} />新建定时工作</button>{data.automations.map(a => <article className="project-automation-row" key={a.id}><CalendarClock size={18} /><div><strong>{a.name}</strong><small>{describeSchedule(a)} · {a.status === "ACTIVE" ? "已启用" : "已暂停"}</small>
+    {data.loading && <p role="status">正在读取定时工作…</p>}{data.error && <p role="alert">{data.error}<InlineButton className="pd-btn" onClick={() => void data.refresh()}>重试</InlineButton></p>}
+    {!editing ? <><InlineButton className="pd-btn" onClick={() => edit()}><Plus size={15} />新建定时工作</InlineButton>{data.automations.map(a => <article className="project-automation-row" key={a.id}><CalendarClock size={18} /><div><strong>{a.name}</strong><small>{describeSchedule(a)} · {a.status === "ACTIVE" ? "已启用" : "已暂停"}</small>
         {a.nextRunAt && a.status === "ACTIVE" && <small>下次执行 · {new Date(a.nextRunAt).toLocaleString()}</small>}
         <small>{a.projectWeeklyReport ? "读取本机周报记录" : a.cwds.join("、") || "默认任务目录"}</small>
-        </div><button className="pd-btn" disabled={busy} onClick={() => edit(a)}>编辑</button><button className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsSetStatus(a.id, a.status === "ACTIVE" ? "PAUSED" : "ACTIVE"); })}>{a.status === "ACTIVE" ? <Pause size={14} /> : <Play size={14} />}{a.status === "ACTIVE" ? "暂停" : "启用"}</button><button className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsRun(a.id); })}>立即运行</button><button className="pd-btn pd-btn--ghost" aria-label={`删除定时工作 ${a.name}`} disabled={busy} onClick={() => requestConfirmation({ title: `删除「${a.name}」？`, description: "删除后不再自动运行，已有记录和文件保留。", confirmLabel: "删除", danger: true, action: () => run(() => automationsDelete(a.id)) })}><Trash2 size={14} /></button></article>)}
-      <h4>最近执行</h4>{!data.records.length && <p className="project-workspace-hint">尚无执行记录。</p>}{data.records.slice(0, 10).map(r => <div className="project-automation-record" key={r.id}><span>{r.automationName}<small>{new Date(r.startedAt).toLocaleString()} · {({ queued: "排队中", running: "执行中", success: "本轮已结束", failed: "失败", stopped: "已停止", interrupted: "已中断" } as Record<string, string>)[r.status] ?? r.status}</small>{r.error && <small role="alert">{r.error}</small>}</span>{r.sessionId && onOpenSession && <button className="pd-btn" onClick={() => onOpenSession(r.sessionId!, r.cwd)}>打开任务</button>}</div>)}</> : <div className="project-settings-fields">
+        </div><InlineButton className="pd-btn" disabled={busy} onClick={() => edit(a)}>编辑</InlineButton><InlineButton className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsSetStatus(a.id, a.status === "ACTIVE" ? "PAUSED" : "ACTIVE"); })}>{a.status === "ACTIVE" ? <Pause size={14} /> : <Play size={14} />}{a.status === "ACTIVE" ? "暂停" : "启用"}</InlineButton><InlineButton className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsRun(a.id); })}>立即运行</InlineButton><InlineButton className="pd-btn pd-btn--ghost" aria-label={`删除定时工作 ${a.name}`} disabled={busy} onClick={() => requestConfirmation({ title: `删除「${a.name}」？`, description: "删除后不再自动运行，已有记录和文件保留。", confirmLabel: "删除", danger: true, action: () => run(() => automationsDelete(a.id)) })}><Trash2 size={14} /></InlineButton></article>)}
+      <h4>最近执行</h4>{!data.records.length && <p className="project-workspace-hint">尚无执行记录。</p>}{data.records.slice(0, 10).map(r => <div className="project-automation-record" key={r.id}><span>{r.automationName}<small>{new Date(r.startedAt).toLocaleString()} · {({ queued: "排队中", running: "执行中", success: "本轮已结束", failed: "失败", stopped: "已停止", interrupted: "已中断" } as Record<string, string>)[r.status] ?? r.status}</small>{r.error && <small role="alert">{r.error}</small>}</span>{r.sessionId && onOpenSession && <InlineButton className="pd-btn" onClick={() => onOpenSession(r.sessionId!, r.cwd)}>打开任务</InlineButton>}</div>)}</> : <div className="project-settings-fields">
       <label className="project-settings-field">工作类型
         <Select value={weeklyReport ? "report" : "custom"} onChange={event => {
           setWeeklyReport(event.target.value === "report");
@@ -147,10 +150,10 @@ export function ProjectAutomationsDialog({ project, seed, data, models, defaultM
       )}
       <p className="project-workspace-hint">{original ? "本机计划" : "由你创建，使用当前桌面账户执行"} · {weeklyReport ? "仅使用项目周报上下文" : "按所选目录和已有权限执行，讨论附件不会自动加入"} · 成果保留在本机，发布需另行确认</p>
       <label className="project-settings-field">名称
-        <input value={name} maxLength={100} onChange={e => setName(e.target.value)} />
+        <Input embedded value={name} maxLength={100} onChange={e => setName(e.target.value)} />
       </label>
       <label className="project-settings-field">{weeklyReport ? "周报撰写要求" : "执行内容"}
-        <textarea rows={4} value={prompt} onChange={e => setPrompt(e.target.value)} />
+        <Textarea embedded rows={4} value={prompt} onChange={e => setPrompt(e.target.value)} />
       </label>
       {canEditWeeklySchedule ? <div className="project-task-actions">
         <label>重复<Select value={day} onChange={e => setDay(e.target.value)}>
@@ -162,7 +165,7 @@ export function ProjectAutomationsDialog({ project, seed, data, models, defaultM
         {day === "MONTHLY" && <label>日期<Select value={String(monthDay)} onChange={e => setMonthDay(Number(e.target.value))}>
           {Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1} 日</option>)}
         </Select></label>}
-        <label>时间<input type="time" value={time} onChange={e => setTime(e.target.value)} /></label>
+        <label>时间<Input embedded type="time" value={time} onChange={e => setTime(e.target.value)} /></label>
       </div> : original && <div className="project-settings-field">执行计划
         <span>{describeSchedule(original)}</span>
         <small className="project-workspace-hint">可在「定时任务」中调整此计划。</small>
@@ -173,16 +176,16 @@ export function ProjectAutomationsDialog({ project, seed, data, models, defaultM
       </Select></label>
       {!weeklyReport && <>
         <div className="project-settings-field">工作目录<span>{cwd || "默认工作目录"}</span>
-          <button className="pd-btn" disabled={busy} onClick={() => void run(async () => {
+          <InlineButton className="pd-btn" disabled={busy} onClick={() => void run(async () => {
             const selected = await filesystemPickDirectory();
             if (selected) setCwd(selected);
-          })}>选择文件夹</button>
+          })}>选择文件夹</InlineButton>
         </div>
         <AdditionalAutomationDirectories paths={additionalCwds} disabled={busy} onRemove={index => setAdditionalCwds(paths => paths.filter((_, i) => i !== index))} />
       </>}
       <div className="project-task-actions">
-        <button className="pd-btn" disabled={busy} onClick={() => setEditing(undefined)}>取消编辑</button>
-        <button className="pd-btn pd-btn--primary" disabled={busy} onClick={() => void save()}>{busy ? "保存中…" : "保存定时工作"}</button>
+        <InlineButton className="pd-btn" disabled={busy} onClick={() => setEditing(undefined)}>取消编辑</InlineButton>
+        <InlineButton className="pd-btn pd-btn--primary" disabled={busy} onClick={() => void save()}>{busy ? "保存中…" : "保存定时工作"}</InlineButton>
       </div>
     </div>}
     {error && <p role="alert" className="project-inline-error">{error}</p>}

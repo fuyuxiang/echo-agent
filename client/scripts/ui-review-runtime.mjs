@@ -10,6 +10,11 @@ export { reviewChromium } from "./ui-review-tools.mjs";
 // dialog halfway through an acceptance action. Application code is never
 // prebundled here, so HEAD source/CSS isolation remains intact.
 const reviewDependencies = [
+  "cn", "class-variance-authority", "@base-ui/react/button", "@base-ui/react/dialog",
+  "@base-ui/react/switch", "@base-ui/react/input",
+  "@base-ui/react/select", "@base-ui/react/slider", "@base-ui/react/toggle", "@base-ui/react/toggle-group",
+  "@base-ui/react/checkbox", "@base-ui/react/collapsible", "@base-ui/react/menu",
+  "@base-ui/react/popover", "@base-ui/react/progress", "@base-ui/react/merge-props", "@base-ui/react/use-render",
   "react", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-dom/client", "react-dom/server",
   "zustand", "lucide-react", "@tauri-apps/api/core", "@tauri-apps/api/event", "@tauri-apps/api/window",
   "@tauri-apps/api/webview", "@tauri-apps/plugin-dialog", "qrcode", "react-markdown", "remark-gfm",

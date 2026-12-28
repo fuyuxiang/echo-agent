@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { assistantSendArtifact } from "@/lib/assistant-client";
 import { MAX_ZIP_INPUT_BYTES } from "@/lib/zip-reader";
 import { artifactFileKey, sessionPlanOwner } from "@/lib/artifact-file-key";
@@ -38,7 +40,7 @@ import { shallow } from "zustand/shallow";
 import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { ArtifactTabsBar } from "./workspace-panel/ArtifactTabsBar";
 import { FileTreeView } from "./workspace-panel/FileTreeView";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 import { ArrowLeft, ChevronRight, MessageCircle, Settings2, FolderOpen, ExternalLink, Copy, RotateCw, Plus, MessageSquarePlus, MessagesSquare, PanelRightClose, Save, Send, Square, Wrench } from "lucide-react";
 import { BrowserPreview, type BrowserArtifactEditContext, type BrowserOpenRequest, type BrowserTabAction, type BrowserTabState } from "./BrowserPreview";
 import { WorkspaceStart } from "./workspace-panel/WorkspaceStart";
@@ -844,12 +846,12 @@ export function ToolSidePanel({
   const canAdjustFileList = listView && view === "fileTree" && availablePanelWidth >= MIN_MAIN_WIDTH + renderedNavWidth + NAV_SASH_WIDTH;
   const fileListLayout = canAdjustFileList && <ActionMenu label="文件列表布局" menuLabel="文件列表布局" trigger={<Settings2 size={16} />}>
     {({ close }) => <>
-      <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { handlePinnedToggle(); close(true); }}>{pinned ? <EchoUnpinIcon size="sm" /> : <EchoPinIcon size="sm" />}{pinned ? "取消钉住" : "钉住列表"}</button>
-      {!pinned && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+      <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { handlePinnedToggle(); close(true); }}>{pinned ? <EchoUnpinIcon size="sm" /> : <EchoPinIcon size="sm" />}{pinned ? "取消钉住" : "钉住列表"}</ActionMenuItem>
+      {!pinned && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
         if (!navCollapsed && !selectedFilePath) return;
         setNavCollapsed(value => !value);
         close();
-      }} disabled={!navCollapsed && !selectedFilePath}>{navCollapsed ? "展开列表" : "收起列表"}</button>}
+      }} disabled={!navCollapsed && !selectedFilePath}>{navCollapsed ? "展开列表" : "收起列表"}</ActionMenuItem>}
     </>}
   </ActionMenu>;
   const openNewTab = () => {
@@ -878,36 +880,36 @@ export function ToolSidePanel({
     <div className="task-details__shell">
       <header className={"tool-side-panel__header" + (expandedView ? " tool-side-panel__header--expanded" : "")} data-tauri-drag-region={fullView ? "" : undefined}>
         {expandedView && <div className="tool-side-panel__conversation">
-          <button type="button" className="tool-side-panel__conversation-title" aria-label={`${sessionTitle}，返回主会话`}
+          <InlineButton type="button" className="tool-side-panel__conversation-title" aria-label={`${sessionTitle}，返回主会话`}
             data-tip={`${sessionTitle} · 返回主会话`} onClick={returnToChat}>
             <MessageCircle size={16} aria-hidden="true" />
             <span>{sessionTitle}</span>
-          </button>
-          <button type="button" className="tool-side-panel__icon-btn tool-side-panel__restore-split"
+          </InlineButton>
+          <InlineButton type="button" className="tool-side-panel__icon-btn tool-side-panel__restore-split"
             aria-label="恢复分屏视图" data-tip="恢复分屏视图" onClick={restoreSplitView}>
             <ChevronRight size={16} aria-hidden="true" />
-          </button>
+          </InlineButton>
         </div>}
-        {(onBack || listView && !showList && !split) && <button type="button" className="tool-side-panel__icon-btn" onClick={navigateBack} aria-label={backLabel} title={backLabel}><ArrowLeft size={16} /></button>}
+        {(onBack || listView && !showList && !split) && <InlineButton type="button" className="tool-side-panel__icon-btn" onClick={navigateBack} aria-label={backLabel} title={backLabel}><ArrowLeft size={16} /></InlineButton>}
         <ArtifactTabsBar tabs={visibleTabs} activeTabId={activeTabId} fixedTabId={currentSurface?.id}
           onCloseFixedTab={currentSurface ? closeEmptyWorkspace : undefined}
           onSelect={pickTab} onClose={closeTab} onReorder={contentTabs.length > 1 ? reorderTabs : undefined} />
-        <button type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={openNewTab}><Plus size={17} /></button>
+        <InlineButton type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={openNewTab}><Plus size={17} /></InlineButton>
         <div className="tool-side-panel__actions">
           {view === "terminal" && <div className="workspace-terminal__header-actions" ref={setTerminalToolbar} />}
-          {fullView && onStopMainTask && <button type="button" className="tool-side-panel__icon-btn tool-side-panel__icon-btn--stop"
+          {fullView && onStopMainTask && <InlineButton type="button" className="tool-side-panel__icon-btn tool-side-panel__icon-btn--stop"
             disabled={stopMainTaskDisabled} onClick={onStopMainTask} aria-label="停止主任务" title="停止主任务并保留会话记录">
             <Square size={14} fill="currentColor" aria-hidden="true" />
-          </button>}
-          {canSplit && <button type="button" ref={viewModeButtonRef}
+          </InlineButton>}
+          {canSplit && <InlineButton type="button" ref={viewModeButtonRef}
             className={"tool-side-panel__icon-btn" + (expandedView ? " tool-side-panel__exit tool-side-panel__exit--expanded" : "")}
             disabled={approvalPending} onClick={expandedView ? restoreSplitView : () => setMaximized(true)}
             aria-label={expandedView ? "退出全屏视图" : "铺满工作区"}
             data-tip={expandedView ? undefined : "铺满工作区"}>
             {expandedView ? <><RestoreIcon size="sm" />退出全屏视图</> : <MaximizeIcon size="sm" />}
-          </button>}
-          {!expandedView && <button type="button" className="tool-side-panel__icon-btn tool-side-panel__exit"
-            onClick={returnToChat} aria-label="收起工作区" title="收起工作区"><PanelRightClose size={16} aria-hidden="true" /></button>}
+          </InlineButton>}
+          {!expandedView && <InlineButton type="button" className="tool-side-panel__icon-btn tool-side-panel__exit"
+            onClick={returnToChat} aria-label="收起工作区" title="收起工作区"><PanelRightClose size={16} aria-hidden="true" /></InlineButton>}
         </div>
       </header>
       {!showToolDetail && <ViewSelector view={view} onChange={handleViewChange} />}
@@ -930,8 +932,8 @@ export function ToolSidePanel({
           value.bodyScroll = {...value.bodyScroll, [view]:e.currentTarget.scrollTop};
           saveReadingPosition();
         }} className={"tool-side-panel__body task-details__body" + (view === "browser" && !showToolDetail ? " task-details__body--browser" : "") + (view === "sideChat" && !showToolDetail ? " task-details__body--side-chat" : "") + (view === "terminal" && !showToolDetail ? " task-details__body--terminal" : "")}>
-          {navCollapsed && !showList && canAdjustFileList && <button type="button" className="btn btn--ghost"
-            onClick={() => setNavCollapsed(false)}>展开文件列表</button>}
+          {navCollapsed && !showList && canAdjustFileList && <MaiaButton variant="ghost" type="button" className="btn btn--ghost"
+            onClick={() => setNavCollapsed(false)}>展开文件列表</MaiaButton>}
           {view === "start" && !showToolDetail && <WorkspaceStart key={launcherRevision} cwd={workspaceAvailable ? cwd : undefined}
             onView={next => {
               if (next === "fileTree") setSelectedFilePath(undefined);
@@ -954,8 +956,8 @@ export function ToolSidePanel({
               onReferenceReply={onReferenceReply && (text => { revealChat(); onReferenceReply(text); })} />}
           </div>}
           {changesView && gitAvailable && workspaceAvailable && <div className="workspace-task-tabs" role="group" aria-label="变更范围">
-            <button type="button" aria-pressed={!showGit} onClick={() => setChangeScope("task")}>本任务</button>
-            <button type="button" aria-pressed={showGit} onClick={() => setChangeScope("git")}>Git 工作区</button>
+            <InlineButton type="button" aria-pressed={!showGit} onClick={() => setChangeScope("task")}>本任务</InlineButton>
+            <InlineButton type="button" aria-pressed={showGit} onClick={() => setChangeScope("git")}>Git 工作区</InlineButton>
           </div>}
           <div hidden={!runtimeView || showToolDetail || changesView && showGit}>{details?.(useContextInChat)}</div>
           {changesView && workspaceAvailable && cwd && <WorkspaceGit key={owner} sessionId={sessionId} owner={owner}
@@ -972,7 +974,7 @@ export function ToolSidePanel({
             agentWorking={automationStatus?.sessionId === sessionId && computerTaskRunning(automationStatus)} />
             {dormantSelection && browserState?.activeId == null && <div className="workspace-browser-restore">
               {dormantSelection.path && workspaceWaiting}
-              <button type="button" className="btn btn--ghost" disabled={Boolean(pendingLocalPage)} onClick={() => restorePage(dormantSelection)}>重新打开网页</button>
+              <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={Boolean(pendingLocalPage)} onClick={() => restorePage(dormantSelection)}>重新打开网页</MaiaButton>
             </div>}
           </div>}
           {showToolDetail && (toolCall ? <ToolCallDetailBody tc={toolCall} executionEnded={toolMessage ? !toolMessageActive : false} executionState={toolState}
@@ -1065,7 +1067,7 @@ function ArtifactsNavList({
     <ul className="artifacts-list">
       {artifacts.map((a) => (
         <li key={a.id} className="artifacts-list__item">
-          <button
+          <InlineButton
             type="button"
             className={
               "artifacts-list__main" +
@@ -1077,7 +1079,7 @@ function ArtifactsNavList({
             <span className="artifacts-list__name">{basename(a.path)}</span>
             {(names.get(basename(a.path)) ?? 0) > 1 && <span className="artifacts-list__path">{a.path}</span>}
             {a.status === "failed" && <span className="artifacts-list__meta">生成失败</span>}
-          </button>
+          </InlineButton>
         </li>
       ))}
     </ul>
@@ -1100,7 +1102,7 @@ function ChangesNavList({
     <ul className="artifacts-list">
       {changes.map((f) => (
         <li key={f.path} className="artifacts-list__item">
-          <button
+          <InlineButton
             type="button"
             className={
               "artifacts-list__main" +
@@ -1115,7 +1117,7 @@ function ChangesNavList({
               {f.approximate && "约 "}
               +{f.added} / -{f.removed}
             </span>
-          </button>
+          </InlineButton>
         </li>
       ))}
     </ul>
@@ -1399,25 +1401,25 @@ function ArtifactFilePreview({
         <div className="file-preview__err file-preview__err--authorization" role="alert">
           <p>该成果位于当前工作区之外。为保护本地文件，需要你确认授权后才能预览或打开。</p>
           <p className="file-preview__detail">{state.message}</p>
-          <button
+          <InlineButton
             type="button"
             className="file-preview__open"
             onClick={() => void authorize()}
             disabled={authorizing}
           >
             {authorizing ? "等待选择…" : "选择该文件并授权预览"}
-          </button>
+          </InlineButton>
         </div>
       )}
       {state.type === "error" && (
         <div className="file-preview__err" role="alert">
           <p>无法在面板内预览：{state.message}</p>
           {state.canOpen ? (
-            <button type="button" className="file-preview__open" disabled={opening} onClick={() => void openWithSystem()}>
+            <InlineButton type="button" className="file-preview__open" disabled={opening} onClick={() => void openWithSystem()}>
               {opening ? "正在打开…" : "用系统应用打开"}
-            </button>
+            </InlineButton>
           ) : state.unavailable && (
-            <button type="button" className="file-preview__open" onClick={reloadPreview}>重新读取文件</button>
+            <InlineButton type="button" className="file-preview__open" onClick={reloadPreview}>重新读取文件</InlineButton>
           )}
         </div>
       )}

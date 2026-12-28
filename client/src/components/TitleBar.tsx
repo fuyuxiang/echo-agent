@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useState, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChevronDownIcon, XCloseIcon } from "@/foundation/components/Icon/icons";
@@ -252,7 +253,7 @@ export function TitleBar({
     <div className={windows ? "titlebar titlebar--windows" : "titlebar"} data-tauri-drag-region>
       <div className="titlebar__menus" data-tauri-drag-region>
         {!windows && (
-          <button
+          <InlineButton
             className="titlebar__brand"
             onClick={() => onShowAbout?.()}
             aria-label="EchoPilot"
@@ -266,11 +267,11 @@ export function TitleBar({
               className="titlebar__brand-logo"
             />
             <span>EchoPilot</span>
-          </button>
+          </InlineButton>
         )}
         {Object.entries(windows ? WINDOWS_MENUS : MENUS).map(([name, items]) => (
           <div key={name} className="titlebar__menu-wrap">
-            <button
+            <InlineButton
               ref={(element) => {
                 menuButtonRefs.current[name] = element;
               }}
@@ -293,7 +294,7 @@ export function TitleBar({
             >
               {name}
               {windows && <ChevronDownIcon size="sm" />}
-            </button>
+            </InlineButton>
             {openMenu === name && (
               <>
                 <div
@@ -314,7 +315,7 @@ export function TitleBar({
                   )}
                 >
                   {items.map((item) => (
-                    <button
+                    <InlineButton
                       key={item.label}
                       type="button"
                       role="menuitem"
@@ -322,7 +323,7 @@ export function TitleBar({
                       onClick={() => runItem(item)}
                     >
                       {item.label}
-                    </button>
+                    </InlineButton>
                   ))}
                 </div>
               </>
@@ -336,27 +337,27 @@ export function TitleBar({
 
       {/* 窗口控制按钮 */}
       <div className="titlebar__controls">
-        <button
+        <InlineButton
           className="titlebar__control titlebar__control--minimize"
           onClick={() => win("minimize")}
           title="最小化"
         >
           <MinimizeIcon />
-        </button>
-        <button
+        </InlineButton>
+        <InlineButton
           className="titlebar__control titlebar__control--maximize"
           onClick={() => win("maximize")}
           title={isMaximized ? "还原" : "最大化"}
         >
           <MaximizeIcon isMaximized={isMaximized} />
-        </button>
-        <button
+        </InlineButton>
+        <InlineButton
           className="titlebar__control titlebar__control--close"
           onClick={() => win("close")}
           title="关闭窗口"
         >
           <XCloseIcon size="sm" />
-        </button>
+        </InlineButton>
       </div>
     </div>
   );

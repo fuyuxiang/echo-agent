@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Progress } from "@/components/ui/progress";
 import { toolExecutionState, type ToolExecutionState } from "@/lib/tool-execution-state";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
@@ -69,7 +71,7 @@ export function ToolCallCard({ tc, onOpen, executionEnded = false,
   };
   const chevron = activityDisclosure && <ChevronDown className="toolcall__activity-chevron" size={13} aria-hidden="true" />;
   if (isSilentOrganizationSkip(tc)) return (
-    <button type="button" className={`toolcall toolcall--compact${isActivity ? " toolcall--activity" : ""}`}
+    <InlineButton type="button" className={`toolcall toolcall--compact${isActivity ? " toolcall--activity" : ""}`}
       data-tool-call-id={tc.toolCallId} onClick={() => onOpen?.(tc)}
       {...disclosure}
       title={isActivity ? "本轮未使用组织知识，点击查看原因" : "本轮组织知识检索不可用，回答未包含该来源。点击查看原因；可在组织页面重新连接。"}>
@@ -77,7 +79,7 @@ export function ToolCallCard({ tc, onOpen, executionEnded = false,
         : <span className="toolcall__kind">知识来源</span>}
       <span className="toolcall__title">{isActivity ? "本轮未使用组织知识" : "本轮未使用组织知识 · 查看原因"}</span>
       {chevron}
-    </button>
+    </InlineButton>
   );
 
   const { state, label: statusLabel } = executionState ?? toolExecutionState(tc, executionEnded);
@@ -122,7 +124,7 @@ export function ToolCallCard({ tc, onOpen, executionEnded = false,
   const detailTitle = isActivity || renderer === "browser" ? accessibleTitle : officeTool ? officeTitle : tc.title;
 
   return (
-    <button
+    <InlineButton
       type="button"
       className={`toolcall toolcall--compact ${isActivity ? "toolcall--activity" : statusCls}`}
       data-tool-call-id={tc.toolCallId}
@@ -144,7 +146,7 @@ export function ToolCallCard({ tc, onOpen, executionEnded = false,
         <span className={"toolcall__status-mark toolcall__status-mark--" + state} aria-hidden="true">
           {statusMark}
         </span>}
-    </button>
+    </InlineButton>
   );
 }
 
@@ -265,14 +267,14 @@ export function ToolCallDetailBody({
         <div className="document-read-progress" role="status" aria-label="资料读取进度">
           <span>{documentProgressLabel(tc.documentProgress)}</span>
           {tc.documentProgress.scope && <span>本次范围：{tc.documentProgress.scope}</span>}
-          <progress aria-label={`${tc.documentProgress.source} 读取进度`}
-            value={tc.documentProgress.readPages ?? tc.documentProgress.readRecords}
+          <Progress aria-label={`${tc.documentProgress.source} 读取进度`}
+            value={tc.documentProgress.readPages ?? tc.documentProgress.readRecords ?? null}
             max={Math.max(1, tc.documentProgress.totalPages ?? tc.documentProgress.totalRecords)} />
           <span>{tc.documentProgress.complete ? "已读取全部内容" : "已读取部分内容"}
             {tc.documentProgress.checkpointCount > 0 ? ` · 已保存 ${tc.documentProgress.checkpointCount} 份阶段记录` : ""}</span>
-          {tc.documentProgress.checkpointPath && onOpenPath && <button type="button"
+          {tc.documentProgress.checkpointPath && onOpenPath && <InlineButton type="button"
             className="document-read-progress__findings"
-            onClick={() => onOpenPath(tc.documentProgress!.checkpointPath!)}>查看阶段记录</button>}
+            onClick={() => onOpenPath(tc.documentProgress!.checkpointPath!)}>查看阶段记录</InlineButton>}
         </div>
       )}
 
@@ -281,11 +283,11 @@ export function ToolCallDetailBody({
           {officeReceipt.editableSourceWarning
             ? <p className="tool-detail__document-warning">{officeReceipt.editableSourceWarning}</p>
             : <p>已生成 {officeReceipt.format.toUpperCase()} 文件</p>}
-          <button type="button" className="diff__path diff__path--clickable"
+          <InlineButton type="button" className="diff__path diff__path--clickable"
             onClick={() => onOpenPath?.(officeReceipt.path)}
             title={`打开：${officeReceipt.path}`}>
             {officeReceipt.path}
-          </button>
+          </InlineButton>
         </div>
       )}
 
@@ -526,14 +528,14 @@ function OrganizationKnowledgeResult({ value, accountId }: { value: Record<strin
       return <article key={String(memory.id ?? index)}><header><span>{memoryKindName(memory.kind)}</span>{memory.stale === true && <em>已过期</em>}</header><p>{String(memory.content ?? "")}</p>{typeof memory.rationale === "string" && memory.rationale && <small>{memory.rationale}</small>}</article>;
     })}</div>}
     {displayEvidence.length > 0 && <div className="org-tool-result__section"><strong>文档依据</strong>{displayEvidence.map(({ source, citation, docId, id, page }, index) => {
-      return <article key={id}><header><span>{String(source.docTitle ?? source.title ?? source.doc ?? `依据 ${index + 1}`)}</span>{(source.stale === true) && <em>可能过时</em>}</header><small>{String(citation.heading ?? source.heading ?? "")}{citation.page != null || source.page != null ? ` · 第 ${String(citation.page ?? source.page)} 页` : ""}</small><p>{clipEvidence(String(source.text ?? source.quote ?? ""))}</p>{canUseActions && docId && <button type="button" className="org-tool-result__source-button" disabled={loadingCitation === id} onClick={() => void openEvidence(docId, id, page)}>{loadingCitation === id ? "正在读取…" : preview?.id === id ? "收起原文" : "查看原文"}</button>}{canUseActions && preview?.id === id && <pre className="org-tool-result__source-preview">{preview.text}</pre>}</article>;
+      return <article key={id}><header><span>{String(source.docTitle ?? source.title ?? source.doc ?? `依据 ${index + 1}`)}</span>{(source.stale === true) && <em>可能过时</em>}</header><small>{String(citation.heading ?? source.heading ?? "")}{citation.page != null || source.page != null ? ` · 第 ${String(citation.page ?? source.page)} 页` : ""}</small><p>{clipEvidence(String(source.text ?? source.quote ?? ""))}</p>{canUseActions && docId && <InlineButton type="button" className="org-tool-result__source-button" disabled={loadingCitation === id} onClick={() => void openEvidence(docId, id, page)}>{loadingCitation === id ? "正在读取…" : preview?.id === id ? "收起原文" : "查看原文"}</InlineButton>}{canUseActions && preview?.id === id && <pre className="org-tool-result__source-preview">{preview.text}</pre>}</article>;
     })}</div>}
     {!canUseActions && (hasCitationAction || hasFeedbackAction) && <p className="tool-detail__empty" role="note">{!accountId
       ? `这条历史记录缺少来源账号。重新查询后可${accountAction}。`
       : session?.loggedIn
         ? `切换回生成此结果的组织账号，即可${accountAction}。`
         : `登录生成此结果的组织账号，即可${accountAction}。`}</p>}
-    {canUseActions && qaEventId && <div className="org-tool-result__feedback" aria-label="组织知识回答反馈" aria-busy={feedback === "sending"}>{feedback === "sent" ? <span role="status">感谢反馈，已记录</span> : <><span>{feedback === "sending" ? "正在提交反馈…" : "这些组织知识有帮助吗？"}</span><button type="button" disabled={feedback === "sending"} onClick={() => void sendFeedback("helpful")}>有帮助</button><button type="button" disabled={feedback === "sending"} onClick={() => void sendFeedback("not_helpful")}>没帮助</button><button type="button" disabled={feedback === "sending"} onClick={() => void sendFeedback("wrong")}>引用有误</button></>}</div>}
+    {canUseActions && qaEventId && <div className="org-tool-result__feedback" aria-label="组织知识回答反馈" aria-busy={feedback === "sending"}>{feedback === "sent" ? <span role="status">感谢反馈，已记录</span> : <><span>{feedback === "sending" ? "正在提交反馈…" : "这些组织知识有帮助吗？"}</span><InlineButton type="button" disabled={feedback === "sending"} onClick={() => void sendFeedback("helpful")}>有帮助</InlineButton><InlineButton type="button" disabled={feedback === "sending"} onClick={() => void sendFeedback("not_helpful")}>没帮助</InlineButton><InlineButton type="button" disabled={feedback === "sending"} onClick={() => void sendFeedback("wrong")}>引用有误</InlineButton></>}</div>}
     {interactionError && <div className="org-tool-result__error" role="alert">{interactionError}</div>}
   </div>;
 }
@@ -572,7 +574,7 @@ function PersonalKnowledgeResult({
           ? `第 ${startLine} 行`
           : `第 ${startLine}–${endLine} 行`
         : "";
-      return <button
+      return <InlineButton
         key={path || `${title}-${index}`}
         type="button"
         className="personal-kb-tool-result__item"
@@ -584,11 +586,11 @@ function PersonalKnowledgeResult({
         {(sourceLabel || location) && <small>{[sourceLabel, location].filter(Boolean).join(" · ")}</small>}
         {snippet && <span>{snippet}</span>}
         {path && <small>{path}</small>}
-      </button>;
+      </InlineButton>;
     })}
     {value._displayTruncated === true && <p role="note">结果较长，当前展示部分内容；可打开源文件，或缩小查询范围后重试。</p>}
     {fetchedPath && (onOpenPath
-      ? <button type="button" className="personal-kb-tool-result__item" onClick={() => onOpenPath(fetchedPath)}><strong>打开源文件</strong><small>{fetchedPath}</small></button>
+      ? <InlineButton type="button" className="personal-kb-tool-result__item" onClick={() => onOpenPath(fetchedPath)}><strong>打开源文件</strong><small>{fetchedPath}</small></InlineButton>
       : <div className="personal-kb-tool-result__path">{fetchedPath}</div>)}
     {fetchedText && <pre className="toolcall__text">{fetchedText}</pre>}
   </div>;
@@ -663,14 +665,14 @@ function DiffView({
   const summary = summarizeDiff(lines);
 
   const pathEl = path ? (
-    <button
+    <InlineButton
       type="button"
       className="diff__path diff__path--clickable"
       onClick={() => onOpenPath?.(path)}
       title={`打开：${path}`}
     >
       {path}
-    </button>
+    </InlineButton>
   ) : (
     <div className="diff__path">(unknown path)</div>
   );

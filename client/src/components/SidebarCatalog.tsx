@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
@@ -169,14 +170,14 @@ function SidebarCatalogMore({ section, catalog }: {
   const expanded = catalog.expandedSections[section];
   const label = expanded ? `收起更多${sectionNames[section]}`
     : `查看更多${sectionNames[section]}（${preview.remaining}）`;
-  return <button type="button" className="sidebar__catalog-more"
+  return <InlineButton type="button" className="sidebar__catalog-more"
     aria-controls={listIds[section]} aria-expanded={expanded} aria-label={label} title={label}
     onClick={() => {
       catalog.reveal.current = expanded ? null : { section, index: preview.visible };
       catalog.setSectionExpanded(section, !expanded);
     }}>
     {expanded ? "收起" : `查看更多（${preview.remaining}）`}
-  </button>;
+  </InlineButton>;
 }
 
 export function SidebarCatalogList({ section, catalog, label, className = "", alwaysExpanded = false, children }: {

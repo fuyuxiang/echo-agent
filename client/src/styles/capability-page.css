@@ -70,9 +70,6 @@
 .capability-page .colleagues-panel { padding: 0; }
 .capability-page .sk-inst-info { min-width: 0; }
 .capability-page .sk-toggle { position: relative; }
-:is(.capability-page, .capability-skill-dialog) .sk-toggle input { display: block; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; z-index: 1; }
-:is(.capability-page, .capability-skill-dialog) .sk-toggle input:focus-visible + .sk-toggle-track { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: 3px; }
-.capability-page .sk-toggle:has(input:disabled) { cursor: not-allowed; }
 .capability-page .sk-card-name, .capability-page .sk-card-desc { overflow-wrap: anywhere; }
 .capability-page .mcp-list { flex: none; overflow: visible; min-width: 0; margin: 0; padding: 0; }
 .capability-page .mcp-item { min-width: 0; }

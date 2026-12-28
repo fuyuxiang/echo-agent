@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input";
 import { useContext, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { SearchIcon, XCloseIcon } from "@/foundation/components/Icon/icons";
@@ -58,7 +59,7 @@ export function CapabilitySearch({ value, onChange, label, placeholder = label }
   const input = useRef<HTMLInputElement>(null);
   return <div className="capability-search">
     <SearchIcon size="sm" className="capability-search__icon" />
-    <input ref={input} type="text" aria-label={label} placeholder={placeholder}
+    <Input embedded ref={input} type="text" aria-label={label} placeholder={placeholder}
       value={value} onChange={event => onChange(event.target.value)} />
     {value && <IconButton className="capability-search__clear"
       label={`清空${label}`} onClick={() => { onChange(""); input.current?.focus(); }}>

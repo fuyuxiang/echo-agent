@@ -1,3 +1,4 @@
+import { Button as MaiaButton } from "@/components/ui/button";
 import { MessageCircle as AssistantNavIcon } from "lucide-react";
 import type { SessionHistoryControls } from "@/lib/types";
 import { useState, useCallback, useRef, useEffect, useMemo, useContext, useLayoutEffect, type MouseEvent as ReactMouseEvent } from "react";
@@ -55,9 +56,9 @@ import { useAppDialog } from "./AppDialog";
 import { SidebarMenuCustomizer } from "./SidebarMenuCustomizer";
 import { WindowSidebarNavigation } from "./WindowSidebarNavigation";
 import { SidebarCatalogList, useSidebarCatalog } from "./SidebarCatalog";
-import { Button, IconButton } from "./Button";
+import { InlineButton, Button, IconButton } from "./Button";
 import { SidebarAccount } from "./SidebarAccount";
-import { ActionMenu, type ActionMenuHandle } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu, type ActionMenuHandle } from "./ActionMenu";
 
 const PROJECT_SCOPES = [
   { id: "all", label: "全部项目" },
@@ -285,7 +286,7 @@ function TaskFilterMenu({
           {STATUS_OPTIONS.map((opt) => {
             const selected = opt.value === null ? filterStatus === null : filterStatus === opt.value;
             return (
-              <button
+              <InlineButton
                 key={opt.value ?? "__all_status"}
                 type="button"
                 role="menuitemradio"
@@ -296,7 +297,7 @@ function TaskFilterMenu({
               >
                 <span className="task-filter-menu__option-label">{opt.label}</span>
                 {selected && <span className="task-filter-menu__option-check"><CheckIcon /></span>}
-              </button>
+              </InlineButton>
             );
           })}
         </div>
@@ -309,7 +310,7 @@ function TaskFilterMenu({
           {DATE_OPTIONS.map((opt) => {
             const selected = opt.value === null ? filterDate === null : filterDate === opt.value;
             return (
-              <button
+              <InlineButton
                 key={opt.value ?? "__all_date"}
                 type="button"
                 role="menuitemradio"
@@ -320,16 +321,16 @@ function TaskFilterMenu({
               >
                 <span className="task-filter-menu__option-label">{opt.label}</span>
                 {selected && <span className="task-filter-menu__option-check"><CheckIcon /></span>}
-              </button>
+              </InlineButton>
             );
           })}
         </div>
       </div>
       <div className="task-filter-menu__divider" role="separator" />
-      {onOpenArchived && <button type="button" role="menuitem" tabIndex={-1} className="task-filter-menu__option"
-        onClick={onOpenArchived}><span className="task-filter-menu__option-label">管理已归档会话</span></button>}
+      {onOpenArchived && <InlineButton type="button" role="menuitem" tabIndex={-1} className="task-filter-menu__option"
+        onClick={onOpenArchived}><span className="task-filter-menu__option-label">管理已归档会话</span></InlineButton>}
       {/* 重置 */}
-      <button
+      <InlineButton
         type="button"
         role="menuitem"
         tabIndex={-1}
@@ -338,7 +339,7 @@ function TaskFilterMenu({
         disabled={!hasFilter}
       >
         重置筛选条件
-      </button>
+      </InlineButton>
     </div>
   );
 }
@@ -507,7 +508,7 @@ function MoreDropdown({
         if (!event.currentTarget.contains(event.relatedTarget)) closeMenu();
       }}
     >
-      <button
+      <InlineButton
         ref={triggerRef}
         type="button"
         className={
@@ -534,7 +535,7 @@ function MoreDropdown({
         <span>更多</span>
         {subtitle && <span className="sidebar__nav-sub">{subtitle}</span>}
         {moreAutomationStatus && <AutomationNavStatus status={moreAutomationStatus} />}
-      </button>
+      </InlineButton>
       {open && (
         <div
           ref={menuRef}
@@ -550,7 +551,7 @@ function MoreDropdown({
           {items.map(id => {
             const { label, route, icon: Icon } = SIDEBAR_MENU_ITEMS[id];
             return (
-              <button
+              <InlineButton
                 key={id}
                 type="button"
                 className={
@@ -565,20 +566,20 @@ function MoreDropdown({
                 <span className="sidebar__more-item-icon"><Icon size="md" /></span>
                 <span className="sidebar__more-item-label">{label}</span>
                 {id === "automation" && automationStatus && <AutomationNavStatus status={automationStatus} />}
-              </button>
+              </InlineButton>
             );
           })}
-          {onCreateProject && <button type="button" className="sidebar__more-item" role="menuitem"
+          {onCreateProject && <InlineButton type="button" className="sidebar__more-item" role="menuitem"
             onClick={() => { closeMenu(); triggerRef.current?.focus(); onCreateProject(); }}>
             <span className="sidebar__more-item-icon"><AddIcon size="md" /></span>
             <span className="sidebar__more-item-label">新建项目</span>
-          </button>}
+          </InlineButton>}
           {(items.length > 0 || onCreateProject) && <div className="sidebar__more-divider" role="separator" />}
-          <button type="button" className="sidebar__more-item" role="menuitem"
+          <InlineButton type="button" className="sidebar__more-item" role="menuitem"
             onClick={() => { closeMenu(); onCustomize(triggerRef.current); }}>
             <span className="sidebar__more-item-icon"><Settings2 size={18} strokeWidth={1.75} aria-hidden="true" /></span>
             <span className="sidebar__more-item-label">自定义菜单栏</span>
-          </button>
+          </InlineButton>
         </div>
       )}
     </div>
@@ -929,12 +930,12 @@ export function Sidebar({
     if (trigger.getAttribute("aria-expanded") !== "true") trigger.click();
   };
   const renderSharedProjectDeleteItem = (sharedProjectId: string, { close, triggerRef }: ActionMenuHandle) => (
-    <button type="button" role="menuitem" className="topbar-actions__item context-menu__item--danger" onClick={() => {
+    <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item context-menu__item--danger" onClick={() => {
       close(true);
       onProjectAction?.({ kind: "delete-shared", sharedProjectId, boundary: sharedCatalog.boundary, returnFocus: triggerRef.current });
     }}>
       <DeleteIcon size="sm" />删除共享项目
-    </button>
+    </ActionMenuItem>
   );
   const openSessionMenu = useCallback((event: SessionMenuEvent, session: SessionSummary, projectId?: string) => {
     event.preventDefault();
@@ -1167,7 +1168,7 @@ export function Sidebar({
         }}
       >
         {selecting ? <label className="sidebar__conv-select" title={description} data-tip={rowHint}
-          data-tip-meta={updated || undefined} data-tip-placement="right" data-tip-boundary=".sidebar">{rowContent}</label> : <button
+          data-tip-meta={updated || undefined} data-tip-placement="right" data-tip-boundary=".sidebar">{rowContent}</label> : <InlineButton
           type="button"
           onClick={() => onSelect(s.sessionId, s.cwd)}
           title={description}
@@ -1180,8 +1181,8 @@ export function Sidebar({
           className="sidebar__conv-select"
         >
           {rowContent}
-        </button>}
-        {!selecting && <button
+        </InlineButton>}
+        {!selecting && <InlineButton
           type="button"
           className="sidebar__conv-action"
           aria-label={`${sessionTitle}的会话操作`}
@@ -1191,7 +1192,7 @@ export function Sidebar({
           onClick={(event) => openSessionMenu(event, s, projectId)}
         >
           <MoreDotsIcon size="sm" />
-        </button>}
+        </InlineButton>}
       </div>
     );
   };
@@ -1302,7 +1303,7 @@ export function Sidebar({
   const toggleShortcut = useShortcut("sidebar");
   const taskFilter = (
     <>
-      <button
+      <InlineButton
         ref={filterTriggerRef}
         type="button"
         className={`${registerWindowNavigation ? "sidebar__section-action" : "sidebar__icon-btn"} task-filter-trigger${hasFilter ? " task-filter-trigger--active" : ""}`}
@@ -1324,7 +1325,7 @@ export function Sidebar({
       >
         <Settings2 size={16} strokeWidth={1.75} aria-hidden="true" />
         {hasFilter && <span className="task-filter-trigger__dot" />}
-      </button>
+      </InlineButton>
       {filterOpen && createPortal(
         <div
           ref={filterMenuRef}
@@ -1364,12 +1365,12 @@ export function Sidebar({
 
   const account = <SidebarAccount key="account" onOpenOrganization={() => onNavigate("组织")} onToast={onToast} />;
   const footerTools = [
-    <button key="notifications" className="sidebar__icon-btn" aria-label="通知" onClick={() => onPlaceholder("通知")}>
+    <InlineButton key="notifications" className="sidebar__icon-btn" aria-label="通知" onClick={() => onPlaceholder("通知")}>
       <BellIcon size="md" />
-    </button>,
-    <button key="settings" className="sidebar__icon-btn" aria-label="设置" onClick={onOpenSettings}>
+    </InlineButton>,
+    <InlineButton key="settings" className="sidebar__icon-btn" aria-label="设置" onClick={onOpenSettings}>
       <SettingsIcon size="md" />
-    </button>,
+    </InlineButton>,
   ];
 
   return (
@@ -1387,18 +1388,18 @@ export function Sidebar({
         exitBatchMode();
       }}>
       {registerWindowNavigation ? (
-        <button type="button" className="sidebar__task-search" onClick={onOpenSearch} aria-label="搜索全部任务"
+        <InlineButton type="button" className="sidebar__task-search" onClick={onOpenSearch} aria-label="搜索全部任务"
           data-tip={shortcutHint("搜索全部任务", searchShortcut)}>
           <SearchIcon size="md" />
           <span>搜索</span>
-        </button>
+        </InlineButton>
       ) : (
         <div className={`sidebar__toolbar${IS_WINDOWS ? " sidebar__toolbar--branded" : ""}`} {...(IS_MACOS ? { "data-tauri-drag-region": true } : {})}>
           {IS_WINDOWS && (
             <span className="sidebar__logo sidebar__toolbar-brand"><span className="sidebar__logo-echo">Echo</span><span className="sidebar__logo-agent">Pilot</span></span>
           )}
           <div className="sidebar__toolbar-actions" role="group" aria-label="侧边栏工具">
-            {collapseSidebar && <button
+            {collapseSidebar && <InlineButton
               type="button"
               className="sidebar__icon-btn"
               aria-label="收起侧边栏"
@@ -1408,11 +1409,11 @@ export function Sidebar({
               onClick={collapseSidebar}
             >
               <SidebarToggleIcon size="md" />
-            </button>}
-            <button type="button" className="sidebar__icon-btn" aria-label="搜索全部任务"
+            </InlineButton>}
+            <InlineButton type="button" className="sidebar__icon-btn" aria-label="搜索全部任务"
               data-tip={shortcutHint("搜索全部任务", searchShortcut)} onClick={onOpenSearch}>
               <SearchIcon size="md" />
-            </button>
+            </InlineButton>
             {taskFilter}
           </div>
         </div>
@@ -1426,7 +1427,7 @@ export function Sidebar({
       )}
 
       <nav className="sidebar__nav" aria-label="主导航">
-        <button
+        <InlineButton
           type="button"
           className="sidebar__nav-item sidebar__nav-item--new-task"
           aria-label="新建任务"
@@ -1435,20 +1436,20 @@ export function Sidebar({
         >
           <EchoNewTaskIcon size={18} />
           <span>新建任务</span>
-        </button>
-        {onOpenAssistant && <button id="sidebar-assistant-entry" type="button"
+        </InlineButton>
+        {onOpenAssistant && <InlineButton id="sidebar-assistant-entry" type="button"
           className={"sidebar__nav-item" + (activeNav === "我的助理" ? " sidebar__nav-item--active" : "")}
           aria-label="Echo" aria-description={assistantUnread > 0 ? `${assistantUnread} 条未读消息` : undefined}
           aria-current={activeNav === "我的助理" ? "page" : undefined}
           data-tip={sidebarLayout?.collapsed ? "Echo" : undefined} onClick={onOpenAssistant}>
           <AssistantNavIcon size={18} aria-hidden="true" /><span>Echo</span>
           {assistantUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{assistantUnread > 99 ? "99+" : assistantUnread}</span>}
-        </button>}
+        </InlineButton>}
         {menuLayout.primary.map(id => {
           const { label, route, icon: Icon } = SIDEBAR_MENU_ITEMS[id];
           const isActive = isSidebarMenuItemActive(id, activeNav);
           return (
-            <button
+            <InlineButton
               key={id}
               aria-label={label}
               aria-description={id === "automation" && automationStatus ? automationResultLabels[automationStatus] : undefined}
@@ -1464,7 +1465,7 @@ export function Sidebar({
               <Icon size={18} />
               <span>{label}</span>
               {id === "automation" && automationStatus && <AutomationNavStatus status={automationStatus} />}
-            </button>
+            </InlineButton>
           );
         })}
         <MoreDropdown onNavigate={navigateMenu} activeNav={activeNav} items={menuLayout.more} automationStatus={automationStatus}
@@ -1482,9 +1483,9 @@ export function Sidebar({
           <div className="sidebar__empty" role="alert">
             <span>会话目录加载失败：{sessionsError}</span>
             {onRetrySessions && (
-              <button type="button" className="btn btn--ghost" onClick={onRetrySessions}>
+              <MaiaButton variant="ghost" type="button" className="btn btn--ghost" onClick={onRetrySessions}>
                 重试
-              </button>
+              </MaiaButton>
             )}
           </div>
         )}
@@ -1496,7 +1497,7 @@ export function Sidebar({
         {/* 项目分组: 仅展示真实项目实体。 */}
         {!batchMode && (projectCount > 0 || sharedCatalog.enabled || onProjectAction) && <div className="sidebar__list-section sidebar__list-section--projects">
         <div className="sidebar__section-head">
-        <button
+        <InlineButton
           id="sidebar-projects-heading"
           type="button"
           className="sidebar__section-label"
@@ -1516,14 +1517,14 @@ export function Sidebar({
             className={"sidebar__chevron" + (projectsOpen ? "" : " sidebar__chevron--collapsed")}
           />
           {projectUnread > 0 && <span className="project-unread-badge" aria-hidden="true">{projectUnread > 99 ? "99+" : projectUnread}</span>}
-        </button>
+        </InlineButton>
         {(projectCount > 0 || projectScope !== "all") && <ActionMenu
           label="筛选项目" menuLabel="项目筛选"
           menuClassName="topbar-actions__menu sidebar__project-scope-menu"
           trigger={<><Settings2 size={16} strokeWidth={1.75} aria-hidden="true" />{projectScope !== "all" && <span className="task-filter-trigger__dot" />}</>}
           triggerClassName={`sidebar__section-action sidebar__section-action--hover${projectScope !== "all" ? " task-filter-trigger--active" : ""}`}
         >
-          {({ close }) => PROJECT_SCOPES.map(({ id, label }) => <button
+          {({ close }) => PROJECT_SCOPES.map(({ id, label }) => <ActionMenuItem
             key={id} type="button" role="menuitemradio" aria-checked={projectScope === id} className="topbar-actions__item"
             onClick={() => {
               setProjectScope(id);
@@ -1532,12 +1533,12 @@ export function Sidebar({
             }}
           >
             <span>{label}</span>{projectScope === id && <Check size={15} aria-hidden="true" />}
-          </button>)}
+          </ActionMenuItem>)}
         </ActionMenu>}
-        {onProjectAction && <button type="button" className="sidebar__section-action sidebar__section-action--hover"
+        {onProjectAction && <InlineButton type="button" className="sidebar__section-action sidebar__section-action--hover"
           aria-label="新建项目" data-tip="新建项目" onClick={() => onProjectAction({ kind: "create" })}>
           <AddIcon size="sm" />
-        </button>}
+        </InlineButton>}
         </div>
         {projectsOpen && (
           <SidebarCatalogList section="projects" catalog={catalog} label="项目列表">
@@ -1566,14 +1567,14 @@ export function Sidebar({
                     onContextMenu={openProjectMenu}
                     onKeyDown={event => { if (isSessionMenuShortcut(event)) openProjectMenu(event); }}
                   >
-                    {hasTasks && <button type="button" className="sidebar__node-disclosure"
+                    {hasTasks && <InlineButton type="button" className="sidebar__node-disclosure"
                       aria-expanded={open} aria-controls={open ? tasksId : undefined}
                       aria-label={`${open ? "收起" : "展开"}${proj.name}的任务列表`}
                       data-tip={open ? "收起任务列表" : "展开任务列表"}
                       onClick={() => { cancelProjectOpen(); toggleProject(proj.id); }}>
                       <ProjectIcon size={18} strokeWidth={1.75} aria-hidden="true" />
-                    </button>}
-                    <button
+                    </InlineButton>}
+                    <InlineButton
                       type="button"
                       className="sidebar__node-open"
                       aria-current={selected ? "page" : undefined}
@@ -1582,7 +1583,7 @@ export function Sidebar({
                     >
                       {!hasTasks && <FolderClosed size={18} strokeWidth={1.75} aria-hidden="true" />}
                       <span className="sidebar__node-name">{proj.name}</span>
-                    </button>
+                    </InlineButton>
                     {!!sharedProject?.unreadCount && <span className="project-unread-badge" aria-label={`${sharedProject.unreadCount} 条未读消息`}>
                       {sharedProject.unreadCount > 99 ? "99+" : sharedProject.unreadCount}
                     </span>}
@@ -1592,35 +1593,35 @@ export function Sidebar({
                       triggerClassName="sidebar__node-action sidebar__node-action--more"
                     >
                       {({ close, triggerRef }) => <>
-                        {onOpenProject && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onOpenProject(proj.id); }}>
+                        {onOpenProject && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onOpenProject(proj.id); }}>
                           <FolderOpen size={16} />打开项目
-                        </button>}
-                        <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+                        </ActionMenuItem>}
+                        <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
                           close(true);
                           openWorkBackup({ mode: "export", projectId: proj.id });
-                        }}><Download size={16} />备份项目…</button>
-                        <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+                        }}><Download size={16} />备份项目…</ActionMenuItem>
+                        <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
                           close(true);
                           openWorkBackup({ mode: "export", discussionId: proj.id });
-                        }}><Download size={16} />备份本机讨论…</button>
-                        {canRename && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onProjectAction({ kind: "rename", projectId: proj.id }); }}>
+                        }}><Download size={16} />备份本机讨论…</ActionMenuItem>
+                        {canRename && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onProjectAction({ kind: "rename", projectId: proj.id }); }}>
                           <Pencil size={16} />重命名
-                        </button>}
-                        {projectDirectory && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+                        </ActionMenuItem>}
+                        {projectDirectory && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
                           close(true);
                           void openLocalPath(projectDirectory, { type: "directory", onToast });
                         }}>
                           <FolderClosed size={16} />打开工作文件夹
-                        </button>}
+                        </ActionMenuItem>}
                         <div role="separator" className="context-menu__divider" />
-                        <button type="button" role="menuitem" className="topbar-actions__item context-menu__item--danger"
+                        <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item context-menu__item--danger"
                           onClick={() => { close(true); onProjectAction({ kind: "remove", projectId: proj.id }); }}>
                           <DeleteIcon size="sm" />{isSharedRecord ? "移除本机记录" : "删除项目"}
-                        </button>
+                        </ActionMenuItem>
                         {sharedProject?.role === "admin" && renderSharedProjectDeleteItem(sharedProject.id, { close, triggerRef })}
                       </>}
                     </ActionMenu>}
-                    <button
+                    <InlineButton
                       type="button"
                       className="sidebar__node-action"
                       aria-label={`在${proj.name}中新建任务`}
@@ -1628,7 +1629,7 @@ export function Sidebar({
                       onClick={() => onOpenProjectDraft?.(proj.id)}
                     >
                       <SquarePen size={15} strokeWidth={1.75} aria-hidden="true" />
-                    </button>
+                    </InlineButton>
                   </div>
                   {open && (
                     <div id={tasksId} className="sidebar__children">
@@ -1657,11 +1658,11 @@ export function Sidebar({
                   data-catalog-project-heading title={project.name}
                   onContextMenu={openProjectMenu}
                   onKeyDown={event => { if (isSessionMenuShortcut(event)) openProjectMenu(event); }}>
-                  <button type="button" className="sidebar__node-open" aria-current={selected ? "page" : undefined}
+                  <InlineButton type="button" className="sidebar__node-open" aria-current={selected ? "page" : undefined}
                     onClick={() => onOpenProject?.(id)}>
                     <FolderClosed size={18} strokeWidth={1.75} aria-hidden="true" />
                     <span className="sidebar__node-name">{project.name}</span>
-                  </button>
+                  </InlineButton>
                   {!!project.unreadCount && <span className="project-unread-badge" aria-label={`${project.unreadCount} 条未读消息`}>
                     {project.unreadCount > 99 ? "99+" : project.unreadCount}
                   </span>}
@@ -1678,7 +1679,7 @@ export function Sidebar({
             {projectScope !== "all" && visibleProjectCount === 0 && <div className="sidebar__empty">没有匹配的项目</div>}
             {sharedCatalog.enabled && sharedCatalog.error && <div className="sidebar__empty" role="alert">
               <span>{sharedCatalog.error}</span>
-              <button type="button" className="btn btn--ghost" onClick={() => void sharedCatalog.reload()}>重试共享项目</button>
+              <MaiaButton variant="ghost" type="button" className="btn btn--ghost" onClick={() => void sharedCatalog.reload()}>重试共享项目</MaiaButton>
             </div>}
             {sharedCatalog.enabled && sharedCatalog.loading && projectCount === 0
               && <div className="sidebar__empty" role="status">正在加载共享项目…</div>}
@@ -1688,7 +1689,7 @@ export function Sidebar({
 
         <div className="sidebar__list-section sidebar__list-section--tasks">
         {(!showEmptyTaskState || registerWindowNavigation || batchMode) && <div className="sidebar__section-head">
-          {batchMode ? <div className="sidebar__section-label sidebar__section-label--static">{taskHeading}</div> : <button
+          {batchMode ? <div className="sidebar__section-label sidebar__section-label--static">{taskHeading}</div> : <InlineButton
             ref={tasksHeadingRef}
             type="button"
             className="sidebar__section-label"
@@ -1707,7 +1708,7 @@ export function Sidebar({
               aria-hidden="true"
               className={"sidebar__chevron" + (tasksOpen ? "" : " sidebar__chevron--collapsed")}
             />
-          </button>}
+          </InlineButton>}
           {registerWindowNavigation && taskFilter}
         </div>}
         {(tasksOpen || (!registerWindowNavigation && showEmptyTaskState)) && (
@@ -1724,20 +1725,20 @@ export function Sidebar({
           </SidebarCatalogList>
         )}
         {tasksOpen && sessionHistory?.hasMore && (
-          <button type="button" className="sidebar__catalog-more sidebar__history-load"
+          <InlineButton type="button" className="sidebar__catalog-more sidebar__history-load"
             disabled={sessionHistory.loading || sessionsLoading}
             onClick={() => {
               if (!batchMode) setSectionExpanded("tasks", true);
               sessionHistory.loadMore();
             }}>
             {sessionHistory.loading ? "正在加载历史…" : "加载更多历史"}
-          </button>
+          </InlineButton>
         )}
         {tasksOpen && sessionHistory?.incomplete && (
           <div className="sidebar__empty sidebar__history-status">
             <span role="status">部分历史暂未列出，可用搜索查找。</span>
-            <button type="button" className="btn btn--ghost" disabled={sessionsLoading}
-              onClick={sessionHistory.refresh}>刷新历史</button>
+            <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={sessionsLoading}
+              onClick={sessionHistory.refresh}>刷新历史</MaiaButton>
           </div>
         )}
         </div>

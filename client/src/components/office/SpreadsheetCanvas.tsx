@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cellAddress, columnLabel } from '@/lib/office-preview';
 import type { SheetMerge, SpreadsheetSheet } from '@/lib/office-preview';
@@ -95,11 +96,11 @@ export default function SpreadsheetCanvas({ sheet, zoom, target, fileEdit }: {
   const current = sheet.cells.get(`${columnLabel(selected.column)}${selected.row}`);
   return <div className="office-sheet" aria-label={`工作表 ${sheet.name}`}>
     <div className="office-sheet__formula">
-      <input aria-label="跳转到单元格" value={addressInput} aria-invalid={invalidAddress} spellCheck={false}
+      <Input embedded aria-label="跳转到单元格" value={addressInput} aria-invalid={invalidAddress} spellCheck={false}
         onChange={e => { setAddressInput(e.target.value.toUpperCase()); setInvalidAddress(false); }}
         onKeyDown={e => { if (e.key !== 'Enter') return; const address = cellAddress(addressInput); if (!address || address.row > sheet.rows || address.column > sheet.columns) setInvalidAddress(true); else { choose(address.row, address.column, true); viewport.current?.focus(); } }} />
       <span className="office-sheet__fx" aria-hidden>ƒx</span>
-      <input aria-label="单元格内容" readOnly value={current?.formula ? `=${current.formula}` : current?.value ?? ''} />
+      <Input embedded aria-label="单元格内容" readOnly value={current?.formula ? `=${current.formula}` : current?.value ?? ''} />
       {fileEdit?.active && current?.editableText && current.value.trim() && current.value.length <= 8000 &&
         <FileEditAction key={`${current.address}:\0${current.value}`} edit={fileEdit}
           selection={{ kind: 'sheet', sheet: sheet.name, address: current.address, text: current.value }} />}

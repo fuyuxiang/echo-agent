@@ -1,5 +1,6 @@
 /* Application-owned styles load exactly once, in this order. Third-party
  * math/editor styles retain their own scope and lifecycle. */
+@import "./maia.css";
 @import "./fonts.css";
 @import "./global.css";
 @import "./focus.css";

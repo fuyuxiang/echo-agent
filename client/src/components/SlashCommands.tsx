@@ -4,6 +4,7 @@
  * 数据来自 EchoAgent 的 `echo.agent/commands/list`（builtin + skills + plugins 注入的命令）。
  * 用户选中后会把命令名插入到 Composer 输入框。
  */
+import { InlineButton } from "@/components/Button";
 import {
   forwardRef,
   useEffect,
@@ -146,7 +147,7 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
       <ul className="slash-commands__list">
         {matches.map((cmd, idx) => (
           <li key={cmd.name}>
-            <button
+            <InlineButton
               type="button"
               className={`slash-commands__item ${idx === activeIdx ? "slash-commands__item--active" : ""}`}
               onClick={() => pick(cmd)}
@@ -163,7 +164,7 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
               {slashCommandSourceLabel(cmd.source) && (
                 <span className="slash-commands__source">{slashCommandSourceLabel(cmd.source)}</span>
               )}
-            </button>
+            </InlineButton>
           </li>
         ))}
         {!loading && matches.length === 0 && !loadError && (
@@ -173,9 +174,9 @@ export const SlashCommands = forwardRef<SlashCommandsHandle, SlashCommandsProps>
         {loadError && (
           <li className="slash-commands__error" role="status">
             <span>运行时命令加载失败：{loadError}</span>
-            <button type="button" onClick={() => setRequestNonce((value) => value + 1)}>
+            <InlineButton type="button" onClick={() => setRequestNonce((value) => value + 1)}>
               重试
-            </button>
+            </InlineButton>
           </li>
         )}
       </ul>

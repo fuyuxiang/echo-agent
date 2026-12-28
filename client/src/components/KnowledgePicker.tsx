@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { Select } from "@/components/Select";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Building2, Check, FolderOpen } from "lucide-react";
@@ -180,7 +181,7 @@ export function useKnowledgeSourceOptions({
         可多选，仅本任务生效。留空时不检索。
       </div>
 
-      <button
+      <InlineButton
         type="button"
         role="menuitemcheckbox"
         aria-checked={personalSelected}
@@ -202,9 +203,9 @@ export function useKnowledgeSourceOptions({
         <span className="knowledge-picker__checkbox" aria-hidden="true">
           {personalSelected && <Check size={13} />}
         </span>
-      </button>
+      </InlineButton>
 
-      <button
+      <InlineButton
         type="button"
         role="menuitemcheckbox"
         aria-checked={organizationSelected}
@@ -226,7 +227,7 @@ export function useKnowledgeSourceOptions({
         <span className="knowledge-picker__checkbox" aria-hidden="true">
           {organizationSelected && <Check size={13} />}
         </span>
-      </button>
+      </InlineButton>
 
       {organizationSelected && organizationAvailable && (
         <label className="knowledge-picker__scope-field">
@@ -271,13 +272,13 @@ export function useKnowledgeSourceOptions({
           <span>{organizationReason}。重新登录，或明确移除组织知识后继续。</span>
           <div>
             {onOpenOrganization && (
-              <button type="button" disabled={syncing} onClick={() => { close(); onOpenOrganization(); }}>
+              <InlineButton type="button" disabled={syncing} onClick={() => { close(); onOpenOrganization(); }}>
                 重新登录
-              </button>
+              </InlineButton>
             )}
-            <button type="button" disabled={syncing} onClick={() => toggle("organization", close)}>
+            <InlineButton type="button" disabled={syncing} onClick={() => toggle("organization", close)}>
               移除组织知识
-            </button>
+            </InlineButton>
           </div>
         </div>
       )}
@@ -296,14 +297,14 @@ export function useKnowledgeSourceOptions({
 
       <div className="knowledge-picker__actions">
         {onManage && (
-          <button type="button" disabled={syncing} onClick={() => { close(); onManage(); }}>
+          <InlineButton type="button" disabled={syncing} onClick={() => { close(); onManage(); }}>
             管理个人知识库
-          </button>
+          </InlineButton>
         )}
         {!organizationAvailable && !organizationSelected && onOpenOrganization && (
-          <button type="button" disabled={syncing} onClick={() => { close(); onOpenOrganization(); }}>
+          <InlineButton type="button" disabled={syncing} onClick={() => { close(); onOpenOrganization(); }}>
             {orgSession?.loggedIn ? "查看组织连接" : "登录组织"}
-          </button>
+          </InlineButton>
         )}
       </div>
     </>

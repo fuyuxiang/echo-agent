@@ -4,6 +4,7 @@
  * EchoAgent 本地导出(markdown/html/text 下载 + mailto 分享意图),不上传云端。
  * 由 ChatView 顶栏「分享」按钮触发。
  */
+import { InlineButton } from "@/components/Button";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -182,7 +183,7 @@ export function ShareMenu({ messages, title, openUrl, onDone, controlledOpen, on
 
   return (
     <div className="share-menu" ref={ref}>
-      {controlledOpen === undefined && <button
+      {controlledOpen === undefined && <InlineButton
         ref={triggerRef}
         type="button"
         className={
@@ -198,11 +199,11 @@ export function ShareMenu({ messages, title, openUrl, onDone, controlledOpen, on
         aria-controls={open ? popoverId : undefined}
       >
         分享
-      </button>}
+      </InlineButton>}
       {open && createPortal(
         <div className={controlledOpen !== undefined ? "workbench-dialog-overlay" : undefined} onMouseDown={event => { if (event.target === event.currentTarget) setOpen(false); }}>
         <div id={popoverId} ref={controlledOpen !== undefined ? dialogRef : popoverRef} className={"share-menu__popover" + (controlledOpen !== undefined ? " share-menu__popover--dialog" : "")} role={controlledOpen !== undefined ? "dialog" : "group"} aria-modal={controlledOpen !== undefined ? true : undefined} aria-label="分享选项" style={controlledOpen === undefined ? position : undefined} onClick={(e) => e.stopPropagation()}>
-          {controlledOpen !== undefined && <div className="workbench-dialog__header"><strong>导出与本地分享</strong><button type="button" className="main-topbar__btn" aria-label="关闭分享选项" onClick={() => setOpen(false)}>×</button></div>}
+          {controlledOpen !== undefined && <div className="workbench-dialog__header"><strong>导出与本地分享</strong><InlineButton type="button" className="main-topbar__btn" aria-label="关闭分享选项" onClick={() => setOpen(false)}>×</InlineButton></div>}
           <div className="share-menu__note">本地分享，不会自动上传会话</div>
           <label className="share-menu__option">
             <input
@@ -217,29 +218,29 @@ export function ShareMenu({ messages, title, openUrl, onDone, controlledOpen, on
             </span>
           </label>
           <div className="share-menu__divider" />
-          <button type="button" className="share-menu__item" disabled={busy} onClick={() => void copyMarkdown()}>
+          <InlineButton type="button" className="share-menu__item" disabled={busy} onClick={() => void copyMarkdown()}>
             复制 Markdown
-          </button>
+          </InlineButton>
           {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
-            <button type="button" className="share-menu__item" disabled={busy} onClick={() => void shareSystem()}>
+            <InlineButton type="button" className="share-menu__item" disabled={busy} onClick={() => void shareSystem()}>
               系统分享…
-            </button>
+            </InlineButton>
           )}
           <div className="share-menu__divider" />
-          <button type="button" className="share-menu__item" aria-label="导出 Markdown" aria-describedby={`${popoverId}-markdown`} disabled={busy} onClick={() => void exportAs("markdown")}>
+          <InlineButton type="button" className="share-menu__item" aria-label="导出 Markdown" aria-describedby={`${popoverId}-markdown`} disabled={busy} onClick={() => void exportAs("markdown")}>
             <span>导出 Markdown</span><small id={`${popoverId}-markdown`}>保留 Markdown 源码，便于编辑</small>
-          </button>
-          <button type="button" className="share-menu__item" aria-label="导出 HTML" aria-describedby={`${popoverId}-html`} disabled={busy} onClick={() => void exportAs("html")}>
+          </InlineButton>
+          <InlineButton type="button" className="share-menu__item" aria-label="导出 HTML" aria-describedby={`${popoverId}-html`} disabled={busy} onClick={() => void exportAs("html")}>
             <span>导出 HTML</span><small id={`${popoverId}-html`}>打开即可阅读排版，包含表格、代码和公式</small>
-          </button>
-          <button type="button" className="share-menu__item" disabled={busy} onClick={() => void exportAs("text")}>
+          </InlineButton>
+          <InlineButton type="button" className="share-menu__item" disabled={busy} onClick={() => void exportAs("text")}>
             导出纯文本
-          </button>
+          </InlineButton>
           <div className="share-menu__divider" />
           {busy && <div className="share-menu__note" role="status">正在准备导出文件…</div>}
-          <button type="button" className="share-menu__item" disabled={busy} onClick={shareMail}>
+          <InlineButton type="button" className="share-menu__item" disabled={busy} onClick={shareMail}>
             通过邮件分享
-          </button>
+          </InlineButton>
         </div>
         </div>,
         document.body,

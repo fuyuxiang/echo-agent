@@ -1,3 +1,5 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Archive, ArchiveRestore, ChevronRight, Download, Folder, FolderOpen, HardDrive, ListChecks, Upload } from "lucide-react";
 import { echoAgentDataDir, filesystemPickFiles, openEchoAgentDataDir } from "@/lib/agent-client";
@@ -14,7 +16,7 @@ import { useSettingsDraft } from "@/lib/settings-drafts";
 import { attachmentBasename } from "@/lib/user-message";
 import { openWorkBackup } from "@/lib/work-backup";
 import { useAppDialog } from "./AppDialog";
-import { Button } from "./Button";
+import { InlineButton, Button } from "./Button";
 import { SettingsGroup, SettingsSection } from "./SettingsSections";
 import "@/styles/work-backup.css";
 
@@ -194,11 +196,11 @@ export function DataSettingsPanel({ onOpenArchived, archivedCount, recoveryReque
       </SettingsGroup>
 
       <SettingsGroup title="其他数据" className="data-settings__other">
-        <button type="button" className="data-settings__link" data-settings-page-focus disabled={busy !== null} onClick={onOpenArchived}>
+        <InlineButton type="button" className="data-settings__link" data-settings-page-focus disabled={busy !== null} onClick={onOpenArchived}>
           <Archive size={17} aria-hidden="true" />已归档会话
           <span aria-hidden="true">{archivedCount > 0 && `${archivedCount} 条`}</span>
           <ChevronRight size={16} aria-hidden="true" />
-        </button>
+        </InlineButton>
         <details data-setting-id="data-directory" ref={storageDetails}>
           <summary className="data-settings__link">
             <Folder size={17} aria-hidden="true" /><strong>本地数据目录</strong>
@@ -209,11 +211,11 @@ export function DataSettingsPanel({ onOpenArchived, archivedCount, recoveryReque
               description={directory.path ? <code className="data-settings__path">{directory.path}</code> : directory.error ? "暂时无法显示存储位置。" : "正在读取存储位置…"}
               feedback={directory.error ? { message: directory.error, error: true } : feedback.directory}
               action={directory.error
-                ? <button type="button" className="settings-btn" onClick={() => void loadDirectory()}>重试读取</button>
-                : <button type="button" className="settings-btn" disabled={busy !== null || !directory.path}
+                ? <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => void loadDirectory()}>重试读取</MaiaButton>
+                : <MaiaButton variant="secondary" type="button" className="settings-btn" disabled={busy !== null || !directory.path}
                   aria-busy={busy === "directory"} onClick={() => void runAction("directory", "打开数据目录失败：", openEchoAgentDataDir)}>
                   打开文件夹
-                </button>} />
+                </MaiaButton>} />
           </div>
         </details>
         <details data-setting-id="full-backup" ref={backupDetails}
@@ -229,43 +231,43 @@ export function DataSettingsPanel({ onOpenArchived, archivedCount, recoveryReque
                   <summary>已选择 {backupArtifacts.length} 个文件</summary>
                   <ul className="data-settings__backup-files" aria-label="将收录的成果">
                     {backupArtifacts.map(path => <li key={path}><span title={path}>{attachmentBasename(path)}</span>
-                      <button type="button" className="settings-btn settings-btn--ghost settings-btn--compact"
+                      <MaiaButton variant="ghost" size="sm" type="button" className="settings-btn settings-btn--ghost settings-btn--compact"
                         aria-label={`移除 ${attachmentBasename(path)}`} aria-description={path} disabled={busy !== null}
                         onClick={event => {
                           const row = event.currentTarget.closest("li");
                           const adjacent = row?.nextElementSibling ?? row?.previousElementSibling;
                           (adjacent?.querySelector("button") ?? chooseArtifactsRef.current)?.focus();
                           setBackupArtifacts(files => files.filter(file => file !== path));
-                        }}>移除</button></li>)}
+                        }}>移除</MaiaButton></li>)}
                   </ul>
                 </details>
               ) : "可选。先选择要随备份携带的工作区成果。"}
               feedback={feedback["export-files"]}
-              action={<button ref={chooseArtifactsRef} type="button" className="settings-btn" disabled={busy !== null}
+              action={<MaiaButton variant="secondary" ref={chooseArtifactsRef} type="button" className="settings-btn" disabled={busy !== null}
                 onClick={() => void runAction("export-files", "选择成果失败：", async () => {
                   const paths = await filesystemPickFiles({ title: "选择要备份的成果", multiple: true, maxFiles: 64 });
                   const selected = [...new Set([...backupArtifacts, ...paths])];
                   if (selected.length > 64) throw new Error("一次最多备份 64 个外部成果");
                   setBackupArtifacts(selected);
-                })}>选择成果</button>} />
+                })}>选择成果</MaiaButton>} />
             <DataActionRow title="创建完整备份" icon={<Download size={17} aria-hidden="true" />}
               description={<><p>把会话、项目资料、文档版本和记忆保存为 ZIP 文件。{backupArtifacts.length > 0
                 ? `本次还将收录 ${backupArtifacts.length} 个工作区成果。` : "当前选择了 0 个工作区成果。"}</p>
                 <p><strong>API Key 和组织登录凭据需另行准备。</strong></p></>}
               feedback={feedback.export}
-              action={<button type="button" className="settings-btn settings-btn--primary" disabled={busy !== null}
+              action={<MaiaButton variant="default" type="button" className="settings-btn settings-btn--primary" disabled={busy !== null}
                 aria-busy={busy === "export"} onClick={() => void runAction("export", "备份未生成。", async () => {
                   const path = await exportBackup(backupArtifacts);
                   if (path) {
                     setBackupArtifacts([]);
                     return `备份已保存到 ${path}`;
                   }
-                })}>{busy === "export" ? "正在导出…" : "导出备份"}</button>} />
+                })}>{busy === "export" ? "正在导出…" : "导出备份"}</MaiaButton>} />
             <DataActionRow title="从备份恢复" icon={<ArchiveRestore size={17} aria-hidden="true" />}
               description="选择并检查备份文件。确认恢复后会替换同名记录并重启应用。"
               feedback={feedback.restore ?? (lastRestoreError ? { message: lastRestoreError, error: true } : undefined)}
-              action={<button type="button" className="settings-btn" disabled={busy !== null} aria-busy={busy === "restore"}
-                onClick={event => void chooseBackup(event.currentTarget)}>{busy === "restore" ? "正在处理…" : "选择备份文件"}</button>} />
+              action={<MaiaButton variant="secondary" type="button" className="settings-btn" disabled={busy !== null} aria-busy={busy === "restore"}
+                onClick={event => void chooseBackup(event.currentTarget)}>{busy === "restore" ? "正在处理…" : "选择备份文件"}</MaiaButton>} />
           </div>
         </details>
       </SettingsGroup>
@@ -275,11 +277,11 @@ export function DataSettingsPanel({ onOpenArchived, archivedCount, recoveryReque
           <DataActionRow title="草稿与待发送消息" icon={<ArchiveRestore size={17} aria-hidden="true" />}
             description="导出恢复时暂未写入应用的草稿、待发送消息等数据。"
             feedback={feedback.recovery}
-            action={<button type="button" className="settings-btn" disabled={busy !== null} aria-busy={busy === "recovery"}
+            action={<MaiaButton variant="secondary" type="button" className="settings-btn" disabled={busy !== null} aria-busy={busy === "recovery"}
               onClick={() => void runAction("recovery", "导出恢复档案失败：", async () => {
                 const path = await exportDeferredUiArchive();
                 if (path) return `恢复档案已保存到 ${path}`;
-              })}>{busy === "recovery" ? "正在导出…" : "导出恢复档案"}</button>} />
+              })}>{busy === "recovery" ? "正在导出…" : "导出恢复档案"}</MaiaButton>} />
         </SettingsGroup>
       )}
 
@@ -289,19 +291,19 @@ export function DataSettingsPanel({ onOpenArchived, archivedCount, recoveryReque
           {showLegacyExport && <DataActionRow title="旧版草稿和队列" icon={<Download size={17} aria-hidden="true" />}
             description={legacyArchive === "error" ? "无法确认档案状态，可以尝试导出并查看结果。" : "将旧版计划、草稿和待发送消息导出为 JSON。"}
             feedback={feedback["legacy-export"]}
-            action={<button type="button" className="settings-btn" disabled={busy !== null} aria-busy={busy === "legacy-export"}
+            action={<MaiaButton variant="secondary" type="button" className="settings-btn" disabled={busy !== null} aria-busy={busy === "legacy-export"}
               onClick={() => void runAction("legacy-export", "导出旧版资料失败：", async () => {
                 const path = await exportLegacyWorkspaceArchive();
                 if (path) return `旧版工作台资料已保存到 ${path}`;
-              })}>{busy === "legacy-export" ? "正在导出…" : "导出旧版草稿和队列"}</button>} />}
+              })}>{busy === "legacy-export" ? "正在导出…" : "导出旧版草稿和队列"}</MaiaButton>} />}
           {(showLegacyReview || legacyRequested) && <DataActionRow title="核验目录限制" icon={<ListChecks size={17} aria-hidden="true" />}
             description={operations?.length === 0 ? "没有待核验的旧版外部操作。" : "确认旧版操作已经停止后，可解除对应的目录限制。"}
             feedback={reviewFeedback}
-            action={<button type="button" className="settings-btn" disabled={busy !== null || checkingOperations}
+            action={<MaiaButton variant="secondary" type="button" className="settings-btn" disabled={busy !== null || checkingOperations}
               aria-busy={busy === "legacy-review" || checkingOperations}
               onClick={() => void runAction("legacy-review", "读取旧版外部操作失败：", loadOperations)}>
               {checkingOperations ? "正在读取…" : operations ? "刷新操作列表" : "查看待核验操作"}
-            </button>} />}
+            </MaiaButton>} />}
           {operations?.map(operation => {
             const note = verificationNotes[operation.operationId] ?? "";
             return (
@@ -310,13 +312,13 @@ export function DataSettingsPanel({ onOpenArchived, archivedCount, recoveryReque
                 <code className="data-settings__path">{operation.workspace}</code>
                 <label className="settings-row__description">
                   核验依据（至少 8 个字）
-                  <textarea className="settings-input" maxLength={2000} value={note} onChange={event => {
+                  <Textarea className="settings-input" maxLength={2000} value={note} onChange={event => {
                     const value = event.currentTarget.value;
                     setVerificationNotes(current => ({ ...current, [operation.operationId]: value }));
                   }} />
                 </label>
-                <button type="button" className="settings-btn" disabled={busy !== null || [...note.trim()].length < 8}
-                  onClick={() => void verifyOperation(operation.operationId, note)}>核验并解除目录限制</button>
+                <MaiaButton variant="secondary" type="button" className="settings-btn" disabled={busy !== null || [...note.trim()].length < 8}
+                  onClick={() => void verifyOperation(operation.operationId, note)}>核验并解除目录限制</MaiaButton>
               </div>
             );
           })}

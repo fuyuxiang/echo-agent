@@ -1,3 +1,4 @@
+import { Button as MaiaButton } from "@/components/ui/button";
 import "./additional-automation-directories.css";
 
 export function AdditionalAutomationDirectories({
@@ -18,10 +19,10 @@ export function AdditionalAutomationDirectories({
         {paths.map((path, index) => (
           <li key={`${index}:${path}`}>
             <span title={path}>{path}</span>
-            <button type="button" className="btn btn--ghost" disabled={disabled}
+            <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={disabled}
               aria-label={`移除附加目录 ${path}`} onClick={() => onRemove(index)}>
               移除
-            </button>
+            </MaiaButton>
           </li>
         ))}
       </ul>

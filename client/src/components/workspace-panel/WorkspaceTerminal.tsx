@@ -1,9 +1,10 @@
+import { Textarea } from "@/components/ui/textarea";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { MoreHorizontal, Square } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/Button";
-import { ActionMenu } from "@/components/ActionMenu";
+import { ActionMenuItem, ActionMenu } from "@/components/ActionMenu";
 import { useAppDialog } from "@/components/AppDialog";
 import { friendlyError } from "@/lib/error-format";
 
@@ -165,10 +166,10 @@ export function WorkspaceTerminal({ sessionId, active, toolbarTarget }: {
   };
   const retry = () => { restartRequested.current = sessionId ?? null; setAttempt(value => value + 1); };
   const actions = running && <ActionMenu label="终端操作" menuLabel="终端操作" trigger={<MoreHorizontal size={17} aria-hidden />}>
-    {({ close }) => <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+    {({ close }) => <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
       close(); requestConfirmation({ title: "结束终端会话？", description: "正在运行的命令可能中断。", confirmLabel: "结束", danger: true,
         action: () => run({ kind: "close" }, true) });
-    }}><Square size={14} aria-hidden />结束终端</button>}
+    }}><Square size={14} aria-hidden />结束终端</ActionMenuItem>}
   </ActionMenu>;
   const scrollback = snapshot?.scrollback ?? [];
   const row = Math.max(0, Math.min(99, (snapshot?.screen.cursor.row || 1) - 1));
@@ -195,7 +196,7 @@ export function WorkspaceTerminal({ sessionId, active, toolbarTarget }: {
         <div role="log" aria-live="off">{lines.map((line, index) => <div className="workspace-terminal__line" key={index}>{line || "\u00a0"}</div>)}</div>
         {running && <>
           <span className="workspace-terminal__cursor" style={cursor} aria-hidden />
-          <textarea ref={input} aria-label="终端输入" spellCheck={false} autoCapitalize="off" autoCorrect="off" rows={1}
+          <Textarea embedded ref={input} aria-label="终端输入" spellCheck={false} autoCapitalize="off" autoCorrect="off" rows={1}
             className={"workspace-terminal__input" + (isComposing ? " is-composing" : "")} style={cursor}
             onKeyDown={handleKey} onCompositionStart={() => { composing.current = true; setComposing(true); }}
             onCompositionEnd={event => {

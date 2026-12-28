@@ -1,10 +1,13 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Folder, Globe2, Hand, Monitor, ShieldAlert, ShieldCheck, Terminal, TriangleAlert } from "lucide-react";
-import { CheckIcon, ChevronDownIcon } from "@/foundation/components/Icon/icons";
+import { ChevronDownIcon } from "@/foundation/components/Icon/icons";
 import { desktopPermissionModeSet, permissionModeGet, permissionModeSet, type PermissionMode, type PermissionModeStatus } from "@/lib/agent-client";
 import { groupPermissionModeGet, groupPermissionModeSet } from "@/features/groups/group-client";
-import { useAnchoredFloating } from "@/lib/use-anchored-floating";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent,
+  DropdownMenuRadioGroup, DropdownMenuRadioItem } from "./ui/dropdown-menu";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { applyTaskPermissionResult, permissionModeStatusFromEvent, projectPermissionUnavailableReason, syncPendingTaskPermission, usePermissionModeStore } from "@/stores/permission-mode-store";
 
@@ -60,15 +63,10 @@ export function PermissionPicker({
   const [error, setError] = useState<string>();
   const menuError = error ?? (status?.runtimeSyncState === "failed" ? status.runtimeSyncError : undefined);
   const writing = useRef<symbol | null>(null);
-  const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
   const id = useId();
   const current = MODES.find(mode => mode.id === (pending?.mode ?? status?.permissionMode)) ?? MODES[0];
   const unavailable = status && projectPermissionUnavailableReason(status);
-  const { style } = useAnchoredFloating(trigger, menu, open, {
-    preferredPlacement: "top", align: "start", width: "content", maxWidth: 280, estimatedHeight: 232, maxHeight: 280,
-  });
   const close = useCallback(() => {
     setOpen(false);
     trigger.current?.focus();
@@ -108,20 +106,6 @@ export function PermissionPicker({
     void read().catch(() => { if (!stale) setReadFailed(true); });
     return () => { stale = true; };
   }, [sessionId, groupId, groupPermissionMode, groupPermissionRevision, refreshDefault, retry, setStatus, lockedMode, autoAvailable, fullAvailable]);
-
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => {
-      (menu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)') ??
-        menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus();
-    });
-    const outside = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (!root.current?.contains(target) && !menu.current?.contains(target)) setOpen(false);
-    };
-    document.addEventListener("mousedown", outside);
-    return () => { cancelAnimationFrame(frame); document.removeEventListener("mousedown", outside); };
-  }, [open]);
 
   const save = async (mode: PermissionMode, confirmed = false) => {
     if (writing.current || !status || disabled || busy) return;
@@ -180,7 +164,7 @@ export function PermissionPicker({
       <div className="permission-picker__preview" role="group" aria-label="任务默认权限">
         {readState?.phase === "failed" || unavailable ? <>
           <span role="status">{unavailable || (readState?.phase === "failed" && readState.message)}</span>
-          <button type="button" onClick={() => void refresh()}>重试读取权限</button>
+          <InlineButton type="button" onClick={() => void refresh()}>重试读取权限</InlineButton>
         </> : <span className="permission-picker__value" role="status">
           {currentIcon}{status ? current.label : "正在读取任务默认权限…"}
         </span>}
@@ -189,52 +173,41 @@ export function PermissionPicker({
   }
 
   return (
-    <div className={`permission-picker${compact ? " permission-picker--compact" : ""}`} ref={root}>
-      <button ref={trigger} type="button" disabled={disabled}
+    <div className={`permission-picker${compact ? " permission-picker--compact" : ""}`}>
+      <DropdownMenu open={open} modal={false} onOpenChange={next => {
+        if (next) setError(undefined);
+        setOpen(next);
+      }}>
+      <DropdownMenuTrigger ref={trigger} type="button" disabled={disabled}
         className="echo-composer-meta__btn permission-picker__trigger" data-mode-id={current.id}
         aria-label={triggerLabel ?? (groupId ? `专家团权限：${current.label}` : current.label)}
-        title={status?.lockedReason ?? (pending ? "下次发送时同步权限" : current.desc)} aria-haspopup="menu" aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        onClick={() => { setError(undefined); setOpen(!open); }}
-        onKeyDown={event => {
-          if (["ArrowUp", "ArrowDown"].includes(event.key)) { event.preventDefault(); setOpen(true); }
-        }}>
+        title={status?.lockedReason ?? (pending ? "下次发送时同步权限" : current.desc)}>
         {currentIcon}
         {!compact && <span className="permission-picker__label">{triggerLabel ?? current.label}{pending && "（待生效）"}</span>}
         {!compact && <ChevronDownIcon size="sm" />}
-      </button>
-      {open && createPortal(
-        <div ref={menu} id={id} style={style} role="menu" aria-label="权限模式" aria-busy={busy}
-          className="permission-picker__popover permission-picker__popover--modes"
-          onKeyDown={event => {
-            if (event.key === "Escape") { event.stopPropagation(); close(); return; }
-            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-            event.preventDefault();
-            const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]:not(:disabled)'));
-            if (!options.length) return;
-            const index = options.indexOf(document.activeElement as HTMLButtonElement);
-            const next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1
-              : (index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
-            options[next]?.focus();
-          }}>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" sideOffset={6} aria-label="权限模式" aria-busy={busy}
+        finalFocus={!confirm} className="permission-picker__popover permission-picker__popover--modes">
           {menuError && <div className="permission-picker__status" role="alert">{menuError}</div>}
           {status?.lockedReason && <div className="permission-picker__status" role="status">{status.lockedReason}</div>}
           {pending && sessionId && <div className="permission-picker__status">
             下次发送时同步此权限，并更新新任务默认权限。
-            <button type="button" className="permission-picker__retry" disabled={busy}
-              onClick={() => usePermissionModeStore.getState().setPending(sessionId)}>取消待生效设置</button>
+            <InlineButton type="button" className="permission-picker__retry" disabled={busy}
+              onClick={() => usePermissionModeStore.getState().setPending(sessionId)}>取消待生效设置</InlineButton>
           </div>}
-          {(sessionId || groupId ? readFailed : readState?.phase === "failed") && <button type="button" onClick={refresh}>重试读取权限</button>}
-          <div className="permission-picker__modes">
+          {(sessionId || groupId ? readFailed : readState?.phase === "failed") && <InlineButton type="button" onClick={refresh}>重试读取权限</InlineButton>}
+          <DropdownMenuRadioGroup value={current.id} className="permission-picker__modes">
             {MODES.map(item => {
               const reason = item.id === "auto" && status?.autoModeAvailable === false
                 ? status.autoModeUnavailableReason ?? "帮我批准当前不可用"
                 : item.id === "always-approve" && status?.alwaysApproveAvailable === false
                   ? status.alwaysApproveUnavailableReason ?? "完全访问当前不可用" : undefined;
-              return <button key={item.id} type="button" data-mode-id={item.id} role="menuitemradio"
+              const locked = !status || busy || status.locked || Boolean(reason);
+              return <DropdownMenuRadioItem key={item.id} value={item.id} nativeButton render={<button type="button" />}
+                data-mode-id={item.id} closeOnClick={false}
                 className={`permission-picker__mode${current.id === item.id ? " permission-picker__mode--active" : ""}`}
-                aria-checked={current.id === item.id} disabled={!status || busy || status.locked || Boolean(reason)}
-                onClick={() => {
+                disabled={locked}
+                onClick={locked ? undefined : () => {
                   if (item.id === "always-approve") {
                     setOpen(false);
                     setConfirmation(status ?? undefined);
@@ -245,11 +218,11 @@ export function PermissionPicker({
                   <span className="permission-picker__mode-label">{item.label}</span>
                   <span className="permission-picker__mode-desc">{reason ?? item.desc}</span>
                 </span>
-                {current.id === item.id && <CheckIcon size="sm" className="permission-picker__mode-check" />}
-              </button>;
+              </DropdownMenuRadioItem>;
             })}
-          </div>
-        </div>, document.body)}
+          </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+      </DropdownMenu>
       {confirm && createPortal(
         <div className="permission-full-access-overlay">
         <div ref={dialog} role="alertdialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-scope`}
@@ -263,8 +236,8 @@ export function PermissionPicker({
             : "新任务默认完全访问，重启后仍生效。已有任务不受影响。"}</p>
           {error && <p role="alert">{error}</p>}
           <div className="permission-picker__confirm-actions">
-            <button type="button" className="btn btn--ghost" disabled={busy} onClick={dismissConfirmation}>取消</button>
-            <button type="button" className="btn btn--danger" disabled={busy} onClick={() => void save("always-approve", true)}>开启完全访问</button>
+            <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={busy} onClick={dismissConfirmation}>取消</MaiaButton>
+            <MaiaButton variant="destructive" type="button" className="btn btn--danger" disabled={busy} onClick={() => void save("always-approve", true)}>开启完全访问</MaiaButton>
           </div>
         </div>
         </div>, document.body)}

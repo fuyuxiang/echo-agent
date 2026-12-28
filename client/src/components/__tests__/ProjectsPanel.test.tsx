@@ -79,6 +79,8 @@ function requestProjectCreation() {
 
 function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, value: width });
+  Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: height });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
 }
 
@@ -275,9 +277,10 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(trigger);
 
     const menu = screen.getByRole("menu", { name: "测试项目 操作菜单" });
-    expect(menu.parentElement).toBe(document.body);
-    expect(menu).toHaveStyle({ position: "fixed", zIndex: "var(--echo-layer-popover)" });
-    expect(menu).toHaveAttribute("data-placement", "bottom");
+    const layer = menu.parentElement!;
+    expect(layer.parentElement?.parentElement).toBe(document.body);
+    expect(layer).toHaveStyle({ position: "fixed", zIndex: "var(--echo-layer-popover)" });
+    await waitFor(() => expect(layer).toHaveAttribute("data-side", "bottom"));
     expect(screen.getByRole("menuitem", { name: "删除" })).toBeVisible();
   });
 
@@ -346,7 +349,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(screen.getByText(/此设备上的任务和资料仍可查看/)).toBeVisible();
     expect(screen.queryByText(/位参与者/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /更多操作$/ }));
-    expect(screen.getByRole("menuitem", { name: "问项目" })).toBeDisabled();
+    expect(screen.getByRole("menuitem", { name: "问项目" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: "资料与成果" }));
     expect(within(screen.getByRole("complementary", { name: "资料与成果" })).getByRole("button", { name: asset.name })).toBeVisible();
@@ -480,6 +483,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await openFromSidebar(linked.id);
     fireEvent.click(await screen.findByRole("button", { name: /更多操作$/ }));
     const menu = screen.getByRole("menu", { name: "共享交付 操作菜单" });
+    await waitFor(() => expect(menu).toBeVisible());
     expect(within(menu).getByRole("menuitem", { name: "重命名" })).toBeVisible();
     expect(within(menu).getByRole("menuitem", { name: "删除共享项目" })).toBeVisible();
     expect(within(menu).getByRole("menuitem", { name: "移除本机记录" })).toBeVisible();
@@ -499,6 +503,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await openFromSidebar(linked.id);
     fireEvent.click(await screen.findByRole("button", { name: /更多操作$/ }));
     const menu = screen.getByRole("menu", { name: "共享交付 操作菜单" });
+    await waitFor(() => expect(menu).toBeVisible());
     expect(within(menu).queryByRole("menuitem", { name: "重命名" })).not.toBeInTheDocument();
     expect(within(menu).queryByRole("menuitem", { name: "发起项目任务" })).not.toBeInTheDocument();
     expect(within(menu).queryByRole("menuitem", { name: "删除共享项目" })).not.toBeInTheDocument();
@@ -753,8 +758,13 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(trigger);
 
     const menu = screen.getByRole("menu");
-    expect(menu).toHaveAttribute("data-placement", "top");
-    expect(Number.parseFloat(menu.style.top)).toBeLessThan(540);
+    const layer = menu.parentElement!;
+    Object.defineProperties(layer, { offsetHeight: { value: 180 }, offsetWidth: { value: 224 } });
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => expect(layer).toHaveAttribute("data-side", "top"));
+    const offset = layer.style.transform.match(/^translate\(([-.\d]+)px, ([-.\d]+)px\)$/);
+    expect(offset).not.toBeNull();
+    expect(Number(offset![2]) + layer.offsetHeight).toBeLessThan(540);
   });
 
   it("页面滚动后跟随触发按钮重新定位", async () => {
@@ -765,11 +775,13 @@ describe("ProjectsPanel 项目操作菜单", () => {
     vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => triggerRect);
 
     fireEvent.click(trigger);
-    expect(screen.getByRole("menu")).toHaveAttribute("data-placement", "bottom");
+    const layer = screen.getByRole("menu").parentElement!;
+    Object.defineProperties(layer, { offsetHeight: { value: 180 }, offsetWidth: { value: 224 } });
+    await waitFor(() => expect(layer).toHaveAttribute("data-side", "bottom"));
 
     triggerRect = rect(540, 568);
     fireEvent.scroll(window);
-    expect(screen.getByRole("menu")).toHaveAttribute("data-placement", "top");
+    await waitFor(() => expect(layer).toHaveAttribute("data-side", "top"));
   });
 
   it("Portal 中的删除项可点击并执行原有删除流程", async () => {
@@ -825,15 +837,16 @@ describe("ProjectsPanel 项目操作菜单", () => {
     const dialog = screen.getByRole("alertdialog", { name: "删除项目「测试项目」？" });
     const cancel = within(dialog).getByRole("button", { name: "取消" });
     const remove = within(dialog).getByRole("button", { name: "删除" });
-    expect(cancel).toHaveFocus();
+    await waitFor(() => expect(cancel).toHaveFocus());
 
     remove.focus();
-    fireEvent.keyDown(document, { key: "Tab" });
-    expect(within(dialog).getByRole("button", { name: "关闭对话框" })).toHaveFocus();
+    const user = userEvent.setup();
+    await user.tab();
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "关闭对话框" })).toHaveFocus());
 
-    fireEvent.keyDown(document, { key: "Escape" });
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("alertdialog", { name: /删除项目/ })).toBeNull();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
 
   it("点击外部或按 Escape 都会关闭菜单", async () => {

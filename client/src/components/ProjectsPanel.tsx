@@ -1,3 +1,7 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { ProjectConnectionNotice } from "./ProjectConnectionNotice";
 import { captureTeamProjectOperation, projectCollaborationCapabilities, projectCollaborationError, projectConnectionIssue, teamProjectRequest, type OpenTeamExecution, type StartTeamWork, type TeamProject } from "@/lib/team-project-client";
 import { loadTeamProjectSnapshot, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
@@ -11,7 +15,7 @@ import {
   useState,
 } from "react";
 import { MoreDotsIcon } from "@/foundation/components/Icon/icons";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta, type ProjectTab, type RefItem } from "@/stores/projects-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { FolderOpen, FolderPlus, X } from "lucide-react";
@@ -411,7 +415,7 @@ export function ProjectsPanel({
         <div className="project-management__content">
           {persistError && <div className="project-persist-alert" role="alert">
             <span>项目已保存在本机缓存，但项目文件保存失败，请重试：{persistError}</span>
-            <button type="button" onClick={() => void retryPersist().catch(() => {})} disabled={persisting}>{persisting ? "正在保存…" : "重试保存"}</button>
+            <InlineButton type="button" onClick={() => void retryPersist().catch(() => {})} disabled={persisting}>{persisting ? "正在保存…" : "重试保存"}</InlineButton>
           </div>}
           {sharedAttempt?.opening && <p className="project-collaboration-status" role="status">正在连接共享项目…</p>}
           {sharedAttempt?.error ? <ProjectConnectionNotice error={sharedAttempt.error} openingProject loading={sharedAttempt.opening}
@@ -445,13 +449,13 @@ function ProjectActions({ items, name, onStart, onRename, onDelete, onDeleteShar
     trigger={<MoreDotsIcon size="sm" />} triggerClassName="pd-btn pd-btn--ghost"
     menuClassName="topbar-actions__menu resource-menu">
     {({ close, triggerRef }) => <>
-      {onStart && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onStart(triggerRef.current); }}>发起项目任务</button>}
-      {items?.map(item => <button type="button" key={item.label} role="menuitem" className="topbar-actions__item"
-        disabled={item.disabled} onClick={() => { close(true); item.action(); }}>{item.label}</button>)}
-      {onRename && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onRename(); }}>重命名</button>}
+      {onStart && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onStart(triggerRef.current); }}>发起项目任务</ActionMenuItem>}
+      {items?.map(item => <ActionMenuItem type="button" key={item.label} role="menuitem" className="topbar-actions__item"
+        disabled={item.disabled} onClick={() => { close(true); item.action(); }}>{item.label}</ActionMenuItem>)}
+      {onRename && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onRename(); }}>重命名</ActionMenuItem>}
       {(onDelete || onDeleteShared) && <div className="project-card2__menu-sep" role="separator" />}
-      {onDelete && <button type="button" role="menuitem" className="topbar-actions__item resource-action--danger" onClick={() => { close(true); onDelete(triggerRef.current); }}>{deleteLabel}</button>}
-      {onDeleteShared && <button type="button" role="menuitem" className="topbar-actions__item resource-action--danger" onClick={() => { close(true); onDeleteShared(triggerRef.current); }}>删除共享项目</button>}
+      {onDelete && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item resource-action--danger" onClick={() => { close(true); onDelete(triggerRef.current); }}>{deleteLabel}</ActionMenuItem>}
+      {onDeleteShared && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item resource-action--danger" onClick={() => { close(true); onDeleteShared(triggerRef.current); }}>删除共享项目</ActionMenuItem>}
     </>}
   </ActionMenu>;
 }
@@ -554,13 +558,13 @@ function CreateProjectDialog({
       >
         <div className="create-colleague-header">
           <h3>新建项目</h3>
-          <button type="button" className="create-colleague-close" onClick={cancel} disabled={busy} aria-label="关闭"><X size={18} /></button>
+          <InlineButton type="button" className="create-colleague-close" onClick={cancel} disabled={busy} aria-label="关闭"><X size={18} /></InlineButton>
         </div>
 
         <div className="create-colleague-body">
           <div className="create-colleague-field">
             <label className="create-colleague-label" htmlFor="create-project-name">项目名称</label>
-            <input
+            <Input embedded
               id="create-project-name"
               type="text"
               className="create-colleague-input"
@@ -582,7 +586,7 @@ function CreateProjectDialog({
                   {directory ? <span className="create-project-directory__name" title={directoryName}>{directoryName}</span>
                     : <small>留空时自动创建项目目录</small>}
                 </div>
-                {directory && <button
+                {directory && <InlineButton
                   ref={directoryButton}
                   type="button"
                   className="pd-btn pd-btn--ghost pd-btn--icon create-project-directory__clear"
@@ -594,17 +598,17 @@ function CreateProjectDialog({
                     setDirectory(undefined);
                     setError("");
                   }}
-                ><X size={16} aria-hidden="true" /></button>}
+                ><X size={16} aria-hidden="true" /></InlineButton>}
               </div>
-              {!directory && <button ref={directoryButton} type="button" className="pd-btn create-project-directory__pick" disabled={busy} onClick={() => void chooseDirectory()}>
+              {!directory && <InlineButton ref={directoryButton} type="button" className="pd-btn create-project-directory__pick" disabled={busy} onClick={() => void chooseDirectory()}>
                 <FolderPlus size={16} aria-hidden="true" />
                 选择本机文件夹
-              </button>}
+              </InlineButton>}
             </div>
           </div>
           <div className="create-colleague-field">
             <label className="create-colleague-label" htmlFor="create-project-instructions">项目指令 <span className="proj-config-row__opt">（可选）</span></label>
-            <textarea id="create-project-instructions" className="create-colleague-textarea" value={instructions} maxLength={128000} disabled={saving} onChange={e => setInstructions(e.target.value)} rows={3} placeholder="长期适用的背景、工作规范和输出要求" />
+            <Textarea embedded id="create-project-instructions" className="create-colleague-textarea" value={instructions} maxLength={128000} disabled={saving} onChange={e => setInstructions(e.target.value)} rows={3} placeholder="长期适用的背景、工作规范和输出要求" />
           </div>
           <div className="create-project-capabilities">
             <ConfigRow label="连接器" items={connectors} disabled={busy} onAdd={() => setPickerFor("connectors")} onRemove={(id) => setConnectors((p) => p.filter((x) => x.id !== id))} />
@@ -615,8 +619,8 @@ function CreateProjectDialog({
         </div>
 
         <div className="create-colleague-footer">
-          <button type="button" className="btn btn--ghost" onClick={cancel} disabled={busy}>取消</button>
-          <button type="submit" className="btn btn--primary" disabled={!name.trim() || busy}>{saving ? "保存中…" : pendingProject.current ? "重试保存" : "创建项目"}</button>
+          <MaiaButton variant="ghost" type="button" className="btn btn--ghost" onClick={cancel} disabled={busy}>取消</MaiaButton>
+          <MaiaButton variant="default" type="submit" className="btn btn--primary" disabled={!name.trim() || busy}>{saving ? "保存中…" : pendingProject.current ? "重试保存" : "创建项目"}</MaiaButton>
         </div>
       </form>
 

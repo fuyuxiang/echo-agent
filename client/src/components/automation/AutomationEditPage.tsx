@@ -1,3 +1,6 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   modelDisplayName,
   type PresentableModel,
@@ -125,7 +128,7 @@ function ToolbarDropdown({
       className={`atm-chip-dropdown${isOpen ? " atm-chip-dropdown--open" : ""}`}
       ref={containerRef}
     >
-      <button
+      <InlineButton
         type="button"
         ref={triggerRef}
         className="atm-prompt-chip"
@@ -135,7 +138,7 @@ function ToolbarDropdown({
         onClick={() => setIsOpen((v) => !v)}
       >
         {trigger}
-      </button>
+      </InlineButton>
       {isOpen && (
         <div
           id={menuId}
@@ -173,7 +176,7 @@ function ModelChip({
 }) {
   return (
     <div className="atm-model-field">
-      <button
+      <InlineButton
         type="button"
         className="atm-toolbar-btn"
         aria-pressed={!value}
@@ -181,7 +184,7 @@ function ModelChip({
         onClick={() => onChange(undefined)}
       >
         自动选择模型
-      </button>
+      </InlineButton>
       <ModelSelector
         ariaLabel="选择定时任务模型"
         modelId={value || autoModelId}
@@ -225,7 +228,7 @@ function SkillChip({
         <div className="atm-chip-empty">暂无可用技能</div>
       )}
       {skills.map((s) => (
-        <button
+        <InlineButton
           key={s.name}
           type="button"
           className={`atm-chip-option${selected.includes(s.name) ? " active" : ""}`}
@@ -235,7 +238,7 @@ function SkillChip({
             {selected.includes(s.name) && <CheckIcon size="sm" />}
           </span>
           <span>{s.displayName || s.name}</span>
-        </button>
+        </InlineButton>
       ))}
     </ToolbarDropdown>
   );
@@ -277,7 +280,7 @@ function ExpertChip({
         </>
       }
     >
-      <button
+      <InlineButton
         type="button"
         className={`atm-chip-option${!hasSelection ? " active" : ""}`}
         onClick={() => onChange()}
@@ -286,9 +289,9 @@ function ExpertChip({
           {!hasSelection && <CheckIcon size="sm" />}
         </span>
         <span>不使用专家</span>
-      </button>
+      </InlineButton>
       {experts.map((e) => (
-        <button
+        <InlineButton
           key={e.path}
           type="button"
           title={e.path}
@@ -301,7 +304,7 @@ function ExpertChip({
             )}
           </span>
           <span>{e.name}</span>
-        </button>
+        </InlineButton>
       ))}
     </ToolbarDropdown>
   );
@@ -383,7 +386,7 @@ function WorkspaceInput({
       }}
     >
       <div className="atm-workspace-input__field">
-        <input
+        <Input embedded
           id="automation-workspace-path"
           type="text"
           className="atm-modal-input"
@@ -403,7 +406,7 @@ function WorkspaceInput({
             if (event.key === "Escape") setIsOpen(false);
           }}
         />
-        <button
+        <InlineButton
           type="button"
           className="atm-workspace-input__browse"
           disabled={disabled || isPicking}
@@ -411,12 +414,12 @@ function WorkspaceInput({
         >
           <FolderOpenIcon size="sm" />
           <span>{isPicking ? "选择中…" : "选择文件夹"}</span>
-        </button>
+        </InlineButton>
       </div>
       {isOpen && matches.length > 0 && (
         <div className="atm-workspace-input__dropdown">
           {matches.map((w) => (
-            <button
+            <InlineButton
               key={w.cwd}
               type="button"
               className="atm-workspace-input__option"
@@ -433,7 +436,7 @@ function WorkspaceInput({
                   {w.lastTitle}
                 </span>
               )}
-            </button>
+            </InlineButton>
           ))}
         </div>
       )}
@@ -677,14 +680,14 @@ export function AutomationEditPage({
             <span className="atm-detail-status-icon">
               <AlarmClockIcon className="atm-task-status-icon atm-task-status-icon--scheduled" />
             </span>
-            <button
+            <InlineButton
               type="button"
               className="atm-detail-breadcrumb-link"
               onClick={onBack ?? onClose}
               title="返回列表并保留草稿"
             >
               返回列表
-            </button>
+            </InlineButton>
             <span className="atm-detail-breadcrumb-sep">/</span>
             <span className="atm-detail-breadcrumb-current">
               {draft.name || (isEditMode ? "编辑定时任务" : "新建定时任务")}
@@ -714,7 +717,7 @@ export function AutomationEditPage({
           <label className="atm-modal-label" htmlFor={nameId}>
             名称
           </label>
-          <input
+          <Input embedded
             id={nameId}
             data-modal-initial-focus
             data-settings-return-focus="background"
@@ -730,7 +733,7 @@ export function AutomationEditPage({
             任务要求
           </label>
           <div className="atm-modal-chat-input">
-            <textarea
+            <Textarea embedded
               id={promptId}
               className="atm-prompt-textarea"
               value={draft.prompt}
@@ -829,7 +832,7 @@ export function AutomationEditPage({
           {scheduleMode === "interval" && (
             <div className="atm-schedule-interval">
               <span className="atm-schedule-interval-prefix">每</span>
-              <input
+              <Input embedded
                 type="number"
                 className="atm-modal-input atm-schedule-interval-input"
                 min={1}
@@ -913,7 +916,7 @@ export function AutomationEditPage({
               {draft.permissionMode === "fullAccess" ? "完全访问" : "默认权限"}
             </span>}
           </div>
-          <button
+          <InlineButton
             type="button"
             className="atm-advanced-trigger"
             aria-expanded={advancedOpen}
@@ -922,7 +925,7 @@ export function AutomationEditPage({
           >
             高级设置
             <ChevronDownIcon width={15} height={15} />
-          </button>
+          </InlineButton>
           {advancedOpen && (
             <div id={`${nameId}-advanced`} className="atm-advanced-settings">
               {!weeklyReport && <><div className="atm-option-row">
@@ -1057,13 +1060,13 @@ export function AutomationEditPage({
                   </p>
                   <p>{notificationSummary}</p>
                   {onOpenNotificationSettings && (
-                    <button
+                    <InlineButton
                       type="button"
                       className="atm-text-button"
                       onClick={onOpenNotificationSettings}
                     >
                       通知设置
-                    </button>
+                    </InlineButton>
                   )}
                 </div>
                 <Switch
@@ -1100,14 +1103,14 @@ export function AutomationEditPage({
                 </div>
               )}
               {isEditMode && onDelete && (
-                <button
+                <InlineButton
                   type="button"
                   className="atm-text-button atm-editor-delete"
                   disabled={saving}
                   onClick={onDelete}
                 >
                   删除
-                </button>
+                </InlineButton>
               )}
             </div>
           )}
@@ -1118,32 +1121,32 @@ export function AutomationEditPage({
           ? "保存后保持暂停，可在任务详情中启用。"
           : "保存后按计划执行。"}“立即运行”会真实执行一次。</p>
         <div>
-          <button
+          <InlineButton
             type="button"
             className="atm-detail-btn atm-detail-btn--secondary"
             disabled={saving}
             onClick={onClose}
           >
             取消
-          </button>
+          </InlineButton>
           {isEditMode && onTest && (
-            <button
+            <InlineButton
               type="button"
               className="atm-detail-btn atm-detail-btn--secondary"
               disabled={saving || isRecurringSelectionEmpty || needsModel}
               onClick={onTest}
             >
               保存并立即运行
-            </button>
+            </InlineButton>
           )}
-          <button
+          <InlineButton
             type="button"
             className="atm-detail-btn atm-detail-btn--primary"
             disabled={saving || isRecurringSelectionEmpty}
             onClick={onSave}
           >
             {saving ? "保存中…" : isEditMode ? "保存修改" : "创建任务"}
-          </button>
+          </InlineButton>
         </div>
       </div>
     </div>

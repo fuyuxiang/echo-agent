@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useEffect, useId, useRef, useState } from "react";
 import { Folder, X } from "lucide-react";
 import { filesystemPickDirectory } from "@/lib/agent-client";
@@ -77,7 +78,7 @@ export function WorkspacePicker({
     }
   };
   return <div className={`workspace-picker${selected ? " workspace-picker--selected" : ""}`}>
-    <button type="button" ref={triggerRef} className="workspace-picker__trigger"
+    <InlineButton type="button" ref={triggerRef} className="workspace-picker__trigger"
       disabled={disabled || picking} aria-busy={picking} data-modal-initial-focus={actionLabel ? "" : undefined}
       aria-label={actionLabel ?? (directory
         ? `工作目录：${displayPath(directory)}。点击更换`
@@ -93,8 +94,8 @@ export function WorkspacePicker({
       <span className="workspace-picker__label">{picking
         ? "正在选择…"
         : actionLabel ?? (directory ? attachmentBasename(displayPath(directory)) : unselectedLabel)}</span>
-    </button>
-    {canClear && <button type="button" className="workspace-picker__clear" disabled={disabled || picking}
+    </InlineButton>
+    {canClear && <InlineButton type="button" className="workspace-picker__clear" disabled={disabled || picking}
       aria-label={projectDefault ? "使用项目工作目录" : "取消选择工作目录"}
       data-tip={projectDefault ? "使用项目工作目录" : "取消选择"}
       onClick={event => {
@@ -102,7 +103,7 @@ export function WorkspacePicker({
         setPickError(undefined);
         onSelectWorkspace("", triggerRef.current);
         restoreFocus();
-      }}>{actionLabel && projectDefault ? "使用项目工作目录" : <X size={12} strokeWidth={1.75} aria-hidden="true" />}</button>}
+      }}>{actionLabel && projectDefault ? "使用项目工作目录" : <X size={12} strokeWidth={1.75} aria-hidden="true" />}</InlineButton>}
     {error && <span className="workspace-picker__error" role="alert" id={errorId}>{error}</span>}
   </div>;
 }

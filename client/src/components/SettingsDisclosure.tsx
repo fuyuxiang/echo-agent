@@ -1,3 +1,4 @@
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible";
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 
@@ -16,15 +17,15 @@ export function SettingsDisclosure({ title, description, children, defaultOpen =
     if (defaultOpen) setExpanded(true);
   }, [defaultOpen]);
   return (
-    <details className="settings-disclosure" open={expanded} data-setting-id={settingId}>
-      <summary onClick={(event) => { event.preventDefault(); setExpanded(value => !value); }}>
+    <Collapsible className="settings-disclosure" open={expanded} onOpenChange={setExpanded} data-setting-id={settingId}>
+      <CollapsibleTrigger>
         <span className="settings-disclosure__heading">
           <strong>{title}</strong>
           {description && <span>{description}</span>}
         </span>
         <ChevronDown size={16} aria-hidden="true" />
-      </summary>
-      <div className="settings-disclosure__body">{children}</div>
-    </details>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="settings-disclosure__body">{children}</CollapsibleContent>
+    </Collapsible>
   );
 }

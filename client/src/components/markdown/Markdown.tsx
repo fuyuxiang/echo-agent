@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import {
   Component,
   createContext,
@@ -615,9 +616,9 @@ function MarkdownInner({
           </a>
         );
         const preview = href && !config?.staticRendering ? config?.openLinkPreview?.(href) : undefined;
-        return preview ? <span className="md-link-preview">{link}<button type="button"
+        return preview ? <span className="md-link-preview">{link}<InlineButton type="button"
           className="md-link-preview__button" aria-label="在侧栏预览网页" title="在侧栏预览"
-          onClick={preview}><PanelRightOpen size={13} aria-hidden="true" /></button></span> : link;
+          onClick={preview}><PanelRightOpen size={13} aria-hidden="true" /></InlineButton></span> : link;
       },
       img: ({
         src,

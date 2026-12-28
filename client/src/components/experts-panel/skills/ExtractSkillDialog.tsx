@@ -1,7 +1,9 @@
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { Button } from "@/components/Button";
+import { InlineButton, Button } from "@/components/Button";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { extractSkill, saveExtractedSkill, type ExtractedSkillDraft, type SkillExtractionSource } from "@/lib/skill-extraction";
 
@@ -64,20 +66,20 @@ export function ExtractSkillDialog({ source, modelId, onClose, onToast }: {
         onSubmit={event => { event.preventDefault(); void save(); }}>
         <header className="sk-import-head">
           <h2 id="skill-extraction-title">从任务提炼技能</h2>
-          <button type="button" className="sk-import-close" disabled={saving} onClick={onClose} aria-label="关闭"><X size={18} /></button>
+          <InlineButton type="button" className="sk-import-close" disabled={saving} onClick={onClose} aria-label="关闭"><X size={18} /></InlineButton>
         </header>
         <div className="skill-extraction__body">
           {loading ? <p role="status">正在整理这次任务的做法…</p> : <>
             <label>技能名称
-              <input className="form-control" value={draft.title} required disabled={saving}
+              <Input className="form-control" value={draft.title} required disabled={saving}
                 onChange={event => setDraft({ ...draft, title: event.target.value })} />
             </label>
             <label>适用场景
-              <input className="form-control" value={draft.description} required disabled={saving}
+              <Input className="form-control" value={draft.description} required disabled={saving}
                 onChange={event => setDraft({ ...draft, description: event.target.value })} />
             </label>
             <label>技能指令
-              <textarea className="form-control" value={draft.instructions} required disabled={saving}
+              <Textarea className="form-control" value={draft.instructions} required disabled={saving}
                 rows={9} onChange={event => setDraft({ ...draft, instructions: event.target.value })} />
             </label>
             {error && <p role="alert" className="skill-extraction__error">{error}</p>}

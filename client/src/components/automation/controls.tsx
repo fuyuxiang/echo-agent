@@ -1,3 +1,7 @@
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { InlineButton } from "@/components/Button";
+import { Switch as MaiaSwitch } from "@/components/ui/switch";
+import { Checkbox as MaiaCheckbox } from "@/components/ui/checkbox";
 /**
  * controls — 自动化面板的基础控件，1:1 复刻 EchoAgent automation-panel 的
  * DOM 结构与 class 命名（atm-tabs / atm-custom-select / atm-time-picker /
@@ -17,7 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { AlarmClockIcon, ChevronDownIcon } from "@/foundation/components/Icon/icons";
+import { AlarmClockIcon } from "@/foundation/components/Icon/icons";
 import {
   ALL_DAYS,
   DAY_LABELS,
@@ -156,7 +160,7 @@ export function Segmented({
   return (
     <div className={`atm-segmented ${className}`} role="tablist">
       {options.map((opt) => (
-        <button
+        <InlineButton
           key={opt.value}
           type="button"
           role="tab"
@@ -165,7 +169,7 @@ export function Segmented({
           onClick={() => onChange(opt.value)}
         >
           {opt.label}
-        </button>
+        </InlineButton>
       ))}
     </div>
   );
@@ -189,17 +193,8 @@ export function Switch({
   ariaLabel?: string;
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-label={ariaLabel}
-      aria-checked={checked}
-      disabled={disabled}
-      className={`echo-switch${checked ? " echo-switch--checked" : ""}${disabled ? " echo-switch--disabled" : ""} ${className}`}
-      onClick={() => onChange(!checked)}
-    >
-      <span className="echo-switch-thumb" />
-    </button>
+    <MaiaSwitch aria-label={ariaLabel} checked={checked} disabled={disabled}
+      className={`echo-switch ${className}`} onCheckedChange={onChange} />
   );
 }
 
@@ -222,20 +217,7 @@ export function Checkbox({
 }) {
   return (
     <label className={`echo-checkbox${checked ? " echo-checkbox--checked" : ""}${disabled ? " echo-checkbox--disabled" : ""} ${className}`}>
-      <input
-        type="checkbox"
-        className="echo-checkbox-input"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange?.(e.target.checked)}
-      />
-      <span className="echo-checkbox-box">
-        {checked && (
-          <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
-            <path d="M2 6.5L4.8 9L10 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        )}
-      </span>
+      <MaiaCheckbox checked={checked} disabled={disabled} onCheckedChange={onChange} />
       {label != null && <span className="echo-checkbox-label">{label}</span>}
     </label>
   );
@@ -263,47 +245,23 @@ export function CustomSelect({
   disabled?: boolean;
   onChange: (value: string) => void;
 }) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const [isOpen, setIsOpen] = useState(false);
-  const selected = useMemo(() => options.find((o) => o.value === value), [options, value]);
-  const dropdownStyle = useFloatingDropdownStyle(rootRef, isOpen, {
-    preferredPlacement: "bottom",
-    width: "anchor",
-    estimatedHeight: 220,
-  });
-  useClickOutside(isOpen, [rootRef, dropdownRef], useCallback(() => setIsOpen(false), []));
-
+  const selected = options.find(option => option.value === value);
   return (
-    <div className={`atm-custom-select${isOpen ? " open" : ""}${disabled ? " disabled" : ""}`} ref={rootRef}>
-      <button
-        type="button"
-        className={`atm-custom-select-trigger${isOpen ? " open" : ""} ${selected ? "has-value" : "placeholder"}`}
-        disabled={disabled}
-        onClick={() => setIsOpen((v) => !v)}
-      >
-        <span className="atm-custom-select-trigger-text">{selected?.label || placeholder || ""}</span>
-        <ChevronDownIcon className="atm-custom-select-trigger-arrow" width={14} height={14} />
-      </button>
-      {isOpen && (
-        <FloatingLayer>
-          <div className="atm-custom-select-dropdown" ref={dropdownRef} style={dropdownStyle}>
-            {options.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className={`atm-custom-select-option${opt.value === value ? " active" : ""}`}
-                onClick={() => {
-                  onChange(opt.value);
-                  setIsOpen(false);
-                }}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </FloatingLayer>
-      )}
+    <div className={`atm-custom-select${disabled ? " disabled" : ""}`}>
+      <Select items={options} value={selected?.value ?? null} disabled={disabled}
+        onValueChange={next => { if (next !== null) onChange(next); }}>
+        <SelectTrigger aria-label={placeholder || "重复周期"}
+          className={`atm-custom-select-trigger ${selected ? "has-value" : "placeholder"}`}>
+          <SelectValue className="atm-custom-select-trigger-text" placeholder={placeholder} />
+        </SelectTrigger>
+        <SelectContent align="start" alignItemWithTrigger={false} className="atm-custom-select-dropdown">
+          {options.map(option => (
+            <SelectItem key={option.value} value={option.value} className="atm-custom-select-option">
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }
@@ -346,7 +304,7 @@ export function TimePicker({
 
   return (
     <div className={`atm-time-picker${isOpen ? " open" : ""}${disabled ? " disabled" : ""}`} ref={rootRef}>
-      <button
+      <InlineButton
         type="button"
         className="atm-time-picker-trigger"
         disabled={disabled}
@@ -354,7 +312,7 @@ export function TimePicker({
       >
         <span className="atm-time-picker-value">{normalized}</span>
         <AlarmClockIcon width={14} height={14} className="atm-time-picker-icon" />
-      </button>
+      </InlineButton>
       {isOpen && (
         <FloatingLayer>
           <div className="atm-time-picker-dropdown" ref={dropdownRef} style={dropdownStyle}>
@@ -363,14 +321,14 @@ export function TimePicker({
                 <div className="atm-time-picker-column-title">时</div>
                 <div className="atm-time-picker-options" ref={hourListRef}>
                   {TIME_HOURS.map((h) => (
-                    <button
+                    <InlineButton
                       key={h}
                       type="button"
                       className={`atm-time-picker-option${h === hour ? " active" : ""}`}
                       onClick={() => onChange(`${pad2(h)}:${pad2(minute)}`)}
                     >
                       {pad2(h)}
-                    </button>
+                    </InlineButton>
                   ))}
                 </div>
               </div>
@@ -378,7 +336,7 @@ export function TimePicker({
                 <div className="atm-time-picker-column-title">分</div>
                 <div className="atm-time-picker-options" ref={minuteListRef}>
                   {TIME_MINUTES.map((m) => (
-                    <button
+                    <InlineButton
                       key={m}
                       type="button"
                       className={`atm-time-picker-option${m === minute ? " active" : ""}`}
@@ -388,7 +346,7 @@ export function TimePicker({
                       }}
                     >
                       {pad2(m)}
-                    </button>
+                    </InlineButton>
                   ))}
                 </div>
               </div>
@@ -509,13 +467,13 @@ function CalendarDropdown({
     <div className="atm-validity-dropdown" ref={dropdownRef} style={style}>
       <div className="atm-validity-calendar-header">
         <div className="atm-validity-nav-group">
-          <button type="button" className="atm-validity-nav-btn" onClick={() => setViewMonth((v) => shiftMonth(v, -12))}>«</button>
-          <button type="button" className="atm-validity-nav-btn" onClick={() => setViewMonth((v) => shiftMonth(v, -1))}>‹</button>
+          <InlineButton type="button" className="atm-validity-nav-btn" onClick={() => setViewMonth((v) => shiftMonth(v, -12))}>«</InlineButton>
+          <InlineButton type="button" className="atm-validity-nav-btn" onClick={() => setViewMonth((v) => shiftMonth(v, -1))}>‹</InlineButton>
         </div>
         <span className="atm-validity-title">{title}</span>
         <div className="atm-validity-nav-group">
-          <button type="button" className="atm-validity-nav-btn" onClick={() => setViewMonth((v) => shiftMonth(v, 1))}>›</button>
-          <button type="button" className="atm-validity-nav-btn" onClick={() => setViewMonth((v) => shiftMonth(v, 12))}>»</button>
+          <InlineButton type="button" className="atm-validity-nav-btn" onClick={() => setViewMonth((v) => shiftMonth(v, 1))}>›</InlineButton>
+          <InlineButton type="button" className="atm-validity-nav-btn" onClick={() => setViewMonth((v) => shiftMonth(v, 12))}>»</InlineButton>
         </div>
       </div>
       <div className="atm-validity-weekdays">
@@ -527,7 +485,7 @@ function CalendarDropdown({
         {cells.map((cell) => {
           const isDisabledDate = disablePast && compareDateValues(cell.dateValue, todayValue) < 0;
           return (
-            <button
+            <InlineButton
               type="button"
               key={cell.dateValue}
               className={[
@@ -551,13 +509,13 @@ function CalendarDropdown({
               }}
             >
               {cell.dayNumber}
-            </button>
+            </InlineButton>
           );
         })}
       </div>
       <div className="atm-validity-calendar-footer">
         <span className="atm-validity-hint-text">{hintText}</span>
-        <button type="button" className="atm-validity-today-btn" onClick={onToday}>今天</button>
+        <InlineButton type="button" className="atm-validity-today-btn" onClick={onToday}>今天</InlineButton>
       </div>
     </div>
   );
@@ -754,7 +712,7 @@ export function ValidityRangePicker({
         <span className={hasValue ? "atm-validity-value" : "atm-validity-placeholder"}>{displayText}</span>
         {hasValue && (
           <div className="atm-validity-actions">
-            <button
+            <InlineButton
               type="button"
               className="atm-validity-clear"
               title="清除"
@@ -766,7 +724,7 @@ export function ValidityRangePicker({
               }}
             >
               ×
-            </button>
+            </InlineButton>
           </div>
         )}
       </div>
@@ -853,7 +811,7 @@ export function WeekdayMultiPicker({
               <span className="atm-weekday-picker-tag" key={day}>
                 {DAY_LABELS[day]}
                 {!(requireOne && selectedDays.length === 1) && (
-                  <button
+                  <InlineButton
                     type="button"
                     className="atm-weekday-picker-tag-remove"
                     onClick={(e) => {
@@ -862,7 +820,7 @@ export function WeekdayMultiPicker({
                     }}
                   >
                     ×
-                  </button>
+                  </InlineButton>
                 )}
               </span>
             ))}
@@ -872,7 +830,7 @@ export function WeekdayMultiPicker({
         )}
       </div>
       {hasValue && !requireOne && (
-        <button
+        <InlineButton
           type="button"
           className="atm-weekday-picker-clear"
           title="清除"
@@ -883,21 +841,21 @@ export function WeekdayMultiPicker({
           }}
         >
           ×
-        </button>
+        </InlineButton>
       )}
       {isOpen && (
         <FloatingLayer>
           <div className="atm-weekday-picker-dropdown" ref={dropdownRef} style={dropdownStyle}>
             <div className="atm-weekday-grid">
               {ALL_DAYS.map((day) => (
-                <button
+                <InlineButton
                   key={day}
                   type="button"
                   className={`atm-weekday-item${selectedDays.includes(day) ? " active" : ""}`}
                   onClick={() => handleToggleDay(day)}
                 >
                   {DAY_LABELS[day]}
-                </button>
+                </InlineButton>
               ))}
             </div>
           </div>
@@ -961,7 +919,7 @@ export function MonthdayMultiPicker({
             {selectedDays.map((day) => (
               <span className="atm-monthday-picker-tag" key={day}>
                 {day}日
-                <button
+                <InlineButton
                   type="button"
                   className="atm-monthday-picker-tag-remove"
                   onClick={(e) => {
@@ -970,7 +928,7 @@ export function MonthdayMultiPicker({
                   }}
                 >
                   ×
-                </button>
+                </InlineButton>
               </span>
             ))}
           </div>
@@ -979,7 +937,7 @@ export function MonthdayMultiPicker({
         )}
       </div>
       {hasValue && (
-        <button
+        <InlineButton
           type="button"
           className="atm-monthday-picker-clear"
           title="清除"
@@ -990,21 +948,21 @@ export function MonthdayMultiPicker({
           }}
         >
           ×
-        </button>
+        </InlineButton>
       )}
       {isOpen && (
         <FloatingLayer>
           <div className="atm-monthday-picker-dropdown" ref={dropdownRef} style={dropdownStyle}>
             <div className="atm-monthday-grid">
               {MONTH_DAYS.map((day) => (
-                <button
+                <InlineButton
                   key={day}
                   type="button"
                   className={`atm-monthday-item${selectedDays.includes(day) ? " active" : ""}`}
                   onClick={() => handleToggleDay(day)}
                 >
                   {day}日
-                </button>
+                </InlineButton>
               ))}
             </div>
           </div>

@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
@@ -104,10 +105,10 @@ function SlideTextEditor({ frame, target, save, close }: {
     <textarea ref={input} aria-label="幻灯片文字" value={replacement} onChange={event => setReplacement(event.target.value)}
       rows={Math.min(6, Math.max(2, target.selection.text.split("\n").length))} maxLength={8000} disabled={saving} />
     <div className="presentation-text-editor__actions">
-      <button type="button" onClick={close} disabled={saving}><X size={15} aria-hidden />取消</button>
-      <button type="submit" disabled={saving || replacement === target.selection.text}>
+      <InlineButton type="button" onClick={close} disabled={saving}><X size={15} aria-hidden />取消</InlineButton>
+      <InlineButton type="submit" disabled={saving || replacement === target.selection.text}>
         <Check size={15} aria-hidden />{saving ? "保存中…" : "保存文字"}
-      </button>
+      </InlineButton>
     </div>
   </form>, frame.closest(".office-workbench--expanded") ?? frame.ownerDocument.body);
 }

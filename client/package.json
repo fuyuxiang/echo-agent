@@ -110,6 +110,7 @@
   },
   "dependencies": {
     "@apollo-design/docx-preview": "workspace:0.9.0",
+    "@base-ui/react": "^1.10.0",
     "@office-kit/pptx": "0.28.0",
     "@office-kit/pptx-preview": "0.21.0",
     "@pdf-lib/fontkit": "^1.1.1",
@@ -120,6 +121,8 @@
     "@tiptap/pm": "^3.32.2",
     "@tiptap/react": "^3.32.2",
     "@tiptap/starter-kit": "^3.32.2",
+    "class-variance-authority": "^0.7.1",
+    "cn": "^0.5.2",
     "docx": "^9.7.2",
     "exceljs": "^4.4.0",
     "highlight.js": "11.11.2",
@@ -151,6 +154,7 @@
     "zustand": "^4.5.5"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "2.12.4",
     "@testing-library/jest-dom": "6.9.1",
     "@testing-library/react": "^16.3.2",
@@ -166,6 +170,9 @@
     "esbuild": "^0.28.2",
     "jsdom": "^29.1.1",
     "playwright": "1.65.0",
+    "shadcn": "4.24.1",
+    "tailwindcss": "^4.3.5",
+    "tw-animate-css": "^1.5.0",
     "typescript": "^5.6.3",
     "vite": "^6.4.6",
     "vitest": "^4.1.12",

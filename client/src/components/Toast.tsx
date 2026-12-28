@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useEffect, useMemo, useState } from "react";
 import { X } from "lucide-react";
 import { toastMessage, type ToastMessageKind } from "@/lib/toast-message";
@@ -52,7 +53,7 @@ export function Toast({
       {actions.length > 0 && (
         <span className="toast__actions">
           {actions.map((action) => (
-            <button
+            <InlineButton
               type="button"
               className="toast__action"
               key={action.label}
@@ -65,11 +66,11 @@ export function Toast({
               }}
             >
               {action.label}
-            </button>
+            </InlineButton>
           ))}
         </span>
       )}
-      {onDismiss && <button type="button" className="toast__close" aria-label="关闭提示" onClick={onDismiss}><X size={14} /></button>}
+      {onDismiss && <InlineButton type="button" className="toast__close" aria-label="关闭提示" onClick={onDismiss}><X size={14} /></InlineButton>}
     </div>
   );
 }

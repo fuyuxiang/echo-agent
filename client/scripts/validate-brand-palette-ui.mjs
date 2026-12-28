@@ -34,6 +34,8 @@ async function inspectPalette(page) {
     const primaryFg = token("--echo-button-primary-fg");
     const states = [selected, token("--echo-control-selected-bg-hover"), token("--echo-control-selected-bg-active")];
     const primaryStates = [primary, token("--echo-button-primary-bg-hover"), token("--echo-button-primary-bg-active")];
+    // The portalled task filter has its own sidebar palette in app-shell.css.
+    document.getElementById("sidebar-task-filter-menu")?.append(probe);
     const taskFilterStates = ["", "-hover", "-active"].map(suffix => token(`--echo-task-filter-selected-bg${suffix}`));
     const taskFilterFg = token("--echo-task-filter-text");
     probe.remove();
@@ -47,7 +49,7 @@ async function inspectPalette(page) {
       const [light, dark] = [luminance(a), luminance(foreground)].sort((x, y) => y - x);
       return (light + .05) / (dark + .05);
     };
-    const controls = [...document.querySelectorAll("button,[role=button],.echo-checkbox--checked .echo-checkbox-box")]
+    const controls = [...document.querySelectorAll("button,[role=button],[data-slot=checkbox][data-checked]")]
       .filter(el => el.checkVisibility() && !el.matches(":disabled,[aria-disabled=true]") && !el.closest(".markdown-body,.md-content,[class*=avatar]"))
       .map(el => {
         const style = getComputedStyle(el);
@@ -67,9 +69,9 @@ async function inspectPalette(page) {
     });
     const branded = controls.filter(control => control.selectedKind === "sidebar" || [...states, ...primaryStates].some(state => close(control.background, state)));
     const unreadable = branded.filter(control => contrast(control.background, control.color) < 4.5);
-    const switches = [...document.querySelectorAll(".echo-switch--checked,.sk-toggle input:checked + .sk-toggle-track,.skill-item-toggle input:checked + .skill-item-toggle-track")]
+    const switches = [...document.querySelectorAll("[data-slot=switch][data-checked]")]
       .filter(el => el.checkVisibility()).map(el => {
-        const thumb = el.querySelector(".echo-switch-thumb,.sk-toggle-thumb,.skill-item-toggle-thumb");
+        const thumb = el.querySelector("[data-slot=switch-thumb]");
         const trackColor = rgba(getComputedStyle(el).backgroundColor);
         const thumbColor = rgba(getComputedStyle(thumb).backgroundColor);
         return { className: el.className, trackColor, thumbColor, unified: close(trackColor, selected), contrast: contrast(trackColor, thumbColor) };
@@ -152,7 +154,7 @@ try {
     await page.waitForFunction(before => document.querySelector('[aria-label="启用定时任务「每日 AI 新闻简报」"]')?.getAttribute("aria-checked") !== before, checked);
     await toggle.click();
     await page.waitForFunction(before => document.querySelector('[aria-label="启用定时任务「每日 AI 新闻简报」"]')?.getAttribute("aria-checked") === before, checked);
-    const identical = await page.evaluate(() => getComputedStyle(document.querySelector('.atm-task-filter[aria-pressed="true"]')).backgroundColor === getComputedStyle(document.querySelector(".echo-switch--checked")).backgroundColor);
+    const identical = await page.evaluate(() => getComputedStyle(document.querySelector('.atm-task-filter[aria-pressed="true"]')).backgroundColor === getComputedStyle(document.querySelector(".echo-switch[data-checked]")).backgroundColor);
     assert(identical, "task filter and enabled switch must share exactly the same fill");
     await checkSelectedStates(page, "schedule", '.atm-task-filter[aria-pressed="true"]', 1, theme);
     await page.evaluate(() => { document.documentElement.style.fontSize = `${16*18/13}px`; });

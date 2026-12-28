@@ -1,3 +1,5 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { InlineButton } from "@/components/Button";
 import type { AutomationStatus } from "@/lib/automation-client";
 import { ComputerExecutionDetails } from "./ComputerExecutionDetails";
 import { computerTaskLabel, computerTaskRunning } from "@/lib/computer-task";
@@ -176,8 +178,8 @@ function ExecutionTool({ tool, executionState, onOpenTool, onOpenToolPath, cwd }
     {expanded && <div className="execution-process__tool-detail" id={detailId}>
       <ToolCallDetailBody tc={tool} inline executionState={executionState}
         onOpenPath={onOpenToolPath ? path => onOpenToolPath(tool, path) : undefined} />
-      {onOpenTool && <button type="button" className="btn btn--ghost execution-process__workspace-detail"
-        onClick={() => onOpenTool(tool)}>在工作区查看详情</button>}
+      {onOpenTool && <MaiaButton variant="ghost" type="button" className="btn btn--ghost execution-process__workspace-detail"
+        onClick={() => onOpenTool(tool)}>在工作区查看详情</MaiaButton>}
     </div>}
   </div>;
 }
@@ -422,14 +424,14 @@ export function ExecutionProcess({
 
   return <section className={`execution-process execution-process--${state}${compactOverview ? " execution-process--compact" : ""}`}
     aria-label="任务进展">
-    {hasRecords ? <button ref={headerRef} type="button" className="msg-progress-row execution-process__header" data-chat-reading="true"
+    {hasRecords ? <InlineButton ref={headerRef} type="button" className="msg-progress-row execution-process__header" data-chat-reading="true"
       aria-label={[title, timeLabel, disclosureLabel].filter(Boolean).join(" · ")}
       title={waitDetail ?? (expanded ? "收起执行记录" : "查看执行记录")}
       aria-expanded={expanded} aria-controls={expanded ? bodyId : undefined} onClick={changeOpen}>
       {status}
       {compactOverview ? <ChevronRight className="execution-process__chevron" size={12} strokeWidth={1.8} aria-hidden="true" />
         : <ChevronDown className="execution-process__chevron" size={12} strokeWidth={1.8} aria-hidden="true" />}
-    </button> : <div className="msg-progress-row" title={waitDetail}>{status}</div>}
+    </InlineButton> : <div className="msg-progress-row" title={waitDetail}>{status}</div>}
     {hasRecords && expanded && <div className="execution-process__details" ref={detailsRef} id={bodyId} role="region" aria-label="执行过程详情"
       data-chat-reading="true" onFocusCapture={onReview}>
       {automationStatus && <ComputerExecutionDetails status={automationStatus} />}
@@ -522,7 +524,7 @@ function KnowledgeTrace({
                 </>
               );
               return item.path && onOpenPath ? (
-                <button
+                <InlineButton
                   key={`${item.path}-${index}`}
                   type="button"
                   className="knowledge-trace__item"
@@ -530,7 +532,7 @@ function KnowledgeTrace({
                   onClick={() => onOpenPath(item.path!)}
                 >
                   {body}
-                </button>
+                </InlineButton>
               ) : (
                 <div className="knowledge-trace__item" key={`${item.title}-${index}`}>{body}</div>
               );

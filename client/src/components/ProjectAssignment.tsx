@@ -1,3 +1,6 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ListChecks, Plus, Trash2, X } from "lucide-react";
@@ -169,7 +172,7 @@ export function useProjectAssignment(props: Props) {
   const card = <section className="project-assignment" aria-label="任务分工建议">
     <header><ListChecks size={18} /><strong>Echo · 任务分工</strong>
       <small>{plan.busy ?? (plan.failures ? plan.failures.size + " 项待同步" : plan.items.length ? "待确认" : "未提取")}</small>
-      <button type="button" className="pd-btn pd-btn--ghost" aria-label="关闭分工建议" disabled={plan.busy === "分配中"} onClick={dismiss}><X size={15} /></button>
+      <InlineButton type="button" className="pd-btn pd-btn--ghost" aria-label="关闭分工建议" disabled={plan.busy === "分配中"} onClick={dismiss}><X size={15} /></InlineButton>
     </header>
     {!!plan.items.length && <>
       <div className="project-assignment-line project-assignment-head"><span>工作项</span>{sharedId && <span>负责人</span>}<span>执行与协作</span><span>截止</span></div>
@@ -190,16 +193,16 @@ export function useProjectAssignment(props: Props) {
       const task = project.tasks.find(t => t.id === id);
       return <div className="project-assignment-retry" key={id}>
         <span>{task?.title} · {reason}</span>
-        <button className="pd-btn" disabled={!!plan.busy} onClick={() => void commit(id)}>重试同步</button>
+        <InlineButton className="pd-btn" disabled={!!plan.busy} onClick={() => void commit(id)}>重试同步</InlineButton>
       </div>;
     }) : !plan.busy && !!plan.sources.length && <footer>
       <small>来自 {plan.sources.length} 条讨论</small>
-      {!plan.items.length && <button className="pd-btn" onClick={() => void extract(plan.sources)}>重新提取</button>}
-      {!!plan.items.length && <button className="pd-btn" onClick={() => update({ editing: true })}>调整分工</button>}
-      <button className={"pd-btn" + (plan.items.length ? " pd-btn--primary" : "")}
+      {!plan.items.length && <InlineButton className="pd-btn" onClick={() => void extract(plan.sources)}>重新提取</InlineButton>}
+      {!!plan.items.length && <InlineButton className="pd-btn" onClick={() => update({ editing: true })}>调整分工</InlineButton>}
+      <InlineButton className={"pd-btn" + (plan.items.length ? " pd-btn--primary" : "")}
         onClick={() => update({ editing: true, items: plan.items.length ? plan.items : [manualAssignment(context)], error: "" })}>
         {plan.items.length ? "确认并分配" : "手动整理"}
-      </button>
+      </InlineButton>
     </footer>}
     {plan.editing && <AssignmentEditor items={plan.items} context={context} shared={!!sharedId}
       structured={!!props.workspace.snapshot?.assignmentBatches}
@@ -226,7 +229,7 @@ function AssignmentEditor({ items, context, shared, structured, grants, busy, er
     <div ref={ref} className="create-colleague-dialog project-assignment-dialog" role="dialog" aria-modal="true"
       aria-label="确认任务分工" tabIndex={-1} onClick={e => e.stopPropagation()}>
       <div className="create-colleague-header"><h3>{shared ? "确认团队分工" : "确认任务分工"}</h3>
-        <button className="create-colleague-close" aria-label="关闭分工" disabled={busy} onClick={onClose}><X size={18} /></button>
+        <InlineButton className="create-colleague-close" aria-label="关闭分工" disabled={busy} onClick={onClose}><X size={18} /></InlineButton>
       </div>
       <div className="create-colleague-body">
         <p>{shared ? structured
@@ -240,20 +243,20 @@ function AssignmentEditor({ items, context, shared, structured, grants, busy, er
           const unavailable = row.inputResources.filter(file => docs.get(file.id)?.title !== file.title || docs.get(file.id)?.version !== file.version);
           return <fieldset key={row.id} disabled={busy}>
             <div className="project-assignment-fields">
-              <label>任务名称<input data-modal-initial-focus aria-label={label + "名称"} maxLength={300} value={row.title} onChange={e => update({ title: e.target.value })} /></label>
+              <label>任务名称<Input embedded data-modal-initial-focus aria-label={label + "名称"} maxLength={300} value={row.title} onChange={e => update({ title: e.target.value })} /></label>
               {shared && <label>负责人<Select aria-label={label + "负责人"} value={row.assigneeId}
                 onChange={e => update({ assigneeId: e.target.value, collaboratorIds: row.collaboratorIds?.filter(id => id !== e.target.value) })}><option value="">待认领</option>{memberOptions}</Select></label>}
               <label>执行方式<Select aria-label={label + "执行方式"} value={row.executor} onChange={e => update({ executor: e.target.value as AssignmentItem["executor"] })}>
                 <option value="human">真人执行</option><option value="echo">Echo</option></Select></label>
-              <label>截止日期<input aria-label={label + "截止日期"} type="date" value={row.dueAt} onChange={e => update({ dueAt: e.target.value })} /></label>
-              <button type="button" className="pd-btn pd-btn--ghost" disabled={items.length === 1} aria-label={"移除任务 " + (index + 1)}
-                onClick={() => onChange(items.filter(t => t.id !== row.id).map(t => ({ ...t, dependencyIds: t.dependencyIds.filter(id => id !== row.id) })))}><Trash2 size={15} /></button>
+              <label>截止日期<Input embedded aria-label={label + "截止日期"} type="date" value={row.dueAt} onChange={e => update({ dueAt: e.target.value })} /></label>
+              <InlineButton type="button" className="pd-btn pd-btn--ghost" disabled={items.length === 1} aria-label={"移除任务 " + (index + 1)}
+                onClick={() => onChange(items.filter(t => t.id !== row.id).map(t => ({ ...t, dependencyIds: t.dependencyIds.filter(id => id !== row.id) })))}><Trash2 size={15} /></InlineButton>
             </div>
             <details open={unavailable.length > 0 || undefined}>
               <summary><ChevronDown size={14} />{row.dependencyIds.length ? "等待 " + row.dependencyIds.length + " 项交付" : "可独立开始"} · {row.inputResources.length} 份资料 · 协作与验收</summary>
-              <label>任务说明<textarea rows={2} value={row.description} maxLength={12000} onChange={e => update({ description: e.target.value })} /></label>
-              <label>预期成果<input value={row.expectedOutputs} maxLength={2000} onChange={e => update({ expectedOutputs: e.target.value })} /></label>
-              <label>验收要求<textarea rows={2} value={row.acceptance} maxLength={4000} onChange={e => update({ acceptance: e.target.value })} /></label>
+              <label>任务说明<Textarea embedded rows={2} value={row.description} maxLength={12000} onChange={e => update({ description: e.target.value })} /></label>
+              <label>预期成果<Input embedded value={row.expectedOutputs} maxLength={2000} onChange={e => update({ expectedOutputs: e.target.value })} /></label>
+              <label>验收要求<Textarea embedded rows={2} value={row.acceptance} maxLength={4000} onChange={e => update({ acceptance: e.target.value })} /></label>
               <label>审核人<Select value={row.reviewerId} onChange={e => update({ reviewerId: e.target.value })}><option value="">不指定</option>{memberOptions}</Select></label>
               {items.length > 1 && <div className="project-assignment-options"><span>前置任务</span>{items.filter(t => t.id !== row.id).map(t =>
                 <label key={t.id}><input type="checkbox" checked={row.dependencyIds.includes(t.id)} onChange={() => update({ dependencyIds: toggle(row.dependencyIds, t.id) })} />{t.title}</label>)}</div>}
@@ -275,11 +278,11 @@ function AssignmentEditor({ items, context, shared, structured, grants, busy, er
             </details>
           </fieldset>;
         })}
-        <button type="button" className="pd-btn" disabled={busy || items.length >= 12} onClick={() => onChange([...items, { ...manualAssignment(context), title: "", description: "", inputResources: [] }])}><Plus size={14} />添加工作项</button>
+        <InlineButton type="button" className="pd-btn" disabled={busy || items.length >= 12} onClick={() => onChange([...items, { ...manualAssignment(context), title: "", description: "", inputResources: [] }])}><Plus size={14} />添加工作项</InlineButton>
       </div>
       {error && <p role="alert" className="project-inline-error">{error}</p>}
-      <footer><button type="button" className="pd-btn" disabled={busy} onClick={onClose}>返回讨论</button>
-        <button type="button" className="pd-btn pd-btn--primary" disabled={busy} onClick={onSubmit}><Check size={15} />{busy ? "正在分配…" : "确认并分配"}</button></footer>
+      <footer><InlineButton type="button" className="pd-btn" disabled={busy} onClick={onClose}>返回讨论</InlineButton>
+        <InlineButton type="button" className="pd-btn pd-btn--primary" disabled={busy} onClick={onSubmit}><Check size={15} />{busy ? "正在分配…" : "确认并分配"}</InlineButton></footer>
     </div>
   </div>, document.body);
 }

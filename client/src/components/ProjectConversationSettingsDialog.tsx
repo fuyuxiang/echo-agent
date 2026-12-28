@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { captureTeamProjectOperation, projectCollaborationError, teamProjectRequest, type ProjectConversationSettings } from "@/lib/team-project-client";
@@ -72,7 +73,7 @@ export function ProjectConversationSettingsDialog({ projectId, scope, onSettings
   const unavailable = scopeIds.filter(id => !original?.scopeOptions.some(option => option.id === id));
   return <><div className="modal-overlay" onClick={requestClose}>
     <div ref={focus} className="create-colleague-dialog project-settings-dialog" role="dialog" aria-modal="true" aria-label="共享对话设置" tabIndex={-1} onClick={event => event.stopPropagation()}>
-      <div className="create-colleague-header"><h3>共享对话设置</h3><button type="button" className="create-colleague-close" aria-label="关闭共享对话设置" onClick={requestClose}><X size={18} /></button></div>
+      <div className="create-colleague-header"><h3>共享对话设置</h3><InlineButton type="button" className="create-colleague-close" aria-label="关闭共享对话设置" onClick={requestClose}><X size={18} /></InlineButton></div>
       <div className="create-colleague-body project-settings-fields">
         {!original && !error && <p role="status">正在读取模型和知识范围…</p>}
         {original && <>
@@ -91,16 +92,16 @@ export function ProjectConversationSettingsDialog({ projectId, scope, onSettings
             {original.scopeOptions.filter(option => original.canManage || scopeIds.includes(option.id)).map(option => <label key={option.id}>
               <input type="checkbox" checked={scopeIds.includes(option.id)} onChange={() => toggleScope(option.id)} /> {option.name}
             </label>)}
-            {unavailable.map((id, index) => <button type="button" key={id} className="pd-btn pd-btn--ghost pd-btn--small" onClick={() => toggleScope(id)}>{`移除不可用范围${unavailable.length > 1 ? ` ${index + 1}` : ""}`}</button>)}
+            {unavailable.map((id, index) => <InlineButton type="button" key={id} className="pd-btn pd-btn--ghost pd-btn--small" onClick={() => toggleScope(id)}>{`移除不可用范围${unavailable.length > 1 ? ` ${index + 1}` : ""}`}</InlineButton>)}
             <p className="project-workspace-hint">可以补充所有项目成员均有权阅读的组织知识；成员和资料权限变化后，服务会重新检查来源。</p>
           </fieldset>
           {!original.canManage && <p className="project-workspace-hint">只有项目管理员可以修改共享对话设置。</p>}
         </>}
-        {error && <div className="project-inline-error" role="alert">{error}<button type="button" className="pd-btn pd-btn--small" onClick={() => setLoadAttempt(attempt => attempt + 1)}>{dirty ? "放弃修改并重新读取" : "重新读取"}</button></div>}
+        {error && <div className="project-inline-error" role="alert">{error}<InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => setLoadAttempt(attempt => attempt + 1)}>{dirty ? "放弃修改并重新读取" : "重新读取"}</InlineButton></div>}
       </div>
       <div className="create-colleague-footer">
-        <button type="button" className="pd-btn" onClick={requestClose} disabled={busy}>{original?.canManage ? "取消" : "关闭"}</button>
-        {original?.canManage && <button type="button" className="pd-btn pd-btn--primary" onClick={() => void save()} disabled={busy || !dirty}>{busy ? "保存中…" : "保存共享设置"}</button>}
+        <InlineButton type="button" className="pd-btn" onClick={requestClose} disabled={busy}>{original?.canManage ? "取消" : "关闭"}</InlineButton>
+        {original?.canManage && <InlineButton type="button" className="pd-btn pd-btn--primary" onClick={() => void save()} disabled={busy || !dirty}>{busy ? "保存中…" : "保存共享设置"}</InlineButton>}
       </div>
     </div>
   </div>{closeDialog}</>;

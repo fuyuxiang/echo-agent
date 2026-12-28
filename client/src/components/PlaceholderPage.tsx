@@ -1,3 +1,4 @@
+import { Button as MaiaButton } from "@/components/ui/button";
 import type { OpenTeamExecution, StartTeamWork } from "@/lib/team-project-client";
 import { lazy, Suspense, type ComponentProps, type ReactNode } from "react";
 import { AgentToolIcon } from "@/foundation/components/Icon/icons";
@@ -268,7 +269,7 @@ export function PlaceholderPage({
       <AgentToolIcon size="xl" color="var(--echo-text-tertiary)" />
       <h2 className="placeholder-page__title">无法打开「{label}」</h2>
       <p className="placeholder-page__desc">当前版本未注册该功能路由，请返回首页重试。</p>
-      {onGoHome && <button type="button" className="btn btn--primary" onClick={onGoHome}>返回首页</button>}
+      {onGoHome && <MaiaButton variant="default" type="button" className="btn btn--primary" onClick={onGoHome}>返回首页</MaiaButton>}
     </div>
   );
 }

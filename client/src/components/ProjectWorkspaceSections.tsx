@@ -1,3 +1,6 @@
+import { InlineButton } from "@/components/Button";
+import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, Plus } from "lucide-react";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
@@ -57,19 +60,19 @@ export function ProjectActivity({ project, sharedId, workspace, onOpenTask, draf
       <span className="project-actor-avatar" aria-hidden="true">{entry.actor.slice(-1)}</span>
       <div><header><strong>{entry.actor}</strong><time dateTime={entry.time}>{new Date(entry.time).toLocaleString()}</time></header>
         <p>{collapsible && !open ? characters.slice(0, 360).join("").trimEnd() + "…" : entry.content}</p>
-        {collapsible && <button type="button" className="pd-btn pd-btn--ghost" aria-expanded={open} onClick={() => setExpanded(previous => {
+        {collapsible && <InlineButton type="button" className="pd-btn pd-btn--ghost" aria-expanded={open} onClick={() => setExpanded(previous => {
           const next = new Set(previous);
           if (open) next.delete(entry.id); else next.add(entry.id);
           return next;
-        })}>{open ? "收起" : "展开全文"}</button>}
-        {entry.taskId && <button className="pd-btn pd-btn--ghost" onClick={() => onOpenTask(entry.taskId!)}>查看任务<ArrowUpRight size={13} /></button>}
+        })}>{open ? "收起" : "展开全文"}</InlineButton>}
+        {entry.taskId && <InlineButton className="pd-btn pd-btn--ghost" onClick={() => onOpenTask(entry.taskId!)}>查看任务<ArrowUpRight size={13} /></InlineButton>}
       </div>
     </article>;
   })}</div>
     {canComment ? <div className="project-activity-composer">
       <label htmlFor="project-comment">给项目留个言{workspace.snapshot && "（项目成员可见）"}</label>
-      <textarea id="project-comment" value={text} maxLength={8000} disabled={busy} onChange={e => updateText(e.target.value)} placeholder="记录进展、补充背景或提出问题…" rows={3} />
-      <button className="pd-btn pd-btn--primary" disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "保存中…" : "发布留言"}</button>
+      <Textarea embedded id="project-comment" value={text} maxLength={8000} disabled={busy} onChange={e => updateText(e.target.value)} placeholder="记录进展、补充背景或提出问题…" rows={3} />
+      <InlineButton className="pd-btn pd-btn--primary" disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "保存中…" : "发布留言"}</InlineButton>
       {error && <p role="alert">{error}</p>}
     </div> : !workspace.snapshot ? <ProjectSnapshotNotice workspace={workspace} /> : <p className="project-workspace-hint">
       {workspace.snapshot.role === "viewer" ? "当前为仅查看权限。"
@@ -166,8 +169,8 @@ export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose, 
   if (initialTab === "documents") return <TaskDrawer title="项目文档" onClose={onClose}>{documents}</TaskDrawer>;
   return <><TaskDrawer title="项目决定与经验" onClose={onClose}>
     <div className="project-material-search">
-      <input className="pd-search-inline" aria-label="搜索项目决定" placeholder="搜索决定与依据…" value={query} onChange={event => setQuery(event.target.value)} />
-      {canPropose && <button className="pd-btn" onClick={() => save()}><Plus size={14} />记录决定</button>}
+      <Input embedded className="pd-search-inline" aria-label="搜索项目决定" placeholder="搜索决定与依据…" value={query} onChange={event => setQuery(event.target.value)} />
+      {canPropose && <InlineButton className="pd-btn" onClick={() => save()}><Plus size={14} />记录决定</InlineButton>}
     </div>
     {!decisions.length && (sharedId && (!workspace.snapshot || workspace.loading)
       ? <ProjectSnapshotNotice workspace={workspace} />
@@ -179,21 +182,21 @@ export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose, 
           {({ active: "已确认", proposed: "待确认", retired: "已作废", superseded: "已替代" })[d.status]}
         </span> <small>{kind}{scope && ` · ${scope}`}</small>
         <p>{content}</p>{d.rationale && <small>{d.rationale}</small>}
-        {d.sourceTaskId && onOpenTask && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => { onClose(); onOpenTask(d.sourceTaskId!); }}>查看来源任务<ArrowUpRight size={14} /></button>}
-        {d.sourceMessageId && onOpenSource && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => { onClose(); onOpenSource(d.sourceMessageId!); }}>查看来源对话<ArrowUpRight size={14} /></button>}
+        {d.sourceTaskId && onOpenTask && <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={() => { onClose(); onOpenTask(d.sourceTaskId!); }}>查看来源任务<ArrowUpRight size={14} /></InlineButton>}
+        {d.sourceMessageId && onOpenSource && <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={() => { onClose(); onOpenSource(d.sourceMessageId!); }}>查看来源对话<ArrowUpRight size={14} /></InlineButton>}
         {"history" in d && !!d.history?.length && <details><summary>更正记录</summary>{d.history.map((h, i) => <p key={i}>{recordLabel(h.content)} · {new Date(h.updatedAt).toLocaleString()}</p>)}</details>}
         <div className="project-task-actions">
-          {d.status === "active" && onUseDecision && <button className="pd-btn" onClick={() => { onClose(); onUseDecision(d); }}>用于新任务</button>}
+          {d.status === "active" && onUseDecision && <InlineButton className="pd-btn" onClick={() => { onClose(); onUseDecision(d); }}>用于新任务</InlineButton>}
           {writable && d.status !== "superseded" && <>
-            <button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => save(d.id)}>更正</button>
-            {d.status === "proposed" && <button className="pd-btn pd-btn--ghost" disabled={busy}
-              onClick={() => requestConfirmation({ title: "不采用这条提议？", description: "保留原提议，后续任务不会引用它。", confirmLabel: "不采用", action: () => changeStatus(d, false) })}>不采用</button>}
-            {d.status !== "active" ? <button className="pd-btn" disabled={busy} onClick={() => {
+            <InlineButton className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => save(d.id)}>更正</InlineButton>
+            {d.status === "proposed" && <InlineButton className="pd-btn pd-btn--ghost" disabled={busy}
+              onClick={() => requestConfirmation({ title: "不采用这条提议？", description: "保留原提议，后续任务不会引用它。", confirmLabel: "不采用", action: () => changeStatus(d, false) })}>不采用</InlineButton>}
+            {d.status !== "active" ? <InlineButton className="pd-btn" disabled={busy} onClick={() => {
               if (!active.length || !sharedId) return void changeStatus(d, true);
               requestInput({ title: "确认采用项目决定", description: recordLabel(d.content), fields: [replaceField(d.content)], confirmLabel: "确认采用",
                 action: v => changeStatus(d, true, active.find(item => item.id === v.replaces)) });
-            }}><Check size={14} />{d.status === "proposed" ? "确认采用" : "恢复"}</button>
-              : <button className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => requestConfirmation({ title: "作废这条项目决定？", description: "后续任务不再采用此决定，原记录保留。", confirmLabel: "作废", action: () => changeStatus(d, false) })}>作废</button>}
+            }}><Check size={14} />{d.status === "proposed" ? "确认采用" : "恢复"}</InlineButton>
+              : <InlineButton className="pd-btn pd-btn--ghost" disabled={busy} onClick={() => requestConfirmation({ title: "作废这条项目决定？", description: "后续任务不再采用此决定，原记录保留。", confirmLabel: "作废", action: () => changeStatus(d, false) })}>作废</InlineButton>}
           </>}
         </div>
       </article>;

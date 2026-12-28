@@ -1,3 +1,7 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
+import { Button as MaiaButton } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowRight, ExternalLink, MoreHorizontal, Search } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
@@ -509,19 +513,19 @@ export function BrowserPreview({
         <div className="browser-preview__tabs" aria-label="网页标签">
           {view?.tabs.map(tab => (
             <div className="browser-preview__tab" key={tab.id}>
-              <button type="button" aria-pressed={tab.id === view.activeId} title={tab.url} disabled={busy || sharedBusy}
+              <InlineButton type="button" aria-pressed={tab.id === view.activeId} title={tab.url} disabled={busy || sharedBusy}
                 onClick={() => { setPermission(null); void run({ kind: "select", id: tab.id }); }}>
                 {tab.title || (tab.url === "about:blank" ? "新标签页" : tab.url)}
-              </button>
-              <button type="button" aria-label={`关闭 ${tab.title || "标签页"}`} disabled={busy || sharedBusy}
-                onClick={() => void run({ kind: "close", id: tab.id })}><CloseIcon size="sm" /></button>
+              </InlineButton>
+              <InlineButton type="button" aria-label={`关闭 ${tab.title || "标签页"}`} disabled={busy || sharedBusy}
+                onClick={() => void run({ kind: "close", id: tab.id })}><CloseIcon size="sm" /></InlineButton>
             </div>
           ))}
         </div>
-        <button type="button" className="browser-preview__nav-btn" aria-label="新建网页标签" title="新建网页标签"
+        <InlineButton type="button" className="browser-preview__nav-btn" aria-label="新建网页标签" title="新建网页标签"
           disabled={busy || !ready || !webAvailable || sharedBusy} onClick={() => { setPermission(null); void run({ kind: "new" }); }}>
           <AddIcon size="sm" />
-        </button>
+        </InlineButton>
       </div>}
       <form className="browser-preview__toolbar" onSubmit={event => {
         event.preventDefault();
@@ -529,13 +533,13 @@ export function BrowserPreview({
         if (ready && webAvailable) open({ kind: "open", url: normalized });
         else if (!webAvailable) openExternally();
       }}>
-        <button type="button" className="browser-preview__nav-btn" aria-label="后退" title="后退"
-          disabled={busy || sharedBusy || !view?.canGoBack} onClick={() => void run({ kind: "back" })}><ChevronLeftIcon size="sm" /></button>
-        <button type="button" className="browser-preview__nav-btn" aria-label="前进" title="前进"
-          disabled={busy || sharedBusy || !view?.canGoForward} onClick={() => void run({ kind: "forward" })}><ChevronRightIcon size="sm" /></button>
-        <button type="button" className="browser-preview__nav-btn" aria-label="刷新" title="刷新"
-          disabled={busy || sharedBusy || !shownUrl} onClick={() => void run({ kind: "reload" })}><RefreshCwIcon size="sm" /></button>
-        <input className="browser-preview__input" aria-label="预览网址" value={draft ?? shownUrl} list={history.length ? `preview-history-${owner}` : undefined}
+        <InlineButton type="button" className="browser-preview__nav-btn" aria-label="后退" title="后退"
+          disabled={busy || sharedBusy || !view?.canGoBack} onClick={() => void run({ kind: "back" })}><ChevronLeftIcon size="sm" /></InlineButton>
+        <InlineButton type="button" className="browser-preview__nav-btn" aria-label="前进" title="前进"
+          disabled={busy || sharedBusy || !view?.canGoForward} onClick={() => void run({ kind: "forward" })}><ChevronRightIcon size="sm" /></InlineButton>
+        <InlineButton type="button" className="browser-preview__nav-btn" aria-label="刷新" title="刷新"
+          disabled={busy || sharedBusy || !shownUrl} onClick={() => void run({ kind: "reload" })}><RefreshCwIcon size="sm" /></InlineButton>
+        <Input embedded className="browser-preview__input" aria-label="预览网址" value={draft ?? shownUrl} list={history.length ? `preview-history-${owner}` : undefined}
           readOnly={busy || sharedBusy} placeholder="输入网址或搜索词" onChange={event => {
             setDraft(event.target.value);
             setPermission(null);
@@ -544,68 +548,68 @@ export function BrowserPreview({
         {history.length > 0 && <datalist id={`preview-history-${owner}`}>
           {history.map(item => <option key={item.url} value={item.url} label={item.title} />)}
         </datalist>}
-        <button type="submit" className="browser-preview__nav-btn browser-preview__go" aria-label="打开网址" title="打开网址"
-          disabled={!normalized || (!ready && webAvailable) || busy || sharedBusy}><ArrowRight size={16} aria-hidden="true" /></button>
-        <button type="button" className="browser-preview__nav-btn" aria-label="在系统浏览器中打开" title="在系统浏览器中打开"
-          disabled={!normalized && !externalArtifactPath} onClick={openExternally}><ExternalLink size={16} aria-hidden="true" /></button>
-        <button type="button" className="browser-preview__nav-btn" aria-label="网页工具" title="网页工具"
-          aria-expanded={tools} onClick={() => setTools(!tools)}><MoreHorizontal size={16} aria-hidden="true" /></button>
+        <MaiaButton variant="default" type="submit" className="browser-preview__nav-btn browser-preview__go" aria-label="打开网址" title="打开网址"
+          disabled={!normalized || (!ready && webAvailable) || busy || sharedBusy}><ArrowRight size={16} aria-hidden="true" /></MaiaButton>
+        <InlineButton type="button" className="browser-preview__nav-btn" aria-label="在系统浏览器中打开" title="在系统浏览器中打开"
+          disabled={!normalized && !externalArtifactPath} onClick={openExternally}><ExternalLink size={16} aria-hidden="true" /></InlineButton>
+        <InlineButton type="button" className="browser-preview__nav-btn" aria-label="网页工具" title="网页工具"
+          aria-expanded={tools} onClick={() => setTools(!tools)}><MoreHorizontal size={16} aria-hidden="true" /></InlineButton>
       </form>
       {tools && <div className="browser-preview__status browser-preview__status-actions browser-preview__tools" role="group" aria-label="网页工具">
-        <button type="button" disabled={!hasPage || sharedBusy} onClick={showFind}><Search size={14} /> 页内查找</button>
-        <button type="button" disabled={!hasPage || sharedBusy} onClick={() => void capture()}>截取网页</button>
-        <label>缩放 <select aria-label="网页缩放" disabled={!hasPage || sharedBusy}
+        <InlineButton type="button" disabled={!hasPage || sharedBusy} onClick={showFind}><Search size={14} /> 页内查找</InlineButton>
+        <InlineButton type="button" disabled={!hasPage || sharedBusy} onClick={() => void capture()}>截取网页</InlineButton>
+        <label>缩放 <NativeSelect aria-label="网页缩放" disabled={!hasPage || sharedBusy}
           value={view?.zoom ?? 1} onChange={event => void run({ kind: "zoom", scale: Number(event.target.value) })}>
           {[0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2].map(scale => <option key={scale} value={scale}>{scale * 100}%</option>)}
-        </select></label>
-        <label>视口 <select aria-label="设备视口" disabled={!hasPage || sharedBusy}
+        </NativeSelect></label>
+        <label>视口 <NativeSelect aria-label="设备视口" disabled={!hasPage || sharedBusy}
           value={Object.entries(devices).find(([, device]) => device.width === view?.device?.width)?.[0] ?? ""}
           onChange={event => void run({ kind: "device", viewport: devices[event.target.value as keyof typeof devices] ?? null })}>
           <option value="">自适应</option><option value="phone">手机</option>
           <option value="tablet">平板</option><option value="desktop">桌面</option>
-        </select></label>
-        <button type="button" disabled={!selected || busy} onClick={() => void run({ kind: "openDownloads" })}>打开下载目录</button>
-        <button type="button" disabled={!view?.canClearBrowsingData || busy || sharedBusy}
-          onClick={() => setConfirmClear(true)}>清除浏览数据</button>
+        </NativeSelect></label>
+        <InlineButton type="button" disabled={!selected || busy} onClick={() => void run({ kind: "openDownloads" })}>打开下载目录</InlineButton>
+        <InlineButton type="button" disabled={!view?.canClearBrowsingData || busy || sharedBusy}
+          onClick={() => setConfirmClear(true)}>清除浏览数据</InlineButton>
       </div>}
       {sessionId && automation && "__TAURI_INTERNALS__" in window && <BrowserTaskControls key={sessionId}
         sessionId={sessionId} active={active} expanded={active && tools} turnPending={turnPending} automation={automation}
         onBrowserChange={() => setBrowserRevision(revision => revision + 1)} />}
       {confirmClear && <div className="browser-preview__status browser-preview__status-actions" role="group" aria-label="清除浏览数据确认">
         <span>将清除当前账号在内置浏览器的登录状态、缓存和历史，关闭各会话中的公网网页标签{view?.profileTabCount ? `（${view.profileTabCount} 个）` : ""}。未提交的内容可能丢失。</span>
-        <button type="button" disabled={busy || sharedBusy} onClick={() => {
+        <InlineButton type="button" disabled={busy || sharedBusy} onClick={() => {
           setConfirmClear(false);
           void run({ kind: "clearBrowsingData" });
-        }}>清除</button>
-        <button type="button" onClick={() => setConfirmClear(false)}>取消</button>
+        }}>清除</InlineButton>
+        <InlineButton type="button" onClick={() => setConfirmClear(false)}>取消</InlineButton>
       </div>}
       {finding && <form className="browser-preview__status browser-preview__status-actions" aria-label="页内查找" onSubmit={event => {
         event.preventDefault();
         void find((event.nativeEvent as SubmitEvent).submitter?.getAttribute("data-direction") === "previous");
       }} onKeyDown={event => { if (event.key === "Escape") closeFind(); }}>
-        <input ref={searchInput} className="browser-preview__input" aria-label="查找网页内容" value={query}
+        <Input embedded ref={searchInput} className="browser-preview__input" aria-label="查找网页内容" value={query}
           onChange={event => { setQuery(event.target.value); setFound(null); }} />
-        <button type="submit" disabled={!query} data-direction="previous">上一处</button>
-        <button type="submit" disabled={!query}>下一处</button>
-        <button type="button" onClick={closeFind}>关闭查找</button>
+        <InlineButton type="submit" disabled={!query} data-direction="previous">上一处</InlineButton>
+        <InlineButton type="submit" disabled={!query}>下一处</InlineButton>
+        <InlineButton type="button" onClick={closeFind}>关闭查找</InlineButton>
         {found === false && <span role="status">未找到匹配内容</span>}
       </form>}
       {feedback && <div className="browser-preview__status" role="status">{feedback}</div>}
       {onUseContext && hasPage && <div className="browser-preview__status browser-preview__status-actions">
-        <button type="button" onClick={() => onUseContext(`请参考${artifactPath ? "网页成果" : "网页"} ${JSON.stringify(artifactPath ?? shownUrl)}。`)}>引用到会话</button>
+        <InlineButton type="button" onClick={() => onUseContext(`请参考${artifactPath ? "网页成果" : "网页"} ${JSON.stringify(artifactPath ?? shownUrl)}。`)}>引用到会话</InlineButton>
       </div>}
       {error && <div className="browser-preview__status browser-preview__status--error" role="alert">{error}</div>}
       {permission && <div className="browser-preview__status browser-preview__status-actions" role="group" aria-label="本地端口授权">
         <span>允许在此会话访问本地预览 {permission.endpoint}？</span>
-        <button type="button" disabled={busy} onClick={() => {
+        <InlineButton type="button" disabled={busy} onClick={() => {
           setPermission(null);
           void run({ ...permission.action, allowDevelopment: true });
-        }}>允许并打开</button>
-        <button type="button" onClick={() => setPermission(null)}>取消</button>
+        }}>允许并打开</InlineButton>
+        <InlineButton type="button" onClick={() => setPermission(null)}>取消</InlineButton>
       </div>}
       {Boolean(view?.developmentEndpoints.length) && <div className="browser-preview__status browser-preview__status-actions">
         <span>已授权本地端口 {view?.developmentEndpoints.join("、")}</span>
-        <button type="button" disabled={busy || sharedBusy} onClick={() => void run({ kind: "revokeDevelopment" })}>撤销全部端口授权</button>
+        <InlineButton type="button" disabled={busy || sharedBusy} onClick={() => void run({ kind: "revokeDevelopment" })}>撤销全部端口授权</InlineButton>
       </div>}
       {(sharedBusy || taskPage && !taskPage.shared) && <div className="browser-preview__status browser-preview__status-actions browser-preview__task-state">
         <span title={shownUrl || taskPage?.url || undefined}>{sharedBusy ? "Agent 正在浏览" : taskPage?.title || taskPage?.url || "任务浏览器"}
@@ -614,15 +618,15 @@ export function BrowserPreview({
             更新于 <time dateTime={new Date(visibleTaskFrame.updatedAt).toISOString()}>{new Date(visibleTaskFrame.updatedAt).toLocaleTimeString("zh-CN", { hour12: false })}</time>
           </small>}
         </span>
-        <button type="button" disabled={takingOver} onClick={() => void revealTask()}>{takingOver ? "正在接手…" : sharedBusy ? "暂停并接手" : agentWorking ? "暂停并打开任务浏览器" : "打开任务浏览器"}</button>
+        <InlineButton type="button" disabled={takingOver} onClick={() => void revealTask()}>{takingOver ? "正在接手…" : sharedBusy ? "暂停并接手" : agentWorking ? "暂停并打开任务浏览器" : "打开任务浏览器"}</InlineButton>
       </div>}
       {artifactPath && <div className="browser-preview__status browser-preview__status-actions browser-preview__tools" role="group" aria-label="HTML 产物编辑">
-        {onShowArtifactSource && <button type="button" onClick={() => onShowArtifactSource(artifactPath)}>查看源码</button>}
-        <button type="button" disabled={busy || sharedBusy} onClick={() => void edit({ kind: editing ? "editEnd" : "editBegin" })}>
+        {onShowArtifactSource && <InlineButton type="button" onClick={() => onShowArtifactSource(artifactPath)}>查看源码</InlineButton>}
+        <InlineButton type="button" disabled={busy || sharedBusy} onClick={() => void edit({ kind: editing ? "editEnd" : "editBegin" })}>
           {editing ? "退出编辑" : "编辑网页"}
-        </button>
-        <button type="button" disabled={busy || sharedBusy || !selected?.canUndo} onClick={() => void edit({ kind: "editUndo" })}>撤销编辑</button>
-        <button type="button" disabled={busy || sharedBusy || !selected?.canRedo} onClick={() => void edit({ kind: "editRedo" })}>重做编辑</button>
+        </InlineButton>
+        <InlineButton type="button" disabled={busy || sharedBusy || !selected?.canUndo} onClick={() => void edit({ kind: "editUndo" })}>撤销编辑</InlineButton>
+        <InlineButton type="button" disabled={busy || sharedBusy || !selected?.canRedo} onClick={() => void edit({ kind: "editRedo" })}>重做编辑</InlineButton>
         {editing && !selection && <span>点击网页上的文字或图片进行编辑。</span>}
       </div>}
       {editing && selection && artifactPath && <form className="browser-preview__status browser-preview__status-actions browser-preview__tools browser-preview__editor"
@@ -631,19 +635,19 @@ export function BrowserPreview({
           if (!busy && !sharedBusy && Object.keys(change).length) void edit({ kind: "editSave", token: selection.token, change });
         }}>
         <span title={selection.label}>{selection.tag}{selection.id ? `#${selection.id}` : ""}</span>
-        {selection.text !== null && <input className="browser-preview__input" aria-label="元素文字" placeholder="输入文字"
+        {selection.text !== null && <Input embedded className="browser-preview__input" aria-label="元素文字" placeholder="输入文字"
           value={change.text ?? selection.text} onChange={event => setChange({ ...change, text: event.target.value })} />}
-        {selection.image !== null && <input className="browser-preview__input" aria-label="图片相对路径" placeholder="图片相对路径"
+        {selection.image !== null && <Input embedded className="browser-preview__input" aria-label="图片相对路径" placeholder="图片相对路径"
           value={change.image ?? selection.image} onChange={event => setChange({ ...change, image: event.target.value })} />}
         <label>颜色 <input type="color" aria-label="文字颜色" value={change.color ?? selection.color}
           onChange={event => setChange({ ...change, color: event.target.value })} /></label>
-        <label>字号 <input type="number" aria-label="字号" min={8} max={240} value={change.fontSize ?? selection.fontSize}
+        <label>字号 <Input embedded type="number" aria-label="字号" min={8} max={240} value={change.fontSize ?? selection.fontSize}
           onChange={event => setChange({ ...change, fontSize: event.target.valueAsNumber || undefined })} /></label>
-        <button type="button" aria-pressed={change.bold ?? selection.bold}
-          onClick={() => setChange({ ...change, bold: !(change.bold ?? selection.bold) })}>加粗</button>
-        <button type="submit" disabled={busy || sharedBusy || !Object.values(change).some(value => value !== undefined)}>保存</button>
-        {onEditArtifact && <button type="button" disabled={busy || sharedBusy}
-          onClick={() => onEditArtifact({ path: artifactPath, tag: selection.tag, id: selection.id, label: selection.label })}>让 Agent 修改</button>}
+        <InlineButton type="button" aria-pressed={change.bold ?? selection.bold}
+          onClick={() => setChange({ ...change, bold: !(change.bold ?? selection.bold) })}>加粗</InlineButton>
+        <InlineButton type="submit" disabled={busy || sharedBusy || !Object.values(change).some(value => value !== undefined)}>保存</InlineButton>
+        {onEditArtifact && <InlineButton type="button" disabled={busy || sharedBusy}
+          onClick={() => onEditArtifact({ path: artifactPath, tag: selection.tag, id: selection.id, label: selection.label })}>让 Agent 修改</InlineButton>}
       </form>}
       <div className="browser-preview__surface" ref={viewport}>
         {sharedBusy && (visibleTaskFrame?.image

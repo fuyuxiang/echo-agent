@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useMemo, useRef, useState } from "react";
 import { XCloseIcon, FolderOpenIcon } from "@/foundation/components/Icon/icons";
 import {
@@ -264,7 +266,7 @@ export function ImportSkillModal({
             <h3>安装本地技能</h3>
             <p>可多选 Markdown / ZIP，也可从文件夹或 ZIP 中自动识别多个技能</p>
           </div>
-          <button
+          <InlineButton
             type="button"
             className="sk-import-close"
             onClick={onClose}
@@ -273,7 +275,7 @@ export function ImportSkillModal({
             data-modal-initial-focus
           >
             <XCloseIcon size="md" />
-          </button>
+          </InlineButton>
         </div>
         <div className="sk-import-body">
           <div
@@ -294,9 +296,9 @@ export function ImportSkillModal({
               {busy ? "正在处理…" : "点击选择 Markdown / ZIP（可多选）"}
             </div>
           </div>
-          <button type="button" className="sk-import-folder" onClick={pickFolder} disabled={busy}>
+          <InlineButton type="button" className="sk-import-folder" onClick={pickFolder} disabled={busy}>
             或选择技能文件夹（自动识别全部技能）
-          </button>
+          </InlineButton>
 
           <label className="sk-import-check">
             <input
@@ -319,14 +321,14 @@ export function ImportSkillModal({
                     : `已识别 ${items.length} 个技能`}
                 </span>
                 {readyLowCount > 0 && (
-                  <button
+                  <MaiaButton variant="default"
                     type="button"
                     className="um-btn um-btn--primary sk-batch-install-all"
                     onClick={() => void installAllLowRisk()}
                     disabled={busy}
                   >
                     安装全部低风险（{readyLowCount}）
-                  </button>
+                  </MaiaButton>
                 )}
               </div>
               <ul className="sk-batch-list">
@@ -453,7 +455,7 @@ function SkillBatchRow({
           </label>
         )}
         {item.status === "ready" && (
-          <button
+          <MaiaButton variant="default"
             type="button"
             className="um-btn um-btn--primary sk-batch-row-install"
             onClick={onInstall}
@@ -461,17 +463,17 @@ function SkillBatchRow({
             aria-label={installLabel}
           >
             {installLabel}
-          </button>
+          </MaiaButton>
         )}
         {(item.status === "done" || item.status === "error") && (
-          <button
+          <InlineButton
             type="button"
             className="sk-batch-row-remove"
             onClick={onRemove}
             aria-label={`移除 ${fileName}`}
           >
             <XCloseIcon size="sm" />
-          </button>
+          </InlineButton>
         )}
       </div>
     </li>

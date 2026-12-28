@@ -54,7 +54,9 @@ describe("execution record control and result consistency", () => {
     expect(screen.getByRole("button", { name: /汇报.pptx.*20 \/ 20/ })).toBe(row);
     expect(row).toHaveFocus();
     expect(row).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "20");
+    const indicator = screen.getByRole("progressbar", { name: "汇报.pptx 读取进度" });
+    expect(indicator).toHaveAttribute("aria-valuenow", "20");
+    expect(indicator).toHaveAttribute("aria-valuemax", "20");
     expect(screen.getByRole("region", { name: "执行过程详情" }).querySelectorAll(".toolcall")).toHaveLength(1);
   });
 

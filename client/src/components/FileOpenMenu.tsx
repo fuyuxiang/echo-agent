@@ -6,7 +6,7 @@ import { errorMessage } from "@/lib/artifact-access";
 import { basenameOf, extOf } from "@/lib/drop-utils";
 import { openLocalPath } from "@/lib/markdown-host";
 import type { SessionArtifact } from "@/lib/session-artifacts";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 
 interface FileApplication {
   id: string;
@@ -102,26 +102,26 @@ export function FileOpenMenu({ file, name, cwd, sessionId, onPreview, onToast }:
     menuClassName="topbar-actions__menu delivery-file-menu" triggerClassName="delivery-file__open-menu"
     trigger={<ChevronDown size={15} aria-hidden="true" />}>
     {({ close }) => <>
-      <button type="button" role="menuitem" className="topbar-actions__item"
+      <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item"
         onClick={() => { close(true); onPreview(); }}>
         <PanelRightOpen size={15} aria-hidden="true" />在侧栏预览
-      </button>
+      </ActionMenuItem>
       <div className="delivery-file-menu__separator" role="separator" />
       {apps === null ? <div className="delivery-file-menu__status" role="status">正在查找本机应用…</div>
         : <>
           {apps === "error" && <div className="delivery-file-menu__status" role="status">无法读取本机应用列表</div>}
           {(apps === "error" || !apps.some(app => app.isDefault)) &&
-            <button type="button" role="menuitem" className="topbar-actions__item"
+            <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item"
               onClick={() => { close(true); openDefault(); }}>
               <ExternalLink size={15} aria-hidden="true" />在系统默认应用中打开
-            </button>}
+            </ActionMenuItem>}
           {apps !== "error" && apps.map(app => (
-            <button key={app.id} type="button" role="menuitem" className="topbar-actions__item delivery-file-menu__application"
+            <ActionMenuItem key={app.id} type="button" role="menuitem" className="topbar-actions__item delivery-file-menu__application"
               aria-label={app.isDefault ? `${app.name}（默认）` : undefined}
               onClick={() => { close(true); openWith(app.id); }}>
               <AppWindow size={15} aria-hidden="true" /><span title={app.name}>{app.name}</span>
               {app.isDefault && <small>默认</small>}
-            </button>
+            </ActionMenuItem>
           ))}
         </>}
     </>}

@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Copy, ExternalLink, RotateCw, X } from "lucide-react";
@@ -81,16 +82,16 @@ export function AttachmentPreview({ paths, path, cwd, onSelect, onClose, returnF
             <span className="attachment-preview__kind">{previewKindLabel(detectPreviewKind(path))} · 只读预览</span>
           </div>
           {paths.length > 1 && <nav className="attachment-preview__navigation" aria-label="切换附件">
-            <button type="button" aria-label="上一个附件" title="上一个附件（Alt+←）" disabled={index <= 0} onClick={() => onSelect(paths[index - 1])}><ChevronLeft size={18} /></button>
+            <InlineButton type="button" aria-label="上一个附件" title="上一个附件（Alt+←）" disabled={index <= 0} onClick={() => onSelect(paths[index - 1])}><ChevronLeft size={18} /></InlineButton>
             <span aria-live="polite">{index + 1} / {paths.length}</span>
-            <button type="button" aria-label="下一个附件" title="下一个附件（Alt+→）" disabled={index >= paths.length - 1} onClick={() => onSelect(paths[index + 1])}><ChevronRight size={18} /></button>
+            <InlineButton type="button" aria-label="下一个附件" title="下一个附件（Alt+→）" disabled={index >= paths.length - 1} onClick={() => onSelect(paths[index + 1])}><ChevronRight size={18} /></InlineButton>
           </nav>}
           <FilePreviewMenu fileKey={`${cwd ?? ""}\0${path}`} actions={fileActions} layer="calc(var(--echo-layer-dialog-local) + 1)" />
-          <button type="button" className="attachment-preview__close" aria-label="关闭附件预览" data-modal-initial-focus onClick={onClose}><X size={20} /></button>
+          <InlineButton type="button" className="attachment-preview__close" aria-label="关闭附件预览" data-modal-initial-focus onClick={onClose}><X size={20} /></InlineButton>
         </header>
         <div className="attachment-preview__body" aria-busy={!state}>
           {state?.error ? <div className="attachment-preview__empty" role="alert">
-            <span>{state.error}</span><button type="button" onClick={retry}><RotateCw size={15} />重新加载</button>
+            <span>{state.error}</span><InlineButton type="button" onClick={retry}><RotateCw size={15} />重新加载</InlineButton>
           </div> : state?.content === undefined ? <div className="attachment-preview__empty" role="status">正在加载附件…</div>
             : image ? <AttachmentImage key={`${path}:${attempt}`} src={state.content} name={attachmentBasename(path)}
               onError={() => setLoaded({ request, error: "图片无法显示，文件可能已损坏。可重新加载或用系统应用打开原件。" })} />
@@ -114,11 +115,11 @@ function AttachmentImage({ src, name, onError }: { src: string; name: string; on
     : { maxWidth: "100%", maxHeight: "100%" };
   return <div className="attachment-preview__image">
     <div className="attachment-preview__zoom" role="group" aria-label="图片缩放">
-      <button type="button" aria-label="缩小图片" disabled={!viewport.ready || viewport.scale! <= viewport.minScale} onClick={() => viewport.changeZoom(0.8)}>−</button>
+      <InlineButton type="button" aria-label="缩小图片" disabled={!viewport.ready || viewport.scale! <= viewport.minScale} onClick={() => viewport.changeZoom(0.8)}>−</InlineButton>
       <span>{viewport.scale === null ? "加载中…" : `${Math.max(1, Math.round(viewport.scale * 100))}%`}</span>
-      <button type="button" aria-label="放大图片" disabled={!viewport.ready || viewport.scale! >= viewport.maxScale} onClick={() => viewport.changeZoom(1.25)}>+</button>
-      <button type="button" disabled={!viewport.ready} aria-pressed={viewport.zoom === null} onClick={() => viewport.zoomAt(null)}>适应窗口</button>
-      <button type="button" disabled={!viewport.ready} aria-pressed={viewport.zoom === 1} onClick={() => viewport.zoomAt(1)}>原始大小</button>
+      <InlineButton type="button" aria-label="放大图片" disabled={!viewport.ready || viewport.scale! >= viewport.maxScale} onClick={() => viewport.changeZoom(1.25)}>+</InlineButton>
+      <InlineButton type="button" disabled={!viewport.ready} aria-pressed={viewport.zoom === null} onClick={() => viewport.zoomAt(null)}>适应窗口</InlineButton>
+      <InlineButton type="button" disabled={!viewport.ready} aria-pressed={viewport.zoom === 1} onClick={() => viewport.zoomAt(1)}>原始大小</InlineButton>
     </div>
     <div ref={stageRef} className="md-image-preview__stage attachment-preview__stage" role="region" aria-label="图片预览画布" tabIndex={0}
       data-pannable={viewport.canPan || undefined} data-dragging={viewport.dragging || undefined}

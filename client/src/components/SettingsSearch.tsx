@@ -1,3 +1,5 @@
+import { Input } from "@/components/ui/input";
+import { InlineButton } from "@/components/Button";
 import { useEffect, useId, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { searchSettings, type SettingsSearchEntry } from "@/lib/settings-search";
@@ -24,7 +26,7 @@ export function SettingsSearch({ onSelect }: {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
   }}>
     <Search size={15} aria-hidden="true" />
-    <input className="form-control" type="search" role="combobox" aria-label="搜索设置" placeholder="搜索设置"
+    <Input className="form-control" type="search" role="combobox" aria-label="搜索设置" placeholder="搜索设置"
       aria-autocomplete="list" aria-expanded={expanded} aria-controls={expanded ? id : undefined}
       aria-activedescendant={expanded && results[selected] ? `${id}-${selected}` : undefined}
       autoComplete="off" value={query} onFocus={() => setOpen(true)}
@@ -42,12 +44,12 @@ export function SettingsSearch({ onSelect }: {
         if (event.key === "Enter" && expanded && results[selected]) { event.preventDefault(); choose(results[selected]); }
       }} />
     {expanded && <div className="settings-search__results" id={id} role="listbox" aria-label="设置搜索结果" tabIndex={-1}>
-      {results.length ? results.map((entry, index) => <button type="button" role="option"
+      {results.length ? results.map((entry, index) => <InlineButton type="button" role="option"
         id={`${id}-${index}`} key={`${entry.section}:${entry.title}`} aria-selected={selected === index} tabIndex={-1}
         onMouseDown={event => event.preventDefault()}
         onFocus={() => setSelected(index)} onPointerMove={() => setSelected(index)} onClick={() => choose(entry)}>
         <span>{entry.title}</span><small>{entry.category}</small>
-      </button>) : <p role="status">没有找到相关设置，试试“通知”“备份”或“模型”。</p>}
+      </InlineButton>) : <p role="status">没有找到相关设置，试试“通知”“备份”或“模型”。</p>}
     </div>}
   </div>;
 }

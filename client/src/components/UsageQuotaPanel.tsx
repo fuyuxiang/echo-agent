@@ -1,3 +1,6 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { Select } from "@/components/Select";
 import { modelDisplayName, modelSourceLabel } from "@/lib/model-presentation";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -227,16 +230,16 @@ export function UsageQuotaPanel() {
           <p className="quota-panel__subtitle">按所选周期汇总本机的模型用量。</p>
         </div>
         <div className="quota-panel__actions">
-          <button type="button" className="settings-btn quota-panel__action" onClick={refresh} title="刷新" aria-label="刷新用量"><RefreshCw size={14} /></button>
+          <MaiaButton variant="secondary" type="button" className="settings-btn quota-panel__action" onClick={refresh} title="刷新" aria-label="刷新用量"><RefreshCw size={14} /></MaiaButton>
         </div>
       </div>
 
       <div className="quota-panel__toolbar">
         <div className="quota-panel__period" aria-label="统计周期">
           {(["daily", "monthly"] as const).map((value) => (
-            <button key={value} type="button" className={`quota-panel__period-btn${period === value ? " active" : ""}`} onClick={() => setPeriod(value)} aria-pressed={period === value}>
+            <InlineButton key={value} type="button" className={`quota-panel__period-btn${period === value ? " active" : ""}`} onClick={() => setPeriod(value)} aria-pressed={period === value}>
               {value === "daily" ? "今日" : "本月"}
-            </button>
+            </InlineButton>
           ))}
         </div>
         <span className="quota-panel__scope">已记录 {records.length.toLocaleString()} 个轮次</span>
@@ -313,7 +316,7 @@ export function UsageQuotaPanel() {
         <h3>用量提醒与限额</h3>
         <div className="quota-panel__config-grid">
           <label className="quota-panel__config-row"><span>配额周期</span><Select className="form-control" value={config.period} onChange={(event) => persistConfig({ ...config, period: event.target.value as Period }, true)}><option value="daily">每日</option><option value="monthly">每月</option></Select></label>
-          <label className="quota-panel__config-row"><span>Token 上限</span><input className="form-control" type="number" min="0" value={config.tokenLimit > 0 ? config.tokenLimit : ""} placeholder="不限" onChange={(event) => persistConfig({ ...config, tokenLimit: Math.max(0, Number.parseInt(event.target.value, 10) || 0) })} /></label>
+          <label className="quota-panel__config-row"><span>Token 上限</span><Input className="form-control" type="number" min="0" value={config.tokenLimit > 0 ? config.tokenLimit : ""} placeholder="不限" onChange={(event) => persistConfig({ ...config, tokenLimit: Math.max(0, Number.parseInt(event.target.value, 10) || 0) })} /></label>
           <label className="quota-panel__config-row"><span>达到上限</span><Select className="form-control" value={config.enforcement ?? "warn"} onChange={(event) => persistConfig({ ...config, enforcement: event.target.value as "warn" | "block" })}><option value="warn">仅提醒</option><option value="block">暂停手动发送</option></Select></label>
         </div>
         <p className="quota-panel__config-note">更改即时保存。限额仅适用于本机手动发送，自动化和其他客户端可继续使用。</p>
@@ -329,12 +332,12 @@ export function UsageQuotaPanel() {
               {modelIds.map((modelId) => (
                 <div className="quota-panel__rate-row" key={modelId}>
                   <span title={modelDisplayName(modelId)}>{modelDisplayName(modelId)} · {modelSourceLabel(modelId)}</span>
-                  <input className="form-control" aria-label={`${modelDisplayName(modelId)} · ${modelSourceLabel(modelId)} 输入费率`} type="number" min="0" step="0.01" placeholder="未设置" value={rateDrafts[modelId]?.prompt ?? ""} onChange={event => changeRate(modelId, "prompt", event.target.value)} />
-                  <input className="form-control" aria-label={`${modelDisplayName(modelId)} · ${modelSourceLabel(modelId)} 输出费率`} type="number" min="0" step="0.01" placeholder="未设置" value={rateDrafts[modelId]?.completion ?? ""} onChange={event => changeRate(modelId, "completion", event.target.value)} />
+                  <Input className="form-control" aria-label={`${modelDisplayName(modelId)} · ${modelSourceLabel(modelId)} 输入费率`} type="number" min="0" step="0.01" placeholder="未设置" value={rateDrafts[modelId]?.prompt ?? ""} onChange={event => changeRate(modelId, "prompt", event.target.value)} />
+                  <Input className="form-control" aria-label={`${modelDisplayName(modelId)} · ${modelSourceLabel(modelId)} 输出费率`} type="number" min="0" step="0.01" placeholder="未设置" value={rateDrafts[modelId]?.completion ?? ""} onChange={event => changeRate(modelId, "completion", event.target.value)} />
                 </div>
               ))}
             </div>
-            <button type="button" className="settings-btn settings-btn--primary quota-panel__save-rates" onClick={saveRates}>保存费率</button>
+            <MaiaButton variant="default" type="button" className="settings-btn settings-btn--primary quota-panel__save-rates" onClick={saveRates}>保存费率</MaiaButton>
           </>
         )}
         {rateMessage && <p className="quota-panel__feedback" role="status">{rateMessage}</p>}
@@ -347,9 +350,9 @@ export function UsageQuotaPanel() {
             <p className="quota-panel__config-note">明细按统计周期显示，导出包含本机全部记录。</p>
           </div>
           <div className="quota-panel__actions">
-            <button type="button" className="settings-btn quota-panel__action" onClick={() => void handleExport("csv")} disabled={busy}><Download size={14} aria-hidden="true" /> 导出 CSV</button>
-            <button type="button" className="settings-btn quota-panel__action" onClick={() => void handleExport("json")} disabled={busy}><Download size={14} aria-hidden="true" /> 导出 JSON</button>
-            <button type="button" className="settings-btn settings-btn--danger quota-panel__action" onClick={handleClear} disabled={records.length === 0}><Trash2 size={14} aria-hidden="true" /> 清空</button>
+            <MaiaButton variant="secondary" type="button" className="settings-btn quota-panel__action" onClick={() => void handleExport("csv")} disabled={busy}><Download size={14} aria-hidden="true" /> 导出 CSV</MaiaButton>
+            <MaiaButton variant="secondary" type="button" className="settings-btn quota-panel__action" onClick={() => void handleExport("json")} disabled={busy}><Download size={14} aria-hidden="true" /> 导出 JSON</MaiaButton>
+            <MaiaButton variant="destructive" type="button" className="settings-btn settings-btn--danger quota-panel__action" onClick={handleClear} disabled={records.length === 0}><Trash2 size={14} aria-hidden="true" /> 清空</MaiaButton>
           </div>
         </div>
         {message && <p className="quota-panel__feedback" role="status">{message}</p>}

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ActionMenu } from "../../src/components/ActionMenu";
+import { ActionMenu, ActionMenuItem } from "../../src/components/ActionMenu";
 import { ModelSelector } from "../../src/components/ModelSelector";
 import { WorkspacePicker } from "../../src/components/WorkspacePicker";
 
@@ -18,12 +18,12 @@ export function ContentMenusReview() {
         contentKey={expanded ? "expanded" : "short"} onBack={expanded ? () => setExpanded(false) : undefined}
         menuClassName={`topbar-actions__menu${expanded ? " msg__export-menu" : ""}`}>
         {() => expanded ? <>
-          <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => setExpanded(false)}>返回</button>
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => setExpanded(false)}>返回</ActionMenuItem>
           <p className="msg__export-note">含长说明的导出面板保留阅读宽度，返回简单菜单后应恢复紧凑宽度。</p>
-          <button type="button" role="menuitem" className="topbar-actions__item">导出文件</button>
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item">导出文件</ActionMenuItem>
         </> : <>
-          <button type="button" role="menuitem" className="topbar-actions__item">重命名</button>
-          <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => setExpanded(true)}>查看导出格式</button>
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item">重命名</ActionMenuItem>
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => setExpanded(true)}>查看导出格式</ActionMenuItem>
         </>}
       </ActionMenu>
       <ModelSelector modelId={modelId} models={models} onModelChange={setModelId} ariaLabel="示例模型" />

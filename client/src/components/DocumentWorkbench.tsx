@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { Select } from "@/components/Select";
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
@@ -5,7 +6,7 @@ import { Bold, Italic, Underline, List, ListOrdered, AlignLeft, AlignCenter, Ali
 import { DocumentCanvas } from './DocumentCanvas';
 import { DocumentSelectionFeedback, type DocumentFeedbackFailure, type DocumentSelection } from './DocumentSelectionFeedback';
 import { FilePreview } from './FilePreview';
-import { ActionMenu } from './ActionMenu';
+import { ActionMenuItem, ActionMenu } from './ActionMenu';
 import { documentSession, InlineDocumentFeedback, PendingDocumentFeedback, type DocumentEditContext, type DocumentSnapshot } from '@/lib/document-workspace';
 import { friendlyError } from '@/lib/error-format';
 import { markdownToDocument, markdownDocumentLimitations, normalizeDocument, documentText } from '@/lib/document-model';
@@ -285,24 +286,24 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
     {!markdown && !sourceMissing && state.operation==='restore' && <p role="status" className="document-workbench__hint">正在恢复历史版本…</p>}
     {sourceMissing && <div className="document-workbench__notice">
       <p>当前显示已保存的编辑稿。可另存为 Word 或 PDF，原路径不会被写入。</p>
-      {onReload && <button type="button" disabled={locked} onClick={onReload}>重新检查原件</button>}
+      {onReload && <InlineButton type="button" disabled={locked} onClick={onReload}>重新检查原件</InlineButton>}
     </div>}
     {!record && !sourceMissing && copyHint && <p id={limitationsId} className="document-workbench__hint">{copyHint}</p>}
     {!record && stalePreview && <div className="document-workbench__notice" role="alert">
       <p>原文件已变化或预览未包含完整内容，请重新读取后再创建副本。</p>
-      {onReload && <button type="button" onClick={onReload}>重新读取文件</button>}
+      {onReload && <InlineButton type="button" onClick={onReload}>重新读取文件</InlineButton>}
     </div>}
     {!sourceMissing && (state.message||state.record?.externalChange) && <div className="document-workbench__notice" role="alert">
       <p>{state.message || 'Word 文件已在其他位置修改。编辑稿已保留，请另存为副本，避免覆盖外部修改。'}</p>
       {editingWorkspaceUnavailable && <p>仍可阅读和复制原件内容。</p>}
-      {state.phase==='conflict' && <button type="button" disabled={locked} onClick={()=>void run(()=>session.refresh(true))}>放弃本地改动，读取最新稿</button>}
-      {(state.phase==='conflict'||state.record?.externalChange) && <button type="button" disabled={locked} onClick={()=>void createCopy()}>将我的修改另存为副本</button>}
-      {state.phase==='error' && <button type="button" disabled={locked} onClick={()=>void run(()=>retryRead?session.refresh():session.flush())}>{retryRead?(state.record?'重试读取':'重试加载编辑工作区'):'重试保存'}</button>}
-      {!state.record && !stalePreview && onReload && <button type="button" disabled={locked} onClick={onReload}>重新读取原件</button>}
+      {state.phase==='conflict' && <InlineButton type="button" disabled={locked} onClick={()=>void run(()=>session.refresh(true))}>放弃本地改动，读取最新稿</InlineButton>}
+      {(state.phase==='conflict'||state.record?.externalChange) && <InlineButton type="button" disabled={locked} onClick={()=>void createCopy()}>将我的修改另存为副本</InlineButton>}
+      {state.phase==='error' && <InlineButton type="button" disabled={locked} onClick={()=>void run(()=>retryRead?session.refresh():session.flush())}>{retryRead?(state.record?'重试读取':'重试加载编辑工作区'):'重试保存'}</InlineButton>}
+      {!state.record && !stalePreview && onReload && <InlineButton type="button" disabled={locked} onClick={onReload}>重新读取原件</InlineButton>}
     </div>}
     {!sourceMissing && state.syncError && !state.record?.externalChange && <div className="document-workbench__notice" role="alert">
       <p>编辑稿已保留，Word 文件尚未更新：{state.syncError}</p>
-      <button type="button" disabled={locked||state.publishing||state.phase==='conflict'} onClick={()=>void run(()=>session.publish())}>重试同步 Word</button>
+      <InlineButton type="button" disabled={locked||state.publishing||state.phase==='conflict'} onClick={()=>void run(()=>session.publish())}>重试同步 Word</InlineButton>
     </div>}
     {showHistory && record && <div className="document-workbench__history" aria-label="文档版本列表">
       <p>{sourceMissing?'原件缺失时可查看历史版本记录。':'恢复历史会创建新版本，当前版本仍会保留。'}</p>
@@ -312,7 +313,7 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
         return <div key={version.revision} aria-current={current?'true':undefined}>
           <span className="document-workbench__version"><strong>版本 {version.revision}{current?' · 当前版本':''}</strong>
             <span>{version.actor} · <time dateTime={time.toISOString()}>{time.toLocaleString()}</time></span></span>
-          {!current && !sourceMissing && <button type="button" disabled={locked||applying||state.phase==='conflict'} onClick={()=>void run(()=>session.restore(version.revision))}>恢复此版本</button>}
+          {!current && !sourceMissing && <InlineButton type="button" disabled={locked||applying||state.phase==='conflict'} onClick={()=>void run(()=>session.restore(version.revision))}>恢复此版本</InlineButton>}
         </div>;
       })}
     </div>}
@@ -331,7 +332,7 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
   }
   if(!model && sourceMissing)return <div className="document-workbench">
     {state.phase==='loading' ? <p role="status">正在读取已恢复的编辑稿…</p> : <p role="alert">{state.message || '原文件已移动或删除，没有可打开的已保存编辑稿。'}</p>}
-    {state.phase!=='loading' && onReload && <button type="button" onClick={onReload}>重新检查原件</button>}
+    {state.phase!=='loading' && onReload && <InlineButton type="button" onClick={onReload}>重新检查原件</InlineButton>}
   </div>;
   if(!model)return <section className="document-workbench document-workbench--unified" aria-label="文档工作区"><OfficeWorkbench filename={filename} path={path} content={content ?? ''} active={active} compactHeader={compactHeader} fileActions={previewActions} onReload={onReload}
     notices={<p className="document-workbench__hint">此文档暂不支持内容编辑，可继续查看原件版式。</p>}/></section>;
@@ -340,16 +341,16 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
       <span className="document-workbench__status" role="status">{status}</span>
       {record ? <>
         {!sourceMissing && <>
-          <button type="button" disabled={locked} aria-pressed={editing} onClick={()=>setEditing(value=>!value)}>{editing?<Check size={14}/>:<Pencil size={14}/>}{editing?'完成编辑':'编辑'}</button>
-          {onAskAgent && <button type="button" disabled={locked||agentDisabled||state.phase==='conflict'} onMouseDown={event=>event.preventDefault()} onClick={()=>void askAgent()}><Sparkles size={14}/>让 Agent 修改{selection.current?'选中内容':''}</button>}
-          <button type="button" disabled={locked||state.publishing||state.phase==='conflict'||record.externalChange} onClick={()=>void run(()=>session.publish())}>{state.syncError?'重试更新 Word':'保存到 Word'}</button>
+          <InlineButton type="button" disabled={locked} aria-pressed={editing} onClick={()=>setEditing(value=>!value)}>{editing?<Check size={14}/>:<Pencil size={14}/>}{editing?'完成编辑':'编辑'}</InlineButton>
+          {onAskAgent && <InlineButton type="button" disabled={locked||agentDisabled||state.phase==='conflict'} onMouseDown={event=>event.preventDefault()} onClick={()=>void askAgent()}><Sparkles size={14}/>让 Agent 修改{selection.current?'选中内容':''}</InlineButton>}
+          <InlineButton type="button" disabled={locked||state.publishing||state.phase==='conflict'||record.externalChange} onClick={()=>void run(()=>session.publish())}>{state.syncError?'重试更新 Word':'保存到 Word'}</InlineButton>
         </>}
         <ActionMenu busy={locked||state.phase==='conflict'} label="导出文档" menuLabel="文档导出格式" menuZIndex="var(--echo-layer-dialog-popover)" trigger={<Download size={15}/>}>
-          {({close})=><>{(['docx','pdf'] as const).map(format=><button type="button" role="menuitem" disabled={locked||state.phase==='conflict'} className="topbar-actions__item" key={format} onClick={()=>{close(true);void exportDocument(format);}}>另存为 {format==='docx'?'Word':'PDF'}</button>)}</>}
+          {({close})=><>{(['docx','pdf'] as const).map(format=><ActionMenuItem type="button" role="menuitem" disabled={locked||state.phase==='conflict'} className="topbar-actions__item" key={format} onClick={()=>{close(true);void exportDocument(format);}}>另存为 {format==='docx'?'Word':'PDF'}</ActionMenuItem>)}</>}
         </ActionMenu>
-        <button type="button" aria-label="文档修改历史" aria-expanded={showHistory} onClick={()=>setShowHistory(value=>!value)}><History size={15}/></button>
+        <InlineButton type="button" aria-label="文档修改历史" aria-expanded={showHistory} onClick={()=>setShowHistory(value=>!value)}><History size={15}/></InlineButton>
       </> : null}
-      <button type="button" aria-label="复制文本" onClick={()=>{if(!active)return;const epoch=viewEpoch.current;void copyShareText(documentText(model)).then(ok=>{if(actions.mounted && viewEpoch.current===epoch)onToast?.(ok?'已复制文件内容':'复制失败');});}}><Copy size={14}/></button>
+      <InlineButton type="button" aria-label="复制文本" onClick={()=>{if(!active)return;const epoch=viewEpoch.current;void copyShareText(documentText(model)).then(ok=>{if(actions.mounted && viewEpoch.current===epoch)onToast?.(ok?'已复制文件内容':'复制失败');});}}><Copy size={14}/></InlineButton>
     </div>
   );
   const editingCanvas = <>
@@ -365,12 +366,12 @@ export default function DocumentWorkbench({path,sessionId,cwd,content,active=tru
         ['左对齐',AlignLeft,()=>editor.chain().focus().setTextAlign('left').run(),editor.isActive({textAlign:'left'})],
         ['居中对齐',AlignCenter,()=>editor.chain().focus().setTextAlign('center').run(),editor.isActive({textAlign:'center'})],
         ['右对齐',AlignRight,()=>editor.chain().focus().setTextAlign('right').run(),editor.isActive({textAlign:'right'})],
-      ].map(([label,Icon,action,active])=>{const ButtonIcon=Icon as typeof Bold;return <button type="button" key={String(label)} aria-label={String(label)} data-tip={String(label)} aria-pressed={Boolean(active)} onMouseDown={event=>event.preventDefault()} onClick={()=>{(action as ()=>void)();transaction(value=>value+1);}}><ButtonIcon size={15}/></button>;})}
-      <button type="button" aria-label="撤销编辑" data-tip="撤销" disabled={!editor.can().undo()} onClick={()=>editor.chain().focus().undo().run()}><Undo2 size={15}/></button>
-      <button type="button" aria-label="重做编辑" data-tip="重做" disabled={!editor.can().redo()} onClick={()=>editor.chain().focus().redo().run()}><Redo2 size={15}/></button>
-      <button type="button" aria-label="插入表格" data-tip="插入表格" onClick={()=>editor.chain().focus().insertTable({rows:3,cols:3,withHeaderRow:true}).run()}><Table2 size={15}/></button>
+      ].map(([label,Icon,action,active])=>{const ButtonIcon=Icon as typeof Bold;return <InlineButton type="button" key={String(label)} aria-label={String(label)} data-tip={String(label)} aria-pressed={Boolean(active)} onMouseDown={event=>event.preventDefault()} onClick={()=>{(action as ()=>void)();transaction(value=>value+1);}}><ButtonIcon size={15}/></InlineButton>;})}
+      <InlineButton type="button" aria-label="撤销编辑" data-tip="撤销" disabled={!editor.can().undo()} onClick={()=>editor.chain().focus().undo().run()}><Undo2 size={15}/></InlineButton>
+      <InlineButton type="button" aria-label="重做编辑" data-tip="重做" disabled={!editor.can().redo()} onClick={()=>editor.chain().focus().redo().run()}><Redo2 size={15}/></InlineButton>
+      <InlineButton type="button" aria-label="插入表格" data-tip="插入表格" onClick={()=>editor.chain().focus().insertTable({rows:3,cols:3,withHeaderRow:true}).run()}><Table2 size={15}/></InlineButton>
       {editor.isActive('table') && <ActionMenu busy={locked} label="表格操作" menuLabel="表格编辑操作" menuZIndex="var(--echo-layer-dialog-popover)" trigger={<Plus size={15}/>}>
-        {({close})=><>{[['在下方添加行',()=>editor.chain().focus().addRowAfter().run()],['在右侧添加列',()=>editor.chain().focus().addColumnAfter().run()],['删除当前行',()=>editor.chain().focus().deleteRow().run()],['删除当前列',()=>editor.chain().focus().deleteColumn().run()],['删除整个表格',()=>editor.chain().focus().deleteTable().run()]].map(([label,action])=><button type="button" role="menuitem" className="topbar-actions__item" key={String(label)} onClick={()=>{close();(action as ()=>void)();}}>{String(label).startsWith('删除')?<Trash2 size={14}/>:<Plus size={14}/>}{String(label)}</button>)}</>}
+        {({close})=><>{[['在下方添加行',()=>editor.chain().focus().addRowAfter().run()],['在右侧添加列',()=>editor.chain().focus().addColumnAfter().run()],['删除当前行',()=>editor.chain().focus().deleteRow().run()],['删除当前列',()=>editor.chain().focus().deleteColumn().run()],['删除整个表格',()=>editor.chain().focus().deleteTable().run()]].map(([label,action])=><ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" key={String(label)} onClick={()=>{close();(action as ()=>void)();}}>{String(label).startsWith('删除')?<Trash2 size={14}/>:<Plus size={14}/>}{String(label)}</ActionMenuItem>)}</>}
       </ActionMenu>}
     </fieldset>}
     <div className="document-workbench__canvas" {...(!markdown && editingDocument ? wordPageAttributes(model) : {})} aria-busy={applying || undefined} onMouseUp={()=>{if(!editingDocument){const selected=window.getSelection();selection.current=selected?.anchorNode && selected.focusNode && selected.rangeCount && selected.getRangeAt(0).commonAncestorContainer.parentElement?.closest('.document-workbench__canvas')?selected.toString().slice(0,8000):'';transaction(value=>value+1);}}}>

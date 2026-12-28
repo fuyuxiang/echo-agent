@@ -1,3 +1,5 @@
+import { Input } from "@/components/ui/input";
+import { InlineButton } from "@/components/Button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EditToolIcon } from "@/foundation/components/Icon/icons";
 
@@ -95,7 +97,7 @@ export function TopbarTitle({
 
   if (editing) {
     return (
-      <input
+      <Input embedded
         ref={inputRef}
         aria-label="会话标题"
         type="text"
@@ -115,7 +117,7 @@ export function TopbarTitle({
         {title || "未命名会话"}
       </span>
       {title && (
-        <button
+        <InlineButton
           className="main-topbar__title-edit"
           type="button"
           aria-label="编辑标题"
@@ -124,7 +126,7 @@ export function TopbarTitle({
           onClick={startEdit}
         >
           <EditToolIcon size="sm" />
-        </button>
+        </InlineButton>
       )}
     </span>
   );

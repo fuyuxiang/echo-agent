@@ -1,5 +1,6 @@
+import { Button as MaiaButton } from "@/components/ui/button";
 import { ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
-import { Button } from "../../Button";
+import { InlineButton, Button } from "../../Button";
 import { ManagementAction } from "../../PageToolbar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Plus } from "lucide-react";
@@ -63,11 +64,11 @@ function RuntimeSkillRow({
         <SkillArtwork skill={skill} />
         <div className="sk-inst-info">
           {/* 名称会换行完整显示，重复它的悬停提示只会浮在下方说明上。 */}
-          <button type="button" className="sk-card-name resource-row__title capability-skill-open"
+          <InlineButton type="button" className="sk-card-name resource-row__title capability-skill-open"
             aria-haspopup="dialog" aria-label={`查看技能 ${name} 详情`}
             onClick={event => { event.currentTarget.focus({ preventScroll: true }); onOpen(); }}>
             {name}
-          </button>
+          </InlineButton>
           <p className="resource-description__text resource-row__description sk-card-desc">
             {skill.description || "（无描述）"}
           </p>
@@ -323,10 +324,10 @@ export function SkillsTab({ pills, onToast, onOpenMeetingMinutes, cwd }: Props) 
       <CapabilityPage title={builtinCount ? "技能" : "已安装技能"} hideHeading className="capability-page--skills"
         search={{ value: search, onChange: setSearch, label: builtinCount ? "搜索技能" : "搜索已安装技能", placeholder: builtinCount ? "搜索技能名称、描述" : "搜索技能…" }}
         actions={<>
-          <button type="button" className="capability-button capability-toolbar-refresh" onClick={() => void refreshAndReload()}
+          <MaiaButton variant="secondary" type="button" className="capability-button capability-toolbar-refresh" onClick={() => void refreshAndReload()}
             disabled={loading} aria-label="刷新技能" title="重新扫描全局和当前工作区技能">
             <RefreshCwIcon size="sm" /><span>刷新</span>
-          </button>
+          </MaiaButton>
           <ManagementAction add onClick={() => setImportOpen(true)}>添加技能</ManagementAction>
         </>}
         summary={loading && skills.length === 0 ? "正在读取技能…" : error && skills.length === 0 ? "技能列表未加载" : undefined}>
@@ -368,13 +369,13 @@ export function SkillsTab({ pills, onToast, onOpenMeetingMinutes, cwd }: Props) 
                   onToggle={handleToggle} onRemove={handleRemove} onUpload={setUploadSkill} />
               ))}
               {remainingCount > 0 && <div role="listitem" className="sk-show-more">
-                <button type="button" onClick={() => {
+                <InlineButton type="button" onClick={() => {
                   nextSkillFocus.current = shownCount;
                   setExtraSkillRows(rows => rows + PERSONAL_SKILL_PAGE_ROWS);
                 }}>
                   <span className="sk-show-more__icon" aria-hidden="true"><Plus size={16} /></span>
                   <span>显示更多（剩 {remainingCount} 个）</span>
-                </button>
+                </InlineButton>
               </div>}
             </ResourceList>
           </div>

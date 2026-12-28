@@ -11,6 +11,7 @@
  *  - 文件/记忆变更徽章：标记哪些步骤产生了文件改动或记忆写入。
  *  - 三种模式按钮：仅对话 / 仅文件 / 全量。
  */
+import { InlineButton } from "@/components/Button";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -264,7 +265,7 @@ export function RewindBar({
 
   return (
     <div className={action ? "session-history-actions" : "rewind-bar"}>
-      {!action && <button
+      {!action && <InlineButton
         type="button"
         className="rewind-bar__btn"
         onClick={() => setOpen((v) => !v)}
@@ -276,7 +277,7 @@ export function RewindBar({
       >
         <ClockIcon size="sm" /> 回溯
         <ChevronDownIcon size="sm" />
-      </button>}
+      </InlineButton>}
 
       {open && createPortal(
         <div className="workbench-dialog-overlay" onMouseDown={event => { if (event.currentTarget === event.target && !busy) closeTimeline(); }}>
@@ -292,8 +293,8 @@ export function RewindBar({
           {/* Header with refresh */}
           <div className="rewind-bar__header">
             <span id={dialogTitleId}>回溯时间线</span>
-            <button type="button" className="main-topbar__btn" aria-label="关闭回溯时间线" disabled={busy} onClick={closeTimeline}>×</button>
-            <button
+            <InlineButton type="button" className="main-topbar__btn" aria-label="关闭回溯时间线" disabled={busy} onClick={closeTimeline}>×</InlineButton>
+            <InlineButton
               type="button"
               className="rewind-bar__refresh"
               onClick={loadPoints}
@@ -301,13 +302,13 @@ export function RewindBar({
               aria-label="刷新回溯点"
             >
               {loading ? "加载中…" : "刷新"}
-            </button>
+            </InlineButton>
           </div>
 
           {/* Mode selector */}
           <div className="rewind-bar__modes">
             {(Object.keys(MODE_LABELS) as RewindMode[]).map((mode) => (
-              <button
+              <InlineButton
                 type="button"
                 key={mode}
                 className={
@@ -321,12 +322,12 @@ export function RewindBar({
                 data-modal-initial-focus={selectedMode === mode ? "" : undefined}
               >
                 {MODE_LABELS[mode]}
-              </button>
+              </InlineButton>
             ))}
           </div>
-          <button type="button" className="rewind-bar__refresh" disabled={busy || loading} onClick={() => void confirmUndo()}>
+          <InlineButton type="button" className="rewind-bar__refresh" disabled={busy || loading} onClick={() => void confirmUndo()}>
             撤销上次文件恢复
-          </button>
+          </InlineButton>
           {executionConflicts.length > 0 && <div className="rewind-bar__file-preview" role="status">
             <p>{executionConflicts.length} 个文件需要核对</p>
             <FileConflicts conflicts={executionConflicts} />
@@ -337,7 +338,7 @@ export function RewindBar({
           {!loading && loadError && (
             <div className="rewind-bar__empty" role="alert">
               <div>加载回溯点失败：{loadError}</div>
-              <button type="button" onClick={() => void loadPoints()}>重试</button>
+              <InlineButton type="button" onClick={() => void loadPoints()}>重试</InlineButton>
             </div>
           )}
           {!loading && !loadError && points.length === 0 && (
@@ -393,7 +394,7 @@ export function RewindBar({
                   </div>
 
                   {/* Rewind action button */}
-                  <button
+                  <InlineButton
                     type="button"
                     className="rewind-bar__timeline-action"
                     onClick={() => void confirmRewind(p)}
@@ -403,7 +404,7 @@ export function RewindBar({
                     {minPromptIndex !== undefined && p.promptIndex < minPromptIndex ? "继承的历史（只读）" : selectedMode === "files_only"
                       ? "恢复从此步起修改的文件"
                       : `回到此步执行前（${MODE_LABELS[selectedMode]}）`}
-                  </button>
+                  </InlineButton>
                 </div>
               </li>
             ))}

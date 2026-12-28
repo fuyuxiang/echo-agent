@@ -7,6 +7,7 @@
  *
  * 详情嵌入任务详情容器；会话页头只显示数量摘要。通过 refreshSignal 刷新。
  */
+import { InlineButton } from "@/components/Button";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   TaskListIcon,
@@ -158,9 +159,9 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
   if (presentation === "summary") {
     if (!showTasks || !tasks.length && !error) return null;
     const label = error ? "检查后台任务" : `后台任务 ${tasks.length}`;
-    return <button type="button" className="session-background-tasks" aria-label={label} data-tip={label} onClick={onOpen}>
+    return <InlineButton type="button" className="session-background-tasks" aria-label={label} data-tip={label} onClick={onOpen}>
       <TaskListIcon size="sm" /><span>{error ? "检查" : tasks.length}</span>
-    </button>;
+    </InlineButton>;
   }
 
   return <>
@@ -174,7 +175,7 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
         </h3>
         <div className="tasks-panel__actions">
           {!collapsed && (
-            <button
+            <InlineButton
               className="tasks-panel__control"
               onClick={() => void reload()}
               disabled={loading}
@@ -182,9 +183,9 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
               aria-label={error ? "重试加载运行中任务" : "刷新运行中任务"}
             >
               <RefreshCwIcon size="sm" />
-            </button>
+            </InlineButton>
           )}
-          <button
+          <InlineButton
             className="tasks-panel__control tasks-panel__collapse"
             onClick={() => setCollapsed((current) => !current)}
             title={collapsed ? "展开" : "收起"}
@@ -192,7 +193,7 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
             aria-expanded={!collapsed}
           >
             <ChevronDownIcon size="sm" />
-          </button>
+          </InlineButton>
 
         </div>
       </div>
@@ -222,7 +223,7 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
                       <details><summary>诊断信息</summary><code>{task.kind} · {task.source}:{task.id}</code></details>
                     </div>
                   </div>
-                  <button
+                  <InlineButton
                     className="tasks-panel__kill"
                     onClick={() => handleKill(task)}
                     disabled={killing}
@@ -230,7 +231,7 @@ export function TasksPanel({ sessionId, refreshSignal, onToast, presentation = "
                     aria-label={`终止任务：${task.description ?? "后台任务"}`}
                   >
                     <CloseIcon size="sm" />
-                  </button>
+                  </InlineButton>
                 </li>
               );
             })}

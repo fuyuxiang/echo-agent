@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useAnchoredFloating } from "@/lib/use-anchored-floating";
@@ -89,12 +91,12 @@ export function QuestionHistoryPopover({
     <div style={style} ref={rootRef} id="question-history-popover" className="question-history" role="dialog" aria-label="历史提问">
       <div className="question-history__header">
         <strong>历史提问 <span>{items.length}</span></strong>
-        <button type="button" className="question-history__close" onClick={() => { onClose(); triggerRef.current?.focus(); }} aria-label="关闭历史提问"><X size={16} /></button>
+        <InlineButton type="button" className="question-history__close" onClick={() => { onClose(); triggerRef.current?.focus(); }} aria-label="关闭历史提问"><X size={16} /></InlineButton>
       </div>
       {items.length > 0 && (
         <label className="question-history__search">
           <Search size={15} aria-hidden="true" />
-          <input ref={inputRef} type="search" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+          <Input embedded ref={inputRef} type="search" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
             if (event.key !== "ArrowDown") return;
             const first = rootRef.current?.querySelector<HTMLButtonElement>(".question-history__item");
             if (first) { event.preventDefault(); first.focus(); }
@@ -116,10 +118,10 @@ export function QuestionHistoryPopover({
         {visible.length === 0 ? (
           <p className="question-history__empty">{items.length === 0 ? "当前会话还没有提问" : "没有匹配的提问"}</p>
         ) : visible.map((item) => (
-          <button type="button" className="question-history__item" key={item.id} onClick={() => onSelect(item.id)} title={item.preview}>
+          <InlineButton type="button" className="question-history__item" key={item.id} onClick={() => onSelect(item.id)} title={item.preview}>
             <span className="question-history__order">{item.order}</span>
             <span className="question-history__text">{item.preview}</span>
-          </button>
+          </InlineButton>
         ))}
       </div>
     </div>, document.body

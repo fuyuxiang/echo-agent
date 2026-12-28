@@ -1,5 +1,6 @@
 /// <reference types="vitest" />
 import { defineConfig } from "vitest/config";
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
 
@@ -11,7 +12,7 @@ const PORT = 1420;
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: [
       // Mirror EchoAgent's `@` alias so ported components resolve unchanged.

@@ -1,3 +1,6 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import { useRef, useState } from "react";
 import { Keyboard, RotateCcw, Search, Trash2 } from "lucide-react";
 import {
@@ -30,7 +33,7 @@ function ShortcutRow({ action, label, recording, setRecording, report }: {
   return (
     <li className="shortcut-editor__row">
       <span className="shortcut-editor__label">{label}</span>
-      <button ref={bindingRef} type="button" className="settings-btn shortcut-editor__binding"
+      <MaiaButton variant="secondary" ref={bindingRef} type="button" className="settings-btn shortcut-editor__binding"
         aria-label={`设置${label}快捷键`} aria-pressed={recording}
         aria-describedby={recording ? "shortcut-capture-hint" : undefined}
         data-modal-transient={recording || undefined}
@@ -58,9 +61,9 @@ function ShortcutRow({ action, label, recording, setRecording, report }: {
           save("Alt");
         }}>
         {recording ? "请按快捷键…" : binding
-          ? <>{binding === "Alt" && <span>长按</span>}<kbd>{formatShortcut(binding)}</kbd></>
+          ? <>{binding === "Alt" && <span>长按</span>}<Kbd>{formatShortcut(binding)}</Kbd></>
           : "未设置"}
-      </button>
+      </MaiaButton>
       <IconButton label={`清除${label}快捷键`} disabled={binding === null}
         onClick={() => { if (save(null)) bindingRef.current?.focus(); }}><Trash2 size={15} aria-hidden="true" /></IconButton>
     </li>
@@ -88,7 +91,7 @@ export function KeyboardShortcutsPanel() {
       actions={<Button size="compact" disabled={!Object.keys(shortcuts).length} onClick={handleReset}><RotateCcw size={15} aria-hidden="true" />全部恢复默认</Button>}>
       <div className="shortcut-editor" data-setting-id="shortcuts">
         <label className="shortcut-editor__search"><Search size={15} aria-hidden="true" />
-          <input ref={searchRef} type="search" className="form-control" aria-label="搜索快捷键" placeholder="按命令名称搜索"
+          <Input ref={searchRef} type="search" className="form-control" aria-label="搜索快捷键" placeholder="按命令名称搜索"
             value={query} onChange={event => setQuery(event.target.value)} />
         </label>
         {recording && <p id="shortcut-capture-hint" className="settings-hint" role="status">

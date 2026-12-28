@@ -24,8 +24,8 @@ import { Markdown, type MarkdownConfig } from "./markdown/index";
 import { LoadingRow } from "./LoadingRow";
 import { ExecutionProcess } from "./ExecutionProcess";
 import { DeliveryCards, type SaveProjectArtifact } from "./DeliveryCards";
-import { ActionMenu } from "./ActionMenu";
-import { Button } from "./Button";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
+import { InlineButton, Button } from "./Button";
 import { AttachmentList } from "./AttachmentList";
 import { useTheme } from "./ThemeProvider";
 import type { ChatMessage, ToolCallView } from "@/stores/session-store";
@@ -564,7 +564,7 @@ export const MessageItem = memo(function MessageItem({
           {!assistantChat && <div className="msg__footer">
             <MessageTime time={formatMessageTime(message.sentAt, messageDay)} label="发送于" />
             <div className="msg__actions">
-              <button
+              <InlineButton
                 type="button"
                 className="msg__action-btn msg__action-btn--copy"
                 data-chat-copy="true"
@@ -574,9 +574,9 @@ export const MessageItem = memo(function MessageItem({
                 aria-live="polite"
               >
                 {copied ? <Check size={14} /> : <Copy size={14} />}
-              </button>
+              </InlineButton>
               {edit && (plainText || attachments.length > 0 || hasReplyQuotes) && (
-                <button
+                <InlineButton
                   ref={editTrigger}
                   type="button"
                   className="msg__action-btn"
@@ -584,7 +584,7 @@ export const MessageItem = memo(function MessageItem({
                   data-tip="编辑消息" title="编辑消息" aria-label="编辑消息"
                 >
                   <Pencil size={14} />
-                </button>
+                </InlineButton>
               )}
             </div>
           </div>}
@@ -695,51 +695,51 @@ export const MessageItem = memo(function MessageItem({
         {(showReplyActions || endTime) && <div className="msg__footer">
           {showReplyActions && <div className={"msg__actions msg__actions--footer" + (latest ? " msg__actions--latest" : "") + (speaking || exporting || retrying ? " msg__actions--active" : "")}
             role="group" aria-label="回复操作">
-            {hasAnswerText && <button type="button" className="msg__action-btn" data-chat-copy="true"
+            {hasAnswerText && <InlineButton type="button" className="msg__action-btn" data-chat-copy="true"
               onClick={() => void copyText(plainText)} title={copied ? copyMainLabel : "复制"} aria-label={copyMainLabel} aria-live="polite">
               {copied ? <Check size={14} /> : <Copy size={14} />}
-            </button>}
-            {hasAnswerText && onReferenceReply && <button type="button" className="msg__action-btn"
+            </InlineButton>}
+            {hasAnswerText && onReferenceReply && <InlineButton type="button" className="msg__action-btn"
               onClick={() => onReferenceReply(markdownText)} aria-label="引用到主会话" title="引用到主会话">
               <MessageSquarePlus size={14} aria-hidden="true" />
-            </button>}
+            </InlineButton>}
             {!compactActions && <>
-            {hasAnswerText && <button type="button" className="msg__action-btn" onClick={toggleSpeak}
+            {hasAnswerText && <InlineButton type="button" className="msg__action-btn" onClick={toggleSpeak}
               aria-label={speechLabel} data-tip={speaking ? speechLabel : "朗读"} data-active={speaking || undefined}>
               {speaking ? <Square size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
-            </button>}
-            {hasAnswerText && onContinueInNewConversation && <button type="button" className="msg__action-btn"
+            </InlineButton>}
+            {hasAnswerText && onContinueInNewConversation && <InlineButton type="button" className="msg__action-btn"
               aria-label="从这条回复继续" data-tip={continuationDisabledReason ?? "从此处开始新会话"}
               disabled={continuationDisabled} title={continuationDisabledReason} onClick={onContinueInNewConversation}>
               <GitFork size={14} aria-hidden="true" />
-            </button>}
-            {onExtractSkill && <button type="button" className="msg__action-btn" onClick={extractSkill} disabled={preparingSkill}
+            </InlineButton>}
+            {onExtractSkill && <InlineButton type="button" className="msg__action-btn" onClick={extractSkill} disabled={preparingSkill}
               aria-label="从任务提炼技能" data-tip="将任务提炼为技能">
               <Sparkles size={14} aria-hidden="true" />
-            </button>}
-            {showReplyRetry && <button type="button" className="msg__action-btn" onClick={() => onRetry(retryKind)}
+            </InlineButton>}
+            {showReplyRetry && <InlineButton type="button" className="msg__action-btn" onClick={() => onRetry(retryKind)}
               aria-label={retryLabel} title={retryDisabledReason ?? messageRetryTitle(retryKind)} disabled={retrying || retryDisabled} aria-busy={retrying}>
               <RefreshCw size={14} className={retrying ? "msg__action-spin" : undefined} />
               {(retryKind === "retry" || !hasAnswerText || message.stopReason && message.stopReason !== "end_turn" || retrying) &&
                 <span className="msg__retry-label">{retryLabel}</span>}
-            </button>}
+            </InlineButton>}
             {exporting && <span className="msg__action-status" role="status">正在导出 {exporting.toUpperCase()}…</span>}
             {hasAnswerText && <ActionMenu label="更多" menuLabel="导出当前回复"
               resetKey={`${sessionId}:${message.id}`}
               triggerClassName="msg__action-btn msg__more-trigger" trigger={<MoreHorizontal size={16} />}
               menuClassName="topbar-actions__menu msg__more-menu">
-              {({ close }) => replyExportOptions.map(({ format, label, Icon }) => <button type="button" role="menuitem" className="topbar-actions__item" key={format}
+              {({ close }) => replyExportOptions.map(({ format, label, Icon }) => <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" key={format}
                 disabled={Boolean(exporting)}
                 onClick={() => { close(true); void exportAnswer(format); }}>
                 <Icon size={14} aria-hidden="true" />导出为{label}
-              </button>)}
+              </ActionMenuItem>)}
             </ActionMenu>}
             </>}
           </div>}
           <MessageTime time={endTime} label={message.stopReason === "cancelled" ? "执行停止于" : "本轮结束于"} />
         </div>}
-        {exportedArtifact && onOpenArtifact && <button type="button" className="msg__exported-artifact" title={exportedArtifact.path}
-          onClick={() => onOpenArtifact(exportedArtifact)}><FileText size={15} /><span>{attachmentBasename(exportedArtifact.path)}</span><span>查看成果 →</span></button>}
+        {exportedArtifact && onOpenArtifact && <InlineButton type="button" className="msg__exported-artifact" title={exportedArtifact.path}
+          onClick={() => onOpenArtifact(exportedArtifact)}><FileText size={15} /><span>{attachmentBasename(exportedArtifact.path)}</span><span>查看成果 →</span></InlineButton>}
       </div>
     </div>
   );

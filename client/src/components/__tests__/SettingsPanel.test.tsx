@@ -325,7 +325,7 @@ describe("SettingsPanel", () => {
     expect(await screen.findByRole("heading", { name: "通用", level: 2 })).toBeInTheDocument();
     expect(screen.queryByText("MCP 连接器")).not.toBeInTheDocument();
     expect(screen.getByRole("group", { name: "界面主题" })).toBeInTheDocument();
-    expect(screen.getByRole("slider", { name: "字体大小" })).toBeInTheDocument();
+    expect(await screen.findByRole("slider", { name: "字体大小" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
     fireEvent.click(screen.getByRole("button", { name: "快捷键" }));
     expect(screen.getByRole("heading", { name: "快捷键", level: 2 })).toBeInTheDocument();
@@ -661,7 +661,7 @@ describe("SettingsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "通用" }));
     fireEvent.click(within(await screen.findByRole("alertdialog", { name: "舍弃未保存的记忆？" })).getByRole("button", { name: "舍弃" }));
     expect(screen.queryByLabelText("记忆内容")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByRole("button", { name: "通用" })).toHaveAttribute("aria-current", "page");
   });
 
   it("记忆二级页支持搜索直达，搜索离开编辑时仍保护草稿", async () => {

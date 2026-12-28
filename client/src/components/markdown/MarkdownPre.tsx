@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import {
   memo,
   useCallback,
@@ -191,7 +192,7 @@ export const MarkdownPre = memo(function MarkdownPre({
   const showHeader = !!(language || codeBlockActions?.length || onApplyCode || code);
 
   const applyButton = onApplyCode ? (
-    <button
+    <InlineButton
       type="button"
       className="md-code-action"
       onClick={handleApply}
@@ -199,7 +200,7 @@ export const MarkdownPre = memo(function MarkdownPre({
       title="应用"
     >
       <span className="md-code-action-label">应用</span>
-    </button>
+    </InlineButton>
   ) : undefined;
 
   return (

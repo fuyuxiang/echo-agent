@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { ResourceIcon, ResourceRow } from "../ResourceList";
 import {
   Clock3,
@@ -65,8 +66,8 @@ export function AutomationTaskCard({
         ) : <ResourceIcon><Clock3 size={18} /></ResourceIcon>}
         <div className="atm-task-card__body resource-row__body">
           <div className="atm-task-card__header">
-            <button type="button" className="atm-task-card__title" title={task.name}
-              onClick={() => (batch ? onSelect(task.id) : onOpen(task))}>{task.name}</button>
+            <InlineButton type="button" className="atm-task-card__title" title={task.name}
+              onClick={() => (batch ? onSelect(task.id) : onOpen(task))}>{task.name}</InlineButton>
             <span className="resource-tag atm-task-card__state">{taskStateLabel(task, records)}</span>
           </div>
           <p className="atm-task-card__prompt" title={task.prompt}>{task.prompt}</p>
@@ -84,9 +85,9 @@ export function AutomationTaskCard({
                 {runBusy(last) ? "本次运行" : "上次运行"}：{runStatusLabel(last)}
               </> : "尚未运行"}
             </span>
-            <button type="button" className="atm-task-card__result" onClick={() => onOpen(task)}>
+            <InlineButton type="button" className="atm-task-card__result" onClick={() => onOpen(task)}>
               {needsCleanup ? "查看清理进度" : last ? "查看结果" : "查看详情"}<ChevronRight size={14} />
-            </button>
+            </InlineButton>
           </div>}
         </div>
       </div>
@@ -95,12 +96,12 @@ export function AutomationTaskCard({
           <span aria-hidden="true">启用</span>
           <Switch ariaLabel={`启用定时任务「${task.name}」`} checked={!needsModel && task.status === "ACTIVE"} disabled={updating || needsModel} onChange={() => onToggle(task.id, task.status)} />
         </div>}
-        <button type="button" className="atm-toolbar-btn" aria-label={`立即运行「${task.name}」`} disabled={busy || needsCleanup || needsModel} onClick={() => onRun(task.id)}>
+        <InlineButton type="button" className="atm-toolbar-btn" aria-label={`立即运行「${task.name}」`} disabled={busy || needsCleanup || needsModel} onClick={() => onRun(task.id)}>
           <Play size={15} />{needsCleanup ? "等待清理" : busy ? "执行中" : "立即运行"}
-        </button>
-        <button type="button" className="atm-toolbar-btn" aria-label={`编辑定时任务「${task.name}」`} onClick={() => onEdit(task)}>
+        </InlineButton>
+        <InlineButton type="button" className="atm-toolbar-btn" aria-label={`编辑定时任务「${task.name}」`} onClick={() => onEdit(task)}>
           <Pencil size={15} />{needsModel ? "重新选择模型" : "编辑"}
-        </button>
+        </InlineButton>
       </div>}
     </ResourceRow>
   );

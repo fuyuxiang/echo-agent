@@ -1,7 +1,9 @@
+import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Select } from "@/components/Select";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Brain, Check, ChevronDown, ChevronRight, Copy, Download, Pencil, Search, Trash2 } from "lucide-react";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 import { Button, IconButton } from "./Button";
 import { PageHeading } from "./PageHeading";
 import { ResourcesPanel } from "./ResourcesPanel";
@@ -186,8 +188,8 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
   const isDraftRecord = (record: PersonalMemoryRecord) => !!draft?.input.id && draft.input.id === record.id
     && draft.input.scope === record.scope && (record.scope === "global" || draft.cwd === cwd);
   const editor = draft && <form ref={editorRef} className="personal-memory__editor" aria-label="编辑记忆" onSubmit={e => { e.preventDefault(); void save(); }}>
-    <label>记忆内容<textarea disabled={locked} className="form-control" required maxLength={4000} rows={4} placeholder="例如：汇报先给结论，再说明依据。" value={draft.input.content} onChange={e => setDraft({ ...draft, input: { ...draft.input, content: e.target.value } })} /></label>
-    <label>记忆键名（选填）<textarea disabled={locked} className="form-control" rows={1} value={draft.deriveKeyFromContent ? "" : draft.input.key} placeholder={memoryTitleFromContent(draft.input.content) || "留空时从正文生成"} onChange={e => {
+    <label>记忆内容<Textarea disabled={locked} className="form-control" required maxLength={4000} rows={4} placeholder="例如：汇报先给结论，再说明依据。" value={draft.input.content} onChange={e => setDraft({ ...draft, input: { ...draft.input, content: e.target.value } })} /></label>
+    <label>记忆键名（选填）<Textarea disabled={locked} className="form-control" rows={1} value={draft.deriveKeyFromContent ? "" : draft.input.key} placeholder={memoryTitleFromContent(draft.input.content) || "留空时从正文生成"} onChange={e => {
       const key = [...e.target.value].slice(0, 160).join("");
       setDraft({ ...draft, deriveKeyFromContent: !key.trim(), input: { ...draft.input, key, keyIsCustom: !!key.trim() } });
     }} /></label>
@@ -203,12 +205,12 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
       <PageHeading title={title} level={2} description={view === "manage" ? "查看和调整已保存的记忆。" : view === "history" ? "已完成、过期或忘记的记忆不再自动使用。" : undefined} />
       {view === "manage" && <ActionMenu label="更多" menuLabel="记忆操作" resetKey={cwd} busy={locked || !!draft || importing} menuZIndex="var(--echo-layer-dialog-popover)" triggerClassName="settings-btn personal-memory__more" trigger={<>更多<ChevronDown size={14} /></>}>
         {({ close }) => <>
-          <button type="button" role="menuitem" className="topbar-actions__item" disabled={loading} onClick={() => { close(); setCopyFallback(undefined); setImporting(true); setImportCwd(cwd); setImportWorkspaceAvailable(workspaceAvailable); setPreviews([]); }}>导入记忆</button>
-          <button type="button" role="menuitem" className="topbar-actions__item" disabled={!records.some(active)} onClick={() => { close(true); void copy(JSON.stringify(records.filter(active), null, 2), "导出内容", "记忆已复制"); }}>复制导出</button>
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" disabled={loading} onClick={() => { close(); setCopyFallback(undefined); setImporting(true); setImportCwd(cwd); setImportWorkspaceAvailable(workspaceAvailable); setPreviews([]); }}>导入记忆</ActionMenuItem>
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" disabled={!records.some(active)} onClick={() => { close(true); void copy(JSON.stringify(records.filter(active), null, 2), "导出内容", "记忆已复制"); }}>复制导出</ActionMenuItem>
           <hr className="personal-memory__menu-separator" />
-          <button type="button" role="menuitem" className="topbar-actions__item" disabled={loading} onClick={() => { close(); beginEdit({ scope: "global", kind: "user", key: "", content: "", pinned: true, validUntil: null }); }}>添加记忆</button>
-          {records.some(record => !active(record)) && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); navigate("history"); }}>历史记录</button>}
-          <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); navigate("documents"); }}>原有记忆文档</button>
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" disabled={loading} onClick={() => { close(); beginEdit({ scope: "global", kind: "user", key: "", content: "", pinned: true, validUntil: null }); }}>添加记忆</ActionMenuItem>
+          {records.some(record => !active(record)) && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); navigate("history"); }}>历史记录</ActionMenuItem>}
+          <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); navigate("documents"); }}>原有记忆文档</ActionMenuItem>
         </>}
       </ActionMenu>}
     </header>
@@ -228,17 +230,17 @@ export function PersonalMemoryPanel({ cwd, sessionId, initialView = "overview", 
         {importing && <section className="personal-memory__import personal-memory__editor" aria-label="导入记忆">
           <h3>导入记忆</h3><p>粘贴 JSON 备份或逐行输入，预览后保存。</p>
           {importWorkspaceAvailable && <p role="note">备份里的目录记忆将保存到 {importCwd}</p>}
-          <textarea ref={importRef} disabled={locked} className="form-control" aria-label="待导入的记忆" rows={5} value={importText} onChange={e => { setImportText(e.target.value); setPreviews([]); }} />
+          <Textarea ref={importRef} disabled={locked} className="form-control" aria-label="待导入的记忆" rows={5} value={importText} onChange={e => { setImportText(e.target.value); setPreviews([]); }} />
           <Button size="compact" disabled={locked || !importText.trim()} onClick={() => { try { const items = parseMemoryImport(importText); if (!items.length) throw new Error("未识别到有效记忆，请检查内容"); if (!importWorkspaceAvailable && items.some(value => value.scope === "workspace")) throw new Error("这些记忆需要持久工作目录，请切换目录后重新打开导入"); setPreviews(items.map(input => ({ input, deriveKeyFromContent: !input.keyIsCustom && isContentDerivedMemoryTitle(input.key, input.content) }))); setError(""); } catch (e) { setError(message(e)); } }}>预览导入</Button>
-          {previews.map(({ input: item }, index) => <div className="personal-memory__import-row" key={index}><label>第 {index + 1} 条 · {item.scope === "global" ? "个人" : "工作目录"}<textarea disabled={locked} className="form-control" maxLength={4000} value={item.content} onChange={e => {
+          {previews.map(({ input: item }, index) => <div className="personal-memory__import-row" key={index}><label>第 {index + 1} 条 · {item.scope === "global" ? "个人" : "工作目录"}<Textarea disabled={locked} className="form-control" maxLength={4000} value={item.content} onChange={e => {
             const content = e.target.value;
             setPreviews(values => values.map((value, at) => at === index ? { ...value, input: { ...value.input, content,
               key: value.deriveKeyFromContent ? memoryTitleFromContent(content) : value.input.key } } : value));
           }} /></label><IconButton disabled={locked} label={`移除导入项 ${index + 1}`} onClick={() => setPreviews(values => values.filter((_, at) => at !== index))}><Trash2 size={14} /></IconButton></div>)}
           <div className="personal-memory__editor-actions"><Button size="compact" disabled={locked} onClick={() => navigate(view)}>取消导入</Button>{previews.length > 0 && <Button size="compact" variant="primary" loading={busy} disabled={locked || previews.some(({ input }) => !input.content.trim())} onClick={() => void importRecords()}><Download size={14} />添加 {previews.length} 条记忆</Button>}</div>
         </section>}
-        {copyFallback && <section className="personal-memory__editor" aria-label={copyFallback.label}><label>{copyFallback.label}（可复制）<textarea className="form-control" rows={4} readOnly value={copyFallback.text} onFocus={e => e.target.select()} /></label><Button size="compact" onClick={() => setCopyFallback(undefined)}>关闭</Button></section>}
-        {(records.length > 0 || query.trim()) && <label className="personal-memory__search"><Search size={16} /><input className="form-control" aria-label="查找个人记忆" placeholder="查找记忆" value={query} disabled={!!draft || importing || locked} onChange={e => setQuery(e.target.value)} /></label>}
+        {copyFallback && <section className="personal-memory__editor" aria-label={copyFallback.label}><label>{copyFallback.label}（可复制）<Textarea className="form-control" rows={4} readOnly value={copyFallback.text} onFocus={e => e.target.select()} /></label><Button size="compact" onClick={() => setCopyFallback(undefined)}>关闭</Button></section>}
+        {(records.length > 0 || query.trim()) && <label className="personal-memory__search"><Search size={16} /><Input className="form-control" aria-label="查找个人记忆" placeholder="查找记忆" value={query} disabled={!!draft || importing || locked} onChange={e => setQuery(e.target.value)} /></label>}
         {loading && <p role="status" className="personal-memory__status">正在加载记忆…</p>}
         {!loading && !error && filtered.length === 0 && !draft && <div className="personal-memory__empty">
           <Brain size={24} aria-hidden="true" />

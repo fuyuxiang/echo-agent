@@ -5,6 +5,9 @@
  * 由 MessageItem 的 👍/👎 触发:点击后弹出此弹窗,用户可选 1–5 星 + 写备注,
  * 提交写入 feedback-store;关闭则保留已选方向(rating 仍记录)。
  */
+import { InlineButton } from "@/components/Button";
+import { Textarea } from "@/components/ui/textarea";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { useFeedbackStore, type FeedbackRating } from "@/stores/feedback-store";
 import { XCloseIcon } from "@/foundation/components/Icon/icons";
@@ -82,7 +85,7 @@ export function FeedbackDialog({
       <div className="feedback-dialog">
         <div className="feedback-dialog__head">
           <span>{rating === "up" ? "👍 你对这条回复满意" : "👎 这条回复有待改进"}</span>
-          <button
+          <InlineButton
             type="button"
             className="feedback-dialog__close"
             onClick={onClose}
@@ -90,12 +93,12 @@ export function FeedbackDialog({
             data-modal-initial-focus
           >
             <XCloseIcon size="sm" />
-          </button>
+          </InlineButton>
         </div>
         <div className="feedback-dialog__body">
           <div className="feedback-dialog__stars">
             {[1, 2, 3, 4, 5].map((n) => (
-              <button
+              <InlineButton
                 key={n}
                 type="button"
                 className={
@@ -108,13 +111,13 @@ export function FeedbackDialog({
                 aria-label={`${n} 星`}
               >
                 ★
-              </button>
+              </InlineButton>
             ))}
             <span className="feedback-dialog__star-label">
               {shown > 0 ? STAR_LABELS[shown] : "点击评分(可选)"}
             </span>
           </div>
-          <textarea
+          <Textarea embedded
             className="feedback-dialog__note"
             placeholder="补充说明(可选)"
             value={note}
@@ -123,20 +126,20 @@ export function FeedbackDialog({
           />
         </div>
         <div className="feedback-dialog__foot">
-          <button
+          <MaiaButton variant="secondary"
             type="button"
             className="feedback-dialog__btn"
             onClick={onClose}
           >
             取消
-          </button>
-          <button
+          </MaiaButton>
+          <MaiaButton variant="default"
             type="button"
             className="feedback-dialog__btn feedback-dialog__btn--primary"
             onClick={submit}
           >
             提交
-          </button>
+          </MaiaButton>
         </div>
       </div>
     </div>

@@ -1,3 +1,6 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
 import { CircleCheck, ListFilter, Plus, SquareCheckBig, Zap } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Select } from "./Select";
@@ -100,22 +103,22 @@ export function ProjectTaskList({ rows, snapshot, summaries, actor, selected, ou
   return <>
     <div className="project-task-toolbar">
       <div className="project-state-filters" aria-label="任务筛选">
-        {filters.map(([value, label]) => <button type="button" className="pd-btn pd-btn--ghost" key={value}
-          aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
+        {filters.map(([value, label]) => <InlineButton type="button" className="pd-btn pd-btn--ghost" key={value}
+          aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</InlineButton>)}
       </div>
       <div className="project-task-create">
-        <button type="button" className="pd-btn" onClick={onCreate} disabled={disabled}><Plus size={14} />添加待办</button>
-        {onStart && <button type="button" className="pd-btn" onClick={onStart} disabled={disabled}><Zap size={14} />新建任务</button>}
+        <InlineButton type="button" className="pd-btn" onClick={onCreate} disabled={disabled}><Plus size={14} />添加待办</InlineButton>
+        {onStart && <InlineButton type="button" className="pd-btn" onClick={onStart} disabled={disabled}><Zap size={14} />新建任务</InlineButton>}
       </div>
     </div>
     <div className="project-task-tools">
-      <input className="pd-search-inline" aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={e => setQuery(e.target.value)} />
+      <Input embedded className="pd-search-inline" aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={e => setQuery(e.target.value)} />
       <Select aria-label="任务范围" density="compact" value={scope} onChange={e => setScope(e.target.value)}>
         <option value="active">当前任务</option><option value="all">全部任务</option><option value="archived">已归档</option>
       </Select>
-      <button type="button" className="pd-btn pd-btn--ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      <InlineButton type="button" className="pd-btn pd-btn--ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <ListFilter size={15} />{hasFilter ? "已筛选" : "筛选与排序"}
-      </button>
+      </InlineButton>
     </div>
     {expanded && <div className="project-task-tools">
       {shared && <Select aria-label="按负责人筛选" density="compact" value={owner} onChange={e => setOwner(e.target.value)}>
@@ -130,12 +133,12 @@ export function ProjectTaskList({ rows, snapshot, summaries, actor, selected, ou
       <Select aria-label="任务排序" density="compact" value={sort} onChange={e => setSort(e.target.value)}>
         <option value="priority">优先处理</option><option value="updated">最近更新</option><option value="due">最早截止</option>
       </Select>
-      {hasFilter && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => { setOwner(""); setExpert(""); setStatus(""); setSort("priority"); }}>重置筛选</button>}
+      {hasFilter && <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={() => { setOwner(""); setExpert(""); setStatus(""); setSort("priority"); }}>重置筛选</InlineButton>}
     </div>}
     {!!inScope.length && <div className="project-task-progress">
       <span>{visible.length - unconfirmed} 项任务{unconfirmed > 0 && ` · ${unconfirmed} 项待同步`}</span>
       {known > 0 && <><span>{completed} / {known} 已验收</span>
-        <progress aria-label="任务验收进度" value={completed} max={known} /></>}
+        <Progress aria-label="任务验收进度" value={completed} max={known} /></>}
     </div>}
     {!visible.length && <div className="project-workspace-empty">
       <SquareCheckBig size={24} />
@@ -146,7 +149,7 @@ export function ProjectTaskList({ rows, snapshot, summaries, actor, selected, ou
       {visible.map(({ row, archived, state, meta, summary }) => {
         const gate = row.dependencyStatus;
         const Icon = state === "completed" ? CircleCheck : SquareCheckBig;
-        return <button type="button" className="project-task-row" key={row.id} aria-pressed={row.id === selected} onClick={() => onSelect(row.id)}>
+        return <InlineButton type="button" className="project-task-row" key={row.id} aria-pressed={row.id === selected} onClick={() => onSelect(row.id)}>
           <Icon size={17} aria-hidden />
           <span className="project-task-row__name">{row.title}
             {!!meta && <small>{meta}</small>}
@@ -158,7 +161,7 @@ export function ProjectTaskList({ rows, snapshot, summaries, actor, selected, ou
             <span className="project-status" data-state={state}><span aria-hidden />{archived ? "已归档" : PROJECT_TASK_STATES[state].label}</span>
             {(row.remote?.dueAt || row.local?.dueAt) && <small>{(row.remote?.dueAt || row.local?.dueAt)?.slice(0, 10)} 截止</small>}
           </span>
-        </button>;
+        </InlineButton>;
       })}
     </div>
   </>;

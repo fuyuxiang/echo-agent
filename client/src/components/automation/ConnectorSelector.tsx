@@ -4,6 +4,7 @@
  * 复刻 EchoAgent connector-selector.tsx：触发框 + 复选下拉 +
  * 「管理连接器」底部入口。数据源为 EchoAgent 的 MCP 连接器（mcp_list）。
  */
+import { InlineButton } from "@/components/Button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Checkbox } from "./controls";
 
@@ -68,7 +69,7 @@ export function ConnectorSelector({
         连接器
         <span className="atm-modal-hint atm-modal-hint-inline">(运行前会确认所选连接器已启用)</span>
       </label>
-      <button
+      <InlineButton
         type="button"
         className={`connector-selector-field__trigger${isOpen ? " connector-selector-field__trigger--open" : ""}${disabled ? " connector-selector-field__trigger--disabled" : ""}`}
         onClick={() => !disabled && setIsOpen((v) => !v)}
@@ -84,7 +85,7 @@ export function ConnectorSelector({
             <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </span>
-      </button>
+      </InlineButton>
       {isOpen && (
         <div className="connector-selector-field__dropdown">
           <div className="connector-selector-field__list">

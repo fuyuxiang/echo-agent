@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { InlineButton } from "@/components/Button";
+import { useEffect, useState } from "react";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Info, X } from "lucide-react";
-import { useAnchoredFloating } from "@/lib/use-anchored-floating";
 import type { estimateSendCost } from "@/lib/token-estimate";
 import { useContextUsage } from "@/lib/use-context-usage";
 import type { ContextInfo } from "@/lib/types";
@@ -61,31 +61,10 @@ function buildRows(ctx: ContextInfo): CategoryRow[] {
 
 export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, estimate, showPlaceholder = false }: { sessionId?: string; active?: boolean; onRefreshSignal?: unknown; estimate?: ReturnType<typeof estimateSendCost>; showPlaceholder?: boolean }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
   const { ctx, usage } = useContextUsage(sessionId, active, open, onRefreshSignal);
-  const { style } = useAnchoredFloating(triggerRef, popoverRef, open, { align: "end", width: 280 });
-  const close = () => { setOpen(false); triggerRef.current?.focus(); };
-
   useEffect(() => {
     setOpen(false);
   }, [sessionId]);
-
-  useEffect(() => {
-    if (!open) return;
-    popoverRef.current?.focus();
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node) && !popoverRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setOpen(false); triggerRef.current?.focus(); } };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
 
   if (!ctx?.total && !estimate && !showPlaceholder) return null;
 
@@ -106,15 +85,15 @@ export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, e
   const offset = c - (Math.min(pct, 100) / 100) * c;
 
   return (
-    <div className="context-usage" ref={ref}>
-      <button
+    <div className="context-usage">
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
         type="button"
-        ref={triggerRef}
         aria-label={ctx ? `上下文已使用 ${pct}%` : estimate ? "上下文与用量详情" : "上下文用量暂不可用"}
         aria-haspopup="dialog"
         aria-expanded={open}
         className={"context-usage__pill" + (open ? " context-usage__pill--open" : "") + (pct >= 60 || estimate?.severity !== "ok" && estimate ? " context-usage__pill--attention" : "")}
-        onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }}
+        onClick={e => e.stopPropagation()}
         title={ctx ? `${pct}% · ${fmtToken(ctx.used, useWan)} / ${fmtToken(ctx.total, useWan)} 上下文已使用` : estimate ? `本地估算：约 ${estimate.newTokens} token，非计费结果` : sessionId ? "尚未获得此会话的上下文用量" : "发送首条消息后显示上下文用量"}
       >
         {ctx || !estimate ? <svg width="18" height="18" viewBox="0 0 18 18" className="context-usage__ring" aria-hidden="true">
@@ -127,12 +106,11 @@ export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, e
           />}
         </svg> : <Info size={15} />}
         {pct >= 60 && <span className="context-usage__pill-text">{pct}%</span>}
-      </button>
-      {open && createPortal(
-        <div style={style} ref={popoverRef} role="dialog" aria-label="上下文详情" tabIndex={-1} className="context-usage__popover" onClick={(e) => e.stopPropagation()}>
+      </PopoverTrigger>
+        <PopoverContent align="end" side="top" aria-label="上下文详情" tabIndex={-1} className="context-usage__popover" onClick={(e) => e.stopPropagation()}>
           <div className="context-usage__popover-header">
             <span className="context-usage__popover-title">上下文用量</span>
-            <button type="button" className="context-usage__close" aria-label="关闭上下文用量" onClick={close}><X size={15} /></button>
+            <InlineButton type="button" className="context-usage__close" aria-label="关闭上下文用量" onClick={() => setOpen(false)}><X size={15} /></InlineButton>
           </div>
           {!ctx && !estimate && <p className="context-usage__estimate">{sessionId ? "尚未获得此会话的上下文用量。取得数据后会自动更新。" : "发送首条消息后显示此会话的上下文用量。"}</p>}
           {!ctx && estimate && <p className="context-usage__estimate">本次输入约 {estimate.newTokens.toLocaleString()} token。仅为本地估算，非计费结果。</p>}
@@ -164,8 +142,8 @@ export function ContextUsagePill({ sessionId, active = false, onRefreshSignal, e
           </ul>
           <div className="context-usage__footer"><span>平均缓存命中率</span><span className="context-usage__footer-value">{cacheHit}</span></div>
           </>}
-        </div>, document.body
-      )}
+        </PopoverContent>
+    </Popover>
     </div>
   );
 }

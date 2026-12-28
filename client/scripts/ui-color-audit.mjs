@@ -56,7 +56,7 @@ export function inspectRenderedColors() {
     const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
     return hit && (e.contains(hit) || hit.contains(e));
   };
-  const label = e => `${e.tagName.toLowerCase()}${e.id ? `#${CSS.escape(e.id)}` : ""}${[...e.classList].map(c => `.${c}`).join("")}`;
+  const label = e => `${e.tagName.toLowerCase()}${e.id ? `#${CSS.escape(e.id)}` : ""}${[...e.classList].map(c => `.${CSS.escape(c)}`).join("")}`;
   const text = [], manual = [], disabled = [];
   for (const e of document.querySelectorAll("body *")) {
     if (!(e instanceof HTMLElement) || !visible(e) || e.closest("script,style,svg,.katex-mathml")) continue;
@@ -79,11 +79,11 @@ export function inspectRenderedColors() {
     else text.push(item);
   }
   const controls = [];
-  for (const e of document.querySelectorAll(".form-control,.settings-input,.capability-search input,.echo-checkbox-box,.echo-switch,.meeting-panel__create input,.meeting-panel__create select,.meeting-source__check")) {
+  for (const e of document.querySelectorAll(".form-control,.settings-input,.capability-search input,[data-slot='checkbox'],.echo-switch,.meeting-panel__create input,.meeting-panel__create select,.meeting-source__check")) {
     if (!visible(e) || e.closest(":disabled,[aria-disabled=true],.echo-switch--disabled,.echo-checkbox--disabled")) continue;
     const s = style(e);
     const background = pixel(e, [0, 0, 0, 0]);
-    const boundaryColor = e.matches(".echo-switch") ? s.boxShadow.includes("inset") ? style(e.querySelector(".echo-switch-thumb")).backgroundColor : s.backgroundColor : s.borderTopColor;
+    const boundaryColor = e.matches(".echo-switch") ? e.hasAttribute("data-checked") ? s.borderTopColor : s.backgroundColor : s.borderTopColor;
     controls.push({selector:label(e),role:"boundary",ratio:ratio(pixel(e,rgba(boundaryColor)), e.matches(".echo-switch") ? pixel(e.parentElement,[0,0,0,0]) : background),threshold:3});
     if (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) controls.push({selector:label(e),role:"focus",ratio:ratio(pixel(e.parentElement,rgba(s.outlineColor)),pixel(e.parentElement,[0,0,0,0])),threshold:3});
   }

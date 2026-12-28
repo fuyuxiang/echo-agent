@@ -75,7 +75,7 @@ describe("桌面交付", () => {
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ path: "报告.docx" }));
     fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
     const menu = within(screen.getByRole("menu", { name: "文件操作" }));
-    expect(menu.getByRole("menuitem", { name: "另存为" })).toBeVisible();
+    await waitFor(() => expect(menu.getByRole("menuitem", { name: "另存为" })).toBeVisible());
     expect(menu.getByRole("menuitem", { name: "打开文件夹" })).toBeVisible();
     fireEvent.click(menu.getByRole("menuitem", { name: "复制路径" }));
     expect(copyShareText).toHaveBeenCalledWith(output.path);

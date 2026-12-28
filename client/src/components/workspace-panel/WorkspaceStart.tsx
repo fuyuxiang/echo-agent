@@ -1,10 +1,11 @@
+import { Input } from "@/components/ui/input";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowUpRight, FileText, MoreHorizontal, Pin, Search, SlidersHorizontal } from "lucide-react";
 import { buildFileIndex, fileIndexNotice } from "@/lib/file-index";
 import { normalizePreviewUrl } from "@/lib/browser-preview";
 import type { WorkspaceView } from "@/lib/use-unified-tabs";
-import { Button } from "@/components/Button";
-import { ActionMenu } from "@/components/ActionMenu";
+import { InlineButton, Button } from "@/components/Button";
+import { ActionMenuItem, ActionMenu } from "@/components/ActionMenu";
 import { WORKSPACE_LAUNCHER_ITEMS, useWorkspaceLauncherLayout, type WorkspaceLauncherId } from "@/lib/workspace-launcher";
 import { WorkspaceLauncherCustomizer } from "./WorkspaceLauncherCustomizer";
 
@@ -81,13 +82,13 @@ export function WorkspaceStart({ cwd, onView, onFile, onWeb }: {
   return <section className="workspace-launcher" aria-label="新标签页">
     <form className="workspace-launcher__search" onSubmit={submit}>
       <Search size={18} strokeWidth={1.75} aria-hidden />
-      <input ref={input} type="search" aria-label="查找工作区文件或输入网址" disabled={Boolean(customizerTrigger)}
+      <Input embedded ref={input} type="search" aria-label="查找工作区文件或输入网址" disabled={Boolean(customizerTrigger)}
         placeholder="搜索文件或输入 URL" value={query} onChange={event => setQuery(event.target.value)} />
       {url && <Button type="submit" variant="ghost" aria-label="打开网址"><ArrowUpRight size={16} /></Button>}
     </form>
     {customizerTrigger ? <WorkspaceLauncherCustomizer layout={layout} onSave={save} onClose={closeCustomizer} /> : query.trim() ? !url && <>
         {matches.length > 0 && <ul className="workspace-launcher__results">{matches.map(path => <li key={path}>
-          <button type="button" onClick={() => onFile(path)} title={path}><FileText size={16} /><span>{path}</span></button>
+          <InlineButton type="button" onClick={() => onFile(path)} title={path}><FileText size={16} /><span>{path}</span></InlineButton>
         </li>)}</ul>}
         {(current?.error || searchStatus) && <div className="workspace-surface__bar">
           {current?.error
@@ -106,18 +107,18 @@ export function WorkspaceStart({ cwd, onView, onFile, onWeb }: {
                 const { label, icon: Icon } = WORKSPACE_LAUNCHER_ITEMS[id];
                 const pinned = layout.pinned.includes(id);
                 return <div key={id} className="workspace-launcher-menu__row">
-                  <button type="button" role="menuitem" className="topbar-actions__item"
-                    onClick={() => { close(); onView(id); }}><Icon size={17} aria-hidden />{label}</button>
-                  <button type="button" role="menuitemcheckbox" className="workspace-launcher-menu__pin"
+                  <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item"
+                    onClick={() => { close(); onView(id); }}><Icon size={17} aria-hidden />{label}</ActionMenuItem>
+                  <ActionMenuItem type="button" role="menuitemcheckbox" className="workspace-launcher-menu__pin"
                     aria-checked={pinned} aria-label={`${pinned ? "取消固定" : "固定"}${label}`} title={pinned ? "从首页取消固定" : "固定到首页"}
-                    onClick={() => togglePin(id)}><Pin size={16} fill={pinned ? "currentColor" : "none"} aria-hidden /></button>
+                    onClick={() => togglePin(id)}><Pin size={16} fill={pinned ? "currentColor" : "none"} aria-hidden /></ActionMenuItem>
                 </div>;
               })}
               {pinError && <p className="workspace-launcher-menu__error" role="alert">{pinError}</p>}
               <div className="workspace-launcher-menu__separator" role="separator" />
-              <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+              <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
                 setCustomizerTrigger(triggerRef.current); close();
-              }}><SlidersHorizontal size={17} aria-hidden />自定义</button>
+              }}><SlidersHorizontal size={17} aria-hidden />自定义</ActionMenuItem>
             </>}
           </ActionMenu>
         </header>

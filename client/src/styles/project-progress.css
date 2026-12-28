@@ -12,13 +12,10 @@
 }
 .project-progress-summary small { white-space:nowrap; font-variant-numeric:tabular-nums; }
 .project-progress-summary p { margin:0; font-size:var(--echo-ui-text-size); }
-.project-progress-summary progress {
+.project-progress-summary [data-slot="progress"] {
   appearance:none; border:none; border-radius:6px; width:100%; height:5px; overflow:hidden;
   background:var(--echo-border-default); accent-color:var(--echo-status-success);
 }
-.project-progress-summary progress::-webkit-progress-bar { background:var(--echo-border-default); }
-.project-progress-summary progress::-webkit-progress-value { background:var(--echo-status-success); }
-.project-progress-summary progress::-moz-progress-bar { background:var(--echo-status-success); }
 .project-progress-group h3 {
   color:var(--echo-text-medium); font-size:var(--echo-caption-size); font-weight:500;
   margin:0; padding-bottom:.4rem; border-bottom:1px solid var(--echo-border-weak);

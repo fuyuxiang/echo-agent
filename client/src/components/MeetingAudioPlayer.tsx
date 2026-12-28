@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { Select } from "@/components/Select";
 import { useEffect, useImperativeHandle, useRef, useState, type MutableRefObject } from "react";
 import { ExternalLink, Pause, Play, RotateCcw, RotateCw, Volume2 } from "lucide-react";
@@ -64,8 +65,8 @@ export function MeetingAudioPlayer({ record, request, control, onPosition, onToa
 
   if (failure) return <footer className="meeting-player meeting-player--error" aria-label="录音播放器">
     <span role="status">{failure}</span>
-    <button type="button" onClick={() => setAttempt(value => value + 1)}>重试播放</button>
-    <button type="button" onClick={() => void meetingOpenAudio(record.id).catch(() => onToast?.("无法打开录音，请检查文件是否仍在本机"))}><ExternalLink size={14} />系统播放器</button>
+    <InlineButton type="button" onClick={() => setAttempt(value => value + 1)}>重试播放</InlineButton>
+    <InlineButton type="button" onClick={() => void meetingOpenAudio(record.id).catch(() => onToast?.("无法打开录音，请检查文件是否仍在本机"))}><ExternalLink size={14} />系统播放器</InlineButton>
   </footer>;
 
   return <footer className="meeting-player" aria-label="录音播放器">
@@ -82,14 +83,14 @@ export function MeetingAudioPlayer({ record, request, control, onPosition, onToa
       onTimeUpdate={() => { const time = audioRef.current?.currentTime ?? 0; setPosition(time); positions.set(record.id, time); if (positions.size > 100) positions.delete(positions.keys().next().value!); onPosition(time); }}
       onError={() => { if (url) setFailure("录音暂时无法播放，文字内容仍可使用。"); }} />
     <div className="meeting-player__controls">
-      <button className="meeting-player__play" type="button" disabled={!url || !ready} aria-label={playing ? "暂停播放" : "播放录音"} onClick={() => {
+      <InlineButton className="meeting-player__play" type="button" disabled={!url || !ready} aria-label={playing ? "暂停播放" : "播放录音"} onClick={() => {
         const audio = audioRef.current;
         if (!audio) return;
         if (audio.paused) void audio.play().catch(error => { if (error?.name !== "AbortError") onToast?.("播放未开始，请重试"); }); else audio.pause();
-      }}>{playing ? <Pause size={17} /> : <Play size={17} />}</button>
-      <button type="button" disabled={!ready} aria-label="后退 10 秒" onClick={() => seek(position - 10, playing)}><RotateCcw size={15} /></button>
+      }}>{playing ? <Pause size={17} /> : <Play size={17} />}</InlineButton>
+      <InlineButton type="button" disabled={!ready} aria-label="后退 10 秒" onClick={() => seek(position - 10, playing)}><RotateCcw size={15} /></InlineButton>
       <span className="meeting-player__time">{formatMeetingDuration(position)} / {formatMeetingDuration(duration)}</span>
-      <button type="button" disabled={!ready} aria-label="前进 10 秒" onClick={() => seek(position + 10, playing)}><RotateCw size={15} /></button>
+      <InlineButton type="button" disabled={!ready} aria-label="前进 10 秒" onClick={() => seek(position + 10, playing)}><RotateCw size={15} /></InlineButton>
       <Select density="compact" aria-label="播放速度" value={speed} onChange={event => { const rate = Number(event.target.value); setSpeed(rate); if (audioRef.current) audioRef.current.playbackRate = rate; }}>
         {[.75, 1, 1.25, 1.5, 2].map(rate => <option key={rate} value={rate}>{rate}×</option>)}
       </Select>

@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useId, type ReactNode } from "react";
 
 /** Shared template choice: consistent presentation, feature-owned creation. */
@@ -11,7 +12,7 @@ export function TemplateCard({ icon, title, description, category, metadata, onS
 }) {
   const id = useId();
   return (
-    <button type="button" className="template-card resource-template" onClick={onSelect}
+    <InlineButton type="button" className="template-card resource-template" onClick={onSelect}
       aria-labelledby={`${id}-title`} aria-describedby={`${category ? `${id}-category ` : ""}${id}-description${metadata ? ` ${id}-metadata` : ""}`}>
       <span className="resource-icon" aria-hidden="true">{icon}</span>
       <span className="resource-template__body">
@@ -22,6 +23,6 @@ export function TemplateCard({ icon, title, description, category, metadata, onS
         <span id={`${id}-description`} className="resource-template__description" title={description}>{description}</span>
         {metadata && <span id={`${id}-metadata`} className="resource-template__metadata">{metadata}</span>}
       </span>
-    </button>
+    </InlineButton>
   );
 }

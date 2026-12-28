@@ -8,8 +8,11 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
-import { useModalFocus } from "@/lib/use-modal-focus";
+import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
+import { Input } from "./ui/input";
+import { Textarea } from "./ui/textarea";
+import { getFocusReturnTarget } from "@/lib/focus-visibility";
+import { useModalRegistration } from "@/lib/use-modal-focus";
 import { toastMessage } from "@/lib/toast-message";
 
 type DialogAction = () => void | Promise<void>;
@@ -141,13 +144,12 @@ export function useAppDialog(scopeKey?: string | number | null) {
     confirm,
     requestInput,
     dialog: request && typeof document !== "undefined"
-      ? createPortal(
+      ? (
         <AppActionDialog
           key={request.id}
           request={request}
           onClose={(confirmed) => close(request.id, confirmed)}
-        />,
-        document.body,
+        />
       )
       : null,
   };
@@ -188,7 +190,8 @@ function AppActionDialog({
     }
     onClose(false);
   }, [confirmDiscard, onClose, request, values]);
-  const dialogRef = useModalFocus<HTMLDivElement>(true, cancel, request.returnFocus);
+  const dialogRef = useModalRegistration();
+  const [invoker] = useState(() => request.returnFocus ?? getFocusReturnTarget());
 
   const execute = async () => {
     if (submittingRef.current) return;
@@ -236,17 +239,19 @@ function AppActionDialog({
     .join(" ") || undefined;
 
   return (
-    <>
-    <div
-      className="app-dialog-overlay"
-      onClick={(event) => {
-        // Portal events follow the React tree. Stop them here so cancelling a
-        // nested prompt cannot also close its owning settings/editor modal.
-        event.stopPropagation();
-        cancel();
-      }}
-    >
-      <div
+    <Dialog open onOpenChange={(open, details) => {
+      if (open) return;
+      const event = details.event;
+      if (event instanceof KeyboardEvent && (event.isComposing || event.keyCode === 229)) return;
+      if (event.target instanceof Element && event.target.closest(".echo-select-menu")) return;
+      cancel();
+    }}>
+      <DialogContent
+        overlayClassName="app-dialog-overlay"
+        showCloseButton={false}
+        initialFocus={() => document.getElementById(titleId)?.closest(".app-dialog")
+          ?.querySelector<HTMLElement>("[data-modal-initial-focus]") ?? true}
+        finalFocus={() => invoker?.isConnected ? invoker : true}
         ref={dialogRef}
         className={`app-dialog${request.kind === "prompt" ? " app-dialog--prompt" : ""}${request.danger ? " app-dialog--danger" : ""}`}
         role={request.danger ? "alertdialog" : "dialog"}
@@ -273,7 +278,7 @@ function AppActionDialog({
         }}
       >
         <header className="app-dialog__header">
-          <h2 id={titleId} className="app-dialog__title">{request.title}</h2>
+          <DialogTitle id={titleId} className="app-dialog__title">{request.title}</DialogTitle>
           <IconButton label="关闭对话框" className="app-dialog__close" onClick={cancel} disabled={busy}>×</IconButton>
         </header>
         <div className="app-dialog__body">
@@ -309,9 +314,9 @@ function AppActionDialog({
                       {field.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
                     </Select>
                   ) : field.multiline ? (
-                    <textarea {...common} rows={field.rows ?? 5} />
+                    <Textarea {...common} rows={field.rows ?? 5} />
                   ) : (
-                    <input {...common} type="text" />
+                    <Input {...common} type="text" />
                   )}
                 </label>
               );
@@ -346,9 +351,8 @@ function AppActionDialog({
             {request.confirmLabel ?? "确定"}
           </Button>
         </div>
-      </div>
-    </div>
-    {discardDialog}
-    </>
+        {discardDialog}
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PageToolbar } from "../PageToolbar";
 import {
@@ -123,13 +124,13 @@ export function AutomationTaskDetail({
   return (
     <div className="atm-task-detail">
       <PageToolbar className="atm-task-detail__toolbar">
-        <button type="button" className="atm-toolbar-btn" data-settings-return-focus="background" onClick={onBack}>
+        <InlineButton type="button" className="atm-toolbar-btn" data-settings-return-focus="background" onClick={onBack}>
           <ArrowLeft size={16} />
           {backLabel}
-        </button>
+        </InlineButton>
         {task && (
           <div className="atm-task-detail__actions">
-            <button
+            <InlineButton
               type="button"
               className="atm-create-btn"
               disabled={busy || needsModel}
@@ -137,24 +138,24 @@ export function AutomationTaskDetail({
             >
               <Play size={16} />
               {needsCleanup ? "等待清理完成" : busy ? "任务执行中" : "立即运行"}
-            </button>
-            <button
+            </InlineButton>
+            <InlineButton
               type="button"
               className="atm-toolbar-btn"
               onClick={() => onEdit(task)}
             >
               <Pencil size={16} />
               {needsModel ? "重新选择模型" : "编辑任务"}
-            </button>
+            </InlineButton>
             {taskState(task, runs) !== "ended" && (
-              <button
+              <InlineButton
                 type="button"
                 className="atm-toolbar-btn"
                 disabled={needsModel}
                 onClick={() => onPause(task)}
               >
                 {task.status === "ACTIVE" ? "暂停计划" : "启用计划"}
-              </button>
+              </InlineButton>
             )}
           </div>
         )}
@@ -164,7 +165,7 @@ export function AutomationTaskDetail({
       {pendingCleanup && pendingCleanup.id !== selected?.id && (
         <div className="atm-cleanup-notice" role="alert">
           <p>此前有运行尚未完成清理，完成清理后才能再次执行任务。</p>
-          <button type="button" className="atm-text-button" onClick={() => setSelectedId(pendingCleanup.id)}>查看待清理运行</button>
+          <InlineButton type="button" className="atm-text-button" onClick={() => setSelectedId(pendingCleanup.id)}>查看待清理运行</InlineButton>
         </div>
       )}
       {task ? (
@@ -187,14 +188,14 @@ export function AutomationTaskDetail({
           <div className="atm-task-detail__meta">
             <span>会话方式：{sessionModeLabel(task)}</span>
             {task.newSessionEachRun === false && (
-              <button
+              <InlineButton
                 type="button"
                 className="atm-text-button"
                 onClick={() => onReset(task)}
               >
                 <RotateCcw size={14} />
                 重置会话上下文
-              </button>
+              </InlineButton>
             )}
           </div>
           {task.newSessionEachRun === false && (
@@ -248,8 +249,8 @@ export function AutomationTaskDetail({
           <div className="atm-detail-empty">
             <AlertCircle size={22} aria-hidden="true" />
             <p role="status">这次运行已被删除或暂时无法查看。</p>
-            {runs.length > 0 && <button type="button" className="atm-toolbar-btn"
-              onClick={() => historyHeading.current?.focus()}>查看运行历史</button>}
+            {runs.length > 0 && <InlineButton type="button" className="atm-toolbar-btn"
+              onClick={() => historyHeading.current?.focus()}>查看运行历史</InlineButton>}
           </div>
         ) : !selected ? (
           <div className="atm-detail-empty">
@@ -300,7 +301,7 @@ export function AutomationTaskDetail({
                       : "后台工作已停止，历史结果已保留。"}</p>
                 {selected.cleanup.error && <p>{selected.cleanup.error}</p>}
                 {selected.cleanup.status === "failed" && (
-                  <button type="button" className="atm-toolbar-btn" disabled={cleaningId === selected.id}
+                  <InlineButton type="button" className="atm-toolbar-btn" disabled={cleaningId === selected.id}
                     title="只停止残留后台工作，不会重新执行任务"
                     onClick={async () => {
                       const id = selected.id;
@@ -309,7 +310,7 @@ export function AutomationTaskDetail({
                     }}>
                     <RotateCcw size={14} />
                     {cleaningId === selected.id ? "正在清理…" : "重试清理"}
-                  </button>
+                  </InlineButton>
                 )}
               </div>
             )}
@@ -328,7 +329,7 @@ export function AutomationTaskDetail({
             {resultError && (
               <div role="alert">
                 <p>读取执行内容失败：{resultError}。已显示的内容会保留。</p>
-                <button type="button" className="atm-toolbar-btn" onClick={retry}>重新读取结果</button>
+                <InlineButton type="button" className="atm-toolbar-btn" onClick={retry}>重新读取结果</InlineButton>
               </div>
             )}
             {loading && result && !runBusy(selected) && (
@@ -361,8 +362,8 @@ export function AutomationTaskDetail({
             {selected.publicationPending && onPublication && (
               <div className="atm-notification-receipt">
                 <span>通知待审批</span>
-                <button type="button" className="atm-text-button" onClick={() => onPublication(selected.id, true)}>发布通知</button>
-                <button type="button" className="atm-text-button" onClick={() => onPublication(selected.id, false)}>拒绝发布</button>
+                <InlineButton type="button" className="atm-text-button" onClick={() => onPublication(selected.id, true)}>发布通知</InlineButton>
+                <InlineButton type="button" className="atm-text-button" onClick={() => onPublication(selected.id, false)}>拒绝发布</InlineButton>
               </div>
             )}
             {selected.recoverySummaryStatus === "completed" && (
@@ -376,13 +377,13 @@ export function AutomationTaskDetail({
                 <span>通知：{selected.notificationDelivery}</span>
                 {/未.*成功|未知|失败/.test(selected.notificationDelivery) &&
                   onSettings && (
-                    <button
+                    <InlineButton
                       type="button"
                       className="atm-text-button"
                       onClick={onSettings}
                     >
                       检查通知设置
-                    </button>
+                    </InlineButton>
                   )}
               </div>
             )}
@@ -435,7 +436,7 @@ export function AutomationTaskDetail({
             </details>
             <div className="atm-task-detail__actions">
               {selected.sessionId && onOpenSession && (
-                <button
+                <InlineButton
                   type="button"
                   className="atm-toolbar-btn"
                   disabled={runNeedsCleanup(selected)}
@@ -445,10 +446,10 @@ export function AutomationTaskDetail({
                   }
                 >
                   {selected.needsAttention ? "前往处理" : runBusy(selected) ? "查看实时过程" : "查看完整会话"}
-                </button>
+                </InlineButton>
               )}
               {runBusy(selected) && !selected.cleanup && !selected.completionPending && (
-                <button
+                <InlineButton
                   type="button"
                   className="atm-toolbar-btn"
                   disabled={stopping}
@@ -464,26 +465,26 @@ export function AutomationTaskDetail({
                 >
                   <Square size={14} />
                   {stopping ? "正在请求停止…" : selected.stopRequested ? "再次请求停止" : "停止本次运行"}
-                </button>
+                </InlineButton>
               )}
               {task && selected.status === "failed" && !runNeedsCleanup(selected) && (
-                <button
+                <InlineButton
                   type="button"
                   className="atm-toolbar-btn"
                   disabled={busy}
                   onClick={() => onRun(task.id)}
                 >
                   使用当前配置重试
-                </button>
+                </InlineButton>
               )}
               {!runBusy(selected) && !runNeedsCleanup(selected) && !selected.archived && !selected.publicationPending && (
-                <button
+                <InlineButton
                   type="button"
                   className="atm-text-button"
                   onClick={() => onArchive(selected.id)}
                 >
                   归档记录
-                </button>
+                </InlineButton>
               )}
             </div>
           </>
@@ -494,7 +495,7 @@ export function AutomationTaskDetail({
           运行历史 <span>{runs.length}</span>
         </h2>
         {runs.map((run) => (
-          <button
+          <InlineButton
             type="button"
             className={`atm-task-history__row${run.id === selected?.id ? " is-selected" : ""}`}
             key={run.id}
@@ -510,19 +511,19 @@ export function AutomationTaskDetail({
               {run.archived ? " · 已归档" : ""}
             </span>
             <span>{runStatusLabel(run)}</span>
-          </button>
+          </InlineButton>
         ))}
       </section>
       {task && (
         <div className="atm-task-detail__danger">
-          <button
+          <InlineButton
             type="button"
             className="atm-text-button"
             disabled={busy}
             onClick={() => onDelete(task.id)}
           >
             删除任务
-          </button>
+          </InlineButton>
           <span>取消后续计划，保留历史结果。</span>
         </div>
       )}

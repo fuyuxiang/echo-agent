@@ -6,6 +6,7 @@
  *
  * 根目录取 cwd（会话工作区）。隐藏/构建目录已在后端过滤。
  */
+import { InlineButton } from "@/components/Button";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useStore } from "zustand";
 import { listDir, type DirEntry } from "@/lib/agent-client";
@@ -510,7 +511,7 @@ export function FileTreeView({
     return (
       <div className="file-tree__empty file-tree__error" role="alert">
         <span>无法读取工作区文件。</span>
-        <button type="button" onClick={() => void loadDir(root, true)}>重试</button>
+        <InlineButton type="button" onClick={() => void loadDir(root, true)}>重试</InlineButton>
       </div>
     );
   }
@@ -524,9 +525,9 @@ export function FileTreeView({
       <div className="file-tree__empty file-tree__empty--cwd-hint">
         <span>{showRootInEmptyState ? <>当前工作区 <code>{root}</code> 没有可见文件。</> : "当前目录暂无可见文件。"}</span>
         <div className="file-tree__empty-actions">
-          {onSelectDirectory && <button type="button" onClick={onSelectDirectory}>
+          {onSelectDirectory && <InlineButton type="button" onClick={onSelectDirectory}>
             选择其他目录
-          </button>}
+          </InlineButton>}
         </div>
       </div>
     );
@@ -594,7 +595,7 @@ export function FileTreeView({
               );
             }
             return (
-              <button
+              <InlineButton
                 type="button"
                 className="file-tree__retry"
                 title={row.message}
@@ -602,7 +603,7 @@ export function FileTreeView({
                 onClick={() => void loadDir(row.directoryPath, true)}
               >
                 加载失败，重试
-              </button>
+              </InlineButton>
             );
           }}
           getKey={(row) => row.kind === "entry"
@@ -624,14 +625,14 @@ export function FileTreeView({
             );
           }
           return (
-            <button
+            <InlineButton
               key={`error:${row.directoryPath}`}
               type="button"
               className="file-tree__retry"
               onClick={() => void loadDir(row.directoryPath, true)}
             >
               读取失败，点击重试
-            </button>
+            </InlineButton>
           );
         })
       ) : (

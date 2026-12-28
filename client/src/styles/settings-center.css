@@ -919,12 +919,12 @@
   background: var(--echo-bg-hover);
 }
 
-.theme-toggle__btn--active {
+.theme-toggle__btn[aria-pressed="true"] {
   background: var(--ui-surface);
   box-shadow: var(--ui-shadow-sm);
 }
 
-.settings-font-control input[type="range"] {
+.settings-font-control [data-slot="slider"] {
   width: clamp(96px, 12vw, 144px);
   min-width: 0;
   accent-color: var(--echo-brand);
@@ -1505,7 +1505,7 @@ a.help-card:hover {
     flex-wrap: wrap;
   }
 
-  .settings-font-control input[type="range"] {
+  .settings-font-control [data-slot="slider"] {
     flex: 1 1 80px;
   }
 

@@ -688,7 +688,7 @@ describe("OrganizationMemoryPanel", () => {
     const account = await within(footer).findByRole("button", { name: "组织账号：Alice" });
     expect(screen.getByRole("heading", { level: 1, name: "组织" })).toBeVisible();
     fireEvent.click(account);
-    expect(screen.getByText("组织角色 · 成员")).toBeVisible();
+    await waitFor(() => expect(screen.getByText("组织角色 · 成员")).toBeVisible());
     fireEvent.click(screen.getByRole("menuitem", { name: "退出登录" }));
     expect(screen.getByRole("heading", { name: "连接组织" })).toBeInTheDocument();
     expect(within(footer).getByRole("button", { name: "连接组织" })).toHaveFocus();

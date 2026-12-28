@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAppDialog } from "./AppDialog";
 import { useOrgSessionStore } from "@/stores/org-session-store";
@@ -105,7 +107,7 @@ function DiscussionExcerptPicker({ projectId, selected, previewed, published }: 
     <p>所选文字将以历史留言发布。文件可在资料列表中选择。</p>
     {!!selected.size && <p>
       已选 {selected.size} 条
-      <button type="button" className="pd-btn pd-btn--small" onClick={() => { selected.clear(); previewed.clear(); updateSelection(selection + 1); }}>清除摘录选择</button>
+      <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => { selected.clear(); previewed.clear(); updateSelection(selection + 1); }}>清除摘录选择</InlineButton>
     </p>}
     {messages.map(message => <label key={message.id} style={{ display: "block" }}>
       <input type="checkbox" checked={Boolean(published?.[message.id]) || selected.has(message.id)} disabled={Boolean(published?.[message.id])} onChange={event => {
@@ -116,9 +118,9 @@ function DiscussionExcerptPicker({ projectId, selected, previewed, published }: 
       <span style={{ display: "block", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message.text}</span>
     </label>)}
     {loading && <p role="status">正在读取本机讨论…</p>}
-    {error && <p role="alert">{error}<button type="button" className="pd-btn pd-btn--small" onClick={() => void load(next)}>重试读取</button></p>}
+    {error && <p role="alert">{error}<InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => void load(next)}>重试读取</InlineButton></p>}
     {loaded && !loading && !messages.length && !next && <p>暂无可共享的讨论摘录。</p>}
-    {!loading && !error && next !== undefined && <button type="button" className="pd-btn pd-btn--small" onClick={() => void load(next)}>加载更早的讨论</button>}
+    {!loading && !error && next !== undefined && <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => void load(next)}>加载更早的讨论</InlineButton>}
   </details>;
 }
 
@@ -344,7 +346,7 @@ export function PublishTeamProjectButton({ project, onPublished, onLinked, colla
     }) });
   };
   return <><div className="team-publication-actions">
-    {state.projectId && !collaborationMode && <button type="button" className="capability-button" onClick={() => onPublished?.(state.projectId!)}>打开团队项目</button>}
-    {state.creating && !state.projectId && !state.requestId ? <button type="button" className="capability-button" disabled={publishing} onClick={() => void recoverCreation()}>确认创建结果</button> : <button type="button" className="capability-button" disabled={!!error || publishing} onClick={publish}>{collaborationMode ? state.projectId ? "共享更多内容" : state.creating ? "重试开启协作" : "开启协作并选择共享内容" : state.projectId ? state.complete ? "补充发布内容" : "继续发布" : "发布为团队项目"}</button>}
+    {state.projectId && !collaborationMode && <MaiaButton variant="secondary" type="button" className="capability-button" onClick={() => onPublished?.(state.projectId!)}>打开团队项目</MaiaButton>}
+    {state.creating && !state.projectId && !state.requestId ? <MaiaButton variant="secondary" type="button" className="capability-button" disabled={publishing} onClick={() => void recoverCreation()}>确认创建结果</MaiaButton> : <MaiaButton variant="secondary" type="button" className="capability-button" disabled={!!error || publishing} onClick={publish}>{collaborationMode ? state.projectId ? "共享更多内容" : state.creating ? "重试开启协作" : "开启协作并选择共享内容" : state.projectId ? state.complete ? "补充发布内容" : "继续发布" : "发布为团队项目"}</MaiaButton>}
   </div>{publishing && <p role="status">正在发布，离开页面后会继续处理。</p>}{error && <p role="alert">{error}</p>}{dialog}</>;
 }

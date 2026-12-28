@@ -1,8 +1,9 @@
+import { Badge } from "@/components/ui/badge";
 import { Activity, CheckCircle2, CircleAlert, Ellipsis, Loader2, LockKeyhole } from "lucide-react";
 import { useState } from "react";
 import type { ModelEntry, ModelProviderEntry } from "@/lib/agent-client";
 import { modelTestDuration, type useModelConnectionTests } from "@/lib/use-model-connection-tests";
-import { ActionMenu } from "../ActionMenu";
+import { ActionMenuItem, ActionMenu } from "../ActionMenu";
 import { Button } from "../Button";
 import { ProviderLogo } from "./ProviderLogo";
 import { modelName, modelRemoteId, providerDisplayName, serviceKind } from "./provider-presets";
@@ -76,8 +77,8 @@ function ModelRow({
         <div className="provider-card__model-title">
           {editable ? <Button variant="ghost" className="provider-card__row-edit" aria-label={`编辑模型 ${label}`}
             disabled={busy} onClick={() => onEditModel(model)}>{title}</Button> : title}
-          {isDefault && <span className="provider-card__badge">默认</span>}
-          {isNew && <span className="provider-card__badge provider-card__badge--new">新增</span>}
+          {isDefault && <Badge variant="secondary" className="provider-card__badge">默认</Badge>}
+          {isNew && <Badge variant="secondary" className="provider-card__badge provider-card__badge--new">新增</Badge>}
           {missingKey && editable && <Button variant="ghost" className="provider-card__badge provider-card__badge--error"
             disabled={busy} onClick={() => onEditModel(model)}>未配置密钥</Button>}
         </div>
@@ -108,8 +109,8 @@ function ModelRow({
         triggerClassName="echo-button echo-button--ghost echo-button--compact echo-button--icon-only" menuClassName={MENU_CLASS}
         menuZIndex="var(--echo-layer-dialog-popover)" trigger={<Ellipsis size={16} aria-hidden="true" />}>
         {({ close }) => <>
-          <button type="button" role="menuitem" className={ITEM_CLASS} onClick={() => { close(); onEditModel(model); }}>编辑</button>
-          <button type="button" role="menuitem" className={`${ITEM_CLASS} provider-card__danger`} onClick={() => { close(); onDeleteModel(model); }}>删除</button>
+          <ActionMenuItem type="button" role="menuitem" className={ITEM_CLASS} onClick={() => { close(); onEditModel(model); }}>编辑</ActionMenuItem>
+          <ActionMenuItem type="button" role="menuitem" className={`${ITEM_CLASS} provider-card__danger`} onClick={() => { close(); onDeleteModel(model); }}>删除</ActionMenuItem>
         </>}
       </ActionMenu>}
     </div>

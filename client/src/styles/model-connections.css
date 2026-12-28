@@ -105,7 +105,6 @@
 .model-connection-editor > footer > .echo-button {
   min-width: 76px;
   min-height: 38px;
-  border-radius: 8px;
 }
 
 .model-connection-editor > footer > .echo-button--primary { min-width: 104px; }
@@ -235,7 +234,6 @@
 .model-connection-editor :is(.models-settings-panel__input, .models-settings-panel__select) {
   min-height: var(--model-editor-control-height);
   font-size: var(--echo-control-font-size);
-  border-radius: 8px;
 }
 
 .model-connection-editor .models-settings-panel__input-toggle { position: absolute; color: var(--echo-text-weak); }

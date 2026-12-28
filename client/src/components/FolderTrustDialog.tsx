@@ -1,3 +1,4 @@
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ShieldCheckIcon, ShieldAlertIcon } from "@/foundation/components/Icon/icons";
 import {
@@ -148,21 +149,21 @@ export function FolderTrustDialog({ request, onResolve, onToast }: FolderTrustDi
         <footer className="trust-dialog__footer">
           {current ? (
             <div className="trust-dialog__actions">
-              <button
+              <MaiaButton variant="ghost"
                 className="btn btn--ghost"
                 onClick={() => void respond(false)}
                 disabled={busy}
                 data-modal-initial-focus
               >
                 不信任
-              </button>
-              <button className="btn btn--primary" onClick={() => void respond(true)} disabled={busy}>
+              </MaiaButton>
+              <MaiaButton variant="default" className="btn btn--primary" onClick={() => void respond(true)} disabled={busy}>
                 <ShieldCheckIcon size="sm" /> 信任并加载
-              </button>
+              </MaiaButton>
             </div>
           ) : error ? (
             <div className="trust-dialog__actions">
-              <button
+              <MaiaButton variant="default"
                 className="btn btn--primary"
                 type="button"
                 onClick={() => void refresh()}
@@ -170,7 +171,7 @@ export function FolderTrustDialog({ request, onResolve, onToast }: FolderTrustDi
                 data-modal-initial-focus
               >
                 {loading ? "重试中…" : "重试"}
-              </button>
+              </MaiaButton>
             </div>
           ) : null}
           <p className="trust-dialog__hint">

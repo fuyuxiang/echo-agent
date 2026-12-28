@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { Download, Loader2, RefreshCw, X } from "lucide-react";
 import { displayAppUpdateNotes } from "@/lib/app-updater";
 import { APP_VERSION } from "@/lib/app-version";
@@ -39,7 +41,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
         tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
       >
-        <button
+        <InlineButton
           className="update-dialog__close"
           onClick={onClose}
           disabled={installing}
@@ -47,7 +49,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
           data-modal-initial-focus
         >
           <X size={18} />
-        </button>
+        </InlineButton>
 
         <h2 id="update-dialog-title" className="update-dialog__title">软件更新</h2>
         <div className="update-dialog__header">
@@ -115,20 +117,20 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
 
         {!installing && <footer className="update-dialog__actions">
           {status === "up-to-date" ? (
-            <button className="settings-btn settings-btn--primary" onClick={onClose}>知道了</button>
+            <MaiaButton variant="default" className="settings-btn settings-btn--primary" onClick={onClose}>知道了</MaiaButton>
           ) : (
-            <button className="settings-btn" onClick={onClose}>{status === "downloading" ? "返回工作" : status === "checking" ? "关闭" : "稍后再说"}</button>
+            <MaiaButton variant="secondary" className="settings-btn" onClick={onClose}>{status === "downloading" ? "返回工作" : status === "checking" ? "关闭" : "稍后再说"}</MaiaButton>
           )}
           {status === "available" && (
-            <button className="settings-btn settings-btn--primary" onClick={() => { void download(); onClose(); }}>
+            <MaiaButton variant="default" className="settings-btn settings-btn--primary" onClick={() => { void download(); onClose(); }}>
               <Download size={15} /> 在后台下载
-            </button>
+            </MaiaButton>
           )}
-          {status === "ready" && <button className="settings-btn settings-btn--primary" onClick={() => void install()}>安装并重启</button>}
+          {status === "ready" && <MaiaButton variant="default" className="settings-btn settings-btn--primary" onClick={() => void install()}>安装并重启</MaiaButton>}
           {(status === "idle" || status === "error") && (
-            <button className="settings-btn settings-btn--primary" onClick={() => void check(true)}>
+            <MaiaButton variant="default" className="settings-btn settings-btn--primary" onClick={() => void check(true)}>
               <RefreshCw size={15} aria-hidden="true" /> {status === "error" ? "重新检查" : "检查更新"}
-            </button>
+            </MaiaButton>
           )}
         </footer>}
       </section>

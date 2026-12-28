@@ -1,3 +1,4 @@
+import { Switch } from "./ui/switch";
 import { useRef, useState } from "react";
 import { usePromptPredictionStore } from "@/stores/prompt-prediction-store";
 import { Button } from "./Button";
@@ -6,7 +7,7 @@ export function PromptPredictionSettings() {
   const { enabled, model, save } = usePromptPredictionStore();
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
-  const toggle = useRef<HTMLInputElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
   const update = (nextEnabled: boolean, nextModel: string) => {
     setError("");
     setFeedback("");
@@ -23,11 +24,8 @@ export function PromptPredictionSettings() {
         <span className="settings-row__name">显示输入建议</span>
         <span className="settings-row__description">回复后建议下一条消息，可能产生额外模型用量。</span>
       </div>
-      <label className="sk-toggle">
-        <input ref={toggle} type="checkbox" role="switch" aria-label="显示输入建议" checked={enabled}
-          onChange={event => update(event.target.checked, model)} />
-        <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
-      </label>
+      <Switch ref={toggle} className="sk-toggle" aria-label="显示输入建议" checked={enabled}
+        onCheckedChange={checked => update(checked, model)} />
     </div>
     {model && <div className="settings-row settings-row--comfortable" data-setting-id="prompt-prediction-model">
       <div className="settings-row__label settings-row__label--stacked">

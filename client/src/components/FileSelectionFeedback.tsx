@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, Pencil, Sparkles, X } from "lucide-react";
@@ -47,15 +49,15 @@ export function FileEditAction({ edit, selection, onDraftChange, onManualEdit }:
     close();
   }}>
     {instruction === null ? <div className="file-selection-action__choices">
-      <button type="button" disabled={edit.disabled} onMouseDown={event => event.preventDefault()}
-        onClick={() => { setInstruction(""); onDraftChange?.(true); }}><Sparkles size={15} aria-hidden />帮我修改</button>
-      {onManualEdit && <button type="button" onMouseDown={event => event.preventDefault()}
-        onClick={onManualEdit}><Pencil size={15} aria-hidden />手动改字</button>}
+      <InlineButton type="button" disabled={edit.disabled} onMouseDown={event => event.preventDefault()}
+        onClick={() => { setInstruction(""); onDraftChange?.(true); }}><Sparkles size={15} aria-hidden />帮我修改</InlineButton>
+      {onManualEdit && <InlineButton type="button" onMouseDown={event => event.preventDefault()}
+        onClick={onManualEdit}><Pencil size={15} aria-hidden />手动改字</InlineButton>}
     </div>
       : <div className="file-selection-action__editor">
         {error && <p className="document-feedback__failure" role="alert">{error}</p>}
         <form onSubmit={submit}>
-          <textarea ref={input} aria-label="修改意见" placeholder="描述你想怎么改" rows={2}
+          <Textarea embedded ref={input} aria-label="修改意见" placeholder="描述你想怎么改" rows={2}
             value={instruction} maxLength={2000} disabled={saving} onChange={event => setInstruction(event.target.value)}
             onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -63,9 +65,9 @@ export function FileEditAction({ edit, selection, onDraftChange, onManualEdit }:
                 void submit(event);
               }
             }} />
-          <button type="submit" className="document-feedback__confirm" aria-label="应用选区修改"
-            disabled={edit.disabled || saving || !instruction.trim()}><Check size={16} aria-hidden /></button>
-          <button type="button" aria-label="取消修改意见" disabled={saving} onClick={close}><X size={15} aria-hidden /></button>
+          <InlineButton type="submit" className="document-feedback__confirm" aria-label="应用选区修改"
+            disabled={edit.disabled || saving || !instruction.trim()}><Check size={16} aria-hidden /></InlineButton>
+          <InlineButton type="button" aria-label="取消修改意见" disabled={saving} onClick={close}><X size={15} aria-hidden /></InlineButton>
         </form>
         {saving && <span role="status">正在修改并保存…</span>}
       </div>}

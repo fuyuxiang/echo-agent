@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDown, CircleAlert, MessageCirclePlus, Quote } from "lucide-react";
-import { Button } from "@/components/Button";
+import { InlineButton, Button } from "@/components/Button";
 import { Composer } from "@/components/Composer";
 import { ReplyQuotes } from "@/components/ReplyQuotes";
 import { MessageItem } from "@/components/MessageItem";
@@ -223,9 +223,9 @@ export function WorkspaceSideChat({ parentId, threadId, cwd, modelId, models, re
             latest={index === messages.length - 1} compactActions onReferenceReply={onReferenceReply} />)}
         </div>
       </div>
-      {readingHistory && !showState && <button type="button" className="chatview__jump-latest" onClick={scrollToBottom} aria-label="回到最新消息">
+      {readingHistory && !showState && <InlineButton type="button" className="chatview__jump-latest" onClick={scrollToBottom} aria-label="回到最新消息">
         <ArrowDown size={20} strokeWidth={1.75} aria-hidden="true" />
-      </button>}
+      </InlineButton>}
     </div>
     <div className="chatview__footer workspace-side-chat__footer">
       {!showState && restoreFailed && <div role="alert" className="workspace-side-chat__recovery">

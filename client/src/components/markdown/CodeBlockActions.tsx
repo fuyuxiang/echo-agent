@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, AlertCircle } from "lucide-react";
 import { copyShareText } from "@/lib/share";
@@ -74,7 +75,7 @@ export const CodeBlockActions = memo(function CodeBlockActions({
 
   return (
     <div className="md-code-actions">
-      <button
+      <InlineButton
         type="button"
         className="md-code-action"
         data-chat-copy="true"
@@ -94,9 +95,9 @@ export const CodeBlockActions = memo(function CodeBlockActions({
         {(!copyIconOnly || status === "failed") && (
           <span className="md-code-action-label" role={status === "failed" ? "alert" : undefined}>{status === "failed" ? "复制失败" : copyLabel}</span>
         )}
-      </button>
+      </InlineButton>
       {visibleActions.map((action) => (
-        <button
+        <InlineButton
           key={action.id}
           type="button"
           className="md-code-action"
@@ -109,7 +110,7 @@ export const CodeBlockActions = memo(function CodeBlockActions({
         >
           {action.icon}
           <span className="md-code-action-label">{action.label}</span>
-        </button>
+        </InlineButton>
       ))}
       {applyButton ? (
         <>

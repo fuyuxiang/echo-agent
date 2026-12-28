@@ -12,11 +12,16 @@ const evidence = [];
 const surfaces = ["model", "notify-channels", "agent-mail", "weixin-unconnected", "weixin-connected", "general", "assistant", "personalize", "shortcuts", "memory", "personal-memory", "usage", "data", "archived", "security", "help"];
 const variants = [[1440,1000,"light",13], [1440,1000,"dark",13], [1024,680,"light",18], [1024,680,"dark",18]];
 let browser;
+function surfaceRoot(surface) {
+  if (surface === "weixin-unconnected") return ".assistant-weixin-dialog";
+  if (surface === "weixin-connected") return ".assistant-chat";
+  return ".settings-modal";
+}
 async function inspect(page, context) {
   await page.mouse.move(0,0);
   const audit = await inspectButtonBackgrounds(page, context.theme);
   assertButtonBackgrounds(audit, JSON.stringify(context));
-  const controls = await page.locator(".settings-modal").evaluate(root => {
+  const controls = await page.locator(surfaceRoot(context.surface)).evaluate(root => {
     const visible = element => element.getClientRects().length && getComputedStyle(element).visibility !== "hidden";
     const probe = document.createElement("span"); root.append(probe);
     const token = (property, value) => { probe.style[property] = value; return getComputedStyle(probe)[property]; };
@@ -32,7 +37,8 @@ async function inspect(page, context) {
       foreground: token("color", "var(--echo-button-secondary-fg)"),
       danger: token("color", "var(--echo-button-danger-fg)"),
       selected: token("backgroundColor", "var(--echo-brand-soft)"),
-      radius: token("borderTopLeftRadius", "var(--echo-radius-control)"),
+      actionRadius: token("borderTopLeftRadius", "var(--echo-radius-full)"),
+      fieldRadius: token("borderTopLeftRadius", "var(--echo-radius-2xl)"),
       fontSize: token("fontSize", "var(--echo-control-font-size)"),
       bodySize: token("fontSize", "var(--echo-body-size)"),
       captionSize: token("fontSize", "var(--echo-caption-size)"),
@@ -57,11 +63,13 @@ async function inspect(page, context) {
       };
     });
     const exceptions = ".settings-search__results > button,.personal-memory__toolbar [role=tab],.settings-navigation__item,.settings-modal__close,.provider-card__badge--error,.models-settings-panel__editor-close,.model-connection-editor__chips button,.model-provider-picker__option,.model-provider-picker__saved,.model-provider-picker__selected,.theme-toggle__btn,.resources-panel__tab,.memory-editor__close,.archived-settings__scope,.notification-filter,.notification-row__mark,.notification-row__session,.quota-panel__period-btn,.help-card";
-    const unmanaged = [...root.querySelectorAll("button")].filter(visible).filter(element => !element.matches(`.settings-btn,.form-button,.echo-button,.btn,${exceptions}`)).map(element => ({name:element.textContent.trim(),classes:element.className}));
+    const primitives = '[data-slot="switch"][aria-checked],.settings-disclosure > [data-slot="collapsible-trigger"][aria-expanded],.data-settings__link[data-slot="button"]';
+    const unmanaged = [...root.querySelectorAll("button")].filter(visible).filter(element => !element.matches(`.settings-btn,.form-button,.echo-button,.btn,${primitives},${exceptions}`)).map(element => ({name:element.textContent.trim(),classes:element.className}));
     const fields = [...root.querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=hidden]),select,textarea")].filter(visible).filter(element => !element.closest(".archived-settings__search")).map(element => {
       const css = getComputedStyle(element);
       return { name:element.getAttribute("aria-label") || element.id || element.getAttribute("placeholder"), classes:element.className,
         border:css.borderTopColor, radius:css.borderTopLeftRadius, disabled:element.matches(":disabled"),
+        expectedRadius: element.matches("select.echo-select,.settings-search input") ? palette.actionRadius : palette.fieldRadius,
         focused:element === document.activeElement, invalid:element.getAttribute("aria-invalid") === "true",
       };
     });
@@ -76,7 +84,7 @@ async function inspect(page, context) {
     const label = `${JSON.stringify(context)} ${button.name}`;
     assert.equal(button.background,button.expectedBackground,`${label}: background`);
     assert.equal(button.border,button.expectedBorder,`${label}: border`);
-    assert.equal(button.radius,controls.palette.radius,`${label}: radius`);
+    assert.equal(button.radius,controls.palette.actionRadius,`${label}: radius`);
     assert.equal(button.fontSize,button.expectedSize,`${label}: typography`);
     assert.equal(button.fontFamily,controls.palette.fontFamily,`${label}: font family`);
     if(button.danger && !button.disabled) assert.equal(button.color,button.expectedDanger,`${label}: danger foreground`);
@@ -89,7 +97,7 @@ async function inspect(page, context) {
   }
   for (const field of controls.fields) {
     if(!field.focused && !field.invalid) assert.equal(field.border,field.disabled ? controls.palette.disabledBorder : controls.palette.fieldBorder,`${JSON.stringify(context)} ${field.name}: field border`);
-    assert.equal(field.radius,controls.palette.radius,`${JSON.stringify(context)} ${field.name}: field radius`);
+    assert.equal(field.radius,field.expectedRadius,`${JSON.stringify(context)} ${field.name}: field radius`);
   }
 }
 try {
@@ -105,7 +113,8 @@ try {
     },font);
     for(const surface of surfaces) {
       await page.goto(`${base}/__ui-review?surface=${surface}&theme=${theme}&settingsDesign=1&notificationState=records`,{waitUntil:"networkidle"});
-      await page.locator(".settings-modal").waitFor();
+      await page.locator(surfaceRoot(surface)).waitFor();
+      if (surface === "weixin-connected") await page.getByRole("status").filter({ hasText: "微信已连接" }).waitFor();
       assert(Math.abs(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)) - 16*font/13) < .01,`${surface}: requested reading size was reset`);
       await inspect(page,{surface,width,height,theme,font});
       if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","assistant","personalize","memory","usage","data","security","help","weixin-connected"].includes(surface)) {
@@ -114,7 +123,9 @@ try {
       }
       if (width === 1024 && ["general", "assistant", "usage", "security"].includes(surface)) await page.screenshot({path:join(output,`${surface}-${theme}-1024.png`)});
       if (surface === "data") {
+        await page.locator('[data-setting-id="data-directory"] > summary').click();
         await page.getByRole("button", { name: "打开文件夹", exact: true }).waitFor();
+        await inspect(page,{surface:"data-directory",width,height,theme,font});
         assert(await page.getByText("/Users/review/.echo-agent", { exact: true }).isVisible());
         assert.equal(await page.getByText("查看备份范围", { exact: true }).count(), 0);
         assert.equal(await page.getByText("旧版工作台资料", { exact: true }).count(), 0);
@@ -130,7 +141,9 @@ try {
       const disclosures = page.locator(".settings-disclosure");
       for (let index = 0; index < await disclosures.count(); index += 1) {
         const details = disclosures.nth(index);
-        if (!await details.evaluate(element => element.open)) await details.locator(":scope > summary").click();
+        const trigger = details.locator(":scope > [data-slot=collapsible-trigger]");
+        if (await trigger.getAttribute("aria-expanded") === "false") await trigger.click();
+        assert.equal(await trigger.getAttribute("aria-expanded"), "true");
       }
       if (secondarySelector) await page.locator(secondarySelector).waitFor({state:"visible"});
       if (secondarySelector) assert.equal(await page.locator(secondarySelector).isVisible(),true,`${surface}: secondary controls cannot be reached`);
@@ -186,7 +199,8 @@ try {
       stateChecks.push({theme,name,hovered});
     }
     await page.goto(`${base}/__ui-review?surface=weixin-unconnected&theme=${theme}`,{waitUntil:"networkidle"});
-    const primary=page.getByRole("button",{name:"获取绑定二维码",exact:true});
+    // The bind dialog requests the initial QR code automatically.
+    const primary=page.getByRole("button",{name:"刷新二维码",exact:true});
     await primary.hover();
     const primaryHover=await primary.evaluate(element=>{
       const probe=document.createElement("span");probe.style.backgroundColor="var(--echo-button-primary-bg-hover)";element.append(probe);

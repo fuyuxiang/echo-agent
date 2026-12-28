@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { type ReactNode, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { openLocalPath } from "@/lib/markdown-host";
 import { orgDownloadDocument } from "@/lib/org-client";
@@ -77,12 +78,12 @@ export function ProjectDeliveryPreview({ projectId, taskId, file, onBack, childr
         <FilePreview filename={file.title} content={content} compactHeader onReload={() => setAttempt(n => n + 1)} />
       </Suspense> : !error && <p role="status">正在读取审核文件…</p>}
       {error && <div className="project-preview-error" role="alert"><p>{error}</p>
-        <button className="pd-btn" onClick={() => setAttempt(n => n + 1)}><RotateCw size={14} />重新加载</button>
+        <InlineButton className="pd-btn" onClick={() => setAttempt(n => n + 1)}><RotateCw size={14} />重新加载</InlineButton>
       </div>}
     </div>
     {content !== undefined && !error && children}
-    <footer><button type="button" className="pd-btn" onClick={onBack}>返回任务详情</button>
-      <button type="button" className="pd-btn" disabled={saving} onClick={() => void download()}>{saving ? "正在保存…" : "下载"}</button></footer>
+    <footer><InlineButton type="button" className="pd-btn" onClick={onBack}>返回任务详情</InlineButton>
+      <InlineButton type="button" className="pd-btn" disabled={saving} onClick={() => void download()}>{saving ? "正在保存…" : "下载"}</InlineButton></footer>
   </div>;
 }
 
@@ -150,20 +151,20 @@ export function ProjectResourcePreview({ project, resource, organization, onClos
     <header><div><h2>{name}</h2>
       <small>{resource.output ? `任务成果 · 仅本机 · ${resource.output.sessionTitle}` : remote ? `项目成员可见${remote.version > 0 ? ` · v${remote.version}` : ""}` : "本机项目资料"}</small>
     </div></header>
-    <div className="project-resource-preview__body">{content !== undefined ? <Suspense fallback={<p role="status">正在准备文档预览…</p>}><FilePreview filename={name} content={content} path={resource.output?.canonicalPath ?? resource.output?.path ?? (resource.asset?.remote ? undefined : resource.asset?.local?.path)} onReload={() => setAttempt(n => n + 1)} /></Suspense> : !error && <p role="status">正在读取文件…</p>}{error && <div className="project-preview-error" role="alert"><p>{error}</p><button className="pd-btn" onClick={() => setAttempt(n => n + 1)}><RotateCw size={14} />重新加载</button>{unauthorized && resource.output && <button className="pd-btn" onClick={() => { void authorizeArtifactFile(resource.output.canonicalPath ?? resource.output.path, resource.output.cwd).then(result => { if (result === "authorized") setAttempt(n => n + 1); else if (result === "mismatch") setError("所选文件与成果不一致，请重试"); }).catch(e => setError(String(e))); }}>选择并授权原文件</button>}</div>}</div>
+    <div className="project-resource-preview__body">{content !== undefined ? <Suspense fallback={<p role="status">正在准备文档预览…</p>}><FilePreview filename={name} content={content} path={resource.output?.canonicalPath ?? resource.output?.path ?? (resource.asset?.remote ? undefined : resource.asset?.local?.path)} onReload={() => setAttempt(n => n + 1)} /></Suspense> : !error && <p role="status">正在读取文件…</p>}{error && <div className="project-preview-error" role="alert"><p>{error}</p><InlineButton className="pd-btn" onClick={() => setAttempt(n => n + 1)}><RotateCw size={14} />重新加载</InlineButton>{unauthorized && resource.output && <InlineButton className="pd-btn" onClick={() => { void authorizeArtifactFile(resource.output.canonicalPath ?? resource.output.path, resource.output.cwd).then(result => { if (result === "authorized") setAttempt(n => n + 1); else if (result === "mismatch") setError("所选文件与成果不一致，请重试"); }).catch(e => setError(String(e))); }}>选择并授权原文件</InlineButton>}</div>}</div>
     {!!inputs?.length && <details className="project-preview-inputs"><summary>来源资料 · {inputs.length}</summary>
-      {inputs.map(input => <button className="project-context-file" key={input.id} onClick={() => onInput?.(input.id)}>{input.title}{input.version ? ` · v${input.version}` : ""}</button>)}</details>}
+      {inputs.map(input => <InlineButton className="project-context-file" key={input.id} onClick={() => onInput?.(input.id)}>{input.title}{input.version ? ` · v${input.version}` : ""}</InlineButton>)}</details>}
     {!error && content !== undefined && reviewActions}
     <footer>
-      {onTask ? <button className="pd-btn" onClick={onTask}>查看来源任务<ArrowUpRight size={14} /></button>
-        : sourceSessionId && onOpenSession && <button className="pd-btn" onClick={() => { onClose(); onOpenSession(sourceSessionId, resource.output?.cwd); }}>查看来源任务<ArrowUpRight size={14} /></button>}
-      {onDiscussion && <button className="pd-btn" onClick={onDiscussion}>原讨论</button>}
-      {onQuote && <button className="pd-btn" onClick={onQuote}>引用到讨论</button>}
-      {onReview && <button className="pd-btn" onClick={onReview}>请专家评审</button>}
-      {(path || remote) && <button className="pd-btn" disabled={busy} onClick={() => void openOriginal(false)}>{remote ? "下载" : "系统打开"}</button>}
-      {path && !remote && <button className="pd-btn" disabled={busy} onClick={() => void openOriginal(true)}>定位文件</button>}
-      {onUseForTeam && <button type="button" className="pd-btn" disabled={busy} onClick={() => void use(onUseForTeam)}>用于团队任务</button>}
-      {onUse && <button className="pd-btn pd-btn--primary" disabled={busy} onClick={() => void use()}><Paperclip size={14} />{busy ? "准备文件中…" : "用于新任务"}</button>}
+      {onTask ? <InlineButton className="pd-btn" onClick={onTask}>查看来源任务<ArrowUpRight size={14} /></InlineButton>
+        : sourceSessionId && onOpenSession && <InlineButton className="pd-btn" onClick={() => { onClose(); onOpenSession(sourceSessionId, resource.output?.cwd); }}>查看来源任务<ArrowUpRight size={14} /></InlineButton>}
+      {onDiscussion && <InlineButton className="pd-btn" onClick={onDiscussion}>原讨论</InlineButton>}
+      {onQuote && <InlineButton className="pd-btn" onClick={onQuote}>引用到讨论</InlineButton>}
+      {onReview && <InlineButton className="pd-btn" onClick={onReview}>请专家评审</InlineButton>}
+      {(path || remote) && <InlineButton className="pd-btn" disabled={busy} onClick={() => void openOriginal(false)}>{remote ? "下载" : "系统打开"}</InlineButton>}
+      {path && !remote && <InlineButton className="pd-btn" disabled={busy} onClick={() => void openOriginal(true)}>定位文件</InlineButton>}
+      {onUseForTeam && <InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => void use(onUseForTeam)}>用于团队任务</InlineButton>}
+      {onUse && <InlineButton className="pd-btn pd-btn--primary" disabled={busy} onClick={() => void use()}><Paperclip size={14} />{busy ? "准备文件中…" : "用于新任务"}</InlineButton>}
     </footer>
   </div>;
 }

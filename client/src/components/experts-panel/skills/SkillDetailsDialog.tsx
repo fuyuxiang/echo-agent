@@ -1,3 +1,4 @@
+import { Switch } from "@/components/ui/switch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -27,12 +28,9 @@ export function SkillToggle({ skill, onChange, busy = false, showStatus = true }
   const action = organization ? skill.enabled ? "卸载" : "安装" : skill.enabled ? "停用" : "启用";
   const status = mandatory ? "组织强制" : organization ? skill.enabled ? "已安装" : "未安装" : skill.enabled ? "已启用" : "已停用";
   return <>
-    {onChange && <label className={`sk-toggle${mandatory ? " sk-toggle--locked" : ""}`}
-      title={mandatory ? "组织强制 Skill 不能卸载" : organization ? status : `${status} · 此设置适用于所有专家与任务`}>
-      <input type="checkbox" aria-label={`${action}${skill.displayName || skill.name}`} checked={skill.enabled}
-        disabled={mandatory || busy} onChange={event => onChange(event.currentTarget.checked)} />
-      <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
-    </label>}
+    {onChange && <Switch className={`sk-toggle${mandatory ? " sk-toggle--locked" : ""}`}
+      title={mandatory ? "组织强制 Skill 不能卸载" : organization ? status : `${status} · 此设置适用于所有专家与任务`} role="checkbox" aria-label={`${action}${skill.displayName || skill.name}`} checked={skill.enabled}
+        disabled={mandatory || busy} onCheckedChange={checked => onChange(checked)} />}
     {(showStatus || busy) && <span className={showStatus ? "resource-switch-status" : "sr-only"}
       role={busy ? "status" : undefined}>{busy ? "更新中…" : status}</span>}
   </>;

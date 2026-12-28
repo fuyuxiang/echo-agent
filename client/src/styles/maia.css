@@ -1,0 +1,157 @@
+/* Only scan the registry. Preflight would also reset documents, Markdown and
+   native WebView controls. Echo owns typography, elevation and color mode. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@source "../components/ui";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --color-background: var(--echo-surface-raised);
+  --color-foreground: var(--echo-text-strong);
+  --color-primary: var(--echo-button-primary-bg);
+  --color-primary-foreground: var(--echo-button-primary-fg);
+  --color-secondary: var(--echo-button-secondary-bg);
+  --color-secondary-foreground: var(--echo-button-secondary-fg);
+  --color-popover: var(--echo-surface-raised);
+  --color-popover-foreground: var(--echo-text-strong);
+  --color-muted: var(--echo-bg-hover);
+  --color-muted-foreground: var(--echo-text-weak);
+  --color-accent: var(--echo-control-selected-bg);
+  --color-accent-foreground: var(--echo-control-selected-fg);
+  --color-destructive: var(--echo-status-error);
+  --color-ring: var(--echo-focus-ring);
+  --color-border: var(--echo-border-default);
+  --color-input: var(--echo-border-control);
+  --font-heading: var(--echo-font-family);
+}
+
+@layer base {
+  :where([data-slot="button"]:not([data-size="inline"]), [data-slot="switch"], [data-slot="toggle-group-item"],
+         [data-slot="checkbox"], [data-slot="dropdown-menu-item"]) {
+    border: 0 solid transparent;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
+  }
+  :where([data-slot="input"]:not([data-embedded]), [data-slot="textarea"]:not([data-embedded]), [data-slot="slider-thumb"]) {
+    border: 0 solid transparent;
+    font: inherit;
+    color: inherit;
+  }
+}
+
+:root, [data-theme] {
+  --secondary: var(--echo-button-secondary-bg);
+  --foreground: var(--echo-text-strong);
+}
+[data-slot="switch"].sk-toggle {
+  width: 40px;
+  height: 22px;
+  flex: none;
+  border-radius: var(--echo-radius-full);
+  padding: 0;
+}
+.sk-toggle [data-slot="switch-thumb"] {
+  width: 18px;
+  height: 18px;
+  margin-inline: 1px;
+  box-shadow: var(--echo-shadow-sm);
+}
+[data-slot="switch"].sk-toggle::after { inset: -2px; }
+[data-slot="switch"][data-unchecked] { background-color: var(--echo-border-control); }
+[data-slot="switch"][data-checked] {
+  background-color: var(--echo-control-selected-bg);
+  border-color: var(--echo-control-selected-fg);
+}
+[data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
+  background-color: var(--echo-control-selected-fg);
+}
+[data-slot="switch"]:focus-visible { outline-offset: 3px; }
+:where([data-slot="switch"], [data-slot="button"], [data-slot="input"], [data-slot="textarea"],
+  [data-slot="native-select"], [data-slot="toggle-group-item"]):focus-visible {
+  /* Echo's input-modality policy already draws the keyboard outline. */
+  --tw-ring-shadow: 0 0 #0000;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot] { transition-duration: 0s; animation-duration: 0s; }
+}
+
+/* Keep the existing header, scrolling body, and footer measurements. */
+.app-dialog[data-slot="dialog-content"] {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  z-index: var(--echo-layer-confirm);
+  max-width: calc(100vw - 48px);
+  padding: 0;
+  gap: 0;
+}
+.app-dialog-overlay[data-slot="dialog-overlay"] { backdrop-filter: none; }
+
+.theme-toggle[data-slot], .theme-toggle .theme-toggle__btn[data-slot] { border-radius: var(--echo-radius-full); }
+.theme-toggle .theme-toggle__btn[data-slot] { height: auto; min-width: 0; }
+.theme-toggle .theme-toggle__btn[aria-pressed="true"] { color: var(--echo-control-selected-fg); }
+.settings-font-control [data-slot="slider"] { margin: 2px; padding-inline: 8px; }
+.settings-font-control [data-slot="slider-track"] { height: 6px; background: var(--echo-border-control); }
+.settings-font-control [data-slot="slider-thumb"]:focus-within { outline: 2px solid var(--echo-focus-ring); outline-offset: 3px; }
+.capability-skill-actions [data-slot="switch"].sk-toggle { height: 24px; }
+.capability-skill-actions [data-slot="switch"][data-checked] {
+  border-color: transparent;
+  background-color: var(--echo-status-success);
+}
+.capability-skill-actions [data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
+  background-color: var(--echo-surface-raised);
+}
+[data-slot="switch"].echo-switch { width: 36px; height: 20px; }
+.echo-switch [data-slot="switch-thumb"] { margin-inline: 1px; }
+[data-slot="checkbox"]::after { inset: -3px; }
+.settings-disclosure__body[hidden] { display: none; }
+
+.context-usage__popover[data-slot] {
+  width: min(280px, var(--available-width));
+  max-height: var(--available-height);
+  overflow: auto;
+  display: block;
+  font-size: inherit;
+}
+[data-slot="progress"] [data-slot="progress-track"] { height: inherit; }
+.project-progress-summary [data-slot="progress-indicator"] { background: var(--echo-status-success); }
+[data-slot="dropdown-menu-content"].topbar-actions__menu { position: static; font-size: inherit; }
+:root:not([data-input-modality="pointer"]) [data-slot="dropdown-menu-item"].topbar-actions__item[data-highlighted] {
+  background: var(--echo-control-selected-bg);
+}
+
+.permission-picker__popover[data-slot="dropdown-menu-content"] {
+  position: static;
+  max-width: min(320px, var(--available-width));
+  max-height: var(--available-height);
+  font-size: inherit;
+}
+.permission-picker__mode[data-highlighted] { background: var(--echo-bg-hover); }
+.permission-picker__mode [data-slot="dropdown-menu-radio-item-indicator"] {
+  top: 12px;
+  right: 10px;
+  color: var(--echo-text-medium);
+}
+
+/* Keep toolbar and navigation hit boxes at their desktop dimensions. */
+.theme-toggle__btn[data-slot] > svg { width: 15px; height: 15px; }
+.sidebar .sidebar__task-search[data-slot],
+.sidebar .sidebar__nav-item[data-slot],
+.settings-navigation .settings-navigation__item[data-slot],
+.settings-search input[data-slot],
+.echo-composer .model-selector__trigger[data-slot],
+.echo-composer .permission-picker__trigger[data-slot],
+.echo-composer .echo-composer__add[data-slot] { border-radius: var(--echo-radius-full); }
+.sidebar .sidebar__task-search[data-slot]:not(:hover) { background-color: var(--echo-surface-raised); }
+.echo-composer .echo-composer__add[data-slot]:not(:hover, [aria-expanded="true"]),
+.echo-composer .model-selector__trigger[data-slot]:not(:hover, [aria-expanded="true"]) {
+  background-color: var(--echo-bg-secondary);
+}

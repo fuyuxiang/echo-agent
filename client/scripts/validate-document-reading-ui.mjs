@@ -25,7 +25,8 @@ try {
     const status = page.getByRole("status", { name: "资料读取进度" });
     await status.waitFor();
     assert.match(await status.textContent(), /已保存 12 份阶段记录/);
-    assert.equal(await page.getByRole("progressbar").getAttribute("value"), "1240");
+    assert.equal(await page.getByRole("progressbar").getAttribute("aria-valuenow"), "1240");
+    assert.equal(await page.getByRole("progressbar").getAttribute("aria-valuemax"), "4001");
     assert.match(await status.textContent(), /本次范围：今年选手/);
     await page.getByRole("button", { name: "查看阶段记录" }).click();
     assert.match(await page.getByRole("note").textContent(), /document-findings.md/);

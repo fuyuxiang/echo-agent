@@ -1,3 +1,4 @@
+import { Input } from "@/components/ui/input";
 import { withoutRemovedModels } from "@/lib/retired-models";
 import { PageHeading } from "../PageHeading";
 import { useModelConnectionTests } from "@/lib/use-model-connection-tests";
@@ -337,7 +338,7 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
   </Button>;
   const searchField = showSearch && <div className="model-catalog__search">
     <Search size={15} aria-hidden="true" />
-    <input className="form-control" type="search" aria-label="搜索模型" placeholder="搜索模型或服务商"
+    <Input className="form-control" type="search" aria-label="搜索模型" placeholder="搜索模型或服务商"
       value={query} onChange={event => setQuery(event.target.value)} />
     {query && <IconButton label="清除筛选" onClick={() => setQuery("")}><X size={14} aria-hidden="true" /></IconButton>}
   </div>;

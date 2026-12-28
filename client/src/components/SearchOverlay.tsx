@@ -1,3 +1,6 @@
+import { Input } from "@/components/ui/input";
+import { InlineButton } from "@/components/Button";
+import { Kbd } from "@/components/ui/kbd";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Search, X } from "lucide-react";
 import { useSessionsStore } from "@/stores/sessions-store";
@@ -288,7 +291,7 @@ export function SearchOverlay({
       <div className="conversation-search-modal">
         <div className="conversation-search-modal__input-wrapper">
           <Search size={18} strokeWidth={1.75} className="conversation-search-modal__icon" aria-hidden="true" />
-          <input
+          <Input embedded
             ref={inputRef}
             data-modal-initial-focus
             className="conversation-search-modal__input"
@@ -310,7 +313,7 @@ export function SearchOverlay({
           {searching && (
             <span className="conversation-search-modal__spinner" role="status" aria-live="polite">搜索中…</span>
           )}
-          <button
+          <InlineButton
             className="conversation-search-modal__close"
             onClick={dismiss}
             aria-label={closeLabel}
@@ -318,7 +321,7 @@ export function SearchOverlay({
             type="button"
           >
             <X size={16} strokeWidth={1.75} />
-          </button>
+          </InlineButton>
         </div>
 
         <div className="conversation-search-modal__body">
@@ -328,7 +331,7 @@ export function SearchOverlay({
           {failedOpen && (
             <div className="conversation-search-modal__error" role="alert">
               <div className="conversation-search-modal__error-title">打开失败：{failedOpen.message}</div>
-              <button type="button" className="conversation-search-modal__retry" disabled={openingPhase !== null} onClick={() => void openSession(failedOpen.sessionId, failedOpen.cwd)}>重试打开</button>
+              <InlineButton type="button" className="conversation-search-modal__retry" disabled={openingPhase !== null} onClick={() => void openSession(failedOpen.sessionId, failedOpen.cwd)}>重试打开</InlineButton>
             </div>
           )}
           {searchError && (
@@ -337,7 +340,7 @@ export function SearchOverlay({
               <div className="conversation-search-modal__description">你仍可查看标题匹配的任务，稍后重试全文搜索。</div>
               <div className="conversation-search-modal__description">{searchError.message}</div>
               {query.trim().length >= 2 && (
-                <button type="button" className="conversation-search-modal__retry" disabled={searching} onClick={() => void runRemoteSearch(query, searchError.offset)}>重试搜索</button>
+                <InlineButton type="button" className="conversation-search-modal__retry" disabled={searching} onClick={() => void runRemoteSearch(query, searchError.offset)}>重试搜索</InlineButton>
               )}
             </div>
           )}
@@ -349,7 +352,7 @@ export function SearchOverlay({
               <ul className="conversation-search-modal__list">
                 {localOnly.slice(0, localLimit).map((s) => (
                   <li key={s.sessionId}>
-                    <button
+                    <InlineButton
                       type="button"
                       className="conversation-search-modal__item"
                       data-result-key={`session:${s.sessionId}`}
@@ -361,12 +364,12 @@ export function SearchOverlay({
                         <span className="conversation-search-modal__item-title">{s.title || "未命名任务"}</span>{" "}
                         <SearchWorkspace cwd={s.cwd} homeCwd={homeCwd} />
                       </span>
-                    </button>
+                    </InlineButton>
                   </li>
                 ))}
               </ul>
-              {localOnly.length > localLimit && <button type="button" className="conversation-search-modal__more" disabled={openingPhase !== null}
-                onClick={() => setLocalLimit(value => value + 30)}>显示更多本地会话（还有 {localOnly.length - localLimit} 项）</button>}
+              {localOnly.length > localLimit && <InlineButton type="button" className="conversation-search-modal__more" disabled={openingPhase !== null}
+                onClick={() => setLocalLimit(value => value + 30)}>显示更多本地会话（还有 {localOnly.length - localLimit} 项）</InlineButton>}
             </section>
           )}
 
@@ -379,7 +382,7 @@ export function SearchOverlay({
                 <ul className="conversation-search-modal__list">
                   {visibleRemoteHits.map((h) => (
                     <li key={h.sessionId}>
-                      <button
+                      <InlineButton
                         type="button"
                         className="conversation-search-modal__item conversation-search-modal__item--remote"
                         data-result-key={`session:${h.sessionId}`}
@@ -396,7 +399,7 @@ export function SearchOverlay({
                           </span>
                           {(h.snippetSegments?.length || h.snippet) && <SearchSnippet hit={h} query={query} />}
                         </span>
-                      </button>
+                      </InlineButton>
                     </li>
                   ))}
                 </ul>
@@ -404,13 +407,13 @@ export function SearchOverlay({
               {indexBootstrapping && (
                 <div className="conversation-search-modal__count" role="status">
                   正在建立历史索引，全文结果可能尚未完整。
-                  <button type="button" className="conversation-search-modal__more" disabled={searching || openingPhase !== null}
-                    onClick={() => void runRemoteSearch(query)}>刷新全文结果</button>
+                  <InlineButton type="button" className="conversation-search-modal__more" disabled={searching || openingPhase !== null}
+                    onClick={() => void runRemoteSearch(query)}>刷新全文结果</InlineButton>
                 </div>
               )}
               {!indexBootstrapping && nextRemoteOffset !== null && !searchError && (
-                <button type="button" className="conversation-search-modal__more" disabled={searching || openingPhase !== null}
-                  onClick={() => void runRemoteSearch(query, nextRemoteOffset)}>继续检索历史正文</button>
+                <InlineButton type="button" className="conversation-search-modal__more" disabled={searching || openingPhase !== null}
+                  onClick={() => void runRemoteSearch(query, nextRemoteOffset)}>继续检索历史正文</InlineButton>
               )}
             </section>
           )}
@@ -447,9 +450,9 @@ export function SearchOverlay({
             )}
         </div>
         <div className="conversation-search-modal__footer">
-          <span className="conversation-search-modal__shortcut"><kbd>↑ ↓</kbd>选择</span>
-          <span className="conversation-search-modal__shortcut"><kbd>Enter</kbd>打开</span>
-          <span className="conversation-search-modal__shortcut"><kbd>Esc</kbd>关闭</span>
+          <span className="conversation-search-modal__shortcut"><Kbd>↑ ↓</Kbd>选择</span>
+          <span className="conversation-search-modal__shortcut"><Kbd>Enter</Kbd>打开</span>
+          <span className="conversation-search-modal__shortcut"><Kbd>Esc</Kbd>关闭</span>
         </div>
       </div>
     </div>

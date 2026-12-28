@@ -1,3 +1,6 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { ResourceList } from "./ResourceList";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { ManagementAction, ManagementToolbar } from "./PageToolbar";
@@ -254,21 +257,21 @@ function ConfirmDialog({
           {content}
         </p>
         <div className="atm-confirm-actions">
-          <button
+          <MaiaButton variant="secondary"
             type="button"
             className="atm-btn atm-btn--secondary"
             onClick={onCancel}
             data-modal-initial-focus
           >
             取消
-          </button>
-          <button
+          </MaiaButton>
+          <MaiaButton variant="default"
             type="button"
             className={`atm-btn ${danger ? "atm-btn--danger" : "atm-btn--primary"}`}
             onClick={onOk}
           >
             {okText}
-          </button>
+          </MaiaButton>
         </div>
       </div>
     </div>
@@ -351,8 +354,8 @@ export function AutomationPanel({
       <span>{backgroundState === "disabled"
         ? "后台运行未开启。关闭主窗口会停止本机定时任务；需要继续运行时，请最小化窗口或开启后台运行。"
         : "暂时无法确认后台运行设置。为确保定时任务可以运行，请保持 EchoPilot 开启。"}</span>
-      {onOpenSettings && <button type="button" className="atm-text-button" onClick={() => onOpenSettings("general")}>后台运行设置</button>}
-      {backgroundState === "unavailable" && <button type="button" className="atm-text-button" onClick={() => setBackgroundRevision((value) => value + 1)}>重试读取</button>}
+      {onOpenSettings && <InlineButton type="button" className="atm-text-button" onClick={() => onOpenSettings("general")}>后台运行设置</InlineButton>}
+      {backgroundState === "unavailable" && <InlineButton type="button" className="atm-text-button" onClick={() => setBackgroundRevision((value) => value + 1)}>重试读取</InlineButton>}
     </div>
   ) : null;
   useLayoutEffect(() => {
@@ -1275,7 +1278,7 @@ export function AutomationPanel({
                   <span>
                     原自动化任务已被移除，编辑内容仍保留。可转为新任务草稿，检查后再保存。
                   </span>
-                  <button
+                  <InlineButton
                     type="button"
                     className="atm-toolbar-btn"
                     disabled={saving}
@@ -1284,7 +1287,7 @@ export function AutomationPanel({
                     }
                   >
                     转为新任务草稿
-                  </button>
+                  </InlineButton>
                 </div>
               )}
             {(referencesLoading || referenceErrorEntries.length > 0) && (
@@ -1298,14 +1301,14 @@ export function AutomationPanel({
                     : "正在加载工作空间、模型与运行时能力…"}
                 </span>
                 {referenceErrorEntries.length > 0 && (
-                  <button
+                  <InlineButton
                     type="button"
                     className="atm-toolbar-btn"
                     onClick={() => void loadReferenceCatalogs()}
                     disabled={referencesLoading}
                   >
                     {referencesLoading ? "重试中…" : "重试"}
-                  </button>
+                  </InlineButton>
                 )}
               </div>
             )}
@@ -1430,13 +1433,13 @@ export function AutomationPanel({
         {snapshotError && (
           <div className="atm-background-notice" role="alert">
             刷新失败：{snapshotError}
-            <button
+            <InlineButton
               type="button"
               className="atm-toolbar-btn"
               onClick={() => void refresh()}
             >
               重试
-            </button>
+            </InlineButton>
           </div>
         )}
         {draft && (
@@ -1446,21 +1449,21 @@ export function AutomationPanel({
             aria-label="保留的自动化草稿"
           >
             <span>已保留“{draft.name || "未命名任务"}”的未保存草稿。</span>
-            <button
+            <InlineButton
               type="button"
               className="atm-toolbar-btn"
               onClick={() => useAutomationEditorStore.getState().resume()}
             >
               继续编辑
-            </button>
-            <button
+            </InlineButton>
+            <InlineButton
               type="button"
               className="atm-toolbar-btn"
               onClick={requestEditorClose}
               disabled={saving}
             >
               舍弃草稿
-            </button>
+            </InlineButton>
           </div>
         )}
         {unsavedDialog}
@@ -1495,13 +1498,13 @@ export function AutomationPanel({
               <span className="atm-detail-status-icon">
                 <AlarmClockIcon className="atm-task-status-icon atm-task-status-icon--scheduled" />
               </span>
-              <button
+              <InlineButton
                 type="button"
                 className="atm-detail-breadcrumb-link"
                 onClick={() => setShowTemplatePage(false)}
               >
                 {SIDEBAR_MENU_ITEMS.automation.label}
-              </button>
+              </InlineButton>
               <span className="atm-detail-breadcrumb-sep">/</span>
               <span className="atm-detail-breadcrumb-current">从模板添加</span>
             </div>
@@ -1520,7 +1523,7 @@ export function AutomationPanel({
           <div className="atm-toolbar-left">
             {isBatchMode ? (
               <div className="atm-batch-info">
-                <button
+                <InlineButton
                   type="button"
                   className="atm-batch-action"
                   onClick={() => {
@@ -1536,15 +1539,15 @@ export function AutomationPanel({
                   filteredTasks.every((task) => selectedIds.has(task.id))
                     ? "取消"
                     : "全选"}
-                </button>
-                <button
+                </InlineButton>
+                <InlineButton
                   type="button"
                   className="atm-batch-action atm-batch-delete"
                   disabled={selectedIds.size === 0}
                   onClick={handleBatchDelete}
                 >
                   删除
-                </button>
+                </InlineButton>
                 <span className="atm-batch-count">
                   已选择
                   <span className="atm-batch-count-num">
@@ -1567,18 +1570,18 @@ export function AutomationPanel({
           </div>
           <div className="atm-toolbar-right">
             {isBatchMode ? (
-              <button
+              <InlineButton
                 type="button"
                 className="atm-toolbar-btn"
                 onClick={handleToggleBatchMode}
               >
                 退出管理
-              </button>
+              </InlineButton>
             ) : isToolbarRightHidden ? null : (
               <>
                 {activeTab === "records" && (
                   <div className="atm-filter-wrap" ref={filterRef}>
-                    <button
+                    <InlineButton
                       type="button"
                       aria-label="筛选运行记录"
                       className={`atm-filter-btn${filterStatus !== "all" ? " atm-filter-btn--active" : ""}`}
@@ -1598,11 +1601,11 @@ export function AutomationPanel({
                       {filterStatus !== "all" && (
                         <span className="atm-filter-dot" />
                       )}
-                    </button>
+                    </InlineButton>
                     {filterOpen && (
                       <div className="atm-filter-menu atm-filter-menu--right">
                         {RECORD_FILTERS.map((f) => (
-                          <button
+                          <InlineButton
                             key={f.key}
                             type="button"
                             className={`atm-chip-option${filterStatus === f.key ? " active" : ""}`}
@@ -1617,7 +1620,7 @@ export function AutomationPanel({
                               )}
                             </span>
                             <span>{f.label}</span>
-                          </button>
+                          </InlineButton>
                         ))}
                       </div>
                     )}
@@ -1625,7 +1628,7 @@ export function AutomationPanel({
                 )}
                 <div className="atm-search-input">
                   <SearchIcon size="sm" className="atm-search-input-icon" />
-                  <input
+                  <Input embedded
                     type="text"
                     aria-label={
                       activeTab === "tasks" ? "搜索定时任务" : "搜索运行记录"
@@ -1639,22 +1642,22 @@ export function AutomationPanel({
                 </div>
                 {activeTab === "tasks" && (
                   <>
-                    <button
+                    <InlineButton
                       type="button"
                       className="atm-toolbar-btn"
                       onClick={handleToggleBatchMode}
                     >
                       <AtmBatchManageIcon />
                       <span>批量管理</span>
-                    </button>
-                    <button
+                    </InlineButton>
+                    <InlineButton
                         type="button"
                         className="atm-toolbar-btn"
                         onClick={() => setShowTemplatePage(true)}
                       >
                         <AtmAddFromTemplateIcon />
                         <span>从模板添加</span>
-                    </button>
+                    </InlineButton>
                   </>
                 )}
               </>
@@ -1666,14 +1669,14 @@ export function AutomationPanel({
       {snapshot && snapshotError && (
         <div className="atm-background-notice" role="alert">
           <span>刷新自动化数据失败：{snapshotError}。已保留上次数据。</span>
-          <button
+          <InlineButton
             type="button"
             className="atm-toolbar-btn"
             onClick={() => void refresh()}
             disabled={loading}
           >
             {loading ? "重试中…" : "重试"}
-          </button>
+          </InlineButton>
         </div>
       )}
       {draft && (
@@ -1690,21 +1693,21 @@ export function AutomationPanel({
               : `已保留“${draft.name || "未命名自动化"}”的${automationEditorDirty(editor) ? "未保存草稿" : "编辑页面"}。`}
           </span>
           <div className="atm-draft-notice__actions">
-            <button
+            <InlineButton
               type="button"
               className="atm-toolbar-btn"
               onClick={() => useAutomationEditorStore.getState().resume()}
             >
               继续编辑
-            </button>
-            <button
+            </InlineButton>
+            <InlineButton
               type="button"
               className="atm-toolbar-btn"
               onClick={requestEditorClose}
               disabled={saving}
             >
               {automationEditorDirty(editor) ? "舍弃草稿" : "关闭编辑"}
-            </button>
+            </InlineButton>
           </div>
         </div>
       )}
@@ -1715,21 +1718,21 @@ export function AutomationPanel({
             {automationById.get(focusedAutomationId)?.name ?? "关联自动化"}
             ”的运行记录
           </span>
-          <button
+          <InlineButton
             type="button"
             className="atm-toolbar-btn"
             onClick={() => setFocusedAutomationId(null)}
           >
             清除任务筛选
-          </button>
+          </InlineButton>
         </div>
       )}
       {activeTab === "records" && filterStatus === "unread" && (
         <div className="atm-background-notice">
           <span ref={unreadHeading} tabIndex={-1}>未读运行结果</span>
-          <button type="button" className="atm-toolbar-btn" onClick={() => setFilterStatus("all")}>
+          <InlineButton type="button" className="atm-toolbar-btn" onClick={() => setFilterStatus("all")}>
             {focusedAutomationId ? "清除未读筛选" : "查看全部记录"}
-          </button>
+          </InlineButton>
         </div>
       )}
 
@@ -1746,13 +1749,13 @@ export function AutomationPanel({
               自动化数据加载失败：{snapshotError}
             </div>
             <div className="atm-empty-state-actions">
-              <button
+              <InlineButton
                 type="button"
                 className="atm-empty-action-btn"
                 onClick={() => void refresh()}
               >
                 重试
-              </button>
+              </InlineButton>
             </div>
           </div>
         </div>
@@ -1795,7 +1798,7 @@ export function AutomationPanel({
                   ["ended", "已结束"],
                 ] as const
               ).map(([key, label]) => (
-                <button
+                <InlineButton
                   type="button"
                   key={key}
                   className="atm-task-filter"
@@ -1805,7 +1808,7 @@ export function AutomationPanel({
                 >
                   {label}
                   <span>{taskCounts[key]}</span>
-                </button>
+                </InlineButton>
               ))}
             </div>
             {filteredTasks.length > 0 && <ResourceList collectionKey="automations" layout="grid" className="atm-task-cards" defaultView="list" aria-label="定时任务列表">
@@ -1843,7 +1846,7 @@ export function AutomationPanel({
       ) : filterStatus === "unread" && unreadError ? (
         <div className="atm-panel-empty" role="alert">
           <p>读取未读结果失败：{unreadError}</p>
-          <button type="button" className="atm-toolbar-btn" onClick={() => void refreshResultNotifications()}>重试</button>
+          <InlineButton type="button" className="atm-toolbar-btn" onClick={() => void refreshResultNotifications()}>重试</InlineButton>
         </div>
       ) : filterStatus === "unread" && !unreadResults ? (
         <div className="atm-panel-empty" role="status">正在读取未读结果…</div>
@@ -1866,7 +1869,7 @@ export function AutomationPanel({
             const isCollapsed = collapsedGroups.has(group.label);
             return (
               <div className="atm-records-group" key={group.label}>
-                <button
+                <InlineButton
                   type="button"
                   className="atm-records-group-label"
                   aria-expanded={!isCollapsed}
@@ -1885,7 +1888,7 @@ export function AutomationPanel({
                     height={14}
                     className={`atm-records-group-chevron${isCollapsed ? " atm-records-group-chevron--collapsed" : ""}`}
                   />
-                </button>
+                </InlineButton>
                 {!isCollapsed &&
                   group.items.map((item) => (
                     <InboxRow
@@ -1905,7 +1908,7 @@ export function AutomationPanel({
           })}
           {archivedRecords.length > 0 && (
             <div className="atm-records-group atm-records-group--archived">
-              <button
+              <InlineButton
                 type="button"
                 className="atm-records-group-label"
                 aria-expanded={archivedGroupOpen}
@@ -1917,7 +1920,7 @@ export function AutomationPanel({
                   height={14}
                   className={`atm-records-group-chevron${archivedGroupOpen ? "" : " atm-records-group-chevron--collapsed"}`}
                 />
-              </button>
+              </InlineButton>
               {archivedGroupOpen &&
                 archivedRecords.map((item) => (
                   <InboxRow
@@ -2040,7 +2043,7 @@ function InboxRow({
         {!isUnfinished && !item.publicationPending && (
           <div className="atm-row-hover-actions">
             {!archived && item.status === "failed" && (
-              <button
+              <InlineButton
                 type="button"
                 className="atm-row-action-btn"
                 title={retrying ? "正在重新运行" : "使用当前任务配置重新运行"}
@@ -2052,10 +2055,10 @@ function InboxRow({
                 }}
               >
                 <PlayIcon width={14} height={14} />
-              </button>
+              </InlineButton>
             )}
             {!archived && (
-              <button
+              <InlineButton
                 type="button"
                 className="atm-row-archive-btn"
                 title="归档"
@@ -2065,9 +2068,9 @@ function InboxRow({
                 }}
               >
                 <ArchiveIcon width={14} height={14} />
-              </button>
+              </InlineButton>
             )}
-            <button
+            <InlineButton
               type="button"
               className="atm-row-delete-btn"
               title="删除"
@@ -2077,7 +2080,7 @@ function InboxRow({
               }}
             >
               <DeleteIcon width={14} height={14} />
-            </button>
+            </InlineButton>
           </div>
         )}
       </div>

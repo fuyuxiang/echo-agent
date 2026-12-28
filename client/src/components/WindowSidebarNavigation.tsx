@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { SidebarToggleIcon } from "@/foundation/components/Icon/icons";
 import { shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
 
@@ -13,7 +14,7 @@ export function WindowSidebarNavigation({ collapsed, onToggle }: {
     <>
     <div className="window-native-drag-region" data-tauri-drag-region aria-hidden="true" />
     <div className="window-sidebar-navigation" role="group" aria-label="侧边栏工具">
-      <button
+      <InlineButton
         type="button"
         className="main-topbar__btn window-sidebar-toggle"
         aria-label={label}
@@ -23,7 +24,7 @@ export function WindowSidebarNavigation({ collapsed, onToggle }: {
         onClick={onToggle}
       >
         <SidebarToggleIcon size="md" />
-      </button>
+      </InlineButton>
       <span className="sidebar__logo window-sidebar-brand" hidden={collapsed} data-tauri-drag-region>
         Echo<span>Pilot</span>
       </span>

@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import type { ProjectMeta, ProjectConversation } from "@/stores/projects-store";
 import { canEditTeamProject } from "@/lib/team-project-client";
 import { sharedProjectId } from "@/lib/project-sharing";
@@ -34,6 +35,6 @@ function VersionCheck({ project, memory, onNew }: Pick<Props, "project" | "onNew
   if (!changed) return null;
   return <div className="conversation-continuation-feedback" role="status">
     <span>这次任务引用的项目决定已变更或失效。继续对话不会自动套用新的要求。</span>
-    <button type="button" onClick={onNew}>按新要求开始会话</button>
+    <InlineButton type="button" onClick={onNew}>按新要求开始会话</InlineButton>
   </div>;
 }

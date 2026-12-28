@@ -28,13 +28,14 @@ describe("context disclosure", () => {
     expect(screen.getByRole("dialog")).toHaveTextContent("上下文用量");
     expect(agentSessionInfo).toHaveBeenCalledWith("side-chat");
   });
-  it("无快照时仍可按需检查输入估算，明确非计费结果", () => {
+  it("无快照时仍可按需检查输入估算，明确非计费结果", async () => {
     render(<ContextUsagePill estimate={estimateSendCost("检查任务交付")} />);
     const trigger = screen.getByRole("button", {name:"上下文与用量详情"});
     fireEvent.click(trigger);
     expect(screen.getByRole("dialog",{name:"上下文详情"})).toHaveTextContent("仅为本地估算，非计费结果");
     fireEvent.keyDown(document,{key:"Escape"});
-    expect(screen.queryByRole("dialog")).toBeNull(); expect(trigger).toHaveFocus();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
   it("正常容量也显示进度环，达到阈值时额外显示占用数字", async () => {
     vi.mocked(agentSessionInfo).mockResolvedValue(snapshot(30) as never);
@@ -80,7 +81,7 @@ describe("context disclosure", () => {
     expect(occupiedWidth).toBeCloseTo(30, 8);
     fireEvent.click(screen.getByRole("button", { name: "关闭上下文用量" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => expect(trigger).toHaveFocus());
   });
   it("迟到的旧会话快照不会覆盖新会话", async () => {
     let resolveA!: (value: never) => void;

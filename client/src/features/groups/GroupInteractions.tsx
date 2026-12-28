@@ -1,3 +1,4 @@
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useRef, useState } from "react";
 import { PermissionInlineCard } from "@/components/PermissionDialog";
 import { QuestionInlineCard } from "@/components/QuestionInlineCard";
@@ -45,10 +46,10 @@ export function GroupInteractions({ member, session, onToast }: { member: string
       <h3>执行方案</h3>
       <pre>{plan.planContent}</pre>
       {decision?.error && <p className="groups-error" role="alert">{decision.error}</p>}
-      <button type="button" className="btn btn--ghost" disabled={decision?.pending}
-        onClick={() => void resolvePlan(plan.requestId, "approved")}>批准方案</button>
-      <button type="button" className="btn btn--ghost" disabled={decision?.pending}
-        onClick={() => void resolvePlan(plan.requestId, "cancelled")}>退回方案</button>
+      <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={decision?.pending}
+        onClick={() => void resolvePlan(plan.requestId, "approved")}>批准方案</MaiaButton>
+      <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={decision?.pending}
+        onClick={() => void resolvePlan(plan.requestId, "cancelled")}>退回方案</MaiaButton>
     </div>}
   </section>;
 }

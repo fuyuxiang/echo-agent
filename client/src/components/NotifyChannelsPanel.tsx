@@ -1,3 +1,6 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Select } from "@/components/Select";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
@@ -114,15 +117,12 @@ export function NotificationPreferencesPanel({ onToast }: { onToast?: (msg: stri
           <span className="settings-row__description">任务结束或需要确认时提醒你。关闭后仍可查看通知记录。</span>
           <span className="settings-preference-state" aria-live="polite">{savingDesktop ? "正在保存…" : desktopLoading ? "正在读取状态…" : desktopError ? "读取失败，请重试" : desktop?.source === "policy" ? "组织策略已限制桌面通知" : desktop?.enabled ? desktop.source === "default" ? "已开启 · 默认设置" : "已开启" : "已关闭"}</span>
         </div>
-        <label className="sk-toggle">
-          <input type="checkbox" role="switch" aria-label="桌面通知" checked={desktop?.enabled ?? false}
-            onChange={() => void toggleDesktop()} disabled={desktopLoading || !!desktopError || savingDesktop || !desktop || desktop.source === "policy"} />
-          <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
-        </label>
+        <Switch className="sk-toggle" aria-label="桌面通知" checked={desktop?.enabled ?? false}
+            onCheckedChange={() => void toggleDesktop()} disabled={desktopLoading || !!desktopError || savingDesktop || !desktop || desktop.source === "policy"} />
       </div>
       {desktopError && <div className="panel-inline-error" role="alert">
         <span>桌面提醒状态不可用：{desktopError}</span>
-        <button type="button" className="settings-btn" onClick={() => void loadDesktop()} disabled={desktopLoading}>重试读取桌面提醒</button>
+        <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => void loadDesktop()} disabled={desktopLoading}>重试读取桌面提醒</MaiaButton>
       </div>}
       {feedback && <p className={`settings-msg${feedback.error ? " settings-msg--warn" : ""}`} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
       {desktop?.policyError && <p className="settings-msg settings-msg--warn">{desktop.policyError}</p>}
@@ -131,17 +131,14 @@ export function NotificationPreferencesPanel({ onToast }: { onToast?: (msg: stri
           <span className="settings-row__name">在通知中显示任务标题</span>
           <span className="settings-row__description">关闭后，新通知会隐藏任务标题，点击通知仍可打开任务。</span>
         </div>
-        <label className="sk-toggle">
-          <input type="checkbox" role="switch" aria-label="在通知中显示任务标题" checked={showTaskTitle}
+        <Switch className="sk-toggle" aria-label="在通知中显示任务标题" checked={showTaskTitle}
             disabled={previewLoading || previewSaving || Boolean(previewError)}
-            onChange={(event) => void savePreview(event.target.checked)} />
-          <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
-        </label>
+            onCheckedChange={checked => void savePreview(checked)} />
       </div>
       {previewSaving && <p className="settings-hint" role="status">正在保存通知内容…</p>}
       {previewError && <p className="settings-msg settings-msg--warn" role="alert">
         {previewError.operation === "save" ? "无法保存通知内容设置" : "无法读取通知内容设置"}：{previewError.text}
-        <button type="button" className="settings-btn" onClick={() => setPreviewReload((value) => value + 1)}>重试读取通知内容</button>
+        <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => setPreviewReload((value) => value + 1)}>重试读取通知内容</MaiaButton>
       </p>}
     </SettingsGroup>
   );
@@ -312,18 +309,18 @@ export function ExternalNotificationChannels({ onToast }: { onToast?: (msg: stri
       desc="管理用于任务通知的 Slack、Discord 和 Webhook 渠道。"
       meta={<div className="notify-panel__channel-actions">
         {!loadError && <span role={loading ? "status" : undefined}>{loading ? "正在读取…" : customChannels.length ? `${customChannels.length} 个已配置` : "未配置"}</span>}
-        {!editorOpen && <button type="button" className="settings-btn" ref={addButton} data-settings-focus onClick={event => {
+        {!editorOpen && <MaiaButton variant="secondary" type="button" className="settings-btn" ref={addButton} data-settings-focus onClick={event => {
           editorTrigger.current = event.currentTarget;
           cancelEdit();
           setEditorOpen(true);
-        }} disabled={loading || !!loadError || mutating !== null}><Plus size={14} />添加渠道</button>}
+        }} disabled={loading || !!loadError || mutating !== null}><Plus size={14} />添加渠道</MaiaButton>}
       </div>}>
       {loadError && (
         <div className="panel-inline-error" role="alert">
           <span>通知渠道加载失败：{loadError}</span>
-          <button type="button" className="settings-btn" onClick={() => void load()} disabled={loading}>
+          <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => void load()} disabled={loading}>
             {loading ? "重试中…" : "重试"}
-          </button>
+          </MaiaButton>
         </div>
       )}
 
@@ -337,20 +334,20 @@ export function ExternalNotificationChannels({ onToast }: { onToast?: (msg: stri
               </div>
               <div className="notify-panel__row-actions">
                 {ch.kind !== "email" && <>
-                  <button type="button" className="settings-btn settings-btn--compact notify-panel__btn" role="switch" aria-checked={ch.enabled} onClick={() => void toggle(ch.id)} title={ch.enabled ? "禁用" : "启用"} aria-label={`${ch.enabled ? "禁用" : "启用"} ${ch.label}`} disabled={loading || mutating !== null || !!loadError}>
+                  <MaiaButton variant="secondary" size="sm" type="button" className="settings-btn settings-btn--compact notify-panel__btn" role="switch" aria-checked={ch.enabled} onClick={() => void toggle(ch.id)} title={ch.enabled ? "禁用" : "启用"} aria-label={`${ch.enabled ? "禁用" : "启用"} ${ch.label}`} disabled={loading || mutating !== null || !!loadError}>
                     {ch.enabled ? "已开启" : "已关闭"}
-                  </button>
-                  <button type="button" className="settings-btn settings-btn--compact notify-panel__btn" onClick={event => {
+                  </MaiaButton>
+                  <MaiaButton variant="secondary" size="sm" type="button" className="settings-btn settings-btn--compact notify-panel__btn" onClick={event => {
                     const trigger = event.currentTarget;
                     discardEditor(() => edit(ch, trigger));
-                  }} disabled={loading || mutating !== null || !!loadError}>编辑</button>
-                  <button type="button" className="settings-btn settings-btn--compact notify-panel__btn" onClick={() => void testSend(ch.id)} disabled={!ch.enabled || mutating !== null || !!loadError} title="测试发送">
+                  }} disabled={loading || mutating !== null || !!loadError}>编辑</MaiaButton>
+                  <MaiaButton variant="secondary" size="sm" type="button" className="settings-btn settings-btn--compact notify-panel__btn" onClick={() => void testSend(ch.id)} disabled={!ch.enabled || mutating !== null || !!loadError} title="测试发送">
                     测试
-                  </button>
+                  </MaiaButton>
                 </>}
-                <button type="button" className="settings-btn settings-btn--compact settings-btn--danger notify-panel__btn" onClick={() => remove(ch)} title="移除" aria-label={`移除 ${ch.label}`} disabled={mutating !== null}>
+                <MaiaButton variant="destructive" size="sm" type="button" className="settings-btn settings-btn--compact settings-btn--danger notify-panel__btn" onClick={() => remove(ch)} title="移除" aria-label={`移除 ${ch.label}`} disabled={mutating !== null}>
                   移除
-                </button>
+                </MaiaButton>
               </div>
             </li>
           ))}
@@ -366,7 +363,7 @@ export function ExternalNotificationChannels({ onToast }: { onToast?: (msg: stri
               <option key={kind} value={kind}>{KIND_LABELS[kind]}</option>
             ))}
           </Select></label>
-          <label className="notify-panel__field">显示名（可选）<input
+          <label className="notify-panel__field">显示名（可选）<Input
             className="form-control"
             type="text"
             autoFocus={Boolean(editingId)}
@@ -376,7 +373,7 @@ export function ExternalNotificationChannels({ onToast }: { onToast?: (msg: stri
             disabled={mutating !== null || loading || Boolean(loadError)}
             onChange={(e) => setNewLabel(e.target.value)}
           /></label>
-          {newKind !== "desktop" && <label className="notify-panel__field notify-panel__field--endpoint">{editingId ? "替换 Webhook URL" : "Webhook URL"}<input
+          {newKind !== "desktop" && <label className="notify-panel__field notify-panel__field--endpoint">{editingId ? "替换 Webhook URL" : "Webhook URL"}<Input
             className="form-control"
             type="url"
             autoComplete="off"
@@ -389,10 +386,10 @@ export function ExternalNotificationChannels({ onToast }: { onToast?: (msg: stri
             disabled={mutating !== null || loading || Boolean(loadError)}
           /></label>}
           <div className="notify-panel__form-actions">
-            <button type="button" className="form-button" onClick={() => discardEditor(cancelEdit)} disabled={mutating !== null}>取消</button>
-            <button type="submit" className="form-button form-button--primary" disabled={mutating !== null || loading || Boolean(loadError) || (!editingId && newKind !== "desktop" && !newEndpoint.trim())}>
+            <MaiaButton variant="secondary" type="button" className="form-button" onClick={() => discardEditor(cancelEdit)} disabled={mutating !== null}>取消</MaiaButton>
+            <MaiaButton variant="default" type="submit" className="form-button form-button--primary" disabled={mutating !== null || loading || Boolean(loadError) || (!editingId && newKind !== "desktop" && !newEndpoint.trim())}>
               {mutating === "save" ? "保存中…" : editingId ? "保存修改" : "+ 添加"}
-            </button>
+            </MaiaButton>
           </div>
         </div>
       </form>}

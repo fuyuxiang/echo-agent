@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useCallback,
   useRef,
   useSyncExternalStore,
   type RefObject,
@@ -55,6 +56,19 @@ export function useModalPresence(): boolean {
     () => modalStack.length > 0,
     () => false,
   );
+}
+
+/** Let legacy parents yield to Base UI. The popup alone owns focus and Escape. */
+export function useModalRegistration() {
+  const previous = useRef<HTMLElement | null>(null);
+  return useCallback((element: HTMLElement | null) => {
+    const length = modalStack.length;
+    const index = previous.current ? modalStack.lastIndexOf(previous.current) : -1;
+    if (index >= 0) modalStack.splice(index, 1);
+    if (element) modalStack.push(element);
+    previous.current = element;
+    emitModalPresenceChange(length);
+  }, []);
 }
 
 function focusableElements(container: HTMLElement): HTMLElement[] {

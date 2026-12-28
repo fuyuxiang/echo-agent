@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
@@ -84,13 +86,13 @@ function ProjectQuestions({ open, projectId, draftKey, workspace, onClose }: {
   const connecting = !workspace.snapshot && workspace.loading;
   return createPortal(<div className="modal-overlay" onClick={onClose}>
     <div ref={focus} className="create-colleague-dialog project-questions-dialog" role="dialog" aria-modal="true" aria-label="问项目" tabIndex={-1} onClick={e => e.stopPropagation()}>
-      <div className="create-colleague-header"><h3>问项目</h3><button type="button" className="create-colleague-close" aria-label="关闭项目问答" onClick={onClose}><X size={18} /></button></div>
+      <div className="create-colleague-header"><h3>问项目</h3><InlineButton type="button" className="create-colleague-close" aria-label="关闭项目问答" onClick={onClose}><X size={18} /></InlineButton></div>
       <div className="create-colleague-body project-questions-body">
         <p className="project-workspace-hint">查询共享资料、任务进展与已确认的决定。查看者也可提问，查询不会创建执行任务。</p>
-        <button type="button" className="pd-btn" disabled={busy || !workspace.snapshot} onClick={() => void ask(BRIEFING)}>新成员快速了解项目</button>
+        <InlineButton type="button" className="pd-btn" disabled={busy || !workspace.snapshot} onClick={() => void ask(BRIEFING)}>新成员快速了解项目</InlineButton>
         <form onSubmit={e => { e.preventDefault(); if (question.trim()) void ask(question.trim()); }}>
-          <label className="project-settings-field">项目问题<textarea rows={3} maxLength={8000} value={question} disabled={busy} placeholder="项目做到哪里了？为什么采用当前方案？" onChange={e => useSessionsStore.getState().setDraft(draftKey, e.target.value)} data-modal-initial-focus /></label>
-          <button type="submit" className="pd-btn pd-btn--primary" disabled={busy || !workspace.snapshot || !question.trim()}>查询项目</button>
+          <label className="project-settings-field">项目问题<Textarea embedded rows={3} maxLength={8000} value={question} disabled={busy} placeholder="项目做到哪里了？为什么采用当前方案？" onChange={e => useSessionsStore.getState().setDraft(draftKey, e.target.value)} data-modal-initial-focus /></label>
+          <InlineButton type="submit" className="pd-btn pd-btn--primary" disabled={busy || !workspace.snapshot || !question.trim()}>查询项目</InlineButton>
         </form>
         {busy && <p role="status">正在核对项目依据…</p>}
         {notice && <p role="status">{notice}</p>}
@@ -100,7 +102,7 @@ function ProjectQuestions({ open, projectId, draftKey, workspace, onClose }: {
           <p className="project-workspace-hint">依据共享项目版本 {visibleAnswer.projectRevision} · {visibleAnswer.verification === "supported" ? "经来源核验" : "来源摘录，尚未形成完整回答"}</p>
           <Markdown complete>{visibleAnswer.answer}</Markdown>
           {(visibleAnswer.insufficient || visibleAnswer.gaps.length > 0) && <div className="project-question-gaps"><strong>当前依据仍有不足</strong>{visibleAnswer.gaps.length > 0 && <ul>{visibleAnswer.gaps.map((gap, i) => <li key={i}>{gap}</li>)}</ul>}</div>}
-          {!!visibleAnswer.citations.length && <div className="project-question-sources" aria-label="回答来源">{visibleAnswer.citations.map(c => <button type="button" className="pd-btn" key={c.id} disabled={busy} onClick={() => void openCitation(c)}>{c.id} · {c.title}</button>)}</div>}
+          {!!visibleAnswer.citations.length && <div className="project-question-sources" aria-label="回答来源">{visibleAnswer.citations.map(c => <InlineButton type="button" className="pd-btn" key={c.id} disabled={busy} onClick={() => void openCitation(c)}>{c.id} · {c.title}</InlineButton>)}</div>}
           {preview && <section aria-label="项目来源原文" className="project-question-source"><h4>{preview.title}</h4><Markdown complete>{preview.text}</Markdown></section>}
         </article>}
       </div>

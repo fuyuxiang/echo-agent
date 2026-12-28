@@ -101,6 +101,13 @@ describe("AppDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "添加专家" }));
     const expert = screen.getByRole("combobox", { name: "专家" });
     expect(expert).toHaveValue("");
+    await waitFor(() => expect(expert).toHaveFocus());
+    fireEvent.click(expert);
+    expect(screen.getByRole("listbox", { name: /专家/ })).toBeVisible();
+    fireEvent.keyDown(expert, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "添加项目专家" })).toBeVisible();
+    expect(expert).toHaveFocus();
     fireEvent.click(expert);
     const choices = screen.getByRole("listbox", { name: /专家/ });
     fireEvent.click(within(choices).getByRole("option", { name: "验收专家" }));
@@ -127,14 +134,15 @@ describe("AppDialog", () => {
     render(<PromptHarness action={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "打开输入" }));
     const input = screen.getByRole("textbox", { name: /文件名/ });
+    await waitFor(() => expect(input).toHaveFocus());
     fireEvent.change(input, { target: { value: "draft.md" } });
     fireEvent.keyDown(input, { key: "Escape", isComposing: true });
     expect(screen.queryByRole("alertdialog")).toBeNull();
     fireEvent.keyDown(input, { key: "Escape" });
-    expect(screen.getByRole("button", { name: "继续编辑" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "继续编辑" })).toHaveFocus());
     fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
     expect(input).toHaveValue("draft.md");
-    expect(input).toHaveFocus();
+    await waitFor(() => expect(input).toHaveFocus());
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     const discard = screen.getByRole("alertdialog", { name: "舍弃未保存的修改？" });
     expect(discard).toHaveAccessibleDescription("关闭后将丢失本次修改。");
@@ -153,7 +161,7 @@ describe("AppDialog", () => {
     await waitFor(() => expect(screen.getByText("已确认")).toBeInTheDocument());
   });
 
-  it("危险确认默认聚焦取消，Escape 取消并恢复触发器焦点", () => {
+  it("危险确认默认聚焦取消，Escape 取消并恢复触发器焦点", async () => {
     const action = vi.fn();
     render(<ConfirmHarness action={action} />);
     const opener = screen.getByRole("button", { name: "打开确认" });
@@ -161,11 +169,11 @@ describe("AppDialog", () => {
     fireEvent.click(opener);
 
     const modal = screen.getByRole("alertdialog", { name: "删除记录？" });
-    expect(within(modal).getByRole("button", { name: "取消" })).toHaveFocus();
+    await waitFor(() => expect(within(modal).getByRole("button", { name: "取消" })).toHaveFocus());
     fireEvent.keyDown(document, { key: "Escape" });
 
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(opener).toHaveFocus();
+    await waitFor(() => expect(opener).toHaveFocus());
     expect(action).not.toHaveBeenCalled();
   });
 
@@ -209,7 +217,7 @@ describe("AppDialog", () => {
     render(<PromptHarness action={action} />);
     fireEvent.click(screen.getByRole("button", { name: "打开输入" }));
     const name = screen.getByRole("textbox", { name: /文件名/ });
-    expect(name).toHaveFocus();
+    await waitFor(() => expect(name).toHaveFocus());
     fireEvent.keyDown(name, { key: "Enter" });
     expect(screen.getByRole("alert")).toHaveTextContent("请填写“文件名”");
     fireEvent.change(name, { target: { value: "bad/name" } });

@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   automationClearBrowserData, automationDisconnectBrowser, automationPairBrowser, automationSetPrivateNetwork,
@@ -115,7 +117,7 @@ export function BrowserTaskControls({
 
   return <section className="browser-preview__task-controls" aria-label="当前任务的浏览器" hidden={!expanded && !approvals.length}>
     <div hidden={!expanded}>
-      {automation.error ? <p role="alert">{automation.error} <button type="button" onClick={automation.reconnect}>重新读取</button></p>
+      {automation.error ? <p role="alert">{automation.error} <InlineButton type="button" onClick={automation.reconnect}>重新读取</InlineButton></p>
         : !status ? <p role="status">正在读取浏览器状态…</p> : <>
           <p role="status">{status.extensionConnected ? "已连接所选浏览器标签页"
             : extensionSource ? pairing && !pairing.expired ? "等待扩展连接" : "浏览器尚未连接，可重新连接或使用任务浏览器"
@@ -123,29 +125,29 @@ export function BrowserTaskControls({
           <p>扩展连接已登录的 Chrome 或 Edge 标签，并沿用原浏览器的网络权限。</p>
           {taskWorking && <p>请先停止任务再切换浏览器或清除任务数据。</p>}
           <div className="browser-preview__status-actions">
-            <button type="button" disabled={busy || taskWorking} onClick={() => void pairBrowser()}>
+            <InlineButton type="button" disabled={busy || taskWorking} onClick={() => void pairBrowser()}>
               {extensionSource ? "重新生成连接地址" : "连接已登录浏览器"}
-            </button>
-            {status.extensionConnected && <button type="button" disabled={busy || taskWorking}
+            </InlineButton>
+            {status.extensionConnected && <InlineButton type="button" disabled={busy || taskWorking}
               onClick={() => void updateBrowser(async () => {
                 await automationDisconnectBrowser(sessionId);
                 return automationStatus(sessionId);
-              }, "浏览器连接已断开。")}>断开浏览器连接</button>}
-            {canUsePanel && browserSource !== "panel" && <button type="button" disabled={busy || taskWorking}
-              onClick={() => void useTaskBrowser("panel")}>使用会话内置浏览器</button>}
-            {canUseIsolated && browserSource !== "isolated" && <button type="button" disabled={busy || taskWorking}
-              onClick={() => void useTaskBrowser("isolated")}>使用任务独立浏览器</button>}
+              }, "浏览器连接已断开。")}>断开浏览器连接</InlineButton>}
+            {canUsePanel && browserSource !== "panel" && <InlineButton type="button" disabled={busy || taskWorking}
+              onClick={() => void useTaskBrowser("panel")}>使用会话内置浏览器</InlineButton>}
+            {canUseIsolated && browserSource !== "isolated" && <InlineButton type="button" disabled={busy || taskWorking}
+              onClick={() => void useTaskBrowser("isolated")}>使用任务独立浏览器</InlineButton>}
             {(extensionSource || pairing) && !canUsePanel && !canUseIsolated
-              && <button type="button" disabled={busy || taskWorking} onClick={() => void useTaskBrowser()}>使用任务浏览器</button>}
+              && <InlineButton type="button" disabled={busy || taskWorking} onClick={() => void useTaskBrowser()}>使用任务浏览器</InlineButton>}
           </div>
           {pairing && !status.extensionConnected && <div className="browser-preview__pairing">
             <p>在 Chrome 或 Edge 的扩展管理页开启开发者模式，选择「加载已解压的扩展程序」，使用下方目录。</p>
             <code>{pairing.extensionPath}</code>
             {pairing.expired ? <p role="status">连接地址已过期，请重新生成连接地址，或使用任务浏览器。</p> : <>
               <p>在扩展中勾选允许访问的标签页，粘贴下方地址。地址五分钟内有效，仅用于当前任务。</p>
-              <input className="browser-preview__input" readOnly aria-label="浏览器连接地址" value={pairing.endpoint} onFocus={event => event.currentTarget.select()} />
+              <Input embedded className="browser-preview__input" readOnly aria-label="浏览器连接地址" value={pairing.endpoint} onFocus={event => event.currentTarget.select()} />
               <div className="browser-preview__status-actions">
-                <button type="button" disabled={busy} onClick={() => void copyEndpoint()}>复制连接地址</button>
+                <InlineButton type="button" disabled={busy} onClick={() => void copyEndpoint()}>复制连接地址</InlineButton>
               </div>
             </>}
           </div>}
@@ -162,8 +164,8 @@ export function BrowserTaskControls({
             {browserSource === "panel" && <p>关闭后会断开并关闭本机与内网页面。打开本地预览时也可以只授权指定端口。</p>}
           </div>
           <div className="browser-preview__status-actions">
-            <button type="button" disabled={busy || taskWorking || !status.browserHasData}
-              onClick={confirmClear}>清除任务浏览器数据</button>
+            <InlineButton type="button" disabled={busy || taskWorking || !status.browserHasData}
+              onClick={confirmClear}>清除任务浏览器数据</InlineButton>
           </div>
           {extensionSource && <p>扩展的登录、缓存和下载文件在原浏览器中管理。</p>}
         </>}

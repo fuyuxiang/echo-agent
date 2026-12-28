@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Progress } from "@/components/ui/progress";
 import { useState } from "react";
 import { ChevronRight, CircleAlert, CircleCheck, Clock, FileText, ListChecks, Plus, SquareCheck } from "lucide-react";
 import { formatMessageTime, useMessageDay } from "@/lib/message-time";
@@ -128,7 +130,7 @@ function ProgressGroup({ group, entries, onOpenTask, onCoordinate }: Pick<Props,
       const Icon = showFile ? FileText : group === "需要协调" ? CircleAlert
         : state === "completed" ? CircleCheck : state === "running" ? Clock : SquareCheck;
       return <div key={row.id} className="project-progress-item">
-        <button type="button" className="project-progress-row" onClick={() => onOpenTask(row.id)}>
+        <InlineButton type="button" className="project-progress-row" onClick={() => onOpenTask(row.id)}>
           <span aria-hidden="true" className="project-progress-avatar" data-state={state}>
             {showFile || !row.remote?.assigneeId ? <Icon size={18} /> : owner.slice(0, 1)}
           </span>
@@ -142,13 +144,13 @@ function ProgressGroup({ group, entries, onOpenTask, onCoordinate }: Pick<Props,
           </span>
           <span className="project-progress-label" data-state={state}>{myReview ? "待我验收" : status}</span>
           <ChevronRight size={15} aria-hidden="true" />
-        </button>
-        {group === "需要协调" && onCoordinate && <button type="button" className="pd-btn pd-btn--ghost"
-          aria-label={`在项目对话中协调「${title}」`} onClick={() => onCoordinate(row)}>在项目对话中协调</button>}
+        </InlineButton>
+        {group === "需要协调" && onCoordinate && <InlineButton type="button" className="pd-btn pd-btn--ghost"
+          aria-label={`在项目对话中协调「${title}」`} onClick={() => onCoordinate(row)}>在项目对话中协调</InlineButton>}
       </div>;
     })}
-    {entries.length > 3 && <button type="button" className="pd-btn pd-btn--ghost" aria-expanded={expanded}
-      onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : `展开其余 ${entries.length - 3} 项`}</button>}
+    {entries.length > 3 && <InlineButton type="button" className="pd-btn pd-btn--ghost" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : `展开其余 ${entries.length - 3} 项`}</InlineButton>}
   </section>;
 }
 
@@ -174,7 +176,7 @@ export function ProjectProgress(props: Props) {
         {!!items.length && <small>{accepted} / {items.length} 项已验收</small>}
       </div>
       {items.length ? <>
-        <progress aria-label="任务验收进度" max={items.length} value={accepted} />
+        <Progress aria-label="任务验收进度" max={items.length} value={accepted} />
         {summary && <p>{summary}。</p>}
       </> : <p>{sharedId ? "暂无共享任务。个人会话仅自己可见。" : "当前没有任务。"}</p>}
     </div>
@@ -182,10 +184,10 @@ export function ProjectProgress(props: Props) {
     {groups.map(group => <ProgressGroup key={group} group={group} entries={items.filter(item => item.group === group)}
       onOpenTask={onOpenTask} onCoordinate={sharedId && writable ? onCoordinate : undefined} />)}
     <div className="project-progress-actions">
-      {writable && onReport && !!items.length && <button type="button" className="pd-btn"
-        onClick={() => onReport(reportPrompt(items, day, snapshot?.name ?? project.name))}>用 Echo 整理周报</button>}
-      <button type="button" className="pd-btn pd-btn--ghost" onClick={onTasks}><ListChecks size={15} />全部任务</button>
-      {writable && onCreate && <button type="button" className="pd-btn pd-btn--ghost" onClick={onCreate}><Plus size={15} />{sharedId ? "发起团队任务" : "新建任务"}</button>}
+      {writable && onReport && !!items.length && <InlineButton type="button" className="pd-btn"
+        onClick={() => onReport(reportPrompt(items, day, snapshot?.name ?? project.name))}>用 Echo 整理周报</InlineButton>}
+      <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={onTasks}><ListChecks size={15} />全部任务</InlineButton>
+      {writable && onCreate && <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={onCreate}><Plus size={15} />{sharedId ? "发起团队任务" : "新建任务"}</InlineButton>}
     </div>
   </div>;
 }

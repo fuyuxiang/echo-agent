@@ -153,7 +153,7 @@ try {
       const progress = page.getByRole('dialog', { name: '项目进展', exact: true });
       const reviewTask = progress.getByRole('region', { name: '待验收' }).getByRole('button', { name: /^竞品分析与产品机会点/ });
       await reviewTask.waitFor();
-      assert.equal(await progress.getByRole('progressbar').getAttribute('value'), '0');
+      assert.equal(await progress.getByRole('progressbar').getAttribute('aria-valuenow'), '0');
       assert.ok(await progress.evaluate(panel => panel.scrollWidth <= panel.clientWidth + 1), 'Progress fits drawer width');
       await page.screenshot({ path: join(output, `${width}-${theme}-overview.png`), fullPage: true });
       await reviewTask.click();
@@ -198,7 +198,7 @@ try {
       await page.getByRole('button', { name: '返回任务会话' }).click();
       await projectAction(page, '项目进展');
       await progress.getByRole('region', { name: '已验收' }).getByRole('button', { name: /^竞品分析与产品机会点/ }).waitFor();
-      assert.equal(await progress.getByRole('progressbar').getAttribute('value'), '1');
+      assert.equal(await progress.getByRole('progressbar').getAttribute('aria-valuenow'), '1');
       await progress.getByRole('button', { name: '关闭项目进展' }).click();
       await page.getByRole('button', { name: /更多操作$/ }).first().click();
       await page.getByRole('menuitem', { name: '活动记录' }).click();

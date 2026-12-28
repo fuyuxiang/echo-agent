@@ -1,6 +1,7 @@
+import { InlineButton } from "@/components/Button";
 import { Children, forwardRef, useEffect, useId, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { LayoutGrid, List, MoreHorizontal } from "lucide-react";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 
 type ResourceView = "cards" | "list";
 type CollectionKey = "projects" | "experts" | "groups" | "skills" | "connectors" | "plugins" | "automations";
@@ -42,7 +43,7 @@ export function ResourceList({ className = "", collectionKey, layout = "grid", d
     {(collectionKey || toolbarStart) && <div className="resource-collection__toolbar">
       {toolbarStart ?? <span className="resource-collection__count">{summary ?? `${Children.count(children)} 项`}</span>}
       {collectionKey && !hideViewSwitch && <div className="resource-view" role="group" aria-label={`${label}显示方式`}>
-        {(["cards", "list"] as const).map(value => <button key={value} type="button"
+        {(["cards", "list"] as const).map(value => <InlineButton key={value} type="button"
           aria-label={value === "cards" ? "卡片视图" : "列表视图"} aria-pressed={view === value}
           onClick={() => {
             setView(value);
@@ -50,7 +51,7 @@ export function ResourceList({ className = "", collectionKey, layout = "grid", d
           }}>
           {value === "cards" ? <LayoutGrid size={15} aria-hidden="true" /> : <List size={15} aria-hidden="true" />}
           <span>{value === "cards" ? "卡片" : "列表"}</span>
-        </button>)}
+        </InlineButton>)}
       </div>}
     </div>}
     {emptyState ?? <div role="list" {...props} data-view={hideViewSwitch ? defaultView : collectionKey ? view : "list"} data-layout={layout}
@@ -66,9 +67,9 @@ export function ResourceMenu({ label, actions, disabled = false }: { label: stri
   return <ActionMenu label={`${label}更多操作`} menuLabel={`${label}操作菜单`} busy={disabled}
     trigger={<MoreHorizontal size={18} aria-hidden="true" />} triggerClassName="resource-more"
     menuClassName="topbar-actions__menu resource-menu">
-    {({ close }) => actions.map(action => <button key={action.label} type="button" role="menuitem"
+    {({ close }) => actions.map(action => <ActionMenuItem key={action.label} type="button" role="menuitem"
       aria-label={action.label} className={`topbar-actions__item${action.danger ? " resource-action--danger" : ""}`}
-      disabled={action.disabled} onClick={() => { close(true); action.onSelect(); }}>{action.text || action.label}</button>)}
+      disabled={action.disabled} onClick={() => { close(true); action.onSelect(); }}>{action.text || action.label}</ActionMenuItem>)}
   </ActionMenu>;
 }
 
@@ -114,13 +115,13 @@ export function ResourceDescription({ text, label, className = "" }: { text: str
   return <div className="resource-description">
     <div ref={textRef} id={id} tabIndex={-1}
       className={`resource-description__text resource-row__description ${className}${expanded ? "" : " resource-clamp"}`}>{text}</div>
-    {(overflows || expanded) && <button type="button" className="resource-description__toggle"
+    {(overflows || expanded) && <InlineButton type="button" className="resource-description__toggle"
       aria-expanded={expanded} aria-controls={id} aria-label={`${expanded ? "收起" : "展开"}${label}`}
       onClick={() => {
         // A wider layout can make the toggle unnecessary; keep keyboard focus
         // in the description when collapsing removes the focused button.
         if (expanded && !overflows) textRef.current?.focus({ preventScroll: true });
         setExpanded(value => !value);
-      }}>{expanded ? "收起说明" : "展开说明"}</button>}
+      }}>{expanded ? "收起说明" : "展开说明"}</InlineButton>}
   </div>;
 }

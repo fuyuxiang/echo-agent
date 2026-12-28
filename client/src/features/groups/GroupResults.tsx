@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { Select } from "@/components/Select";
 import { useEffect, useMemo, useState } from "react";
 import { FileText } from "lucide-react";
@@ -46,10 +47,10 @@ export function GroupResults({ group, requests, requestId, onSelect, onConclusio
     {requests.length > 1 && <label className="group-detail-selector">成果所属任务<Select value={result?.id ?? ""} onChange={event => onSelect(event.target.value)}>{[...requests].reverse().map(request => <option key={request.id} value={request.id}>{requestTitle(group, request.id)}</option>)}</Select></label>}
     {!result ? <p className="groups-muted">提出任务后，结论和生成的文件会归集在这里。</p> : <>
       <p className="groups-muted">{requestLabels[result.state]}</p>
-      <button type="button" className="groups-text-button" onClick={() => open(group.cwd, true)}>打开工作区</button>
+      <InlineButton type="button" className="groups-text-button" onClick={() => open(group.cwd, true)}>打开工作区</InlineButton>
       {openError && <p className="groups-error" role="alert">{openError}</p>}
-      {message ? <section className="group-result-summary"><strong>本次结论</strong><p>{message.text.slice(0, 360)}{message.text.length > 360 ? "…" : ""}</p><button type="button" className="groups-text-button" onClick={() => onConclusion(message.id)}>在聊天中查看完整结论</button></section> : <p className="groups-muted">暂未形成最终结论。已有文件仍可查看。</p>}
-      <div className="group-artifacts" aria-label="任务交付物">{!artifacts.length && <p className="groups-muted">暂无通过执行记录确认生成的文件。对话中的引用链接仍可直接打开。</p>}{artifacts.map(file => <button type="button" key={file.id} onClick={() => open(file.path)}><span className="group-artifact-name"><FileText size={15} /><strong>{file.path.split(/[\\/]/).pop()}</strong></span><small>{file.path}</small></button>)}</div>
+      {message ? <section className="group-result-summary"><strong>本次结论</strong><p>{message.text.slice(0, 360)}{message.text.length > 360 ? "…" : ""}</p><InlineButton type="button" className="groups-text-button" onClick={() => onConclusion(message.id)}>在聊天中查看完整结论</InlineButton></section> : <p className="groups-muted">暂未形成最终结论。已有文件仍可查看。</p>}
+      <div className="group-artifacts" aria-label="任务交付物">{!artifacts.length && <p className="groups-muted">暂无通过执行记录确认生成的文件。对话中的引用链接仍可直接打开。</p>}{artifacts.map(file => <InlineButton type="button" key={file.id} onClick={() => open(file.path)}><span className="group-artifact-name"><FileText size={15} /><strong>{file.path.split(/[\\/]/).pop()}</strong></span><small>{file.path}</small></InlineButton>)}</div>
     </>}
   </div>;
 }

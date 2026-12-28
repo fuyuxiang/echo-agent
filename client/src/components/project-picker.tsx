@@ -2,6 +2,8 @@
  * 项目连接器、专家和技能的配置行与拾取器。
  * 候选数据直接来自当前 EchoAgent 运行时，不展示尚未安装或未启用的占位集成。
  */
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useEffect, useState, type ReactNode } from "react";
 import type { RefItem } from "@/stores/projects-store";
 import { AssistantIcon, CheckIcon, McpIcon, PuzzlePieceIcon, XCloseIcon } from "@/foundation/components/Icon/icons";
@@ -108,16 +110,16 @@ export function ConfigRow({
         <span className="proj-config-row__label">
           {label} <span className="proj-config-row__opt">（可选）</span>
         </span>
-        <button type="button" className="proj-config-row__add" aria-label={`添加${label}`} disabled={disabled} onClick={onAdd}>
+        <InlineButton type="button" className="proj-config-row__add" aria-label={`添加${label}`} disabled={disabled} onClick={onAdd}>
           + 添加
-        </button>
+        </InlineButton>
       </div>
       {items.length > 0 && (
         <div className="proj-config-row__chips">
           {items.map((it) => (
             <span key={it.id} className="proj-chip">
               <span className="proj-chip__name">{it.name}</span>
-              <button
+              <InlineButton
                 type="button"
                 className="proj-chip__x"
                 aria-label={`移除 ${it.name}`}
@@ -125,7 +127,7 @@ export function ConfigRow({
                 onClick={() => onRemove(it.id)}
               >
                 ×
-              </button>
+              </InlineButton>
             </span>
           ))}
         </div>
@@ -179,9 +181,9 @@ export function RefPickerDialog({
       >
         <div className="create-colleague-header proj-picker-header">
           <h3>添加{label}</h3>
-          <button type="button" className="create-colleague-close" onClick={onCancel} aria-label="关闭" data-modal-initial-focus>
+          <InlineButton type="button" className="create-colleague-close" onClick={onCancel} aria-label="关闭" data-modal-initial-focus>
             <XCloseIcon size="sm" />
-          </button>
+          </InlineButton>
           <CapabilitySearch label={`搜索${label}`} value={search} onChange={setSearch} />
         </div>
         <div className="create-colleague-body proj-picker-body">
@@ -194,7 +196,7 @@ export function RefPickerDialog({
               const checked = pickedIds.has(reference.id);
               const name = displayName || reference.name;
               return <ResourceRow key={reference.id} className={`proj-picker-card${checked ? " is-selected" : ""}`}>
-                <button type="button" className="proj-picker-item" aria-pressed={checked} aria-label={name}
+                <InlineButton type="button" className="proj-picker-item" aria-pressed={checked} aria-label={name}
                   aria-description={[description, detail].filter(Boolean).join(" · ") || undefined}
                   onClick={() => toggle(reference)}>
                   <span className="proj-picker-item__heading">
@@ -208,7 +210,7 @@ export function RefPickerDialog({
                   </span>
                   {description && <span className="resource-row__description resource-clamp" title={description}>{description}</span>}
                   {detail && <span className="resource-row__meta">{detail}</span>}
-                </button>
+                </InlineButton>
               </ResourceRow>;
             })}
           </ResourceList>}
@@ -219,14 +221,14 @@ export function RefPickerDialog({
                 <span className="resource-row__title">{item.name}</span>
                 <small className="resource-row__meta">{error ? "暂无法确认可用性" : "暂不可用，原配置已保留"}</small>
               </div>
-              <button type="button" className="pd-btn pd-btn--small" onClick={() => toggle(item)} aria-label={`移除${item.name}`}>移除</button>
+              <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => toggle(item)} aria-label={`移除${item.name}`}>移除</InlineButton>
             </ResourceRow>)}
           </ResourceList>}
         </div>
         <div className="create-colleague-footer proj-picker-footer">
           <span className="proj-picker-count" role="status">已选 {picked.length} 项</span>
-          <button type="button" className="btn btn--ghost" onClick={onCancel}>取消</button>
-          <button type="button" className="btn btn--primary" disabled={!changed} onClick={() => onConfirm(picked)}>确定</button>
+          <MaiaButton variant="ghost" type="button" className="btn btn--ghost" onClick={onCancel}>取消</MaiaButton>
+          <MaiaButton variant="default" type="button" className="btn btn--primary" disabled={!changed} onClick={() => onConfirm(picked)}>确定</MaiaButton>
         </div>
       </div>
     </div>

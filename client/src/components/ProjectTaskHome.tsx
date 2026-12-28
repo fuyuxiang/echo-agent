@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import type { ComponentProps, ReactNode } from "react";
 import type { AssetItem } from "@/stores/projects-store";
 import { Composer } from "./Composer";
@@ -16,21 +17,21 @@ function ProjectDraftAssets({ ids, selected, invalid, onChange }: ProjectAssets)
       {selected.map(asset => (
         <span className="composer-blocks__chip" key={asset.id}>
           <span className="project-draft-assets__name" title={asset.name}>{asset.name}</span>
-          <button type="button" className="composer-blocks__chip-remove"
+          <InlineButton type="button" className="composer-blocks__chip-remove"
             onClick={() => onChange(ids.filter(id => id !== asset.id))}
             aria-label={`移除本次资料 ${asset.name}`}>
             <span aria-hidden="true">×</span>
-          </button>
+          </InlineButton>
         </span>
       ))}
       {invalid && <>
         <span role="alert">部分项目资料已失效</span>
-        <button type="button" className="pd-btn pd-btn--small" onClick={() => onChange(selected.map(asset => asset.id))}>
+        <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => onChange(selected.map(asset => asset.id))}>
           移除失效选择
-        </button>
+        </InlineButton>
       </>}
       {selected.length > 1 && (
-        <button type="button" className="pd-btn pd-btn--small" onClick={() => onChange([])}>清除本次资料选择</button>
+        <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => onChange([])}>清除本次资料选择</InlineButton>
       )}
     </div>
   );

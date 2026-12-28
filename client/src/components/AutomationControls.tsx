@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Shield } from "lucide-react";
 import { automationResolveApproval } from "@/lib/automation-client";
@@ -103,10 +104,10 @@ function SessionApprovalCard({
         {error && <p className="perm-inline__error" role="alert">{error}</p>}
       </div>
       <footer className="perm-inline__footer" role="group" aria-label="授权选择">
-        <button ref={rejectRef} type="button" className="perm-inline__action" disabled={resolving} onClick={() => void resolve(false)}>拒绝</button>
-        <button type="button" className="perm-inline__action perm-inline__action--allow" disabled={resolving} onClick={() => void resolve(true)}>
+        <InlineButton ref={rejectRef} type="button" className="perm-inline__action" disabled={resolving} onClick={() => void resolve(false)}>拒绝</InlineButton>
+        <InlineButton type="button" className="perm-inline__action perm-inline__action--allow" disabled={resolving} onClick={() => void resolve(true)}>
           {resolving ? "处理中…" : "允许一次"}
-        </button>
+        </InlineButton>
       </footer>
     </section>
   );

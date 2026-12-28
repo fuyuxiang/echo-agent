@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabilities";
 
 export type CatalogGroupFilter = "all" | CapabilityGroup;
@@ -20,15 +21,15 @@ export function CatalogNavigation({ personalLabel, personalCount,
 
   return <div className="capability-catalog-navigation" role="group" aria-label="目录筛选">
     <div className="capability-catalog-groups" role="group" aria-label="工作领域">
-      <button type="button" aria-pressed={showingBuiltin && group === "all"} onClick={() => selectGroup("all")}>全部领域</button>
-      {groups.map(key => <button key={key} type="button" aria-pressed={showingBuiltin && group === key} onClick={() => selectGroup(key)}>
+      <InlineButton type="button" aria-pressed={showingBuiltin && group === "all"} onClick={() => selectGroup("all")}>全部领域</InlineButton>
+      {groups.map(key => <InlineButton key={key} type="button" aria-pressed={showingBuiltin && group === key} onClick={() => selectGroup(key)}>
         {capabilityGroups[key]}
-      </button>)}
+      </InlineButton>)}
     </div>
     <div className="capability-catalog-personal">
-      <button type="button" aria-pressed={!showingBuiltin} onClick={() => onCollection(false)}>
+      <InlineButton type="button" aria-pressed={!showingBuiltin} onClick={() => onCollection(false)}>
         {personalLabel}<span>（{personalCount}）</span>
-      </button>
+      </InlineButton>
     </div>
   </div>;
 }

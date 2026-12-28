@@ -1,3 +1,5 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { InlineButton } from "@/components/Button";
 import { useExecutionGrants } from "@/lib/project-execution-grants";
 import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
 import { AssistantWelcome, AssistantWeixinDialog } from "@/components/AssistantWelcome";
@@ -4171,7 +4173,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const modelCatalogNotice = init?.ok && modelCatalogError ? (
     <div className="app__notice app__notice--err" role="alert">
       模型列表加载失败：{modelCatalogError}
-      <button type="button" className="btn btn--ghost" onClick={() => void refreshModels()}>重试</button>
+      <MaiaButton variant="ghost" type="button" className="btn btn--ghost" onClick={() => void refreshModels()}>重试</MaiaButton>
     </div>
   ) : null;
 
@@ -4237,7 +4239,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             <div className="app__notice app__notice--err">
               {runtimeAutoRetry !== null ? `AI 引擎将在稍后自动恢复（${runtimeAutoRetry}/${MAX_RECOVERY_ATTEMPTS}）：` : runtimeRecoveryRequested.current && runtimeRecoveryAttempts.current.length >= MAX_RECOVERY_ATTEMPTS ? "自动恢复已暂停，请手动重试：" : "初始化未完成："}{initError}
               <br />
-              <button
+              <MaiaButton variant="default"
                 type="button"
                 className="btn btn--primary"
                 onClick={() => {
@@ -4249,12 +4251,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 }}
               >
                 重试初始化
-              </button>
-              {runtimeAutoRetry !== null && <button type="button" className="btn" onClick={() => {
+              </MaiaButton>
+              {runtimeAutoRetry !== null && <MaiaButton variant="secondary" type="button" className="btn" onClick={() => {
                 runtimeRecoverySuppressed.current = true;
                 setRuntimeAutoRetry(null);
                 setInitError((error) => `${error ?? "AI 引擎暂不可用"} 自动恢复已停止，可手动重试。`);
-              }}>停止自动恢复</button>}
+              }}>停止自动恢复</MaiaButton>}
             </div>
           ) : !init ? (
             <div className="app__notice">正在准备任务执行环境…</div>
@@ -4273,7 +4275,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                       onOpenSettings={() => openSettings("model")} onOpenKnowledgeBase={() => handleNavigate("知识库")}
                       onOpenOrganization={() => handleNavigate("组织")} loadError={projectCollaborationError} />
                   : <div className="app__notice" role="status">
-                      {projectCollaborationError || "协作记录已关闭。"} <button type="button" onClick={returnToProject}>返回项目</button>
+                      {projectCollaborationError || "协作记录已关闭。"} <InlineButton type="button" onClick={returnToProject}>返回项目</InlineButton>
                     </div>
               ) : placeholderView ? (
                 <PlaceholderPage
@@ -4323,24 +4325,24 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                       onNew={() => handleOpenProject(currentProject.id, true, "overview")} />}
                     {currentProject?.needsWorkspaceLink && <WorkFolderNotice project={currentProject} />}
                     {scopeError && <div className="conversation-continuation-feedback" role="status">
-                      <span>{scopeError}</span><button type="button" onClick={() => setAssistantScopeRevision(revision => revision + 1)}>重新确认范围</button>
+                      <span>{scopeError}</span><InlineButton type="button" onClick={() => setAssistantScopeRevision(revision => revision + 1)}>重新确认范围</InlineButton>
                     </div>}
                     {assistantHistory?.sessionId === currentSessionId && assistantHistory.error && <div className="conversation-continuation-feedback" role="status">
-                      <span>{assistantHistory.error}</span><button type="button" onClick={() => setAssistantHistoryRevision(revision => revision + 1)}>重新读取消息</button>
+                      <span>{assistantHistory.error}</span><InlineButton type="button" onClick={() => setAssistantHistoryRevision(revision => revision + 1)}>重新读取消息</InlineButton>
                     </div>}
                     {(legacySessions.has(currentSessionId) || /^代码开发[：:]/.test(currentEntry?.title ?? "")) && (
                       <div className="conversation-continuation-feedback" role="note">
                         <span>此会话来自已下线的代码工作台。你可以查看会话记录、原工作目录和已归档的草稿。</span>
-                        <button type="button" onClick={() => openSettings("data", "legacy-workspace")}>查看迁移资料</button>
+                        <InlineButton type="button" onClick={() => openSettings("data", "legacy-workspace")}>查看迁移资料</InlineButton>
                       </div>
                     )}
                   </>}
                   onRename={viewingAssistant ? undefined : handleRenameTitle}
                   navigation={{ sidebarCollapsed, onToggleSidebar: () => setSidebarCollapsed(!sidebarCollapsed), onNewTask: handleNewSession }}
-                  headerLeading={!viewingAssistant && activeSubagentParent ? <button type="button" className="main-topbar__return"
+                  headerLeading={!viewingAssistant && activeSubagentParent ? <InlineButton type="button" className="main-topbar__return"
                     onClick={handleReturnToParentSession} aria-label={`返回上级任务：${parentSessionTitle}`} title={`返回上级任务：${parentSessionTitle}`}>
                     <ChevronLeftIcon size="sm" /><span>返回上级任务</span>
-                  </button> : undefined}
+                  </InlineButton> : undefined}
                   onSend={handleSendCurrent}
                   onSendNow={handleSendNowCurrent}
                   onCancel={handleCancel}

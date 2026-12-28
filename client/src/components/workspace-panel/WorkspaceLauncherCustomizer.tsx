@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, GripVertical, MoreHorizontal, RotateCcw, X } from "lucide-react";
-import { Button } from "@/components/Button";
-import { ActionMenu } from "@/components/ActionMenu";
+import { InlineButton, Button } from "@/components/Button";
+import { ActionMenuItem, ActionMenu } from "@/components/ActionMenu";
 import { useWorkspaceLauncherDrag } from "@/lib/use-workspace-launcher-drag";
 import {
   WORKSPACE_LAUNCHER_ITEMS, moveWorkspaceLauncherItemTo, normalizeWorkspaceLauncherLayout,
@@ -54,10 +54,10 @@ export function WorkspaceLauncherCustomizer({ layout, onSave, onClose }: {
       <div className="workspace-launcher-customizer__actions">
         <ActionMenu label="自定义选项" menuLabel="快捷入口选项" trigger={<MoreHorizontal size={18} aria-hidden />}>
           {({ close }) => <>
-            <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
+            <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
               setDraft(normalizeWorkspaceLauncherLayout(null)); setError(""); setAnnouncement("已恢复默认布局，完成后生效"); close(true);
-            }}><RotateCcw size={16} aria-hidden />恢复默认</button>
-            <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); onClose(); }}><X size={16} aria-hidden />取消</button>
+            }}><RotateCcw size={16} aria-hidden />恢复默认</ActionMenuItem>
+            <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(); onClose(); }}><X size={16} aria-hidden />取消</ActionMenuItem>
           </>}
         </ActionMenu>
         <Button variant="ghost" className="workspace-launcher-customizer__done" onClick={save}>完成</Button>
@@ -72,7 +72,7 @@ export function WorkspaceLauncherCustomizer({ layout, onSave, onClose }: {
               onChange={event => { setDraft({ ...draft, pinned: event.target.checked ? [...draft.pinned, id] : draft.pinned.filter(item => item !== id) }); setError(""); }} />
             <span className={"workspace-launcher-customizer__check" + (draft.pinned.includes(id) ? " is-checked" : "")} aria-hidden><Check size={12} /></span>
           </label>
-          <button type="button" className="workspace-launcher-customizer__grip" aria-label={`调整${WORKSPACE_LAUNCHER_ITEMS[id].label}顺序`}
+          <InlineButton type="button" className="workspace-launcher-customizer__grip" aria-label={`调整${WORKSPACE_LAUNCHER_ITEMS[id].label}顺序`}
             title="拖动调整顺序，也可使用方向键" onDragStart={event => event.preventDefault()}
             onPointerDown={event => drag.begin(event, id)} onPointerMove={drag.move}
             onPointerUp={event => drag.end(event, true)} onPointerCancel={event => drag.end(event, false)}
@@ -83,7 +83,7 @@ export function WorkspaceLauncherCustomizer({ layout, onSave, onClose }: {
                 : ["ArrowRight", "ArrowDown"].includes(event.key) ? index + 1
                 : event.key === "Home" ? 0 : event.key === "End" ? draft.order.length - 1 : undefined;
               if (target !== undefined) { event.preventDefault(); event.stopPropagation(); move(id, target); }
-            }}><GripVertical size={17} aria-hidden /></button>
+            }}><GripVertical size={17} aria-hidden /></InlineButton>
         </div>
         <span className="workspace-launcher-customizer__label">{WORKSPACE_LAUNCHER_ITEMS[id].label}</span>
       </div>)}

@@ -4,6 +4,8 @@
  * EchoAgent 的知识源 provider-agnostic(本地文件夹/网盘/文档库均可注册,见
  * lib/knowledge-base)。本面板提供搜索框 + 跨源结果列表。无 provider 时显示空态。
  */
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { useEffect, useRef, useState } from "react";
 import { ManagementAction, ManagementToolbar } from "./PageToolbar";
 import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
@@ -390,7 +392,7 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
       <div className="kb-panel__body">
         {sources.length > 0 && <div className="kb-panel__head-right">
           <span className="kb-panel__sources">{sources.length} 个知识源</span>
-          <button
+          <InlineButton
             type="button"
             className="kb-panel__refresh-btn"
             onClick={() => void rebuildIndex()}
@@ -398,13 +400,13 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
             title="重新扫描所有知识源(文件夹内容变化后刷新)"
           >
             {rebuilding ? "刷新中…" : "↻ 刷新索引"}
-          </button>
+          </InlineButton>
         </div>}
       {feedback && <div className={`kb-panel__index-status${feedback.error ? " kb-panel__load-error" : ""}`}
         role={feedback.error ? "alert" : "status"}>
         <span>{feedback.message}</span>
-        {feedback.error && feedback.retry && <button type="button" className="kb-panel__refresh-btn"
-          disabled={sourceAction !== null || openingEntry !== null} onClick={() => void feedback.retry?.()}>重试操作</button>}
+        {feedback.error && feedback.retry && <InlineButton type="button" className="kb-panel__refresh-btn"
+          disabled={sourceAction !== null || openingEntry !== null} onClick={() => void feedback.retry?.()}>重试操作</InlineButton>}
       </div>}
       {openingEntry !== null && <div className="kb-panel__index-status" role="status">正在打开“{openingEntry.title}”…</div>}
       {rebuilding && <div className="kb-panel__index-status" role="status">正在刷新索引，可继续查看资料和管理知识源。</div>}
@@ -412,14 +414,14 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
       {sourcesError && (
         <div className="kb-panel__index-status kb-panel__load-error" role="alert">
           <span>知识源读取失败：{sourcesError}</span>
-          <button type="button" className="kb-panel__refresh-btn" onClick={retrySources}>
+          <InlineButton type="button" className="kb-panel__refresh-btn" onClick={retrySources}>
             重试
-          </button>
+          </InlineButton>
         </div>
       )}
       {rebuildError && <div className="kb-panel__index-status kb-panel__load-error" role="alert">
         <span>{rebuildError}</span>
-        <button type="button" className="kb-panel__refresh-btn" onClick={() => void rebuildIndex()} disabled={sourceAction !== null || rebuilding}>重试刷新索引</button>
+        <InlineButton type="button" className="kb-panel__refresh-btn" onClick={() => void rebuildIndex()} disabled={sourceAction !== null || rebuilding}>重试刷新索引</InlineButton>
       </div>}
       {!sourcesError && sourcesLoading && sources.length === 0 && (
         <div className="kb-panel__loading" role="status">正在读取知识源…</div>
@@ -445,7 +447,7 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
           {sources.map((s) => (
             <span key={s.id} className="kb-panel__source-chip" title={s.label}>
               <span className="kb-panel__source-chip-label">{s.label}</span>
-              <button
+              <InlineButton
                 type="button"
                 className="kb-panel__source-chip-remove"
                 onClick={() => void removeSource(s.id)}
@@ -454,7 +456,7 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
                 title="移除此知识源"
               >
                 ×
-              </button>
+              </InlineButton>
             </span>
           ))}
         </div>
@@ -499,7 +501,7 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
       </div>}
       {sources.length > 0 && <div className="kb-panel__search">
         <Search size={18} strokeWidth={1.8} aria-hidden="true" />
-        <input
+        <Input embedded
           className="kb-panel__input"
           type="text"
           value={query}
@@ -524,13 +526,13 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
           {searchError && !searching && (
             <div className="kb-panel__index-status" role="alert">
               <span>{searchError}</span>
-              <button
+              <InlineButton
                 type="button"
                 className="kb-panel__refresh-btn"
                 onClick={() => setSearchRetryKey((key) => key + 1)}
               >
                 重试搜索
-              </button>
+              </InlineButton>
             </div>
           )}
           {searchNotice && !searching && (
@@ -546,7 +548,7 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
             ) : (
               results.map((e) => (
                 <li key={`${e.source}:${e.id}`}>
-                  <button
+                  <InlineButton
                     type="button"
                     className="kb-panel__row"
                     onClick={() => void openEntry(e)}
@@ -557,7 +559,7 @@ export function KnowledgeBasePanel({ onOpen, onToast }: KnowledgeBasePanelProps)
                     <span className="kb-panel__row-source">{e.sourceLabel || sources.find(source => source.id === e.source)?.label || e.source || "知识库"}</span>
                     <span className="kb-panel__row-title">{e.title}</span>
                     {e.snippet && <span className="kb-panel__row-snippet">{e.snippet}</span>}
-                  </button>
+                  </InlineButton>
                 </li>
               ))
             )}

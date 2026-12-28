@@ -602,30 +602,11 @@
   color: inherit;
 }
 .capability-skill-actions .sk-toggle { width: 40px; height: 24px; }
-.capability-skill-actions .sk-toggle-track { background: var(--echo-search-muted); }
-.capability-skill-actions .sk-toggle-thumb {
-  top: 3px;
-  left: 3px;
-  width: 18px;
-  height: 18px;
-  background: var(--echo-surface-content);
-}
-.capability-skill-actions .sk-toggle input:checked + .sk-toggle-track {
-  background: var(--echo-status-success);
-  box-shadow: none;
-}
 /* Align managed skills with rows that display the 32px overflow control. */
 .capability-page--skills .sk-inst-list[data-view="cards"] .sk-inst-row--organization .capability-skill-actions {
   padding-inline-end: 40px;
 }
 .capability-page--directory .resource-description__toggle { color: var(--echo-text-medium); }
-.capability-skill-dialog .sk-toggle input:checked + .sk-toggle-track {
-  background: var(--echo-text-strong);
-  box-shadow: none;
-}
-:is(.capability-page--directory, .capability-skill-dialog) .sk-toggle input:checked + .sk-toggle-track .sk-toggle-thumb {
-  background: var(--echo-surface-content);
-}
 @container capability-page (max-width: 900px) {
   .capability-page--skills .sk-inst-list[data-view="cards"] { grid-template-columns: minmax(0, 1fr); }
 }

@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, FileText, Globe, Terminal, Wrench } from "lucide-react";
@@ -192,10 +193,10 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
         {preview && <>
           <pre ref={previewRef} id={previewId} className={`perm-inline__preview perm-inline__operation${previewExpanded ? " is-expanded" : ""}`}
             tabIndex={0} aria-label="操作内容">{preview}</pre>
-          {previewLong && <button type="button" className="perm-inline__expand" aria-controls={previewId}
+          {previewLong && <InlineButton type="button" className="perm-inline__expand" aria-controls={previewId}
             aria-expanded={previewExpanded} onClick={() => setPreviewExpanded(value => !value)}>
             {previewExpanded ? `收起${previewKind}` : `展开完整${previewKind}`}
-          </button>}
+          </InlineButton>}
         </>}
         {details != null && <details className="perm-inline__details">
           <summary>操作详情</summary>
@@ -208,26 +209,26 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
         <strong>允许{scope}后续免审批？</strong>
         <span>{groupScope ? "协调员与全部成员将持续免审批，直到你修改设置。只读讨论、组织策略及网页与电脑授权限制仍有效。" : "本任务待审批的操作经复核后，符合条件的将自动执行。新任务默认完全访问。网页与电脑操作仍遵守各自的授权规则。"}</span>
         <div className="perm-inline__confirm-actions">
-          <button ref={confirmCancelRef} type="button" className="perm-inline__action" onClick={cancelConfirmation}>取消</button>
-          <button type="button" className="perm-inline__action perm-inline__action--allow" onClick={() => void resolve(enableAlways)}>确认并允许</button>
+          <InlineButton ref={confirmCancelRef} type="button" className="perm-inline__action" onClick={cancelConfirmation}>取消</InlineButton>
+          <InlineButton type="button" className="perm-inline__action perm-inline__action--allow" onClick={() => void resolve(enableAlways)}>确认并允许</InlineButton>
         </div>
       </div> : <footer className="perm-inline__footer" role="group" aria-label="授权选择">
-        <button type="button" className="perm-inline__action" onClick={() => void resolve(denyOnce, !denyOnce)} disabled={resolvingId != null}>
+        <InlineButton type="button" className="perm-inline__action" onClick={() => void resolve(denyOnce, !denyOnce)} disabled={resolvingId != null}>
           {resolvingId === (denyOnce?.optionId ?? "deny") ? "处理中…" : "拒绝本次"}
-        </button>
+        </InlineButton>
         <div className="perm-inline__allow-group">
-          {allowOnce && <button type="button" className="perm-inline__action perm-inline__action--allow"
+          {allowOnce && <InlineButton type="button" className="perm-inline__action perm-inline__action--allow"
             onClick={() => void resolve(allowOnce)} disabled={resolvingId != null}>
             {resolvingId === allowOnce.optionId ? "处理中…" : "允许一次"}
-          </button>}
-          {moreOptions.length > 0 && <button ref={menuTriggerRef} type="button"
+          </InlineButton>}
+          {moreOptions.length > 0 && <InlineButton ref={menuTriggerRef} type="button"
             className={`perm-inline__action perm-inline__menu-trigger${allowOnce ? " perm-inline__action--allow" : ""}`}
             aria-label="更多授权选项" aria-haspopup="menu" aria-expanded={menuOpen}
             aria-controls={menuOpen ? `permission-options-${head.requestId}` : undefined}
             disabled={resolvingId != null} onClick={() => setMenuOpen(!menuOpen)}
             onKeyDown={event => { if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); setMenuOpen(true); } }}>
             {!allowOnce && <span>授权选项</span>}<ChevronDown size={14} aria-hidden="true" />
-          </button>}
+          </InlineButton>}
         </div>
       </footer>}
       {menuOpen && visible && createPortal(<div ref={menuRef} id={`permission-options-${head.requestId}`}
@@ -246,7 +247,7 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
         {moreOptions.map(option => {
           const copy = optionPresentation(option, groupScope);
           return (
-            <button key={option.optionId} type="button" role="menuitem"
+            <InlineButton key={option.optionId} type="button" role="menuitem"
               className={option.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID ? "permission-options__elevated" : undefined}
               onClick={() => {
                 if (option.optionId === ENABLE_ALWAYS_APPROVE_OPTION_ID) {
@@ -258,7 +259,7 @@ export function PermissionInlineCard({ sessionId, groupScope = false, visible = 
               }}>
               <span>{copy.label}</span>
               {copy.description && <small>{copy.description}</small>}
-            </button>
+            </InlineButton>
           );
         })}
       </div>, document.body)}

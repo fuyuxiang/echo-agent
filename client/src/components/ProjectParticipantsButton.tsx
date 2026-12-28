@@ -1,3 +1,6 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { InlineButton } from "@/components/Button";
+import { Input } from "@/components/ui/input";
 import { Select } from "@/components/Select";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -79,31 +82,31 @@ function ProjectParticipantsControl({ dialogOnly, onChanged, sharedId, project, 
   const canManage = snapshot?.role === "admin";
   const username = capabilities?.memberSearch ? candidate?.username : query.trim();
   return <>
-    {!dialogOnly && <button type="button" className="capability-button project-participants-trigger" aria-label={label === "参与者" ? undefined : label === "邀请同事" ? label : "邀请与项目参与者"} onClick={() => setOpen(true)}><Users size={16} aria-hidden="true" />{label}{label === "参与者" ? snapshot ? ` · ${snapshot.members.length}` : !sharedId ? " · 1" : "" : ""}</button>}
+    {!dialogOnly && <MaiaButton variant="secondary" type="button" className="capability-button project-participants-trigger" aria-label={label === "参与者" ? undefined : label === "邀请同事" ? label : "邀请与项目参与者"} onClick={() => setOpen(true)}><Users size={16} aria-hidden="true" />{label}{label === "参与者" ? snapshot ? ` · ${snapshot.members.length}` : !sharedId ? " · 1" : "" : ""}</MaiaButton>}
     {open && createPortal(<div className="modal-overlay" onClick={() => setOpen(false)}>
       <div ref={dialogRef} className="create-colleague-dialog project-participants-dialog" role="dialog" aria-modal="true" aria-label="项目参与者" onClick={event => event.stopPropagation()}>
-        <div className="create-colleague-header"><h3>项目参与者</h3><button type="button" className="create-colleague-close" aria-label="关闭参与者" onClick={() => setOpen(false)}>×</button></div>
+        <div className="create-colleague-header"><h3>项目参与者</h3><InlineButton type="button" className="create-colleague-close" aria-label="关闭参与者" onClick={() => setOpen(false)}>×</InlineButton></div>
         <div className="create-colleague-body project-participants-body">
-          {!session?.loggedIn ? <><p>当前项目保存在本机，仅自己可见。登录组织后可共享项目并邀请成员协作。</p><button type="button" className="capability-button capability-button--primary" onClick={() => { setOpen(false); onOpenOrganization?.(); }}>登录组织</button></> : <>
+          {!session?.loggedIn ? <><p>当前项目保存在本机，仅自己可见。登录组织后可共享项目并邀请成员协作。</p><MaiaButton variant="default" type="button" className="capability-button capability-button--primary" onClick={() => { setOpen(false); onOpenOrganization?.(); }}>登录组织</MaiaButton></> : <>
             {loading && <p role="status">正在检查协作服务与项目权限…</p>}
-            {error && <div className="project-collaboration-error" role="alert"><p>{error}</p><button type="button" className="capability-button" disabled={loading} onClick={() => void reload()}>重试连接</button></div>}
+            {error && <div className="project-collaboration-error" role="alert"><p>{error}</p><MaiaButton variant="secondary" type="button" className="capability-button" disabled={loading} onClick={() => void reload()}>重试连接</MaiaButton></div>}
             {!sharedId && <><p>当前仅自己可见。首次协作前，请选择要共享的任务和文件；个人会话、参与者备注与账号凭证保留在本机。</p><div className="project-participant-row"><span>{session.user?.displayName ?? session.bootstrap?.user.displayName ?? "我"}</span><span>我 · 项目负责人</span></div></>}
             {snapshot && <>
               <p className="project-collaboration-hint">仅项目成员可访问已共享的资料、任务与成果。成员使用各自的模型和连接器授权。</p>
               <div aria-label="现有项目参与者">{snapshot.members.map(member => <div className="project-participant-row" key={member.userId}>
                 <div><strong>{member.displayName}</strong><small>@{member.username}{member.userId === snapshot.ownerId ? " · 项目负责人" : ""}{member.status !== "active" ? " · 已停用" : ""}</small></div>
                 {canManage && capabilities?.memberRoles && member.userId !== snapshot.ownerId && member.status === "active" ? <Select aria-label={`${member.displayName}的项目权限`} disabled={busy} value={member.role} onChange={event => { void mutate("updateMember", { role: event.target.value, expectedRevision: snapshot.revision }, member.userId); }}>{Object.entries(roles).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</Select> : <span>{roles[member.role]}</span>}
-                {canManage && member.userId !== snapshot.ownerId && <button type="button" className="project-participant-remove" disabled={busy} onClick={() => requestConfirmation({ title: `移除 ${member.displayName}？`, description: "该成员将失去项目访问权限。", confirmLabel: "移除", danger: true, action: () => mutate("removeMember", undefined, member.userId) })}>移除</button>}
+                {canManage && member.userId !== snapshot.ownerId && <InlineButton type="button" className="project-participant-remove" disabled={busy} onClick={() => requestConfirmation({ title: `移除 ${member.displayName}？`, description: "该成员将失去项目访问权限。", confirmLabel: "移除", danger: true, action: () => mutate("removeMember", undefined, member.userId) })}>移除</InlineButton>}
               </div>)}</div>
               {canManage && <fieldset className="project-participant-invite" disabled={busy}><legend>邀请组织成员</legend>
-                <label>成员<input type="search" aria-label="搜索组织成员" value={query} maxLength={120} placeholder={capabilities?.memberSearch ? "输入至少 2 个字搜索姓名或用户名" : "输入组织用户名"} onChange={event => { setQuery(event.target.value); setCandidate(null); }} /></label>
+                <label>成员<Input embedded type="search" aria-label="搜索组织成员" value={query} maxLength={120} placeholder={capabilities?.memberSearch ? "输入至少 2 个字搜索姓名或用户名" : "输入组织用户名"} onChange={event => { setQuery(event.target.value); setCandidate(null); }} /></label>
                 {searching && <p role="status">正在搜索成员…</p>}{searchError && <p role="alert">{searchError}</p>}
-                {!!candidates.length && <div className="project-member-candidates" aria-label="可邀请成员">{candidates.map(person => <button type="button" key={person.userId} onClick={() => { setCandidate(person); setQuery(person.displayName); setCandidates([]); }}><strong>{person.displayName}</strong><small>@{person.username}</small></button>)}</div>}
+                {!!candidates.length && <div className="project-member-candidates" aria-label="可邀请成员">{candidates.map(person => <InlineButton type="button" key={person.userId} onClick={() => { setCandidate(person); setQuery(person.displayName); setCandidates([]); }}><strong>{person.displayName}</strong><small>@{person.username}</small></InlineButton>)}</div>}
                 {capabilities?.memberSearch && query.trim().length >= 2 && !candidate && !searching && !searchError && !candidates.length && <p>没有匹配的可邀请成员；仅显示尚未加入项目的有效组织成员。</p>}
                 {candidate && <p className="project-collaboration-hint">已选择：{candidate.displayName}（@{candidate.username}）</p>}
                 <label>项目权限<Select aria-label="邀请成员权限" value={role} onChange={event => setRole(event.target.value as ProjectRole)}>{Object.entries(roles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</Select></label>
                 <p className="project-collaboration-hint">邀请后将直接加入项目，可访问已共享的历史内容。</p>
-                <button type="button" className="capability-button capability-button--primary" disabled={!username || loading} onClick={() => void mutate("addMember", { username, role })}>{busy ? "正在更新…" : "邀请加入项目"}</button>
+                <MaiaButton variant="default" type="button" className="capability-button capability-button--primary" disabled={!username || loading} onClick={() => void mutate("addMember", { username, role })}>{busy ? "正在更新…" : "邀请加入项目"}</MaiaButton>
               </fieldset>}
             </>}
             {project && <div hidden={!capabilities || (!!sharedId && !canManage)}><PublishTeamProjectButton collaborationMode project={project} onLinked={onLinked} onPublished={() => { setNotice("所选内容已共享，可继续邀请成员"); void reload(); }} /></div>}

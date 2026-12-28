@@ -176,7 +176,7 @@ try {
       if(await page.locator(".capability-search input").count()) await checkSearch(page);
       if(surface==="automation-edit") {
         await page.getByRole("button", { name: "高级设置", exact: true }).click();
-        const toggles=await page.locator(".echo-switch--checked").evaluateAll(elements=>elements.map(e=>({track:getComputedStyle(e).backgroundColor,thumb:getComputedStyle(e.querySelector(".echo-switch-thumb")).backgroundColor})));
+        const toggles=await page.locator(".echo-switch[data-checked]").evaluateAll(elements=>elements.map(e=>({track:getComputedStyle(e).backgroundColor,thumb:getComputedStyle(e.querySelector("[data-slot=switch-thumb]")).backgroundColor})));
         assert.ok(toggles.length>0 && toggles.every(toggle=>toggle.track!==toggle.thumb),"Checked switch thumb disappears into its track");
       }
       await inspect(page,spec,scenario,["capabilities","page:项目","general","modal-long","meeting"].includes(spec));

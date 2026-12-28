@@ -16,12 +16,10 @@
   font-variant-numeric:tabular-nums;
 }
 .project-task-progress span:first-child { color:var(--echo-text-strong); font-weight:600; }
-.project-task-progress progress {
+.project-task-progress [data-slot="progress"] {
   display:block; appearance:none; height:.3rem; width:100%; border:0; border-radius:1rem;
   background:var(--echo-bg-secondary); overflow:hidden; accent-color:var(--echo-color-text-brand-default);
 }
-.project-task-progress progress::-webkit-progress-bar { background:var(--echo-bg-secondary); }
-.project-task-progress progress::-webkit-progress-value { background:var(--echo-color-text-brand-default); border-radius:1rem; }
 .project-tasks-index .project-task-list:not(:empty) { display:grid; grid-template-columns:minmax(0,1fr); gap:.625rem; overflow:visible; border:0; }
 .project-tasks-index .project-task-list .project-task-row {
   display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:.7rem;

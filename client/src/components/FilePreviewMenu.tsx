@@ -1,5 +1,5 @@
 import { MoreHorizontal, type LucideIcon } from "lucide-react";
-import { ActionMenu } from "./ActionMenu";
+import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 
 export interface FilePreviewAction {
   label: string;
@@ -22,10 +22,10 @@ export function FilePreviewMenu({ fileKey, actions, layer, variant = "preview" }
     triggerClassName={variant === "delivery" ? "file-preview__more delivery-file__more" : "file-preview__more"}
     trigger={<MoreHorizontal size={18} aria-hidden="true" />}>
     {({ close }) => actions.map(({ label, icon: Icon, disabled, describedBy, onSelect }) =>
-      <button key={label} type="button" role="menuitem" className="topbar-actions__item" disabled={disabled}
+      <ActionMenuItem key={label} type="button" role="menuitem" className="topbar-actions__item" disabled={disabled}
         aria-describedby={describedBy}
         onClick={() => { close(true); onSelect(); }}>
         <Icon size={15} aria-hidden="true" />{label}
-      </button>)}
+      </ActionMenuItem>)}
   </ActionMenu>;
 }

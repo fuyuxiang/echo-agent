@@ -10,7 +10,7 @@ import {
 import type { AgentEntry } from "@/lib/types";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { Button, IconButton } from "../Button";
+import { InlineButton, Button, IconButton } from "../Button";
 import { Select } from "../Select";
 import { OrganizationDetailDialog } from "./OrganizationDetailDialog";
 import { OrganizationResourceIcon } from "./OrganizationResourceIcon";
@@ -160,8 +160,8 @@ export function OrganizationExperts({
           <span className="org-resource-count" role="status">{loading ? "正在更新…" : error ? "更新失败" : `共 ${page.total} 项`}</span>
           <IconButton label="刷新专家" onClick={reload} disabled={loading || busy}><RefreshCw size={15} /></IconButton>
           <div className="org-resource-views" role="group" aria-label="专家视图">
-            <button type="button" aria-pressed={!query.mine} onClick={() => updateQuery({ mine: false })}>已发布</button>
-            <button type="button" aria-pressed={query.mine} onClick={() => updateQuery({ mine: true })}>我的发布</button>
+            <InlineButton type="button" aria-pressed={!query.mine} onClick={() => updateQuery({ mine: false })}>已发布</InlineButton>
+            <InlineButton type="button" aria-pressed={query.mine} onClick={() => updateQuery({ mine: true })}>我的发布</InlineButton>
           </div>
         </div>
       </div>
@@ -177,7 +177,7 @@ export function OrganizationExperts({
       </div>}
       {!error && <div className="org-resource-grid org-resource-grid--experts" aria-busy={loading}>
         {page.items.map(expert => <article className="org-expert-row" key={expert.id}>
-          <button type="button" className="org-resource-open" onClick={() => setSelection(expert)} aria-label={`查看专家 ${expert.name} 详情`} disabled={busy || loading}>
+          <InlineButton type="button" className="org-resource-open" onClick={() => setSelection(expert)} aria-label={`查看专家 ${expert.name} 详情`} disabled={busy || loading}>
             <OrganizationResourceIcon kind="expert" name={expert.name} />
             <span className="org-library__main">
               <strong>{expert.name}</strong>
@@ -185,7 +185,7 @@ export function OrganizationExperts({
               <span>{expert.scopeName} · {expert.ownerName}</span>
               {expertStatus(expert) && <span>{expertStatus(expert)}</span>}
             </span>
-          </button>
+          </InlineButton>
           {expert.state === "published" && (expert.installation === "installed" && onSummon
             ? <IconButton label={`召唤${expert.name}`} title="召唤专家" onClick={() => void install(expert, true)} disabled={busy || loading}><MessageCircle size={16} /></IconButton>
             : expert.installation !== "installed" && <Button size="compact" onClick={() => setSelection(expert)} disabled={busy || loading}>

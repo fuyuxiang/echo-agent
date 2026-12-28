@@ -5,6 +5,8 @@
  * 以完全访问权限创建（或从默认权限升级为完全访问）前必须勾选
  * 「我已了解风险…」才能确认创建；也可一键「改为「默认权限」运行 →」。
  */
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { useCallback, useId, useState } from "react";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { Checkbox } from "./controls";
@@ -83,31 +85,31 @@ export function AutomationPermissionConfirmDialog({
         />
         <div className="automation-permission-confirm__actions">
           {onFallbackToDefault && (
-            <button
+            <InlineButton
               type="button"
               className="automation-permission-confirm__fallback-link"
               onClick={handleFallback}
             >
               改为「默认权限」运行 →
-            </button>
+            </InlineButton>
           )}
           <div className="automation-permission-confirm__actions-right">
-            <button
+            <MaiaButton variant="secondary"
               type="button"
               className="atm-btn atm-btn--secondary"
               onClick={handleCancel}
               data-modal-initial-focus
             >
               取消
-            </button>
-            <button
+            </MaiaButton>
+            <MaiaButton variant="destructive"
               type="button"
               className="atm-btn atm-btn--danger"
               disabled={!acknowledged}
               onClick={handleConfirm}
             >
               确认授权
-            </button>
+            </MaiaButton>
           </div>
         </div>
       </div>

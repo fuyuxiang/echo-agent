@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { parseProjectMemory, projectTaskMemory } from "@/lib/project-memory";
 import { ArrowUpRight, FileText } from "lucide-react";
 import type { ProjectTasksProps } from "./ProjectTasks";
@@ -65,9 +66,9 @@ export function ProjectTaskTrace({ config, task, rows, sessions, select }: Props
   const sources = task.remote?.sourceMessageIds ?? local?.sourceMessageIds ?? [];
   const state = (row: UnifiedTask) => projectTaskState(row, row.sessionId ? sessions.get(row.sessionId) : undefined);
   const taskLink = (row: UnifiedTask) =>
-    <button type="button" key={row.id} className="project-task-link" onClick={() => select(row.id)}>
+    <InlineButton type="button" key={row.id} className="project-task-link" onClick={() => select(row.id)}>
       {row.title}<span className="project-status" data-state={state(row)}>{PROJECT_TASK_STATES[state(row)].label}</span>
-    </button>;
+    </InlineButton>;
   const sameDiscussion = config.discussionShared === undefined || config.discussionShared === !task.private;
   const evidence = task.private && !task.sessionId ? localTaskEvidence(task, project, rows,
     sameDiscussion ? config.sourceMessages ?? [] : [], sameDiscussion ? config.chatExperts ?? [] : []) : undefined;
@@ -123,36 +124,36 @@ export function ProjectTaskTrace({ config, task, rows, sessions, select }: Props
     {expected && <section><h4>预期成果</h4><p>{expected}</p></section>}
     {source && <section>
       <div className="project-task-actions"><h4>来源讨论</h4>
-        {onOpenSourceMessage && <button type="button" className="pd-btn pd-btn--ghost" onClick={() => onOpenSourceMessage(source.id, source.shared)}>查看来源讨论<ArrowUpRight size={14} /></button>}
+        {onOpenSourceMessage && <InlineButton type="button" className="pd-btn pd-btn--ghost" onClick={() => onOpenSourceMessage(source.id, source.shared)}>查看来源讨论<ArrowUpRight size={14} /></InlineButton>}
       </div>
       {sourceMessage?.retracted ? <small>来源消息已撤回</small>
         : sourceMessage && <blockquote>{sourceMessage.author.name} · {sourceMessage.text}</blockquote>}
       {onOpenSourceMessage && sources.filter(id => id !== source.id).map((id, index) =>
-        <button key={id} type="button" className="project-task-link"
-          onClick={() => onOpenSourceMessage(id, source.shared)}>相关讨论 {index + 1}<ArrowUpRight size={14} /></button>)}
+        <InlineButton key={id} type="button" className="project-task-link"
+          onClick={() => onOpenSourceMessage(id, source.shared)}>相关讨论 {index + 1}<ArrowUpRight size={14} /></InlineButton>)}
       {onOpenSourceMessage && references.filter(ref => ref.kind === "message").map(ref =>
-        <button key={ref.id} type="button" className="project-task-link"
-          onClick={() => onOpenSourceMessage(ref.id, !!local?.originShared)}>查看关联讨论<ArrowUpRight size={14} /></button>)}
+        <InlineButton key={ref.id} type="button" className="project-task-link"
+          onClick={() => onOpenSourceMessage(ref.id, !!local?.originShared)}>查看关联讨论<ArrowUpRight size={14} /></InlineButton>)}
     </section>}
     {!!inputs?.length && <section>
       <h4>输入资料</h4>
       <small>{!usePlan && local?.executionInputs ? "已传给执行会话" : "计划引用，启动时核对版本和权限"} · {inputs.length} 份</small>
-      {inputs.map(file => <button key={file.id} type="button" className="project-task-link" disabled={!onOpenAsset || !hasFile(file)}
-        onClick={() => onOpenAsset?.(file.id, !task.private && !inputsById.get(file.id)?.localOnly)}>{file.title}{inputsById.get(file.id)?.localOnly && " · 本机附件"} {file.version && "V" + file.version}<ArrowUpRight size={14} /></button>)}
+      {inputs.map(file => <InlineButton key={file.id} type="button" className="project-task-link" disabled={!onOpenAsset || !hasFile(file)}
+        onClick={() => onOpenAsset?.(file.id, !task.private && !inputsById.get(file.id)?.localOnly)}>{file.title}{inputsById.get(file.id)?.localOnly && " · 本机附件"} {file.version && "V" + file.version}<ArrowUpRight size={14} /></InlineButton>)}
       {staleInput && <p className="project-inline-error">输入资料已变化或不可访问，请核对后再执行。已有成果可能需要更新。</p>}
     </section>}
     {!!decisions?.length && <section><h4>相关决定</h4>{decisions.map(d => <p key={d.id}>{parseProjectMemory(d.content).content}</p>)}</section>}
     {changed && <div className="project-task-note">
       项目决定已变更或失效。已有会话不会自动改用新要求。
-      {config.onReplan && (!sharedId || !task.private || local?.originShared) && <button type="button" className="pd-btn" onClick={() => config.onReplan?.(task)}>按新要求起草任务</button>}
+      {config.onReplan && (!sharedId || !task.private || local?.originShared) && <InlineButton type="button" className="pd-btn" onClick={() => config.onReplan?.(task)}>按新要求起草任务</InlineButton>}
     </div>}
     {!!used?.decisions.length && <details className="project-used-decisions">
       <summary>查看执行依据 · {used.decisions.length}</summary>
       {used.decisions.map(d => <div key={d.id}>
         <p>{d.changed && "执行时版本 · "}{parseProjectMemory(d.content).content}</p>
         {d.rationale && <small>{d.rationale}</small>}
-        {!d.changed && d.sourceMessageId && onOpenSourceMessage && <button type="button" className="project-task-link"
-          onClick={() => onOpenSourceMessage(d.sourceMessageId!, !!used.account)}>查看来源对话<ArrowUpRight size={14} /></button>}
+        {!d.changed && d.sourceMessageId && onOpenSourceMessage && <InlineButton type="button" className="project-task-link"
+          onClick={() => onOpenSourceMessage(d.sourceMessageId!, !!used.account)}>查看来源对话<ArrowUpRight size={14} /></InlineButton>}
       </div>)}
     </details>}
     {!!linkedTasks.length && <section><h4>关联任务</h4>{linkedTasks.map(ref => {
@@ -173,8 +174,8 @@ export function ProjectTaskTrace({ config, task, rows, sessions, select }: Props
       </div>
     </section>}
     {!!relatedFiles?.length && <section><h4>负责人在讨论中提交的资料</h4>{relatedFiles.map((file, index) =>
-      <button key={index} className="project-task-link" type="button" disabled={!onOpenAsset || !hasFile(file)}
-        onClick={() => onOpenAsset?.(file.id, true)}>{file.title}<ArrowUpRight size={14} /></button>)}</section>}
+      <InlineButton key={index} className="project-task-link" type="button" disabled={!onOpenAsset || !hasFile(file)}
+        onClick={() => onOpenAsset?.(file.id, true)}>{file.title}<ArrowUpRight size={14} /></InlineButton>)}</section>}
     {!!history.length && <section>
       <h4>审核记录</h4>
       <div className="project-task-timeline">
@@ -184,8 +185,8 @@ export function ProjectTaskTrace({ config, task, rows, sessions, select }: Props
           {entry.note && <p>{entry.note}</p>}
           {entry.assetIds.map(id => {
             const file = files.find(f => f.id === id);
-            return <button key={id} className="project-task-link" type="button" disabled={!file || !onOpenAsset}
-              onClick={() => onOpenAsset?.(id, !task.private)}><FileText size={15} />{file?.title ?? "原文件已移除或不可访问"}</button>;
+            return <InlineButton key={id} className="project-task-link" type="button" disabled={!file || !onOpenAsset}
+              onClick={() => onOpenAsset?.(id, !task.private)}><FileText size={15} />{file?.title ?? "原文件已移除或不可访问"}</InlineButton>;
           })}
         </div>)}
       </div>

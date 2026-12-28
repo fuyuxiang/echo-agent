@@ -1,3 +1,7 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Select } from "@/components/Select";
 /** Local memory browser/editor backed by the embedded Runtime's canonical storage. */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -311,7 +315,7 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
 
       <div className="resources-panel__toolbar">
         <div className="resources-panel__tabs" role="tablist" aria-label="记忆类型">
-          <button
+          <InlineButton
             type="button"
             role="tab"
             aria-selected={activeTab === "longTerm"}
@@ -322,9 +326,9 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
             }}
           >
             长期记忆文档 <span>{globalCount + workspaceCount}</span>
-          </button>
+          </InlineButton>
           {cwd && (
-            <button
+            <InlineButton
               type="button"
               role="tab"
               aria-selected={activeTab === "summaries"}
@@ -335,28 +339,28 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
               }}
             >
               会话摘要 <span>{sessionCount}</span>
-            </button>
+            </InlineButton>
           )}
         </div>
         <div className="resources-panel__header-actions">
           {activeTab === "summaries" && sessionId && (
             <>
-              <button className="settings-btn resources-panel__action-btn" onClick={handleFlush} disabled={busy} title="提取当前会话中的可复用信息并写入会话摘要">
+              <MaiaButton variant="secondary" className="settings-btn resources-panel__action-btn" onClick={handleFlush} disabled={busy} title="提取当前会话中的可复用信息并写入会话摘要">
                 立即提取
-              </button>
-              <button className="settings-btn resources-panel__action-btn" onClick={handleDream} disabled={busy} title="把历史会话摘要归纳为长期记忆">
+              </MaiaButton>
+              <MaiaButton variant="secondary" className="settings-btn resources-panel__action-btn" onClick={handleDream} disabled={busy} title="把历史会话摘要归纳为长期记忆">
                 <SparklesIcon size="sm" /> 整理到长期记忆
-              </button>
+              </MaiaButton>
             </>
           )}
           {activeTab === "summaries" && sessionCount > 0 && (
-            <button className="settings-btn settings-btn--danger resources-panel__action-btn" onClick={handleClearSummaries} disabled={busy}>
+            <MaiaButton variant="destructive" className="settings-btn settings-btn--danger resources-panel__action-btn" onClick={handleClearSummaries} disabled={busy}>
               清空摘要
-            </button>
+            </MaiaButton>
           )}
-          <button className="settings-btn resources-panel__action-btn" onClick={() => void reload()} disabled={loading} title="刷新">
+          <MaiaButton variant="secondary" className="settings-btn resources-panel__action-btn" onClick={() => void reload()} disabled={loading} title="刷新">
             <RefreshCwIcon size="sm" /> 刷新
-          </button>
+          </MaiaButton>
         </div>
       </div>
 
@@ -370,7 +374,7 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
       <div className="resources-panel__list-controls">
         <div className="resources-panel__search">
           <SearchIcon size="md" className="resources-panel__search-icon" />
-          <input ref={searchInputRef} className="form-control resources-panel__search-input" aria-label="搜索记忆" placeholder={activeTab === "summaries" ? "搜索会话摘要…" : "搜索长期记忆…"} value={query} onChange={(event) => setQuery(event.target.value)} />
+          <Input ref={searchInputRef} className="form-control resources-panel__search-input" aria-label="搜索记忆" placeholder={activeTab === "summaries" ? "搜索会话摘要…" : "搜索长期记忆…"} value={query} onChange={(event) => setQuery(event.target.value)} />
         </div>
         <div className="resources-panel__stats">
           {activeTab === "summaries" ? (
@@ -387,14 +391,14 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
       {loadError && (
         <div className="panel-inline-error" role="alert">
           <span>个人记忆加载失败：{loadError}</span>
-          <button type="button" className="settings-btn" onClick={() => void reload()} disabled={loading}>
+          <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => void reload()} disabled={loading}>
             {loading ? "重试中…" : "重试"}
-          </button>
+          </MaiaButton>
         </div>
       )}
 
       {activeTab === "longTerm" && (
-        <button
+        <MaiaButton variant="secondary"
           className="settings-btn resources-panel__create-btn"
           onClick={() => setEditing({
             cwd,
@@ -408,7 +412,7 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
           })}
         >
           <AddIcon size="sm" /> 追加记忆到文档
-        </button>
+        </MaiaButton>
       )}
 
       <div className="resources-panel__list">
@@ -425,7 +429,7 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
               <p>没有找到匹配的{activeTab === "summaries" ? "会话摘要" : "长期记忆文档"}，请尝试其他关键词。</p>
             )}
             {query && (
-              <button type="button" className="btn btn--ghost" onClick={clearSearch}>清除搜索</button>
+              <MaiaButton variant="ghost" type="button" className="btn btn--ghost" onClick={clearSearch}>清除搜索</MaiaButton>
             )}
           </div>
         )}
@@ -445,16 +449,16 @@ export function ResourcesPanel({ cwd, sessionId, onToast }: ResourcesPanelProps)
               </pre>
             </div>
             <div className="resources-panel__item-actions">
-              <button
+              <MaiaButton variant="ghost" size="sm"
                 className="settings-btn settings-btn--ghost settings-btn--compact settings-btn--icon-only resources-panel__icon-btn"
                 onClick={() => setEditing({ ...entry, cwd, sessionId, content: visibleContent || "旧版摘要没有可展示的内容。", isNew: false })}
                 title={entry.readOnly ? "查看" : "编辑"}
               >
                 <EditToolIcon size="sm" />
-              </button>
-              <button className="settings-btn settings-btn--ghost settings-btn--danger settings-btn--compact settings-btn--icon-only resources-panel__icon-btn" onClick={() => void handleDelete(entry)} title={entry.scope === "session" ? "删除摘要" : "删除"}>
+              </MaiaButton>
+              <MaiaButton variant="destructive" size="sm" className="settings-btn settings-btn--ghost settings-btn--danger settings-btn--compact settings-btn--icon-only resources-panel__icon-btn" onClick={() => void handleDelete(entry)} title={entry.scope === "session" ? "删除摘要" : "删除"}>
                 <DeleteIcon size="sm" />
-              </button>
+              </MaiaButton>
             </div>
           </div>;
         })}
@@ -511,7 +515,7 @@ function MemoryEditor({
       <div ref={dialogRef} className="memory-editor" onClick={(event) => event.stopPropagation()} role="dialog" aria-modal="true" aria-label={dialogLabel} tabIndex={-1}>
         <div className="memory-editor__header">
           <h3>{draft.isNew ? "追加记忆到文档" : `${draft.readOnly ? "查看" : "编辑"} ${draft.path}`}</h3>
-          <button className="memory-editor__close" disabled={busy} onClick={requestClose} aria-label="关闭">✕</button>
+          <InlineButton className="memory-editor__close" disabled={busy} onClick={requestClose} aria-label="关闭">✕</InlineButton>
         </div>
         <div className="memory-editor__meta">
           <label>
@@ -528,11 +532,11 @@ function MemoryEditor({
           </label>
           <label>
             文件
-            <input className="form-control" type="text" value={draft.path} disabled />
+            <Input className="form-control" type="text" value={draft.path} disabled />
           </label>
         </div>
         {draft.scope !== "global" && draft.cwd && <p className="resources-panel__notice" role="note">此草稿保存到工作区：{draft.cwd}</p>}
-        <textarea
+        <Textarea
           className="form-control memory-editor__content"
           aria-label={draft.isNew ? "记忆内容" : `记忆内容 ${draft.path}`}
           value={draft.content}
@@ -543,15 +547,15 @@ function MemoryEditor({
           data-modal-initial-focus
         />
         <div className="memory-editor__footer">
-          <button className="btn btn--ghost" disabled={busy} onClick={requestClose}>{draft.readOnly ? "关闭" : "取消"}</button>
+          <MaiaButton variant="ghost" className="btn btn--ghost" disabled={busy} onClick={requestClose}>{draft.readOnly ? "关闭" : "取消"}</MaiaButton>
           {!draft.readOnly && (
             <>
-              <button className="btn btn--ghost" disabled={busy || !canRewrite || !draft.content.trim()} onClick={onRewrite} title={canRewrite ? "使用当前会话模型整理这份文本" : "需要一个已打开的会话"}>
+              <MaiaButton variant="ghost" className="btn btn--ghost" disabled={busy || !canRewrite || !draft.content.trim()} onClick={onRewrite} title={canRewrite ? "使用当前会话模型整理这份文本" : "需要一个已打开的会话"}>
                 {busy ? "处理中…" : "AI 整理"}
-              </button>
-              <button className="btn btn--primary" disabled={busy || !draft.content.trim()} onClick={onSave}>
+              </MaiaButton>
+              <MaiaButton variant="default" className="btn btn--primary" disabled={busy || !draft.content.trim()} onClick={onSave}>
                 {busy ? "保存中…" : draft.isNew ? "添加" : "保存"}
-              </button>
+              </MaiaButton>
             </>
           )}
         </div>

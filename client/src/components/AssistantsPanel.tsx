@@ -1,3 +1,6 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { ResourceList, ResourceMenu, ResourceRow } from "./ResourceList";
 import { ExpertAvatar, EXPERT_AVATAR_PRESETS } from "./experts-panel/experts/ExpertAvatar";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -32,7 +35,7 @@ import { CapabilityEmptyState, CapabilityError, CapabilityPage } from "./experts
 import { builtinExpert, builtinExpertAvatar, builtinSkill, builtinSkillIcon, capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabilities";
 import { CatalogNavigation, type CatalogGroupFilter } from "./experts-panel/shared/CatalogNavigation";
 import { LinkedSkillDetailsDialog } from "./experts-panel/skills/SkillDetailsDialog";
-import { Button, IconButton } from "./Button";
+import { InlineButton, Button, IconButton } from "./Button";
 import { ManagementAction } from "./PageToolbar";
 
 const expertGroup = (agent: AgentEntry): CapabilityGroup => builtinExpert(agent.name)?.group ?? "other";
@@ -255,9 +258,9 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
       className={`capability-page--experts${embedded ? " capability-page--embedded" : ""}`}
       search={{ value: searchQuery, onChange: setSearchQuery, label: "搜索专家", placeholder: "搜索专家名称、描述" }}
       actions={<>
-        <button type="button" className="capability-button capability-toolbar-refresh" disabled={loading} onClick={() => void reload()} aria-label="刷新专家" title="刷新专家">
+        <MaiaButton variant="secondary" type="button" className="capability-button capability-toolbar-refresh" disabled={loading} onClick={() => void reload()} aria-label="刷新专家" title="刷新专家">
           <RefreshCwIcon size="sm" /><span>刷新</span>
-        </button>
+        </MaiaButton>
         <ManagementAction add ref={createExpertButton} onClick={() => setEditing(blankExpertDraft())}>创建专家</ManagementAction>
       </>}
       summary={loading && userAssistants.length === 0 ? "正在读取专家…" : loadError && userAssistants.length === 0 ? "专家列表未加载" : undefined}>
@@ -293,7 +296,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
                 const installError = installErrors.get(key);
                 const retry = agent.builtinStatus === "installed" && installError !== undefined;
                 return <ResourceRow key={key}>
-                  <button type="button" className="colleague-card-profile-main resource-row__main"
+                  <InlineButton type="button" className="colleague-card-profile-main resource-row__main"
                     onClick={event => setProfile({ key, invoker: event.currentTarget })}
                     aria-haspopup="dialog" aria-label={`查看专家 ${agent.name} 详情`}>
                     <ExpertAvatar index={agent.avatar} name={agent.name} size={48}
@@ -306,7 +309,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
                           : agent.modelTags?.map((t) => MODEL_TAGS.find(m => m.key === t)?.label ?? t).join(" · ") || "通用专家"}
                       </span>
                     </span>
-                  </button>
+                  </InlineButton>
                   <div className="resource-row__actions">
                     {(agent.builtinStatus === "notInstalled" || retry) && <Button size="compact"
                       aria-label={retry ? `重试刷新 ${agent.name} 的技能` : `安装专家 ${agent.name}`}
@@ -429,11 +432,11 @@ function ExpertDetailsDialog({
       <ul className="capability-expert-skills">
         {linkedSkills.map(name => {
           const icon = builtinSkillIcon(name);
-          return <li key={name}><button type="button" aria-haspopup="dialog"
+          return <li key={name}><InlineButton type="button" aria-haspopup="dialog"
             onClick={event => { event.currentTarget.focus(); setSkillReference(name); }}>
             {icon ? <img src={icon} alt="" width={32} height={32} /> : <PuzzlePieceIcon size="sm" aria-hidden="true" />}
             <span>{builtinSkill(name)?.title ?? name}</span><ChevronRightIcon size={12} aria-hidden="true" />
-          </button></li>;
+          </InlineButton></li>;
         })}
       </ul>
     </section>
@@ -470,9 +473,9 @@ function ExpertDetailsDialog({
                 <h3>试试这样问我</h3>
                 <ul className="capability-expert-examples">
                   {guide.examples.map(example => <li key={example}>
-                    {onChat ? <button type="button" onClick={() => onChat(example)}>
+                    {onChat ? <InlineButton type="button" onClick={() => onChat(example)}>
                       <span>{example}</span><ArrowRight size={16} aria-hidden="true" />
-                    </button> : <span>{example}</span>}
+                    </InlineButton> : <span>{example}</span>}
                   </li>)}
                 </ul>
               </section>
@@ -606,28 +609,28 @@ function CreateColleagueDialog({
       >
         <div className="create-colleague-header">
           <h3>{d.isNew ? "创建专家" : `编辑 ${d.name}`}</h3>
-          <button className="create-colleague-close" onClick={cancel} aria-label="关闭" disabled={saving}>
+          <InlineButton className="create-colleague-close" onClick={cancel} aria-label="关闭" disabled={saving}>
             <XCloseIcon size="md" />
-          </button>
+          </InlineButton>
         </div>
 
         {/* Tab bar (only for new) */}
         {d.isNew && existingAgents.length > 0 && (
           <div className="create-colleague-tabs">
-            <button
+            <InlineButton
               className={`create-colleague-tab${tab === "create" ? " create-colleague-tab--active" : ""}`}
               onClick={() => setTab("create")}
               disabled={saving}
             >
               自定义创建
-            </button>
-            <button
+            </InlineButton>
+            <InlineButton
               className={`create-colleague-tab${tab === "hire" ? " create-colleague-tab--active" : ""}`}
               onClick={() => setTab("hire")}
               disabled={saving}
             >
               从专家雇佣
-            </button>
+            </InlineButton>
           </div>
         )}
 
@@ -636,7 +639,7 @@ function CreateColleagueDialog({
             <p className="create-colleague-hire-desc">选择一个已有专家作为模板</p>
             <div className="create-colleague-hire-grid">
               {existingAgents.map((agent) => (
-                <button
+                <InlineButton
                   key={agent.path}
                   className="create-colleague-hire-card"
                   disabled={saving}
@@ -648,7 +651,7 @@ function CreateColleagueDialog({
                     <span className="create-colleague-hire-card-desc">{agent.description ?? "（无描述）"}</span>
                   </div>
                   <ChevronRightIcon size="sm" />
-                </button>
+                </InlineButton>
               ))}
             </div>
           </div>
@@ -661,7 +664,7 @@ function CreateColleagueDialog({
                 <ExpertAvatar index={d.avatar} name={d.name || "?"} size={56} />
                 <div className="create-colleague-avatar-grid">
                   {EXPERT_AVATAR_PRESETS.map((preset, i) => (
-                    <button
+                    <InlineButton
                       key={i}
                       type="button"
                       className={`create-colleague-avatar-item${d.avatar === i + 1 ? " create-colleague-avatar-item--selected" : ""}`}
@@ -672,7 +675,7 @@ function CreateColleagueDialog({
                       onClick={() => set("avatar", i + 1)}
                     >
                       {(d.name || "?").charAt(0).toUpperCase()}
-                    </button>
+                    </InlineButton>
                   ))}
                 </div>
               </div>
@@ -681,7 +684,7 @@ function CreateColleagueDialog({
             {/* Name */}
             <div className="create-colleague-field">
               <label className="create-colleague-label">名称 *</label>
-              <input
+              <Input embedded
                 type="text"
                 className="create-colleague-input"
                 aria-label="专家名称"
@@ -696,7 +699,7 @@ function CreateColleagueDialog({
             {/* Description */}
             <div className="create-colleague-field">
               <label className="create-colleague-label">描述</label>
-              <input
+              <Input embedded
                 type="text"
                 className="create-colleague-input"
                 aria-label="专家描述"
@@ -712,7 +715,7 @@ function CreateColleagueDialog({
               <summary>卡片展示标签（不影响实际模型）</summary>
               <div className="create-colleague-tags">
                 {MODEL_TAGS.map((tag) => (
-                  <button
+                  <InlineButton
                     key={tag.key}
                     type="button"
                     className={`create-colleague-tag${d.modelTags.includes(tag.key) ? " create-colleague-tag--on" : ""}`}
@@ -722,7 +725,7 @@ function CreateColleagueDialog({
                     disabled={saving}
                   >
                     {tag.label}
-                  </button>
+                  </InlineButton>
                 ))}
               </div>
             </details>
@@ -734,7 +737,7 @@ function CreateColleagueDialog({
             {/* System Prompt */}
             <div className="create-colleague-field">
               <label className="create-colleague-label">专家指令</label>
-              <textarea
+              <Textarea embedded
                 className="create-colleague-textarea"
                 aria-label="专家指令"
                 value={d.systemPrompt}
@@ -748,15 +751,15 @@ function CreateColleagueDialog({
         )}
 
         <div className="create-colleague-footer">
-          <button className="btn btn--ghost" onClick={cancel} disabled={saving}>取消</button>
+          <MaiaButton variant="ghost" className="btn btn--ghost" onClick={cancel} disabled={saving}>取消</MaiaButton>
           {tab === "create" && (
-            <button
+            <MaiaButton variant="default"
               className="btn btn--primary"
               onClick={() => void submit()}
               disabled={saving || !d.name.trim() || !d.systemPrompt.trim()}
             >
               {saving ? "保存中…" : d.isNew ? "创建" : "保存"}
-            </button>
+            </MaiaButton>
           )}
         </div>
       </div>

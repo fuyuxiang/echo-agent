@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, X } from "lucide-react";
 import { useModalFocus } from "@/lib/use-modal-focus";
@@ -50,10 +51,10 @@ export function ProjectSidePanel({ title, drawer, children, onClose, onBack, bac
       }
     }}>
     <header className="project-panel-bar">
-      {onBack && <button type="button" className="pd-btn pd-btn--ghost" aria-label={backLabel ?? "返回上一级"} onClick={onBack}><ArrowLeft size={16} /></button>}
+      {onBack && <InlineButton type="button" className="pd-btn pd-btn--ghost" aria-label={backLabel ?? "返回上一级"} onClick={onBack}><ArrowLeft size={16} /></InlineButton>}
       <h2>{title === "项目上下文" ? "项目详情" : title}</h2>
       {headerActions}
-      <button type="button" className="pd-btn pd-btn--ghost project-panel-close" data-modal-initial-focus aria-label={title === "项目上下文" ? "收起项目上下文" : `关闭${title}`} onClick={onClose}><X size={17} /></button>
+      <InlineButton type="button" className="pd-btn pd-btn--ghost project-panel-close" data-modal-initial-focus aria-label={title === "项目上下文" ? "收起项目上下文" : `关闭${title}`} onClick={onClose}><X size={17} /></InlineButton>
     </header>
     <div className="project-panel-content">{children}</div>
   </aside>;

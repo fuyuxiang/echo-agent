@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Textarea } from "@/components/ui/textarea";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Check, Sparkles, X } from "lucide-react";
@@ -275,13 +277,13 @@ export function DocumentSelectionFeedback({ editor, documentId, revision, active
       event.stopPropagation();
       close(true);
     }}>
-    {instruction === null ? <button type="button" onMouseDown={event => event.preventDefault()}
+    {instruction === null ? <InlineButton type="button" onMouseDown={event => event.preventDefault()}
       onClick={() => { writing.current = true; setInstruction(""); }}>
       <Sparkles size={15} aria-hidden />帮我修改
-    </button> : <>
+    </InlineButton> : <>
       {failure && <p className="document-feedback__failure" role="alert">{failure.message}</p>}
       <form onSubmit={submit}>
-        {!retrySync && <textarea ref={input} aria-label="修改意见" placeholder="描述你想怎么改" rows={2}
+        {!retrySync && <Textarea embedded ref={input} aria-label="修改意见" placeholder="描述你想怎么改" rows={2}
           value={instruction} maxLength={2000} disabled={saving} onChange={event => setInstruction(event.target.value)}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -289,12 +291,12 @@ export function DocumentSelectionFeedback({ editor, documentId, revision, active
               void submit(event);
             }
           }} />}
-        <button type="submit" className={failure ? undefined : "document-feedback__confirm"}
+        <InlineButton type="submit" className={failure ? undefined : "document-feedback__confirm"}
           aria-label={failure ? undefined : submittingDirectly ? "应用选区修改" : "添加修改意见"}
           disabled={!canComment || saving || !instruction.trim()}>
           {failure ? (retrySync ? "重试同步" : "重试") : <Check size={17} aria-hidden />}
-        </button>
-        <button type="button" aria-label="取消修改意见" disabled={saving} onClick={() => close(true)}><X size={15} aria-hidden /></button>
+        </InlineButton>
+        <InlineButton type="button" aria-label="取消修改意见" disabled={saving} onClick={() => close(true)}><X size={15} aria-hidden /></InlineButton>
       </form>
     </>}
   </div>, host);

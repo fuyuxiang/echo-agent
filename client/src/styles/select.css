@@ -13,7 +13,7 @@
   min-height: var(--echo-select-control-height, var(--echo-size-control-md));
   padding: var(--echo-select-padding, 6px 34px 6px 11px);
   border: 1px solid var(--echo-border-control);
-  border-radius: var(--echo-radius-control);
+  border-radius: var(--echo-radius-full);
   background-color: var(--echo-bg-input);
   color: var(--echo-text-strong);
   font: inherit;
@@ -56,7 +56,7 @@ select.echo-select[aria-invalid="true"] { border-color: var(--echo-status-error)
   gap: 18px;
   min-height: var(--echo-size-control-sm);
   padding: 5px 10px;
-  border-radius: 6px;
+  border-radius: 12px;
   cursor: pointer;
 }
 .echo-select-menu__option > span { min-width: 0; overflow-wrap: anywhere; }

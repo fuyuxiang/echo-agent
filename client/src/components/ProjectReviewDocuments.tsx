@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, FileText } from "lucide-react";
 import { useAppDialog } from "./AppDialog";
@@ -194,25 +195,25 @@ export function ProjectReviewDocuments(props: Props) {
     if (file.status === "published") {
       const discussion = file.messageId ?? task.sourceMessageId;
       return <div className="project-task-actions project-task-review">
-        {file.documentId && config.onOpenAsset && <button type="button" className="pd-btn"
-          onClick={() => config.onOpenAsset?.(file.documentId!, true)}>打开项目文件</button>}
-        {discussion && config.onOpenSourceMessage && <button type="button" className="pd-btn"
-          onClick={() => config.onOpenSourceMessage?.(discussion, true)}>查看发布讨论<ArrowUpRight size={14} /></button>}
+        {file.documentId && config.onOpenAsset && <InlineButton type="button" className="pd-btn"
+          onClick={() => config.onOpenAsset?.(file.documentId!, true)}>打开项目文件</InlineButton>}
+        {discussion && config.onOpenSourceMessage && <InlineButton type="button" className="pd-btn"
+          onClick={() => config.onOpenSourceMessage?.(discussion, true)}>查看发布讨论<ArrowUpRight size={14} /></InlineButton>}
       </div>;
     }
     return file.id === current?.id && (allowed.review || allowed.publish) &&
     <div className="project-task-actions project-task-review">
       {allowed.review && <>
-        <button type="button" className="pd-btn" onClick={() => review("returned")}>退回修改</button>
-        <button type="button" className="pd-btn pd-btn--primary" disabled={waiting} onClick={() => review("accepted")}>确认验收</button>
+        <InlineButton type="button" className="pd-btn" onClick={() => review("returned")}>退回修改</InlineButton>
+        <InlineButton type="button" className="pd-btn pd-btn--primary" disabled={waiting} onClick={() => review("accepted")}>确认验收</InlineButton>
       </>}
-      {allowed.publish && <button type="button" className="pd-btn pd-btn--primary" disabled={waiting} onClick={publish}>发布到项目讨论</button>}
+      {allowed.publish && <InlineButton type="button" className="pd-btn pd-btn--primary" disabled={waiting} onClick={publish}>发布到项目讨论</InlineButton>}
     </div>;
   };
   if (config.mode === "review") {
     const file = outputs.find(item => config.reviewOutput && sameTaskOutput(item, config.reviewOutput));
     return allowed.submit && file ? <div className="project-task-actions project-task-review">
-      <button type="button" className="pd-btn pd-btn--primary" disabled={waiting} onClick={() => submit({ output: file })}>提交审核</button>{dialog}
+      <InlineButton type="button" className="pd-btn pd-btn--primary" disabled={waiting} onClick={() => submit({ output: file })}>提交审核</InlineButton>{dialog}
     </div> : null;
   }
   if (previewId) {
@@ -220,13 +221,13 @@ export function ProjectReviewDocuments(props: Props) {
     return file ? <ProjectDeliveryPreview key={file.id} projectId={snapshot.id} taskId={task.id} file={file} onBack={() => onPreview()}>
       {controls(file)}{dialog}
     </ProjectDeliveryPreview> : <div className="project-task-note">文件已移除或访问权限已变更。
-      <button type="button" className="pd-btn" onClick={() => onPreview()}>返回任务详情</button>
+      <InlineButton type="button" className="pd-btn" onClick={() => onPreview()}>返回任务详情</InlineButton>
     </div>;
   }
   const card = (file: ProjectDelivery) => <article className="project-review-file" key={file.id}>
-    <button type="button" className="project-task-link" onClick={() => onPreview(file.id)}>
+    <InlineButton type="button" className="project-task-link" onClick={() => onPreview(file.id)}>
       <FileText size={16} /><span>V{file.version} · {file.title}</span><ArrowUpRight size={15} />
-    </button>
+    </InlineButton>
     <small>{labels[file.status]} · {file.documentId ? "项目成员可见" : "仅提交人和审核人可见"} · {attachmentSizeLabel(file.byteSize)}</small>
     <small>{person(file.submitterId)} 提交 · {new Date(file.submittedAt).toLocaleString()}</small>
     {file.note && <p>{file.note}</p>}
@@ -244,14 +245,14 @@ export function ProjectReviewDocuments(props: Props) {
       : task.status === "review" && <small>{task.assignmentId ? "本轮执行已结束，等待负责人提交审核文件。"
         : "此任务沿用原审核流程，项目管理员可直接验收或退回。" + (task.assigneeId ? "负责人也可先提交审核文件。" : "")}</small>}
     {allowed.submit && <>
-      {task.status === "review" && outputs.map(output => <button type="button" key={output.id} className="project-task-link"
-        disabled={waiting} onClick={() => submit({ output })}>提交审核 · {filename(output.path)}<ArrowUpRight size={15} /></button>)}
+      {task.status === "review" && outputs.map(output => <InlineButton type="button" key={output.id} className="project-task-link"
+        disabled={waiting} onClick={() => submit({ output })}>提交审核 · {filename(output.path)}<ArrowUpRight size={15} /></InlineButton>)}
       <div className="project-task-actions">
-        <button type="button" className="pd-btn" disabled={waiting || choosing} onClick={() => void pickFile()}>
+        <InlineButton type="button" className="pd-btn" disabled={waiting || choosing} onClick={() => void pickFile()}>
           {current?.status === "returned" ? "提交新版本" : "提交本机文件"}
-        </button>
-        {taskDocuments(config.project, snapshot).length > 0 && <button type="button" className="pd-btn" disabled={waiting}
-          onClick={() => submit({ shared: true })}>提交共享资料</button>}
+        </InlineButton>
+        {taskDocuments(config.project, snapshot).length > 0 && <InlineButton type="button" className="pd-btn" disabled={waiting}
+          onClick={() => submit({ shared: true })}>提交共享资料</InlineButton>}
       </div>
       {error && <p className="project-inline-error" role="alert">{error}</p>}
     </>}

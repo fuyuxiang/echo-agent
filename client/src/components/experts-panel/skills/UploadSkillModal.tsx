@@ -1,3 +1,5 @@
+import { InlineButton } from "@/components/Button";
+import { Button as MaiaButton } from "@/components/ui/button";
 import { Select } from "@/components/Select";
 import { useEffect, useMemo, useState } from "react";
 import { Upload } from "lucide-react";
@@ -108,9 +110,9 @@ export function UploadSkillModal({
             <h3>上传到组织</h3>
             <p>将本地 Skill「{name}」打包后提交给服务器，服务器检查并按组织策略发布后，其他成员可安装。</p>
           </div>
-          <button type="button" className="sk-import-close" onClick={onClose} disabled={busy} aria-label="关闭" data-modal-initial-focus>
+          <InlineButton type="button" className="sk-import-close" onClick={onClose} disabled={busy} aria-label="关闭" data-modal-initial-focus>
             <XCloseIcon size="md" />
-          </button>
+          </InlineButton>
         </div>
         <div className="sk-import-body">
           <div className="sk-upload-source">
@@ -136,14 +138,14 @@ export function UploadSkillModal({
           </div>
         </div>
         <div className="sk-upload-footer">
-          <button
+          <MaiaButton variant="default"
             type="button"
             className="um-btn um-btn--primary sk-install-submit"
             disabled={accountChanged || loading || busy || !skill.path || !scopeId}
             onClick={() => void submit()}
           >
             <Upload size={15} />{busy ? "正在上传…" : "提交分享"}
-          </button>
+          </MaiaButton>
         </div>
       </div>
     </div>

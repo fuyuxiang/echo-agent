@@ -91,8 +91,6 @@ button.resource-row__main { padding: 0; border: 0; background: transparent; colo
 .resource-row .sk-inst-meta > span { max-width: 100%; padding: 0; background: transparent; font-size: var(--echo-resource-meta-size); line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
 .resource-row .sk-inst-meta > .sk-inst-meta--mandatory { color: var(--echo-color-text-brand-default); }
 .resource-row .sk-toggle { width: 36px; height: 20px; }
-.resource-row .sk-toggle-thumb { width: 16px; height: 16px; }
-.resource-row .sk-toggle input:checked + .sk-toggle-track .sk-toggle-thumb { transform: translateX(16px); }
 .resource-row .sk-inst-del, .resource-row .sk-inst-upload { display: inline-flex; align-items: center; justify-content: center; width: var(--echo-size-control-md); height: var(--echo-size-control-md); }
 @container resource-list (max-width: 36rem) {
   .resource-row .mcp-item { flex-wrap: wrap; }

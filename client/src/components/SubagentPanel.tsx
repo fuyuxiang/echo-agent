@@ -5,6 +5,7 @@
  * retained as a compatibility/evidence source and merged by the real
  * subagent id (not the unrelated ACP tool-call id).
  */
+import { InlineButton } from "@/components/Button";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { ChevronDownIcon, OpenExternalIcon } from "@/foundation/components/Icon/icons";
 import { useSubagentStore, type SubagentRuntime } from "@/stores/subagent-store";
@@ -298,17 +299,17 @@ function EvidenceDetails({
         </dl>
       </details>
       {item.childSessionId && onOpenSession && (
-        <button
+        <InlineButton
           type="button"
           className="subagent-panel__open-session"
           onClick={() => void onOpenSession(item.childSessionId!, cwd, navigationKey(item))}
         >
           <OpenExternalIcon size="sm" />
           打开完整工作记录
-        </button>
+        </InlineButton>
       )}
-      {onStop && <button type="button" className="subagent-panel__open-session subagent-panel__stop"
-        aria-label={`终止任务：${item.description}`} disabled={stopping} onClick={onStop}>终止子代理</button>}
+      {onStop && <InlineButton type="button" className="subagent-panel__open-session subagent-panel__stop"
+        aria-label={`终止任务：${item.description}`} disabled={stopping} onClick={onStop}>终止子代理</InlineButton>}
     </div>
   );
 }
@@ -397,7 +398,7 @@ export function SubagentPanel({ messages = [], cwd, onOpenSession, restorePoint,
                   const runningTask = item.runningTask;
                   return (
                     <li key={item.key} className={`subagent-panel__item subagent-panel__row--${item.status}`}>
-                      <button
+                      <InlineButton
                         type="button"
                         className="subagent-panel__row"
                         data-subagent-key={stableKey}
@@ -413,7 +414,7 @@ export function SubagentPanel({ messages = [], cwd, onOpenSession, restorePoint,
                         </span>
                         <span className="subagent-panel__status">{STATUS_LABEL[item.status] ?? item.status}</span>
                         <ChevronDownIcon className={`subagent-panel__chevron${expanded ? " is-open" : ""}`} size="sm" />
-                      </button>
+                      </InlineButton>
                       {expanded && <EvidenceDetails item={item} cwd={cwd} onOpenSession={onOpenSession}
                         onStop={runningTask && onStop ? () => onStop(runningTask) : undefined}
                         stopping={runningTask && isStopping?.(runningTask)} />}

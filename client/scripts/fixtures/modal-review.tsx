@@ -2,10 +2,18 @@ import { useEffect, useState } from "react";
 import { useAppDialog } from "../../src/components/AppDialog";
 
 /** Isolated real-component fixtures; no service or native commands are called. */
-export default function ModalReview({ variant = "long" }: { variant?: "short" | "long" | "error" }) {
+export default function ModalReview({ variant = "long" }: { variant?: "short" | "long" | "error" | "select" }) {
   const { requestInput, requestConfirmation, dialog } = useAppDialog();
   const [result, setResult] = useState("");
   useEffect(() => {
+    if (variant === "select") {
+      requestInput({
+        title: "选择项目专家",
+        fields: [{ name: "expert", label: "专家", required: true, options: [{ value: "review", label: "验收专家" }] }],
+        action: values => setResult(values.expert),
+      });
+      return;
+    }
     if (variant === "short") {
       requestConfirmation({
         title: "移除这条记录？",

@@ -1,7 +1,12 @@
+import { Button as MaiaButton } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group";
+import { Slider } from "./ui/slider";
+import { Switch } from "@/components/ui/switch";
 import { Select } from "@/components/Select";
 import { automationNotificationRunId } from "@/lib/automation-notifications";
 import { PageHeading } from "./PageHeading";
-import { Button, IconButton } from "./Button";
+import { InlineButton, Button, IconButton } from "./Button";
 /**
  * Settings 面板的各个真实分区。
  *
@@ -136,29 +141,14 @@ function AppearanceSettingsGroup() {
           <span className="settings-row__name">外观模式</span>
           <span className="settings-row__description">跟随系统时，主题会随系统切换。</span>
         </div>
-        <div className="settings-row__control theme-toggle" role="group" aria-label="界面主题">
-          <button
-            className={`theme-toggle__btn ${preference === "system" ? "theme-toggle__btn--active" : ""}`}
-            onClick={() => setTheme("system")}
-            aria-pressed={preference === "system"}
-          >
-            <Monitor size={15} /> 跟随系统
-          </button>
-          <button
-            className={`theme-toggle__btn ${preference === "light" ? "theme-toggle__btn--active" : ""}`}
-            onClick={() => setTheme("light")}
-            aria-pressed={preference === "light"}
-          >
-            <Sun size={15} /> 浅色
-          </button>
-          <button
-            className={`theme-toggle__btn ${preference === "dark" ? "theme-toggle__btn--active" : ""}`}
-            onClick={() => setTheme("dark")}
-            aria-pressed={preference === "dark"}
-          >
-            <Moon size={15} /> 深色
-          </button>
-        </div>
+        <ToggleGroup className="settings-row__control theme-toggle" aria-label="界面主题"
+          value={[preference]} onValueChange={([mode]) => {
+            if (mode === "light" || mode === "dark" || mode === "system") setTheme(mode);
+          }}>
+          <ToggleGroupItem value="system" className="theme-toggle__btn"><Monitor size={15} /> 跟随系统</ToggleGroupItem>
+          <ToggleGroupItem value="light" className="theme-toggle__btn"><Sun size={15} /> 浅色</ToggleGroupItem>
+          <ToggleGroupItem value="dark" className="theme-toggle__btn"><Moon size={15} /> 深色</ToggleGroupItem>
+        </ToggleGroup>
       </div>
 
       <div className="settings-row settings-row--comfortable" data-setting-id="font-size">
@@ -167,19 +157,19 @@ function AppearanceSettingsGroup() {
           <span className="settings-row__description">调整对话和界面的文字大小。</span>
         </div>
         <div className="settings-row__control settings-font-control">
-          <input
-            type="range"
+          <Slider
+            thumbAlignment="center"
             min={MIN_FONT_SIZE}
             max={MAX_FONT_SIZE}
-            value={fontSize}
-            onChange={(e) => setFontSize(Number(e.target.value))}
+            value={[fontSize]}
+            onValueChange={value => setFontSize(Array.isArray(value) ? value[0] : value)}
             aria-label="字体大小"
             aria-valuetext={`${fontSize} 像素`}
           />
           <span className="settings-font-control__value" aria-hidden="true">{fontSize} px</span>
-          <button className="settings-btn settings-reset" onClick={() => setFontSize(DEFAULT_FONT_SIZE)}>
+          <MaiaButton variant="secondary" className="settings-btn settings-reset" onClick={() => setFontSize(DEFAULT_FONT_SIZE)}>
             重置
-          </button>
+          </MaiaButton>
         </div>
       </div>
     </SettingsGroup>
@@ -259,12 +249,12 @@ export function MemorySettingsPanel({ compact = false, onBusyChange, onConfigCha
   };
 
   const controls = <>
-    {loadError && <div role="alert" className="settings-hint">配置未加载，暂时无法修改。<button className="settings-btn" onClick={() => setReload((n) => n + 1)}>重新加载</button></div>}
+    {loadError && <div role="alert" className="settings-hint">配置未加载，暂时无法修改。<MaiaButton variant="secondary" className="settings-btn" onClick={() => setReload((n) => n + 1)}>重新加载</MaiaButton></div>}
     <div className="settings-row settings-row--comfortable">
       <div className="settings-row__label settings-row__label--stacked"><span className="settings-row__name">使用记忆</span><span className="settings-row__description">{config.enabled ? "在后续任务中参考你的偏好和工作背景。" : "已停止学习和使用记忆，已有记忆仍可管理。"}</span></div>
-      <label className="sk-toggle"><input type="checkbox" role="switch" aria-label="使用记忆" checked={config.enabled} disabled={loading || loadError || busy} onChange={(event) => void updateConfig("enabled", event.target.checked)} /><span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span></label>
+      <Switch className="sk-toggle" aria-label="使用记忆" checked={config.enabled} disabled={loading || loadError || busy} onCheckedChange={checked => void updateConfig("enabled", checked)} />
     </div>
-    {!loading && !loadError && legacyPolicyChanged && <p className="settings-hint" role="note">旧版策略可能限制自动学习或使用记忆。<button className="settings-btn" disabled={busy} onClick={() => void restorePolicy()}>恢复推荐策略</button></p>}
+    {!loading && !loadError && legacyPolicyChanged && <p className="settings-hint" role="note">旧版策略可能限制自动学习或使用记忆。<MaiaButton variant="secondary" className="settings-btn" disabled={busy} onClick={() => void restorePolicy()}>恢复推荐策略</MaiaButton></p>}
     {msg && <p className="settings-msg" role="status">{msg}</p>}
   </>;
   return compact ? <div className="personal-memory__switch" data-setting-id="memory-preference">{controls}</div> : <SettingsSection title="记忆">{controls}</SettingsSection>;
@@ -291,9 +281,9 @@ export function HelpSettingsPanel({ onCheckForUpdates }: { onCheckForUpdates?: (
             <img className="help-settings__logo" src="/app-icon.png" alt="" width={40} height={40} draggable={false} />
             <div className="help-settings__product"><h3>EchoPilot</h3><span>v{APP_VERSION}</span></div>
             {onCheckForUpdates && (
-              <button type="button" className="settings-btn" aria-haspopup="dialog" onClick={onCheckForUpdates}>
+              <MaiaButton variant="secondary" type="button" className="settings-btn" aria-haspopup="dialog" onClick={onCheckForUpdates}>
                 <RefreshCw size={15} aria-hidden="true" /> 检查更新
-              </button>
+              </MaiaButton>
             )}
           </div>
           <div className="help-settings__website" data-setting-id="about-website">
@@ -491,7 +481,7 @@ export function SecuritySettingsPanel({ onOpenTask }: { onOpenTask?: (sessionId:
     <SettingsSection title="安全与权限" desc="管理电脑和浏览器操作权限，以及应用级工具规则。">
       <section className="security-settings__capabilities" data-setting-id="automation-permissions" aria-label="操作权限">
         <header className="security-settings__capability-header"><div><h3>操作权限</h3><p>在对话中说明要在哪个网页或应用中完成什么操作。</p></div>
-          <button type="button" className="settings-btn settings-btn--ghost" aria-label={automationError ? "重试检查权限" : "重新检查权限"} disabled={automationLoading || automationBusy} onClick={() => void loadAutomationSupport()}><RefreshCw size={14} />{automationLoading ? "检查中…" : automationError ? "重试" : "刷新"}</button>
+          <MaiaButton variant="ghost" type="button" className="settings-btn settings-btn--ghost" aria-label={automationError ? "重试检查权限" : "重新检查权限"} disabled={automationLoading || automationBusy} onClick={() => void loadAutomationSupport()}><RefreshCw size={14} />{automationLoading ? "检查中…" : automationError ? "重试" : "刷新"}</MaiaButton>
         </header>
         <div className="security-settings__capability security-settings__master" data-setting-id="automation-control">
           <div>
@@ -500,13 +490,10 @@ export function SecuritySettingsPanel({ onOpenTask }: { onOpenTask?: (sessionId:
             {automationSaving && <p role="status">正在更新操作权限…</p>}
             {automationSaveError && <p role="alert">{automationSaveError}</p>}
           </div>
-          <label className="sk-toggle">
-            <input type="checkbox" role="switch" checked={operationsEnabled}
+          <Switch className="sk-toggle" checked={operationsEnabled}
               aria-labelledby="automation-control-label" aria-describedby="automation-control-description"
               disabled={automationLoading || Boolean(automationError) || !automationSupport || automationBusy || automationSaving}
-              onChange={event => void changeAutomationEnabled(event.target.checked)} />
-            <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
-          </label>
+              onCheckedChange={checked => void changeAutomationEnabled(checked)} />
         </div>
         {unconfirmedPauses.length > 0 && <div className="security-settings__pause-issues">
           <p role="status">{operationsDisabled ? "操作权限已关闭。 " : ""}以下任务的暂停结果待核对，请查看当前状态后再继续。</p>
@@ -526,7 +513,7 @@ export function SecuritySettingsPanel({ onOpenTask }: { onOpenTask?: (sessionId:
         </div>
         <div className="security-settings__capability" role="group" aria-label="电脑操作状态">
           <Monitor size={20} aria-hidden="true" /><div><strong>电脑操作</strong><p>{computerDescription}</p></div><span className={`security-settings__badge${operationsEnabled && !automationLoading && !automationError && computerReady ? " security-settings__badge--ready" : operationsEnabled && canRequestPermissions ? " security-settings__badge--attention" : ""}`}>{computerState}</span>
-          {operationsEnabled && canRequestPermissions && <button type="button" className="settings-btn" disabled={automationBusy || automationSaving} onClick={() => void requestComputerPermissions()}>{automationBusy ? "打开中…" : "前往授权"}</button>}
+          {operationsEnabled && canRequestPermissions && <MaiaButton variant="secondary" type="button" className="settings-btn" disabled={automationBusy || automationSaving} onClick={() => void requestComputerPermissions()}>{automationBusy ? "打开中…" : "前往授权"}</MaiaButton>}
         </div>
         {automationError && <p className="settings-msg settings-msg--warn" role="alert">检查失败：{automationError}</p>}
         {automationFeedback && <p className={automationFeedback.startsWith("无法") ? "settings-msg settings-msg--warn" : "security-settings__feedback"} role={automationFeedback.startsWith("无法") ? "alert" : "status"}>{automationFeedback}</p>}
@@ -539,9 +526,9 @@ export function SecuritySettingsPanel({ onOpenTask }: { onOpenTask?: (sessionId:
         {rulesError && (
           <div className="settings-msg settings-msg--warn" role="alert">
             <span>权限规则读取失败：{rulesError}。已保留上次数据，修复前不会允许覆盖保存。</span>{" "}
-            <button type="button" className="settings-btn" onClick={() => void loadRules()} disabled={loading}>
+            <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => void loadRules()} disabled={loading}>
               {loading ? "重试中…" : "重试"}
-            </button>
+            </MaiaButton>
           </div>
         )}
         {hasUnparsedRules && <p className="settings-msg settings-msg--warn" role="status">请核对旧格式或无法识别的规则。可转换的规则可先查看转换结果，再保存修改。其余规则可删除后重新添加。</p>}
@@ -553,15 +540,15 @@ export function SecuritySettingsPanel({ onOpenTask }: { onOpenTask?: (sessionId:
                 <span className="rules-list__tool">{rule.unparsed ? "待核对" : PERMISSION_TOOL_LABELS[rule.tool] || rule.tool}</span>
                 <span className="rules-list__pattern" title={rule.unparsed?.source}>
                   {rule.unparsed?.source ?? `${rule.patternMode === "domain" ? "域名 · " : ""}${rule.pattern || "所有调用"}`}
-                  {rule.unparsed?.repairable && <button type="button" className="settings-btn settings-btn--ghost settings-btn--compact rules-list__repair"
+                  {rule.unparsed?.repairable && <MaiaButton variant="ghost" size="sm" type="button" className="settings-btn settings-btn--ghost settings-btn--compact rules-list__repair"
                     disabled={loading || saving || Boolean(rulesError)} aria-label={`转换旧规则 ${index + 1}`}
                     onClick={event => {
                       event.currentTarget.closest("li")?.focus();
                       setFeedback("");
                       setRules(items => items.map((item, itemIndex) => itemIndex === index ? { ...item, unparsed: undefined } : item));
-                    }}>转换格式</button>}
+                    }}>转换格式</MaiaButton>}
                 </span>
-                <button
+                <MaiaButton variant="destructive" size="sm"
                   type="button"
                   className="settings-btn settings-btn--ghost settings-btn--danger settings-btn--compact settings-btn--icon-only rules-list__remove"
                   onClick={() => { setFeedback(""); setRules((items) => items.filter((_, itemIndex) => itemIndex !== index)); }}
@@ -569,7 +556,7 @@ export function SecuritySettingsPanel({ onOpenTask }: { onOpenTask?: (sessionId:
                   disabled={loading || saving || Boolean(rulesError)}
                 >
                   ×
-                </button>
+                </MaiaButton>
               </li>
             ))}
           </ul>
@@ -596,15 +583,15 @@ export function SecuritySettingsPanel({ onOpenTask }: { onOpenTask?: (sessionId:
           </label>
           <label className="permission-rule-builder__field permission-rule-builder__field--pattern">
             <span>匹配范围（可选）</span>
-            <input className="form-control" value={draft.pattern ?? ""} onChange={(e) => { setFeedback(""); setDraft({ ...draft, pattern: e.target.value }); }} aria-label="匹配范围（可选）" placeholder="例如 git *" disabled={loading || saving || Boolean(rulesError)} />
+            <Input className="form-control" value={draft.pattern ?? ""} onChange={(e) => { setFeedback(""); setDraft({ ...draft, pattern: e.target.value }); }} aria-label="匹配范围（可选）" placeholder="例如 git *" disabled={loading || saving || Boolean(rulesError)} />
           </label>
         </div>
         <div className="settings-group__footer">
-          <button className="settings-btn" type="button" onClick={addRule} disabled={loading || saving || Boolean(rulesError)}>添加规则</button>
-          {builderDirty && <button className="settings-btn" type="button" onClick={() => setDraft({ action: "ask", tool: "bash", pattern: "" })} disabled={saving}>清空输入</button>}
-          <button className="settings-btn settings-btn--primary" type="button" onClick={() => void saveRules()} disabled={saving || loading || Boolean(rulesError) || builderDirty || !rulesDirty}>
+          <MaiaButton variant="secondary" className="settings-btn" type="button" onClick={addRule} disabled={loading || saving || Boolean(rulesError)}>添加规则</MaiaButton>
+          {builderDirty && <MaiaButton variant="secondary" className="settings-btn" type="button" onClick={() => setDraft({ action: "ask", tool: "bash", pattern: "" })} disabled={saving}>清空输入</MaiaButton>}
+          <MaiaButton variant="default" className="settings-btn settings-btn--primary" type="button" onClick={() => void saveRules()} disabled={saving || loading || Boolean(rulesError) || builderDirty || !rulesDirty}>
             {saving ? "保存中…" : "保存修改"}
-          </button>
+          </MaiaButton>
         </div>
         {rulesDirty && <p className="security-settings__unsaved" role="status">规则列表有未保存的修改。</p>}
         {builderDirty && <p className="settings-hint" role="note">先将当前规则加入列表，再保存修改。</p>}
@@ -675,24 +662,19 @@ export function GeneralSettingsPanel() {
             <span className="settings-row__name">关闭窗口后继续运行</span>
             <span className="settings-row__description">自动保存，从下次关闭窗口时生效。开启后，任务和定时调度将在后台继续。</span>
           </div>
-          <label className="sk-toggle">
-            <input
-              type="checkbox"
-              role="switch"
+          <Switch className="sk-toggle"
               aria-label="关闭窗口后继续运行"
               checked={closeToTray}
               disabled={loadingDesktopPreferences || savingDesktopPreferences || Boolean(desktopPreferencesError)}
-              onChange={(event) => void handleCloseToTrayChange(event.target.checked)}
+              onCheckedChange={checked => void handleCloseToTrayChange(checked)}
             />
-            <span className="sk-toggle-track"><span className="sk-toggle-thumb" /></span>
-          </label>
         </div>
         {savingDesktopPreferences && <p className="settings-hint" role="status">正在保存后台运行设置…</p>}
         {feedback && <p className={`settings-msg settings-msg--${feedback.error ? "error" : "success"}`} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
         {desktopPreferencesError && (
           <div className="settings-msg settings-msg--warn" role="alert">
             桌面偏好读取失败：{desktopPreferencesError}。在读取成功前不会修改原有设置。
-            <button type="button" className="settings-btn" onClick={() => setDesktopPreferencesReload((value) => value + 1)}>重试</button>
+            <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => setDesktopPreferencesReload((value) => value + 1)}>重试</MaiaButton>
           </div>
         )}
         {!closeToTray && !loadingDesktopPreferences && (
@@ -913,7 +895,7 @@ export function NotificationCenterSettingsPanel({
         <div className="notification-inbox__toolbar">
           <div className="notification-filters" role="group" aria-label="通知类型筛选">
             {KIND_FILTERS.map(({ key, label }) => (
-              <button
+              <InlineButton
                 key={key}
                 type="button"
                 className={`notification-filter${filter === key ? " notification-filter--active" : ""}`}
@@ -921,7 +903,7 @@ export function NotificationCenterSettingsPanel({
                 aria-pressed={filter === key}
               >
                 {label}
-              </button>
+              </InlineButton>
             ))}
           </div>
           <span className="notification-inbox__count" aria-live="polite">{unreadCount} 条未读 · 共 {entries.length} 条</span>
@@ -959,17 +941,17 @@ export function NotificationCenterSettingsPanel({
                   <time dateTime={entry.at}>{formatTime(entry.at)}</time>
                   {entry.sessionId && !opensAutomationResult(entry) && (
                     onOpenSession ? (
-                      <button type="button" className="notification-row__session notification-row__session--link"
+                      <InlineButton type="button" className="notification-row__session notification-row__session--link"
                         onClick={() => void openRelatedSession(entry.sessionId!, entry.requestId, entry.id)} disabled={mutating}>
                         {entry.kind === "permission" ? "打开任务处理授权" : "打开相关任务"}
-                      </button>
+                      </InlineButton>
                     ) : <span className="notification-row__session">会话 #{entry.sessionId.slice(0, 8)}</span>
                   )}
                   {opensAutomationResult(entry) && (
-                    <button type="button" className="notification-row__session notification-row__session--link"
+                    <InlineButton type="button" className="notification-row__session notification-row__session--link"
                       onClick={() => void openRelatedAutomation(entry)} disabled={mutating}>
                       打开自动化记录
-                    </button>
+                    </InlineButton>
                   )}
                 </div>
               </div>

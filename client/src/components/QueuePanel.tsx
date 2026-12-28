@@ -5,6 +5,8 @@
  * 支持编辑/删除/上移下移/暂停/恢复/立即发送。流式结束后由 App 自动续发
  * 下一条 active 项(本面板的「立即发送」是手动触发)。
  */
+import { InlineButton } from "@/components/Button";
+import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, ListOrdered } from "lucide-react";
 import { useAppDialog } from "./AppDialog";
@@ -86,14 +88,14 @@ export function QueuePanel({
   const immediateSendHintId = streaming && !paused ? `${bodyId}-send-now` : undefined;
   return (
     <section className={collapsible ? "queue-disclosure" : undefined}>
-      {collapsible && <button type="button" className="queue-disclosure__trigger"
+      {collapsible && <InlineButton type="button" className="queue-disclosure__trigger"
         aria-expanded={expanded} aria-controls={bodyId}
         onClick={() => setOpenScope(expanded ? null : sessionId)}>
         <ListOrdered size={15} aria-hidden="true" />
         <span>待发送 {waiting.length} 条</span>
         {needsReview ? <span className="queue-disclosure__attention">待检查</span> : paused && <span>已暂停</span>}
         <ChevronDown size={14} aria-hidden="true" />
-      </button>}
+      </InlineButton>}
       {dialog}
       {saveError?.sessionId === sessionId && <p role="alert" className="queue-panel__error">{saveError.message}</p>}
       <div id={bodyId} className="queue-panel" role="list" aria-label="待发送队列" hidden={!expanded}>
@@ -247,7 +249,7 @@ function QueueRow({
     >
       <span className="queue-row__index">{index + 1}</span>
       {editing && !sending ? (
-        <textarea
+        <Textarea embedded
           className="queue-row__edit"
           value={draft}
           autoFocus
@@ -269,7 +271,7 @@ function QueueRow({
         />
       ) : (
         <span className="queue-row__content">
-          <button
+          <InlineButton
             type="button"
             className="queue-row__text"
             title={sending ? "发送中" : "点击编辑"}
@@ -286,7 +288,7 @@ function QueueRow({
             }}
           >
             {item.text || (item.replyQuotes?.length ? "仅引用消息" : "仅附件消息")}
-          </button>
+          </InlineButton>
           {item.replyQuotes?.length ? <ReplyQuotes quotes={item.replyQuotes} /> : null}
           {item.documentEdit && <span className="queue-row__attachment">文档：{item.documentEdit.title}</span>}
           {conversationEdit && <span className="queue-row__attachment">{item.pendingConversationEdit ? "接续对话的编辑稿" : "编辑历史消息"}</span>}
@@ -305,7 +307,7 @@ function QueueRow({
         </span>
       )}
       <span className="queue-row__actions">
-        <button
+        <InlineButton
           type="button"
           className="queue-row__btn"
           onClick={onUp}
@@ -314,8 +316,8 @@ function QueueRow({
           aria-label="上移"
         >
           <ChevronLeftIcon size="sm" />
-        </button>
-        <button
+        </InlineButton>
+        <InlineButton
           type="button"
           className="queue-row__btn"
           onClick={onDown}
@@ -324,8 +326,8 @@ function QueueRow({
           aria-label="下移"
         >
           <ChevronRightIcon size="sm" />
-        </button>
-        {!conversationEdit && <button
+        </InlineButton>
+        {!conversationEdit && <InlineButton
           type="button"
           className="queue-row__btn"
           onClick={onTogglePause}
@@ -335,8 +337,8 @@ function QueueRow({
           aria-pressed={paused}
         >
           {paused ? <PlayIcon size="sm" /> : <PauseIcon size="sm" />}
-        </button>}
-        <button
+        </InlineButton>}
+        <InlineButton
           type="button"
           className="queue-row__btn queue-row__btn--send"
           onClick={onSendNow}
@@ -346,8 +348,8 @@ function QueueRow({
           aria-describedby={sendDescriptionId}
         >
           {sending ? "发送中" : sendLabel}
-        </button>
-        <button
+        </InlineButton>
+        <InlineButton
           type="button"
           className="queue-row__btn"
           onClick={onRemove}
@@ -356,7 +358,7 @@ function QueueRow({
           aria-label="删除"
         >
           <XCloseIcon size="sm" />
-        </button>
+        </InlineButton>
       </span>
     </div>
   );

@@ -1,3 +1,4 @@
+import { InlineButton } from "@/components/Button";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { ArrowLeft, AudioLines, BookOpen, ChevronRight, Paperclip, Plus, Settings, Upload } from "lucide-react";
@@ -539,12 +540,12 @@ export function InputAddMenu({
       return (
         <div className="iam-sub-state iam-sub-state--error" role="none">
           <span role="alert">{error}，请重试。</span>
-          <button type="button" className="iam-sub-retry" role="menuitem" onClick={() => {
+          <InlineButton type="button" className="iam-sub-retry" role="menuitem" onClick={() => {
             pendingSubmenuFocusRef.current = true;
             void loadData();
           }}>
             重试
-          </button>
+          </InlineButton>
         </div>
       );
     }
@@ -569,7 +570,7 @@ export function InputAddMenu({
         <>
           {renderCatalogState("experts", experts.length > 0, "暂无已安装专家")}
           {experts.map((e) => (
-          <button
+          <InlineButton
             key={e.path || e.name}
             type="button"
             className="iam-sub-item"
@@ -581,17 +582,17 @@ export function InputAddMenu({
               <span className="iam-sub-name">{e.name}</span>
               {e.description && <span className="iam-sub-desc">{e.description.slice(0, 40)}</span>}
             </span>
-          </button>
+          </InlineButton>
           ))}
         </>
       );
       if (onOpenCapability) actions = <>
-        <button type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: CAPABILITY_SECTION_LABEL, create: true })}>
+        <InlineButton type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: CAPABILITY_SECTION_LABEL, create: true })}>
           <Plus size={16} aria-hidden="true" />创建专家
-        </button>
-        <button type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: CAPABILITY_SECTION_LABEL })}>
+        </InlineButton>
+        <InlineButton type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: CAPABILITY_SECTION_LABEL })}>
           <Settings size={16} aria-hidden="true" />管理专家
-        </button>
+        </InlineButton>
       </>;
     }
 
@@ -600,7 +601,7 @@ export function InputAddMenu({
         <>
           {renderCatalogState("skills", skills.length > 0, "暂无已启用技能")}
           {skills.map((s) => (
-          <button
+          <InlineButton
             key={s.name}
             type="button"
             className="iam-sub-item"
@@ -612,17 +613,17 @@ export function InputAddMenu({
               <span className="iam-sub-name">{s.displayName || s.name}</span>
               {s.description && <span className="iam-sub-desc">{s.description.slice(0, 40)}</span>}
             </span>
-          </button>
+          </InlineButton>
           ))}
         </>
       );
       if (onInstallSkill || onOpenCapability) actions = <>
-        {onInstallSkill && <button type="button" className="iam-sub-action" role="menuitem" onClick={() => runCatalogAction(onInstallSkill)}>
+        {onInstallSkill && <InlineButton type="button" className="iam-sub-action" role="menuitem" onClick={() => runCatalogAction(onInstallSkill)}>
           <Upload size={16} aria-hidden="true" />从本地添加技能
-        </button>}
-        {onOpenCapability && <button type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: "技能" })}>
+        </InlineButton>}
+        {onOpenCapability && <InlineButton type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: "技能" })}>
           <Settings size={16} aria-hidden="true" />管理技能
-        </button>}
+        </InlineButton>}
       </>;
     }
 
@@ -631,7 +632,7 @@ export function InputAddMenu({
         <>
           {renderCatalogState("connectors", connectors.length > 0, "暂无已启用连接器")}
           {connectors.slice(0, 8).map((server) => (
-              <button
+              <InlineButton
                 key={server.name}
                 type="button"
                 className="iam-sub-item"
@@ -643,17 +644,17 @@ export function InputAddMenu({
                   <span className="iam-sub-name">{server.name}</span>
                   {server.target && <span className="iam-sub-desc">{server.target}</span>}
                 </span>
-              </button>
+              </InlineButton>
             ))}
         </>
       );
       if (onOpenCapability) actions = <>
-        <button type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: "连接器", configure: true })}>
+        <InlineButton type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: "连接器", configure: true })}>
           <Settings size={16} aria-hidden="true" />配置连接器
-        </button>
-        <button type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: "连接器" })}>
+        </InlineButton>
+        <InlineButton type="button" className="iam-sub-action" role="menuitem" onClick={() => openCapability({ route: "连接器" })}>
           <ConnectorTabIcon size="sm" />管理连接器
-        </button>
+        </InlineButton>
       </>;
     }
 
@@ -678,9 +679,9 @@ export function InputAddMenu({
         onMouseLeave={handleSubmenuLeave}
       >
         {submenuPanel && <div className="iam-submenu__header">
-          <button type="button" className="iam-sub-back" role="menuitem" aria-label="返回添加菜单" onClick={returnToMainMenu}>
+          <InlineButton type="button" className="iam-sub-back" role="menuitem" aria-label="返回添加菜单" onClick={returnToMainMenu}>
             <ArrowLeft size={16} />返回
-          </button>
+          </InlineButton>
           <span className="iam-submenu__title">{label}</span>
         </div>}
         <div className={`iam-submenu__scroll${showingKnowledge ? " iam-submenu__scroll--knowledge" : ""}`}>{items}</div>
@@ -695,7 +696,7 @@ export function InputAddMenu({
         // Continue normal Tab navigation from the trigger after dismissing the menu.
         if (event.key === "Tab") close();
       }}>
-      <button
+      <InlineButton
         type="button"
         className="echo-composer__add"
         onClick={handleTriggerClick}
@@ -710,7 +711,7 @@ export function InputAddMenu({
       >
         <AddIcon size="md" />
         {hasKnowledge && knowledgeCount > 0 && <span className="iam-knowledge-indicator" aria-hidden="true" />}
-      </button>
+      </InlineButton>
 
       {open && !triggerDisabled && (
         <div
@@ -739,7 +740,7 @@ export function InputAddMenu({
                   const itemDisabled = (meetingHistoryOnly && item.id !== "meeting-minutes") || (isKnowledge && knowledgeDisabled);
                   const isSubmenu = hasSubmenu(item.id);
                   return (
-                  <button
+                  <InlineButton
                     type="button"
                     key={item.id}
                     className={
@@ -771,7 +772,7 @@ export function InputAddMenu({
                         <ChevronRight size={14} strokeWidth={1.5} />
                       </span>
                     )}
-                  </button>
+                  </InlineButton>
                   );
                 })}
               </div>
