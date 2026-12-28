@@ -309,6 +309,45 @@ mod tests {
     }
 
     #[test]
+    fn automatic_delegation_requires_interactive_parent_and_subagent_tools() {
+        let task = (ToolKind::Task, "spawn_subagent".to_string());
+        let output = (
+            ToolKind::BackgroundTaskAction,
+            "get_command_or_subagent_output".to_string(),
+        );
+        let renderer = TemplateRenderer::new([task.clone(), output.clone()].into(), HashMap::new());
+        let mut placeholders = default_placeholders();
+        let automatic = "start one or two subagents in total for that request";
+        let explicit = "When the user explicitly asks you to use subagents";
+
+        let prompt = render_base(&renderer, &placeholders);
+        assert!(prompt.contains(explicit));
+        assert!(prompt.contains("</work_policy>\n\n<automatic_subagent_delegation>"));
+        assert!(prompt.contains(
+            "handle simple requests, small edits, and steps that depend on each other directly."
+        ));
+        assert!(prompt.contains(&format!("use `spawn_subagent` to {automatic}")));
+        assert!(prompt.contains("Use `get_command_or_subagent_output` to wait for and collect their results before concluding."));
+        assert!(prompt.contains("Check their findings against the relevant files or test output"));
+        assert!(!render_subagent(&renderer, &placeholders).contains(automatic));
+
+        placeholders["is_non_interactive"] = serde_json::json!(true);
+        let headless = render_base(&renderer, &placeholders);
+        assert!(headless.contains(explicit));
+        assert!(!headless.contains(automatic));
+
+        let task_only = TemplateRenderer::new([task].into(), HashMap::new());
+        let task_only = render_base(&task_only, &default_placeholders());
+        assert!(task_only.contains(explicit));
+        assert!(!task_only.contains(automatic));
+
+        let output_only = TemplateRenderer::new([output].into(), HashMap::new());
+        let output_only = render_base(&output_only, &default_placeholders());
+        assert!(!output_only.contains(explicit));
+        assert!(!output_only.contains(automatic));
+    }
+
+    #[test]
     fn test_compact_prompt_matches_expected() {
         assert_eq!(
             COMPACT_SYSTEM_PROMPT,

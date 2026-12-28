@@ -294,9 +294,41 @@ pub(super) fn is_project_instructions(item: &ConversationItem) -> bool {
         })
         .is_some_and(|t| t.starts_with(LEGACY_AGENTS_MD_REMINDER_PREFIX))
 }
-/// Subagent spawns (incl. `resume_from`) overwrite the leading System with the fresh
-/// prompt. Top-level resumed sessions keep theirs unless they still carry the legacy
-/// upstream identity. Absent → insert + grow prefix.
+/// Reconcile the host's delegation block without replacing the rest of a saved system prompt.
+fn reconcile_automatic_delegation(stored: &str, current: &str) -> Option<String> {
+    const WORK_POLICY_START: &str = "\n\n<work_policy>\n";
+    const WORK_POLICY_END: &str = "\n</work_policy>";
+    const DELEGATION_START: &str = "\n\n<automatic_subagent_delegation>";
+    const DELEGATION_END: &str = "</automatic_subagent_delegation>";
+
+    fn delegation_block(tail: &str) -> &str {
+        tail.strip_prefix(DELEGATION_START)
+            .and_then(|body| body.find(DELEGATION_END))
+            .map_or("", |end| {
+                &tail[..DELEGATION_START.len() + end + DELEGATION_END.len()]
+            })
+    }
+
+    let (stored_header, stored_work) = stored.split_once(WORK_POLICY_START)?;
+    let (current_header, current_work) = current.split_once(WORK_POLICY_START)?;
+    if stored_header != current_header {
+        return None;
+    }
+    let (_, stored_tail) = stored_work.split_once(WORK_POLICY_END)?;
+    let (_, current_tail) = current_work.split_once(WORK_POLICY_END)?;
+    let old_block = delegation_block(stored_tail);
+    let new_block = delegation_block(current_tail);
+    if old_block == new_block {
+        return None;
+    }
+    let offset = stored.len() - stored_tail.len();
+    let mut updated = stored.to_owned();
+    updated.replace_range(offset..offset + old_block.len(), new_block);
+    Some(updated)
+}
+
+/// Subagent spawns and legacy identities use the fresh system prompt. Top-level
+/// sessions preserve their stored prompt and refresh its host delegation block.
 pub(super) fn install_system_prompt(
     conversation: &mut Vec<ConversationItem>,
     inherited_prefix_len: &mut Option<usize>,
@@ -305,9 +337,14 @@ pub(super) fn install_system_prompt(
     system_prompt: &str,
 ) {
     if let Some(ConversationItem::System(sys)) = conversation.first_mut() {
+        if preserve_inherited_system {
+            return;
+        }
         let has_legacy_upstream_identity = sys.content.contains("released by EchoAgent");
-        if !preserve_inherited_system && (is_subagent_spawn || has_legacy_upstream_identity) {
+        if is_subagent_spawn || has_legacy_upstream_identity {
             sys.content = std::sync::Arc::<str>::from(system_prompt);
+        } else if let Some(updated) = reconcile_automatic_delegation(&sys.content, system_prompt) {
+            sys.content = updated.into();
         }
     } else {
         conversation.insert(0, ConversationItem::system(system_prompt.to_string()));
@@ -385,6 +422,33 @@ mod install_system_prompt_tests {
         let mut prefix = None;
         install_system_prompt(&mut conv, &mut prefix, false, false, "fresh");
         assert_eq!(system_text(&conv[0]), "stored");
+    }
+    #[test]
+    fn top_level_resume_refreshes_only_the_delegation_block() {
+        let saved = "Echo\n\n<work_policy>\nSaved instructions\n</work_policy>";
+        let current = "Echo\n\n<work_policy>\nCurrent instructions\n</work_policy>";
+        let delegation = "\n\n<automatic_subagent_delegation>\nDelegate independent work.\n</automatic_subagent_delegation>";
+        let suffix = "\n\n<tool_calling>\nSaved tool instructions\n</tool_calling>";
+        let stored = format!("{saved}{suffix}");
+        let fresh = format!("{current}{delegation}");
+        let mut conv = vec![
+            ConversationItem::system(&stored),
+            ConversationItem::user("hi"),
+        ];
+        let mut prefix = Some(1);
+
+        install_system_prompt(&mut conv, &mut prefix, false, true, &fresh);
+        assert_eq!(system_text(&conv[0]), stored);
+        let expected = format!("{saved}{delegation}{suffix}");
+        for _ in 0..2 {
+            install_system_prompt(&mut conv, &mut prefix, false, false, &fresh);
+            assert_eq!(system_text(&conv[0]), expected);
+        }
+        assert_eq!(prefix, Some(1));
+        assert!(matches!(&conv[1], ConversationItem::User(_)));
+
+        install_system_prompt(&mut conv, &mut prefix, false, false, current);
+        assert_eq!(system_text(&conv[0]), stored);
     }
     #[test]
     fn inserts_system_and_bumps_prefix_when_absent() {
