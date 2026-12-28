@@ -30,6 +30,7 @@ import {
   type SessionArtifact,
 } from "@/lib/session-artifacts";
 import { artifactFileKey, sessionPlanOwner } from "@/lib/artifact-file-key";
+import { relativeToWorkspace } from "@/lib/windows-path";
 import { ARTIFACT_CATALOG_EVENT, loadSessionDocumentArtifacts, loadTaskArtifacts, loadObservedOutputs } from "@/lib/artifact-catalog";
 import { useSessionArtifactAvailability } from "@/lib/use-session-artifact-availability";
 import { groupDeliveries } from "./DeliveryCards";
@@ -838,14 +839,14 @@ export function ChatView({
     window.addEventListener(ARTIFACT_CATALOG_EVENT, load);
     return () => { active = false; window.removeEventListener(ARTIFACT_CATALOG_EVENT, load); };
   }, [sessionId, modelLoading, streaming, completedReply, onToast]);
-  const { artifacts: collectedArtifacts, hasSessionPlan } = useMemo(() => {
+  const { artifacts: collectedArtifacts, hasSessionPlan, hiddenArtifactIds } = useMemo(() => {
     const registered = exportArtifacts?.sessionId === sessionId ? exportArtifacts.items : [];
     const justExported = previewRequest?.sessionId === sessionId && previewRequest.artifact?.kind === "document_export" &&
       previewRequest.artifact.verifiedOutput ? [previewRequest.artifact] : [];
     return collectSessionOutputs(messages, cwd, [...restoredArtifacts, ...registered, ...justExported], sessionId ?? undefined);
   }, [messages, exportArtifacts, restoredArtifacts, sessionId, cwd, previewRequest]);
-  const { artifacts, missingArtifactIds } = useSessionArtifactAvailability(
-    collectedArtifacts, workspaceOwner, cwd, !modelLoading, !streaming && !sendNowPending,
+  const { artifacts, missingArtifactIds, suppressedArtifactIds } = useSessionArtifactAvailability(
+    collectedArtifacts, workspaceOwner, cwd, !modelLoading, !streaming && !sendNowPending, hiddenArtifactIds,
   );
   const hasVisiblePlan = hasSessionPlan || Boolean(plan && (plan.entries.length > 0 || planRevisionDirty)
     || planApproval?.sessionId === sessionId && planApproval);
@@ -853,7 +854,7 @@ export function ChatView({
     const outputs = exportArtifacts?.sessionId === sessionId ? exportArtifacts?.items ?? [] : [];
     return listSessionDeliverables(artifacts, new Set(outputs.filter(item => item.kind === 'document_export').map(item => artifactFileKey(item.path, cwd))), cwd).sort((a,b) => (b.producedAt ?? 0) - (a.producedAt ?? 0));
   }, [artifacts, cwd, exportArtifacts, sessionId]);
-  const summaryDeliverables = useMemo(() => listSessionSummaryDeliverables(artifacts, messages, cwd), [artifacts, messages, cwd]);
+  const summaryDeliverables = useMemo(() => listSessionSummaryDeliverables(artifacts), [artifacts]);
 
   const deliveryCards = useMemo(() => {
     const review = exportArtifacts?.sessionId === sessionId
@@ -1175,7 +1176,10 @@ export function ChatView({
     }
     const current = workspaceViewRef.current;
     if (current === "tool") pushWorkspaceFrame();
-    if (!sourceOnly && !artifact.restoredCopy && sessionId && browserPanel?.artifacts !== false && /\.html?$/i.test(artifact.path) && "__TAURI_INTERNALS__" in window) {
+    // The native browser serves relative assets only from the bound workspace.
+    // External HTML goes through the single-file preview and its authorization.
+    if (!sourceOnly && !artifact.restoredCopy && sessionId && browserPanel?.artifacts !== false && /\.html?$/i.test(artifact.path)
+      && cwd && relativeToWorkspace(cwd, artifactFileKey(artifact.path, cwd)) && "__TAURI_INTERNALS__" in window) {
       setBrowserRequest({ sessionId, kind: "artifact", path: artifact.path, sequence: ++previewSequence.current });
       transitionWorkspace("browser");
       return;
@@ -2118,6 +2122,7 @@ export function ChatView({
         toolCall={activeTool}
         artifacts={artifacts}
         missingArtifactIds={missingArtifactIds}
+        suppressedArtifactIds={suppressedArtifactIds}
         onSaveProjectArtifact={onSaveProjectArtifact}
         shareInProjectGroup={projectGroup?.canShare}
         previewPath={previewPath && !missingArtifactIds.has(artifactFileKey(previewPath, cwd)) ? previewPath : null}

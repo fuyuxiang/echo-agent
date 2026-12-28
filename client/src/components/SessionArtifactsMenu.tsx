@@ -106,13 +106,15 @@ export function SessionArtifactsMenu({
             {files.map(artifact => {
               const name = fileName(artifact);
               const type = inferFileTypeFromExt(name);
+              const issue = artifact.previewIssue === "unauthorized" ? "需授权" : artifact.previewIssue === "unknown" ? "待检查" : undefined;
               return <InlineButton type="button" key={artifact.id} role="menuitem" className="topbar-actions__item session-artifacts-menu__file"
-                title={artifact.path} onClick={() => { close(true); onOpenArtifact(artifact); }}>
+                title={artifact.path} aria-description={issue} onClick={() => { close(true); onOpenArtifact(artifact); }}>
                 <span className="session-artifacts-menu__icon" data-type={type} aria-hidden="true">
                   {type === "presentation" ? <Presentation size={16} /> : type === "spreadsheet" ? <FileSpreadsheet size={16} />
                     : <FileTypeIcon name={name} kind="file" size={16} />}
                 </span>
                 <span className="session-artifacts-menu__name">{(names.get(name) ?? 0) > 1 ? artifact.path : name}</span>
+                {issue && <small aria-hidden="true">{issue}</small>}
               </InlineButton>;
             })}
           </div>)}

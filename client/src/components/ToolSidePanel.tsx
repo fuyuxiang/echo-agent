@@ -31,6 +31,7 @@ import { FilePreviewMenu, type FilePreviewAction } from "./FilePreviewMenu";
 import { copyShareText } from "@/lib/share";
 import { detectPreviewKind, type PreviewKind } from "@/lib/file-kind";
 import {
+  ARTIFACT_PREVIEWED_EVENT,
   authorizeArtifactFile,
   errorMessage,
   isUnauthorizedPathError,
@@ -124,6 +125,7 @@ interface ToolSidePanelProps {
   toolCall?: ToolCallView | null;
   artifacts: SessionArtifact[];
   missingArtifactIds?: ReadonlySet<string>;
+  suppressedArtifactIds?: ReadonlySet<string>;
   onSaveProjectArtifact?: SaveProjectArtifact;
   shareInProjectGroup?: boolean;
   previewPath?: string | null;
@@ -182,6 +184,7 @@ export function ToolSidePanel({
   toolCall,
   artifacts,
   missingArtifactIds,
+  suppressedArtifactIds,
   previewPath,
   previewRequestId,
   browserRequest,
@@ -401,21 +404,24 @@ export function ToolSidePanel({
     onFileSelect: handleFileSelect,
   });
   const { tabs: workspaceTabs, closeTab: closeWorkspaceTab } = tabsApi;
-  const dismissMissingPreview = useCallback((id?: string) => {
-    if (!id || !missingArtifactIds?.has(id)) return false;
+  const dismissArtifactPreview = useCallback((id?: string) => {
+    if (!id) return false;
+    // Restored tabs can still carry a native Windows path as their ID.
+    if (suppressedArtifactIds?.size && suppressedArtifactIds.has(artifactFileKey(id, cwd))) return true;
+    if (!missingArtifactIds?.has(id)) return false;
     // Word and Markdown can still have an editable draft recoverable by the workbench.
     const kind = detectPreviewKind(id);
     return kind !== "docx" && kind !== "markdown";
-  }, [missingArtifactIds]);
+  }, [cwd, missingArtifactIds, suppressedArtifactIds]);
   useEffect(() => {
     for (const tab of workspaceTabs) {
-      if (tab.kind === "artifact" && dismissMissingPreview(tab.artifactId)) closeWorkspaceTab(tab.id);
+      if (tab.kind === "artifact" && dismissArtifactPreview(tab.artifactId)) closeWorkspaceTab(tab.id);
     }
-    if (view === "artifacts" && dismissMissingPreview(selectedArtifactId)) {
+    if (view === "artifacts" && dismissArtifactPreview(selectedArtifactId)) {
       handleArtifactSelect();
       if (open && artifactPreviewOnly) handleViewChange("start");
     }
-  }, [dismissMissingPreview, workspaceTabs, closeWorkspaceTab, view, selectedArtifactId, handleArtifactSelect, open, artifactPreviewOnly, handleViewChange]);
+  }, [dismissArtifactPreview, workspaceTabs, closeWorkspaceTab, view, selectedArtifactId, handleArtifactSelect, open, artifactPreviewOnly, handleViewChange]);
   const [browserState, setBrowserState] = useState<BrowserTabState | undefined>(() => owner ? browserTabsBySession.get(owner) : undefined);
   const publishedPageKeys = useRef(new Set<string>());
   const [savedPages, setSavedPages] = useState(() => {
@@ -778,7 +784,7 @@ export function ToolSidePanel({
   const activeContentTab = showingContent || changesView ? contentTabs.find(tab => tab.id === activeId) : undefined;
   const previewOnly = !showToolDetail && view === "artifacts" && artifactPreviewOnly;
   const recoveringDocument = view === "artifacts" && selectedArtifactId
-    && missingArtifactIds?.has(selectedArtifactId) && !dismissMissingPreview(selectedArtifactId);
+    && missingArtifactIds?.has(selectedArtifactId) && !dismissArtifactPreview(selectedArtifactId);
   const currentSurface: UnifiedTab | undefined = activeContentTab || previewOnly ? undefined : {
     id: showToolDetail ? "surface:detail" : `surface:${view}`, kind: "tool",
     label: showToolDetail ? "操作详情" : surfaceLabels[view], viewWhenActive: view,
@@ -981,7 +987,7 @@ export function ToolSidePanel({
             onOpenPath={path => onSelectArtifact({ id: path, path, kind: toolCall.kind, title: toolCall.title, toolCallId: toolCall.toolCallId, status: toolCall.status })} />
             : <p className="tool-side-panel__empty">选择操作查看详情</p>)}
           {!showToolDetail && !runtimeView && (!previewOnly || selectedArtifactId)
-            && !(view === "artifacts" && dismissMissingPreview(selectedArtifactId))
+            && !(view === "artifacts" && dismissArtifactPreview(selectedArtifactId))
             && (view === "fileTree" || view === "artifacts" || view === "changes")
             && (!listView || split || !showList) && <MainContent key={sessionId}
               onSaveProjectArtifact={onSaveProjectArtifact} shareInProjectGroup={shareInProjectGroup}
@@ -1270,7 +1276,11 @@ function ArtifactFilePreview({
         receiptChecked = true;
         if (cancelled) return;
         const content = await loadPreviewContent(path, cwd, kind);
-        if (!cancelled) setState({ type: "ready", content });
+        if (cancelled) return;
+        setState({ type: "ready", content });
+        if (artifact?.previewIssue) {
+          window.dispatchEvent(new CustomEvent(ARTIFACT_PREVIEWED_EVENT, { detail: path }));
+        }
       } catch (e) {
         if (!cancelled && sessionId && isDocument) {
           try {
@@ -1312,7 +1322,6 @@ function ArtifactFilePreview({
     try {
       const result = await authorizeArtifactFile(path, cwd);
       if (result === "authorized") {
-
         setRetry((value) => value + 1);
       } else if (result === "mismatch") {
         onToast?.("所选文件与当前成果不一致，请选择列表中显示的原文件");

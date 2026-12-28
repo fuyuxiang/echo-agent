@@ -2,6 +2,7 @@ import type { ChatMessage, ToolCallView } from "@/stores/session-store";
 import type { DiffContent } from "@/lib/types";
 import { isOfficeCreateTool, officeReceiptFromToolCall } from "@/lib/document-export";
 import { artifactFileKey, artifactFilePath, isWindowsArtifactPath, sessionPlanOwner } from "./artifact-file-key";
+import { relativeToWorkspace } from "./windows-path";
 
 /** A file produced by a successful tool call in the current transcript. */
 export interface SessionArtifact {
@@ -15,6 +16,9 @@ export interface SessionArtifact {
   status: ToolCallView["status"];
   /** Set only by the output-aware collector; absent on legacy catalog rows. */
   verifiedOutput?: true;
+  /** A declared or linked output. Display intent only, never a filesystem grant. */
+  explicitOutput?: true;
+  previewIssue?: "unauthorized" | "unknown";
   /** Display-only problem state for a generated file that changed or disappeared. */
   pendingVerification?: true;
   /** A user-selected backup copy that can be opened independently of the original workspace. */
@@ -26,6 +30,15 @@ export interface SessionArtifact {
   promptId?: string;
   size?: number;
   removed?: boolean;
+}
+
+/** Use only the part below the project root when the project itself lives in TEMP. */
+export function isTemporaryWorkFile(item: SessionArtifact, cwd?: string): boolean {
+  if (item.explicitOutput || item.restoredCopy || item.kind === "document_export" || item.kind === "observed_output") return false;
+  const path = artifactFileKey(item.path, cwd);
+  const relative = cwd ? relativeToWorkspace(artifactFileKey(cwd), path) : null;
+  return /(?:^|\/)\.?(?:tmp|temp)\//i.test(relative ?? path)
+    || (relative === null && /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\//.test(path));
 }
 
 /** File types eligible for the automatic delivery cards in completed replies. */
@@ -47,7 +60,8 @@ export function linkedArtifactKeys(reply: ChatMessage, cwd?: string): Set<string
     if (part.kind !== "text") continue;
     for (const match of part.text.matchAll(/\]\(<?([^)>\n]+)>?\)/g)) {
       try {
-        const target = decodeURIComponent(match[1].replace(/^file:\/\//, ""));
+        // file:///C:/... and a native C:\... write have the same display key.
+        const target = decodeURIComponent(match[1].replace(/^file:\/\//i, "")).replace(/^\/(?=[a-z]:[/\\])/i, "");
         keys.add(artifactFileKey(target, cwd));
       } catch { /* Ignore malformed link destinations. */ }
     }
@@ -55,9 +69,7 @@ export function linkedArtifactKeys(reply: ChatMessage, cwd?: string): Set<string
   return keys;
 }
 
-/** Only promote an available output when the task identifies it as a handoff. */
-export function listSessionSummaryDeliverables(artifacts: readonly SessionArtifact[], messages: readonly ChatMessage[], cwd?: string): SessionArtifact[] {
-  if (!artifacts.length) return [];
+function explicitOutputKeys(messages: readonly ChatMessage[], cwd?: string): Set<string> {
   const declarations = new Map<string, string[]>();
   for (const message of messages) {
     if (message.role !== "assistant") continue;
@@ -76,14 +88,19 @@ export function listSessionSummaryDeliverables(artifacts: readonly SessionArtifa
 
   const declared = new Set([...declarations.values()].flat().map(path => artifactFileKey(path, cwd)));
   // Older turns may share files in the reply without a structured delivery list.
-  const linked = new Set<string>();
   for (const message of messages) {
     if (message.role !== "assistant" || !message.complete || declarations.has(message.promptId ?? message.id)) continue;
-    for (const key of linkedArtifactKeys(message, cwd)) linked.add(key);
+    for (const key of linkedArtifactKeys(message, cwd)) declared.add(key);
   }
+  return declared;
+}
+
+/** Only promote an available output when the task identifies it as a handoff. */
+export function listSessionSummaryDeliverables(artifacts: readonly SessionArtifact[], messages?: readonly ChatMessage[], cwd?: string): SessionArtifact[] {
+  const explicit = messages && explicitOutputKeys(messages, cwd);
   return artifacts.filter(item => item.status === "completed" && !item.pendingVerification && !item.removed && (
     item.restoredCopy || item.kind === "document_export" || item.kind === "observed_output"
-    || declared.has(item.id) || linked.has(item.id)
+    || item.explicitOutput || explicit?.has(item.id)
   )).sort((a, b) => (b.producedAt ?? 0) - (a.producedAt ?? 0));
 }
 
@@ -108,7 +125,7 @@ export function collectSessionOutputs(messages: ChatMessage[], cwd?: string, cat
     for (const part of msg.parts) {
       if (part.kind !== "tool_call") continue;
       const tc = part.toolCall;
-      if (tc.status !== "completed") continue;
+      if (tc.status !== "completed" || tc.mcpError || tc.failureCode) continue;
       const producedAt = tc.completedAt ?? (msg.replayed ? undefined : msg.completedAt ?? msg.startedAt);
       // Replayed legacy tools can lack timestamps. They must not erase a
       // durable manual export whose later position cannot be disproved.
@@ -132,15 +149,23 @@ export function collectSessionOutputs(messages: ChatMessage[], cwd?: string, cat
       for (const path of extractPathsFromToolCall(tc, cwd)) {
         const key = artifactFileKey(path, cwd);
         if (!supersedes(key)) continue;
+        const previous = byPath.get(key);
+        const receipt = tc.officeReceipt && officeReceiptFromToolCall(tc);
+        // Office completion can follow the native export by a few milliseconds.
+        // Keep its exact authorization path only for the very same file version.
+        if (receipt && previous?.kind === "document_export" && previous.toolCallId === "document-export:" + receipt.sha256) {
+          byPath.set(key, { ...previous, promptId: msg.promptId ?? previous.promptId, size: receipt.byteSize });
+          continue;
+        }
         byPath.set(key, {
-          ...(byPath.get(key)?.restoredCopy ? { restoredCopy: true } : {}),
+          ...(previous?.restoredCopy ? { restoredCopy: true } : {}),
           id: key,
           path: artifactFilePath(path, cwd),
           kind: tc.kind,
           title: tc.title,
           toolCallId: tc.toolCallId,
           promptId: msg.promptId,
-          ...(tc.officeReceipt && { size: officeReceiptFromToolCall(tc)?.byteSize }),
+          ...(receipt && { size: receipt.byteSize, explicitOutput: true }),
           status: tc.status,
           verifiedOutput: true,
           producedAt,
@@ -167,13 +192,20 @@ export function collectSessionOutputs(messages: ChatMessage[], cwd?: string, cat
     }
   }
   const artifacts: SessionArtifact[] = [];
+  const hiddenArtifactIds = new Set<string>();
+  const explicit = byPath.size ? explicitOutputKeys(messages, cwd) : undefined;
   let hasSessionPlan = false;
   for (const item of byPath.values()) {
     const planOwner = sessionPlanOwner(item.path, cwd);
-    if (!planOwner) artifacts.push(item);
-    else if (planOwner === sessionId?.toLowerCase()) hasSessionPlan = true;
+    if (planOwner) {
+      if (planOwner === sessionId?.toLowerCase()) hasSessionPlan = true;
+      continue;
+    }
+    const output = explicit?.has(item.id) ? { ...item, explicitOutput: true as const } : item;
+    if (isTemporaryWorkFile(output, cwd)) hiddenArtifactIds.add(item.id);
+    else artifacts.push(output);
   }
-  return { artifacts, hasSessionPlan };
+  return { artifacts, hasSessionPlan, hiddenArtifactIds };
 }
 
 function extractPathsFromToolCall(tc: ToolCallView, cwd?: string): string[] {

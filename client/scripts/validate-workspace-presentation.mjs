@@ -182,7 +182,8 @@ export async function validateWorkspacePresentation(browser, base) {
       chat.setMessages(messages.map(message => ({ ...message, parts: [
         { kind: "tool_call", toolCall: {
           toolCallId: "write-cover", title: "准备封面", kind: "edit", status: "completed",
-          content: [{ type: "diff", diff: { path: "cover.png", old: "", new: "示例封面" } }],
+          content: ["cover.png", "C:\\Users\\Taurus\\AppData\\Local\\Temp\\haotian-browser-test\\logic.mjs", "/tmp/check/smoke.mjs"]
+            .map(path => ({ type: "diff", diff: { path, old: "", new: "示例内容" } })),
         } },
         { kind: "tool_call", toolCall: {
           toolCallId: "declare-slides", title: "声明交付文件", kind: "plan", toolName: "todo_write", status: "completed",
@@ -191,6 +192,8 @@ export async function validateWorkspacePresentation(browser, base) {
       ] })));
     });
     await workFiles.getByRole("menuitem", { name: "cover.png" }).waitFor();
+    assert.deepEqual(await workFiles.getByRole("menuitem").allTextContents(), ["cover.png"],
+      "Temporary scripts stay out of live work files even when the fixture allows all reads");
     assert.equal(await deliverables.count(), 0, "Intermediate images and unwritten declarations do not create a final results section");
     assert.equal(await steps.count(), 0);
     await page.evaluate(async () => {

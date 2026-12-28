@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { markdownToDocument } from "@/lib/document-model";
 import type { DocumentSnapshot, EditableDocument } from "@/lib/document-workspace";
@@ -149,7 +149,7 @@ describe("document actions after navigation", () => {
     render(<ToolSidePanel {...props} />);
     expect(await screen.findByRole("region", { name: "文档工作区" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "更多文件操作" }));
-    expect(screen.getByRole("menuitem", { name: "用系统应用打开" })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("menuitem", { name: "用系统应用打开" })).toBeVisible());
     expect(screen.getByRole("menuitem", { name: "在文件夹中显示" })).toBeVisible();
 
     act(() => session.update({ opened: { ...session.snapshot().opened!, sourceMissing: true } }));
@@ -234,7 +234,9 @@ describe("document actions after navigation", () => {
     if (reopen) {
       view.rerender(<DocumentWorkbench {...base} active onOpenArtifact={open} onToast={toast} />);
       expect(screen.getByRole("status")).toHaveTextContent("正在创建副本…");
-      expect(copyMenuItem()).toBeDisabled();
+      expect(copyMenuItem()).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(copyMenuItem());
+      expect(session.copy).toHaveBeenCalledOnce();
     }
     await act(async () => { pending.resolve(record); });
     expect(mocks.register).toHaveBeenCalledWith(expect.objectContaining({ path: record.path }), "task-a", record.title, "/work");
@@ -242,7 +244,7 @@ describe("document actions after navigation", () => {
     expect(toast).not.toHaveBeenCalled();
     view.rerender(<DocumentWorkbench {...base} active onOpenArtifact={open} onToast={toast} />);
     const copy = copyMenuItem();
-    expect(copy).toBeEnabled();
+    expect(copy).toHaveAttribute("aria-disabled", "false");
     session.copy.mockResolvedValue(record);
     await act(async () => { fireEvent.click(copy); });
     expect(open).toHaveBeenCalledOnce();
@@ -297,7 +299,7 @@ describe("document actions after navigation", () => {
     expect(open).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
     view.rerender(<ToolSidePanel {...props} />);
-    expect(copyMenuItem()).toBeEnabled();
+    expect(copyMenuItem()).toHaveAttribute("aria-disabled", "false");
   });
 
   it.each(["Word", "PDF"])("keeps a late %s export without navigating or toasting a reopened view", async format => {
@@ -358,11 +360,13 @@ describe("document actions after navigation", () => {
     const session = sessionFor();
     render(<DocumentWorkbench {...base} />);
     const copy = copyMenuItem();
-    expect(copy).toBeEnabled();
+    expect(copy).toHaveAttribute("aria-disabled", "false");
     act(() => session.update({ phase: "error", failure: "read", message: "文档编辑能力暂不可用" }));
     expect(screen.getByRole("heading", { name: "原文" })).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent("文档编辑能力暂不可用");
-    expect(copy).toBeDisabled();
+    expect(copy).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(copy);
+    expect(session.copy).not.toHaveBeenCalled();
     expect(screen.getByText("仍可阅读和复制原件内容。")).toBeVisible();
     const recovery = deferred<void>();
     session.refresh.mockImplementationOnce(async () => {
@@ -370,10 +374,10 @@ describe("document actions after navigation", () => {
       session.update({ phase: "ready", failure: null, message: "" });
     });
     fireEvent.click(screen.getByRole("button", { name: "重试加载编辑工作区" }));
-    expect(copyMenuItem()).toBeDisabled();
+    expect(copyMenuItem()).toHaveAttribute("aria-disabled", "true");
     await act(async () => recovery.resolve());
     expect(session.refresh).toHaveBeenCalledTimes(2);
-    expect(copyMenuItem()).toBeEnabled();
+    expect(copyMenuItem()).toHaveAttribute("aria-disabled", "false");
     expect(screen.queryByRole("button", { name: "重试加载编辑工作区" })).not.toBeInTheDocument();
   });
 });
@@ -393,7 +397,8 @@ it("截断 Markdown 只能预览，原件变化要求重新读取后才能转换
 
   const long = "a".repeat(256 * 1024) + "\n\n…(已截断，仅预览前部分内容)";
   render(<DocumentWorkbench {...base} content={long} />);
-  expect(copyMenuItem()).toBeDisabled();
+  expect(copyMenuItem()).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(copyMenuItem());
   expect(screen.getByText(/仅供阅读的截断内容/)).toBeInTheDocument();
   expect(source.copy).toHaveBeenCalledOnce();
 });

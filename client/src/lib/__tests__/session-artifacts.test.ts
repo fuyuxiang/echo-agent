@@ -4,11 +4,49 @@ import {
   collectSessionOutputs,
   findToolCall,
   listSessionDeliverables,
+  listSessionSummaryDeliverables,
 } from "../session-artifacts";
 import type { ChatMessage } from "@/stores/session-store";
 import { artifactFileKey, artifactFilePath } from "../artifact-file-key";
 
 describe("session-artifacts", () => {
+  it.each([
+    ["C:\\Work", "C:\\Users\\Taurus\\AppData\\Local\\Temp\\haotian-browser-test\\logic.mjs"],
+    ["C:\\Work", "\\\\?\\C:\\Users\\Taurus\\AppData\\Local\\TEMP\\haotian-browser-test\\smoke.mjs"],
+    ["C:\\Work", "D:/Temp/browser/visual.mjs"],
+    ["/work", "/tmp/browser/axe.mjs"],
+    ["/work", "/private/var/tmp/browser/printcheck.mjs"],
+    ["/work", "/var/folders/yj/abcdef/T/browser/test.py"],
+    ["/work", "/private/var/folders/yj/abcdef/T/browser/test.js"],
+    ["/work", ".tmp/browser/logic.mjs"],
+  ])("omits incidental temporary writes under %s: %s", (cwd, path) => {
+    const tools = [path, "src/logic.mjs", "tests/smoke.mjs", "templates/data.js"]
+      .map(file => toolMessage("edit", "Write", "completed", { path: file }));
+    expect(collectSessionArtifacts(tools, cwd).map(item => item.path)).toEqual(
+      ["src/logic.mjs", "tests/smoke.mjs", "templates/data.js"].map(file => artifactFilePath(file, cwd)),
+    );
+  });
+
+  it("keeps a workspace inside TEMP and respects explicit handoffs, native exports and restored copies", () => {
+    const cwd = "\\\\?\\C:\\Temp\\project";
+    const files = ["c:/Temp/project/test.mjs", "tmp/deliver.mjs", "C:\\Temp\\release.mjs", "C:\\Temp\\probe.mjs"];
+    const messages = [
+      ...files.map(path => toolMessage("write", "Write", "completed", { path })),
+      toolMessage("plan", "Plan", "completed", { expectedOutputs: ["tmp/deliver.mjs", "unwritten.txt"] }),
+      { id: "reply", role: "assistant", complete: true, parts: [{ kind: "text", text: "[交付](file:///C:/Temp/release.mjs)" }] } as ChatMessage,
+    ];
+    const catalog = ["document_export", "observed_output", "edit"].map((kind, i) => ({
+      id: kind, path: "C:\\Temp\\" + i + ".txt", title: kind, kind, toolCallId: kind, status: "completed" as const,
+      ...(i === 2 && { restoredCopy: true as const }),
+    }));
+    const outputs = collectSessionArtifacts(messages, cwd, catalog);
+    expect(outputs.map(item => item.path)).toContain(files[0]);
+    expect(listSessionSummaryDeliverables(outputs).map(item => item.path).sort()).toEqual(
+      [...catalog.map(item => item.path), artifactFilePath(files[1], cwd), files[2]].sort(),
+    );
+    expect(outputs).toHaveLength(6);
+  });
+
   it.each([
     [String.raw`\\?\C:\Users\Taurus\.echo-agent\sessions\%5C%5C%3F%5CC%3A%5CWork`, "\\"],
     ["/Users/me/.echo-agent/sessions/%2Fwork", "/"],

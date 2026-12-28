@@ -28,7 +28,7 @@ describe("artifact-access", () => {
   it("accepts only when native authorization now covers the requested path", async () => {
     vi.mocked(invoke)
       .mockResolvedValueOnce(["C:\\outside\\a.md"])
-      .mockResolvedValueOnce({ exists: true });
+      .mockResolvedValueOnce({ exists: true, kind: "file" });
     await expect(authorizeArtifactFile("C:\\outside\\a.md", "C:\\work"))
       .resolves.toBe("authorized");
     expect(invoke).toHaveBeenLastCalledWith("path_stat", {
@@ -36,6 +36,13 @@ describe("artifact-access", () => {
       cwd: "C:\\work",
     });
   });
+
+  it.each([{ exists: false, kind: "missing" }, { exists: true, kind: "directory" }, undefined])(
+    "does not treat a missing, non-file or incomplete stat as a successful grant (%j)", async stat => {
+      vi.mocked(invoke).mockResolvedValueOnce(["C:\\outside\\a.md"]).mockResolvedValueOnce(stat);
+      await expect(authorizeArtifactFile("C:\\outside\\a.md")).resolves.toBe("mismatch");
+    },
+  );
 
   it("reports a mismatched selection when the requested path is still unauthorized", async () => {
     vi.mocked(invoke)

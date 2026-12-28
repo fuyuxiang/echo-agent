@@ -92,4 +92,20 @@ describe("artifact catalog", () => {
     window.localStorage.setItem("echoagent.task-artifacts.v1", JSON.stringify([stored, exported].map(path => ({ ...base, id: path, path }))));
     expect(loadTaskArtifacts().map(item => item.path)).toEqual([exported]);
   });
+
+  it("从实时索引与旧缓存中移除临时脚本，保留临时目录里明确交付的文件", () => {
+    const cwd = "C:\\Work";
+    const temp = "C:\\Users\\Taurus\\AppData\\Local\\Temp\\haotian-browser-test";
+    const script = temp + "\\logic.mjs";
+    const report = temp + "\\report.txt";
+    const entries = indexTaskArtifacts("s", "天气", cwd, [
+      toolMessage("edit", "Write", script), toolMessage("edit", "Write", report),
+      { id: "handoff", role: "assistant", complete: true, parts: [{ kind: "text", text: "[报告](file:///C:/Users/Taurus/AppData/Local/Temp/haotian-browser-test/report.txt)" }] },
+    ]);
+    expect(entries.map(item => item.path)).toEqual([report]);
+    localStorage.setItem("echoagent.task-artifacts.v1", JSON.stringify([
+      ...entries, { ...entries[0], id: "old", explicitOutput: undefined, path: script },
+    ]));
+    expect(loadTaskArtifacts().map(item => item.path)).toEqual([report]);
+  });
 });

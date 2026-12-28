@@ -248,7 +248,11 @@ export function SessionProgressMenu({ label, menuLabel, trigger, resetKey, busy 
     const items = Array.from(
       menuRef.current?.querySelectorAll<HTMLButtonElement>(MENU_ITEM_SELECTOR) ?? [],
     );
-    items[pendingFocusRef.current === "first" ? 0 : items.length - 1]?.focus();
+    // Filtering unavailable work files can leave just the empty-state message.
+    // Give keyboard users a focus target inside the menu even in that case.
+    const target = items[pendingFocusRef.current === "first" ? 0 : items.length - 1]
+      ?? menuRef.current?.querySelector<HTMLElement>('[role="menuitem"][aria-disabled="true"][tabindex="-1"]');
+    target?.focus();
     pendingFocusRef.current = null;
   }, [open, dialogOpen, menuPosition, contentKey, portalContainer]);
 

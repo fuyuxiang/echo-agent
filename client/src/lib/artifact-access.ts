@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { extOf } from "@/lib/drop-utils";
 
 export type ArtifactAuthorizationResult = "authorized" | "cancelled" | "mismatch";
+export const ARTIFACT_PREVIEWED_EVENT = "echoagent:artifact-previewed";
 
 export function errorMessage(error: unknown): string {
   return String(error).replace(/^Error:\s*/, "");
@@ -34,8 +35,8 @@ export async function authorizeArtifactFile(
   if (selected.length === 0) return "cancelled";
 
   try {
-    await invoke("path_stat", { path, cwd: cwd ?? null });
-    return "authorized";
+    const stat = await invoke<{ exists: boolean; kind: string }>("path_stat", { path, cwd: cwd ?? null });
+    return stat?.exists === true && stat.kind === "file" ? "authorized" : "mismatch";
   } catch (error) {
     if (isUnauthorizedPathError(error)) return "mismatch";
     throw error;

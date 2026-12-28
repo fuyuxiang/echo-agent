@@ -41,9 +41,14 @@ try {
 
     await page.goto(`${base}?surface=workbench&workspace=missing&theme=${theme}`);
     const warning = page.locator(".toast").filter({ hasText: "该对话的工作目录可能已被重命名或删除" });
-    await warning.waitFor();
-    await warning.hover();
     if (width < 900) await page.getByRole("button", {name:"收起侧边栏",exact:true}).click();
+    await openWorkspaceView(page, "文件");
+    await directory.getByRole("button", { name: "恢复连接", exact: true }).waitFor();
+    const openFolder = directory.getByRole("button", {name:"打开文件夹",exact:true});
+    assert.equal(await warning.count(), 0, "A missing folder is reported only when opened");
+    await openFolder.click();
+    await warning.waitFor();
+    assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "open_path").length), 0);
     await warning.hover();
     assert.equal(await warning.locator(".toast__message").textContent(), "该对话的工作目录可能已被重命名或删除");
     assert.equal(await warning.locator("details,.toast__actions").count(), 0, "Missing directory feedback must stay one sentence");
@@ -53,6 +58,7 @@ try {
       "The ordinary bottom toast must fit desktop and narrow windows");
     await page.screenshot({path:join(output, `missing-toast-${width}-${theme}.png`)});
     await warning.getByRole("button", { name: "关闭提示", exact: true }).click();
+    await page.getByRole("button", {name:"收起工作区",exact:true}).click();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await page.waitForFunction(() => window.workbenchCalls.filter(c => c.command === "agent_session_workspace_status").length >= 2);
     assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "review_toast").length), 1,
@@ -66,8 +72,6 @@ try {
     assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "rewind_execute").length), 0);
     assert.equal(await input.inputValue(), "保留这条草稿");
     await openWorkspaceView(page, "文件");
-    const openFolder = directory.getByRole("button", {name:"打开文件夹",exact:true});
-    assert.ok(await openFolder.isDisabled());
     await directory.getByRole("button", { name: "恢复连接", exact: true }).click();
     assert.equal(await page.evaluate(() => window.workbenchCalls.filter(c => c.command === "review_toast").length), 1);
     await page.screenshot({path:join(output, `missing-${width}-${theme}.png`)});

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauriAvailable } from "./tauri-kb-reader";
-import { collectSessionArtifacts, type SessionArtifact } from "@/lib/session-artifacts";
+import { collectSessionArtifacts, isTemporaryWorkFile, type SessionArtifact } from "@/lib/session-artifacts";
 import type { ChatMessage, SessionTranscript } from "@/stores/session-store";
 import type { DocumentExportReceipt } from "@/lib/document-export";
 import { artifactFileKey, sessionPlanOwner } from "./artifact-file-key";
@@ -19,7 +19,7 @@ export const ARTIFACT_CATALOG_EVENT = "echoagent:artifact-catalog-changed";
 /** Keep output-producing tools and reject obvious read/search-only paths. */
 export function isTaskArtifact(artifact: SessionArtifact, cwd?: string): boolean {
   if (artifact.pendingVerification || artifact.status !== "completed") return false;
-  if (sessionPlanOwner(artifact.path, cwd)) return false;
+  if (sessionPlanOwner(artifact.path, cwd) || isTemporaryWorkFile(artifact, cwd)) return false;
   if (artifact.verifiedOutput) return true;
   const label = `${artifact.kind} ${artifact.title}`.toLowerCase();
   if (/\b(read|open|view|list|search|find|grep|glob|stat)\b/.test(label)) {

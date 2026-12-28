@@ -11,6 +11,7 @@ import { usePermissionStore } from "@/stores/permission-store";
 import type { SessionControl } from "@/lib/session-control";
 import type { Plan } from "@/lib/types";
 import { documentEditPrompt } from "@/lib/document-workspace";
+import { artifactFileKey } from "@/lib/artifact-file-key";
 import { getWorkspacePresentation, saveWorkspacePresentation, workspacePresentationKey } from "@/lib/workspace-presentation";
 
 const automationState = vi.hoisted(() => ({ status: null as import("@/lib/automation-client").AutomationStatus | null,
@@ -1665,6 +1666,119 @@ it("本轮观察到的脚本产物作为正常交付物展示", async () => {
   await screen.findByRole("button", { name: "预览 report.csv" });
   expect(screen.getByRole("group", { name: "本次交付的文件" })).toBeDefined();
   expect(screen.queryByText(/待核实|未取得工具写入回执/)).toBeNull();
+});
+
+it("恢复 Windows 网页任务时清理临时测试标签，只展示可用工作文件，单独核验外部交付件", async () => {
+  const sessionId = "weather-preview";
+  const cwd = "C:\\Work\\weather";
+  const temp = "C:\\Users\\Taurus\\AppData\\Local\\Temp\\haotian-browser-test\\";
+  const scripts = ["smoke", "logic", "visual", "axe", "printcheck"].map(name => temp + name + ".mjs");
+  const external = "\\\\?\\C:\\Users\\Taurus\\Desktop\\report.txt";
+  const blocked = "D:\\other\\helper.js";
+  const data = cwd + "\\data.js";
+  const digest = "a".repeat(64);
+  setStore({ sessionId, streaming: false, error: null, plan: null, messages: [
+    { id: "u", role: "user", promptId: "p", complete: true, parts: [{ kind: "text", text: "制作天气网页" }] },
+    { id: "a", role: "assistant", promptId: "p", complete: true, replayed: true, parts: [
+      { kind: "tool_call", toolCall: { toolCallId: "create", kind: "edit", title: "Write", status: "completed",
+        content: [...scripts, blocked, data, "src/logic.mjs"].map(path => ({ type: "diff", diff: { path, old: "", new: "内容" } })) } },
+      { kind: "text", text: "完成 [数据](data.js)" },
+    ] },
+  ] });
+  artifactMocks.load.mockReset().mockResolvedValue([{ id: "export", path: external, title: "report", kind: "document_export",
+    toolCallId: "document-export:" + digest, status: "completed", verifiedOutput: true, producedAt: 100 }]);
+  artifactMocks.changes.mockReset().mockResolvedValue([]);
+  const owner = workspacePresentationKey(sessionId, cwd);
+  saveWorkspacePresentation(owner, "open", true);
+  saveWorkspacePresentation(owner, "view", "artifacts");
+  saveWorkspacePresentation(owner, "selection", { artifact: scripts[1], list: false, scroll: 0 });
+  saveWorkspacePresentation(owner, "tabs", scripts.map((path, index) => {
+    const artifactId = index % 2 ? path : artifactFileKey(path);
+    return { id: "artifact:" + artifactId, kind: "artifact", artifactId, label: path.slice(temp.length),
+      subtitle: path, viewWhenActive: "artifacts", ownerKey: owner };
+  }));
+  const reads: string[] = [];
+  const ipc = vi.fn(async (command: string, args?: { path?: string }) => {
+    const path = args?.path ?? "";
+    if (command === "path_stat") {
+      if (path === blocked || path.startsWith(temp) || path === external) throw "拒绝访问未授权的路径：" + path;
+      return { exists: true, kind: "file", absolute: path };
+    }
+    if (command === "session_export_authorize") reads.push("authorize:" + path);
+    if (command === "read_text_file") {
+      reads.push(path);
+      return path === data ? "weatherData" : "报告正文";
+    }
+    return undefined;
+  });
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: ipc });
+  try {
+    render(<ThemeProvider><ChatView {...baseProps} cwd={cwd} /></ThemeProvider>);
+    const menu = await openConversationArtifacts();
+    const work = within(await menu.findByRole("group", { name: "工作文件" }));
+    expect(work.getAllByRole("menuitem").map(item => item.title)).toEqual([cwd + "\\src\\logic.mjs"]);
+    expect(menu.queryByRole("menuitem", { name: /helper\.js/ })).toBeNull();
+    await waitFor(() => {
+      expect(getWorkspacePresentation(owner, "tabs")).toEqual([]);
+      expect(getWorkspacePresentation<{artifact?: string}>(owner, "selection")?.artifact).toBeUndefined();
+    });
+    expect(reads).toEqual([]);
+    expect(ipc.mock.calls.some(([cmd, args]) => cmd === "path_stat" && args?.path?.startsWith(temp))).toBe(false);
+    const final = within(menu.getByRole("group", { name: "最终成果" }));
+    fireEvent.click(final.getByRole("menuitem", { name: "data.js" }));
+    expect(await screen.findByText("weatherData")).toBeVisible();
+    fireEvent.click((await openConversationArtifacts()).getByRole("menuitem", { name: "report.txt" }));
+    expect(await screen.findByText("报告正文")).toBeVisible();
+    expect(reads).toEqual([data, "authorize:" + external, external]);
+    expect(ipc).toHaveBeenCalledWith("session_export_authorize", { sessionId, path: external, sha256: digest }, undefined);
+    expect(ipc.mock.calls.some(([cmd]) => cmd === "filesystem_pick_files")).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("没有原生回执的外部网页交付件保留单文件授权入口，授权后可预览并更新菜单", async () => {
+  const cwd = "C:\\Work";
+  const path = "C:\\Users\\Taurus\\Desktop\\release.html";
+  setStore({ sessionId: "external-html", streaming: false, error: null, plan: null, messages: [
+    { id: "external", role: "assistant", complete: true, parts: [
+      { kind: "tool_call", toolCall: { toolCallId: "write", kind: "edit", title: "Write", status: "completed",
+        rawInput: { path }, content: [] } },
+      { kind: "text", text: "[交付网页](file:///C:/Users/Taurus/Desktop/release.html)" },
+    ] },
+  ] });
+  artifactMocks.load.mockReset().mockResolvedValue([]);
+  artifactMocks.changes.mockReset().mockResolvedValue([]);
+  let authorized = false;
+  const ipc = vi.fn(async (command: string, args?: { path?: string }) => {
+    if (command === "filesystem_pick_files") {
+      authorized = true;
+      return [path];
+    }
+    if ((command === "path_stat" || command === "read_text_file") && args?.path === path) {
+      if (!authorized) throw new Error("拒绝访问未授权的路径：" + path);
+      return command === "path_stat" ? { exists: true, kind: "file", absolute: path } : "externalContent";
+    }
+    return undefined;
+  });
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: ipc });
+  try {
+    render(<ThemeProvider><ChatView {...baseProps} cwd={cwd} /></ThemeProvider>);
+    const menu = await openConversationArtifacts();
+    const item = await menu.findByRole("menuitem", { name: "release.html" });
+    expect(item).toHaveAccessibleDescription("需授权");
+    expect(menu.queryByRole("group", { name: "工作文件" })).toBeNull();
+    fireEvent.click(item);
+    const authorize = await screen.findByRole("button", { name: "选择该文件并授权预览" });
+    expect(ipc.mock.calls.some(([cmd]) => cmd === "filesystem_pick_files" || cmd === "session_export_authorize")).toBe(false);
+    fireEvent.click(authorize);
+    expect(await screen.findByText("externalContent")).toBeVisible();
+    const refreshed = await openConversationArtifacts();
+    await waitFor(() => expect(refreshed.getByRole("menuitem", { name: "release.html" })).not.toHaveAccessibleDescription("需授权"));
+    expect(ipc).toHaveBeenCalledWith("filesystem_pick_files", expect.objectContaining({ multiple: false, maxFiles: 1 }), undefined);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("replays a Word delivery without listing or reopening its deleted temporary file", async () => {
