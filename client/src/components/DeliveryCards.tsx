@@ -9,7 +9,7 @@ import { artifactFileKey, artifactFilePath } from "@/lib/artifact-file-key";
 import { extOf } from "@/lib/drop-utils";
 import { copyShareText } from "@/lib/share";
 import type { ChatMessage } from "@/stores/session-store";
-import type { SessionArtifact } from "@/lib/session-artifacts";
+import { linkedArtifactKeys, type SessionArtifact } from "@/lib/session-artifacts";
 
 export function groupDeliveries(files: readonly SessionArtifact[], messages: readonly ChatMessage[], cwd?: string) {
   const replies = new Map<string, ChatMessage>();
@@ -17,18 +17,17 @@ export function groupDeliveries(files: readonly SessionArtifact[], messages: rea
     if (message.role === "assistant" && message.promptId && message.complete) replies.set(message.promptId, message);
   }
   const groups = new Map<string, SessionArtifact[]>();
+  const replyLinks = new Map<string, Set<string>>();
   for (const file of files) {
     if (!file.promptId || (!file.pendingVerification && (!file.verifiedOutput || file.removed))) continue;
     const reply = replies.get(file.promptId);
     if (!reply) continue;
-    const linked = reply.parts.some(part => part.kind === "text" &&
-      Array.from(part.text.matchAll(/\]\(<?([^)>\n]+)>?\)/g)).some(match => {
-        try {
-          const target = decodeURIComponent(match[1].replace(/^file:\/\//, ""));
-          return artifactFileKey(target, cwd) === artifactFileKey(file.path, cwd);
-        } catch { return false; }
-      }));
-    if (!linked || file.pendingVerification) {
+    let links = replyLinks.get(reply.id);
+    if (!links) {
+      links = linkedArtifactKeys(reply, cwd);
+      replyLinks.set(reply.id, links);
+    }
+    if (!links.has(artifactFileKey(file.path, cwd)) || file.pendingVerification) {
       const group = groups.get(reply.id) ?? [];
       group.push(file);
       groups.set(reply.id, group);

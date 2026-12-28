@@ -24,6 +24,7 @@ import {
   collectSessionOutputs,
   findToolCall,
   listSessionDeliverables,
+  listSessionSummaryDeliverables,
   type SessionArtifact,
 } from "@/lib/session-artifacts";
 import { artifactFileKey, sessionPlanOwner } from "@/lib/artifact-file-key";
@@ -783,6 +784,7 @@ export function ChatView({
   // ---- Phase 2/3: tool detail + artifacts side panel ----
   const panelOpen = workspaceView !== null;
   const chatRoot = useRef<HTMLDivElement>(null);
+  const [summaryContainer, setSummaryContainer] = useState<HTMLDivElement | null>(null);
   const groupDrawer = useProjectDrawer(chatRoot);
   const panelMode: ToolSidePanelMode = panelOpen ? workspaceView as ToolSidePanelMode : "artifacts";
   const [activeTool, setActiveTool] = useState<ToolCallView | null>(null);
@@ -840,7 +842,7 @@ export function ChatView({
     return collectSessionOutputs(messages, cwd, [...restoredArtifacts, ...registered, ...justExported], sessionId ?? undefined);
   }, [messages, exportArtifacts, restoredArtifacts, sessionId, cwd, previewRequest]);
   const { artifacts, missingArtifactIds } = useSessionArtifactAvailability(
-    collectedArtifacts, workspaceOwner, cwd, !modelLoading && !streaming && !sendNowPending,
+    collectedArtifacts, workspaceOwner, cwd, !modelLoading, !streaming && !sendNowPending,
   );
   const hasVisiblePlan = hasSessionPlan || Boolean(plan && (plan.entries.length > 0 || planRevisionDirty)
     || planApproval?.sessionId === sessionId && planApproval);
@@ -848,6 +850,7 @@ export function ChatView({
     const outputs = exportArtifacts?.sessionId === sessionId ? exportArtifacts?.items ?? [] : [];
     return listSessionDeliverables(artifacts, new Set(outputs.filter(item => item.kind === 'document_export').map(item => artifactFileKey(item.path, cwd))), cwd).sort((a,b) => (b.producedAt ?? 0) - (a.producedAt ?? 0));
   }, [artifacts, cwd, exportArtifacts, sessionId]);
+  const summaryDeliverables = useMemo(() => listSessionSummaryDeliverables(artifacts, messages, cwd), [artifacts, messages, cwd]);
 
   const deliveryCards = useMemo(() => {
     const review = exportArtifacts?.sessionId === sessionId
@@ -1784,8 +1787,12 @@ export function ChatView({
               <MessagesSquare size={17} aria-hidden="true" />
               {projectGroup.unread > 0 && <b className="project-group-unread" aria-hidden="true">{projectGroup.unread > 99 ? "99+" : projectGroup.unread}</b>}
             </button>}
-          artifacts={deliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
+          deliverables={summaryDeliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
+          onOpenWorkspaceDirectory={workspace.cwd && workspace.available && !workspace.busy ? openWorkspaceDirectory : undefined}
           onOpenTaskProgress={defaultTaskView ? () => openTaskProgress(taskView ?? defaultTaskView) : undefined}
+          taskProgressHint={defaultTaskView === "plan" ? hasExecutionProgress ? "计划 · 运行" : "计划" : defaultTaskView ? "运行" : undefined}
+          planEntries={plan?.entries} planText={planApproval?.sessionId === sessionId ? planApproval?.planContent : undefined}
+          summaryContainer={summaryContainer}
           actions={{ onToast,
             onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
             onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
@@ -1801,6 +1808,8 @@ export function ChatView({
           }}
           onFind={() => findOpen ? closeFind() : openFind()} findOpen={findOpen}
         />}
+        <div className="chatview__body">
+        <div className="chatview__conversation">
         <section id="session-task-progress" className="session-task-progress" aria-label="任务进度"
           key={`task-progress:${sessionId}`} hidden={!taskView}>
           <div className="session-task-progress__header">
@@ -2057,6 +2066,9 @@ export function ChatView({
             usageSessionId={workspaceReady ? sessionId ?? undefined : undefined}
             usageRefreshSignal={usageRefreshSignal}
           />
+        </div>
+        </div>
+        {!assistantChat && sessionId && <div className="session-artifacts-slot" ref={setSummaryContainer} />}
         </div>
       </div>
 

@@ -16,7 +16,7 @@ export interface ActionMenuHandle {
   triggerRef: RefObject<HTMLButtonElement>;
 }
 export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
-  triggerClassName = "main-topbar__btn", menuClassName = "topbar-actions__menu", menuZIndex = MENU_Z_INDEX, children, contentKey, onOpenChange, onBack,
+  triggerClassName = "main-topbar__btn", menuClassName = "topbar-actions__menu", menuZIndex = MENU_Z_INDEX, children, contentKey, onOpenChange, onBack, portalContainer,
 }: {
   onBack?: () => void;
   contentKey?: string;
@@ -30,6 +30,8 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
   menuClassName?: string;
   /** Portalled menus opened inside dialogs use the dialog popover layer. */
   menuZIndex?: CSSProperties["zIndex"];
+  /** When supplied, the container controls the menu's layout. */
+  portalContainer?: HTMLElement | null;
   children: (handle: ActionMenuHandle) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -107,6 +109,7 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
   useLayoutEffect(() => {
     if (!open) return;
     pendingFocusRef.current ??= "first";
+    if (portalContainer) return;
     updateMenuPosition();
     const frame = window.requestAnimationFrame(updateMenuPosition);
     window.addEventListener("resize", updateMenuPosition);
@@ -119,7 +122,7 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
       window.removeEventListener("scroll", updateMenuPosition, true);
       observer?.disconnect();
     };
-  }, [open, updateMenuPosition, contentKey]);
+  }, [open, updateMenuPosition, contentKey, portalContainer]);
 
   // A portalled menu is not contained by rootRef, so outside-click checks both trees.
   useEffect(() => {
@@ -150,13 +153,13 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
   }, [open, closeMenu]);
 
   useEffect(() => {
-    if (!open || !menuPosition || !pendingFocusRef.current) return;
+    if (!open || (!portalContainer && !menuPosition) || !pendingFocusRef.current) return;
     const items = Array.from(
       menuRef.current?.querySelectorAll<HTMLButtonElement>(MENU_ITEM_SELECTOR) ?? [],
     );
     items[pendingFocusRef.current === "first" ? 0 : items.length - 1]?.focus();
     pendingFocusRef.current = null;
-  }, [open, menuPosition, contentKey]);
+  }, [open, menuPosition, contentKey, portalContainer]);
 
   // Never leave one session's menu open after navigation reuses this component.
   useEffect(() => {
@@ -237,7 +240,7 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
           ref={menuRef}
           id={menuId}
           className={menuClassName}
-          style={menuStyle}
+          style={portalContainer ? undefined : menuStyle}
           role="menu"
           aria-label={menuLabel}
           data-placement={menuPosition?.placement}
@@ -246,7 +249,7 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
         >
           {children({ close: closeMenu, triggerRef })}
         </div>,
-        document.body,
+        portalContainer ?? document.body,
       )}
     </div>
   );

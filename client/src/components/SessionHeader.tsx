@@ -1,11 +1,12 @@
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
-import { ArrowLeft, FileText, ListChecks, PanelRight } from "lucide-react";
+import { PanelRight } from "lucide-react";
 import { SidebarToggleIcon, EchoNewTaskIcon, FolderIcon } from "@/foundation/components/Icon/icons";
 import { TopbarTitle } from "./TopbarTitle";
 import { TopbarActions, type TopbarActionsProps } from "./TopbarActions";
-import { ActionMenu } from "./ActionMenu";
+import { SessionArtifactsMenu } from "./SessionArtifactsMenu";
 import type { SessionArtifact } from "@/lib/session-artifacts";
+import type { PlanEntry } from "@/lib/types";
 
 import type { WorkspaceView } from "@/lib/use-unified-tabs";
 
@@ -37,7 +38,8 @@ export function SessionNavigation({ sidebarCollapsed, onToggleSidebar, onNewTask
 /** One non-scrolling session header. Domain state and workspace navigation stay in ChatView. */
 export function SessionHeader({ sessionId, title, onRename, actions, searchable, activeView,
   onView, onToggleWorkspace, onFind, findOpen, navigation, leading, historyDisabled, projectBreadcrumb,
-  artifacts = [], allArtifacts = artifacts, onOpenArtifact, onOpenTaskProgress, projectActions,
+  deliverables = [], allArtifacts = deliverables, onOpenArtifact, onOpenWorkspaceDirectory, onOpenTaskProgress,
+  taskProgressHint, planEntries, planText, summaryContainer, projectActions,
 }: {
   sessionId: string;
   title: string;
@@ -53,19 +55,17 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
   leading?: ReactNode;
   historyDisabled?: boolean;
   projectBreadcrumb?: ProjectSessionBreadcrumb;
-  artifacts?: readonly SessionArtifact[];
+  deliverables?: readonly SessionArtifact[];
   allArtifacts?: readonly SessionArtifact[];
   onOpenArtifact?: (artifact: SessionArtifact) => void;
+  onOpenWorkspaceDirectory?: () => void;
   onOpenTaskProgress?: () => void;
+  taskProgressHint?: string;
+  planEntries?: readonly PlanEntry[];
+  planText?: string;
+  summaryContainer?: HTMLElement | null;
   projectActions?: ReactNode;
 }) {
-  const [showAll, setShowAll] = useState(false);
-  const completed = allArtifacts.filter(artifact => artifact.status === "completed");
-  const empty = completed.length === 0 && !onOpenTaskProgress;
-  const visible = showAll ? completed : artifacts;
-  const nameOf = (artifact: SessionArtifact) => artifact.path.split(/[\\/]/).pop() || artifact.title;
-  const names = new Map<string, number>();
-  for (const artifact of visible) names.set(nameOf(artifact), (names.get(nameOf(artifact)) ?? 0) + 1);
   const sessionTitle = onRename
     ? <TopbarTitle key={sessionId} title={title} onRename={onRename} />
     : <span className="main-topbar__title" title={title}>{title}</span>;
@@ -90,30 +90,9 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
       {projectActions}
       <TopbarActions key={sessionId} sessionId={sessionId} title={title} {...actions} historyDisabled={historyDisabled}
         onFind={searchable ? onFind : undefined} findOpen={findOpen} />
-      <ActionMenu label="成果与进度" menuLabel={showAll ? "全部成果" : "成果与进度"} resetKey={sessionId}
-        contentKey={showAll ? "all-artifacts" : empty ? "empty" : "overview"} onBack={showAll ? () => setShowAll(false) : undefined}
-        onOpenChange={open => { if (!open) setShowAll(false); }}
-        triggerClassName="main-topbar__btn session-header__artifact-toggle" menuClassName="topbar-actions__menu session-artifacts-menu"
-        trigger={<><ListChecks size={18} aria-hidden="true" />{artifacts.length > 0 && <span className="session-header__artifact-count" aria-hidden="true">{artifacts.length > 99 ? "99+" : artifacts.length}</span>}</>}>
-        {({ close }) => <>
-          {showAll && <button type="button" role="menuitem" className="topbar-actions__item" onClick={() => setShowAll(false)}>
-            <ArrowLeft size={15} aria-hidden="true" />返回成果与进度</button>}
-          {empty && <div role="menuitem" aria-disabled="true" tabIndex={-1} className="topbar-actions__item session-artifacts-menu__empty">
-            暂无成果和任务进度
-          </div>}
-          {visible.length > 0 && <div className="action-menu__heading">{showAll ? "全部成果" : "成果"}</div>}
-          {onOpenArtifact && visible.map(artifact => <button type="button" key={artifact.id} role="menuitem"
-            className="topbar-actions__item" title={artifact.path} onClick={() => { close(true); onOpenArtifact(artifact); }}>
-            <FileText size={15} aria-hidden="true" />
-            <span className="session-artifacts-menu__name">{names.get(nameOf(artifact))! > 1 ? artifact.path : nameOf(artifact)}</span>
-          </button>)}
-          {!showAll && completed.length > artifacts.length && <button type="button" role="menuitem" className="topbar-actions__item"
-            onClick={() => setShowAll(true)}><FileText size={15} aria-hidden="true" />查看全部成果</button>}
-          {!showAll && completed.length > 0 && onOpenTaskProgress && <div role="separator" className="action-menu__separator" />}
-          {!showAll && onOpenTaskProgress && <button type="button" role="menuitem" className="topbar-actions__item" aria-controls="session-task-progress"
-            onClick={() => { close(true); onOpenTaskProgress(); }}><ListChecks size={15} aria-hidden="true" />任务进度</button>}
-        </>}
-      </ActionMenu>
+      <SessionArtifactsMenu sessionId={sessionId} deliverables={deliverables} allArtifacts={allArtifacts} onOpenArtifact={onOpenArtifact}
+        onOpenWorkspaceDirectory={onOpenWorkspaceDirectory} onOpenTaskProgress={onOpenTaskProgress}
+        taskProgressHint={taskProgressHint} planEntries={planEntries} planText={planText} portalContainer={summaryContainer} />
       {!activeView && <button type="button" className="main-topbar__btn session-header__workspace-toggle"
         aria-label="展开工作区" data-tip="展开工作区"
         aria-expanded={false} aria-controls="session-workspace"

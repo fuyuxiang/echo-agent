@@ -1,0 +1,99 @@
+import { Check, ChevronRight, Circle, CircleDot, FileSpreadsheet, FolderOpen, ListChecks, Presentation } from "lucide-react";
+import type { SessionArtifact } from "@/lib/session-artifacts";
+import type { PlanEntry } from "@/lib/types";
+import { FileTypeIcon } from "@/lib/file-type-icon";
+import { inferFileTypeFromExt } from "@/lib/file-utils";
+import { ActionMenu } from "./ActionMenu";
+
+const fileName = (artifact: SessionArtifact) => artifact.path.split(/[\\/]/).pop() || artifact.title;
+const planStatus = {
+  completed: { label: "已完成", Icon: Check },
+  in_progress: { label: "进行中", Icon: CircleDot },
+  pending: { label: "待开始", Icon: Circle },
+};
+
+export function SessionArtifactsMenu({
+  sessionId, deliverables, allArtifacts, onOpenArtifact, onOpenWorkspaceDirectory, onOpenTaskProgress, taskProgressHint,
+  planEntries = [], planText, portalContainer,
+}: {
+  sessionId: string;
+  deliverables: readonly SessionArtifact[];
+  allArtifacts: readonly SessionArtifact[];
+  onOpenArtifact?: (artifact: SessionArtifact) => void;
+  onOpenWorkspaceDirectory?: () => void;
+  onOpenTaskProgress?: () => void;
+  taskProgressHint?: string;
+  planEntries?: readonly PlanEntry[];
+  planText?: string;
+  portalContainer?: HTMLElement | null;
+}) {
+  const deliverableIds = new Set(deliverables.map(artifact => artifact.id));
+  const workFiles = allArtifacts.filter(artifact => artifact.status === "completed" && !artifact.pendingVerification
+    && !artifact.removed && !deliverableIds.has(artifact.id));
+  const hasFiles = Boolean(onOpenArtifact && (deliverables.length || workFiles.length));
+  const empty = !hasFiles && !onOpenTaskProgress;
+  const planPreview = planText?.trim();
+  const names = new Map<string, number>();
+  for (const artifact of [...deliverables, ...workFiles]) {
+    const name = fileName(artifact);
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
+
+  return <ActionMenu label="成果与进度" menuLabel="成果与进度" resetKey={sessionId} portalContainer={portalContainer}
+    contentKey={empty ? "empty" : "overview"}
+    triggerClassName="main-topbar__btn session-header__artifact-toggle" menuClassName="topbar-actions__menu session-artifacts-menu"
+    trigger={<ListChecks size={18} aria-hidden="true" />}>
+    {({ close }) => <>
+      <div className="session-artifacts-menu__header">
+        <strong>成果与进度</strong>
+        {onOpenWorkspaceDirectory && <button type="button" role="menuitem" className="topbar-actions__item session-artifacts-menu__directory"
+          onClick={() => { close(true); onOpenWorkspaceDirectory(); }}>
+          打开工作目录 <FolderOpen size={15} aria-hidden="true" />
+        </button>}
+      </div>
+      {empty && <div role="menuitem" aria-disabled="true" tabIndex={-1} className="session-artifacts-menu__empty">
+        暂无成果和任务进度
+      </div>}
+      {onOpenTaskProgress && <div className="session-artifacts-menu__progress">
+        {(planEntries.length > 0 || planPreview) && <div className="session-artifacts-menu__heading">计划</div>}
+        {planEntries.length > 0 ? (
+          <ol role="list" aria-label="计划步骤" className="session-artifacts-menu__plan">
+            {planEntries.map((entry, index) => {
+              const { label, Icon } = planStatus[entry.status];
+              return <li key={index} data-status={entry.status}>
+                <Icon size={14} aria-hidden="true" />
+                <span><span className="sr-only">{label}：</span>{entry.content}</span>
+              </li>;
+            })}
+          </ol>
+        ) : planPreview && <p className="session-artifacts-menu__plan-text">{planPreview}</p>}
+        <button type="button" role="menuitem" className="topbar-actions__item session-artifacts-menu__progress-entry"
+          aria-label="任务进度" aria-description={taskProgressHint} aria-controls="session-task-progress"
+          onClick={() => { close(true); onOpenTaskProgress(); }}>
+          <ListChecks size={17} aria-hidden="true" />
+          <span>任务进度</span>
+          {taskProgressHint && <span className="session-artifacts-menu__progress-hint" aria-hidden="true">{taskProgressHint}</span>}
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+      </div>}
+      {hasFiles && onOpenArtifact && <div className="session-artifacts-menu__files">
+        {([{ label: "最终成果", files: deliverables }, { label: "工作文件", files: workFiles }]).map(({ label, files }) =>
+          files.length > 0 && <div key={label} role="group" aria-label={label} className="session-artifacts-menu__group">
+            <div className="session-artifacts-menu__heading" aria-hidden="true">{label}</div>
+            {files.map(artifact => {
+              const name = fileName(artifact);
+              const type = inferFileTypeFromExt(name);
+              return <button type="button" key={artifact.id} role="menuitem" className="topbar-actions__item session-artifacts-menu__file"
+                title={artifact.path} onClick={() => { close(true); onOpenArtifact(artifact); }}>
+                <span className="session-artifacts-menu__icon" data-type={type} aria-hidden="true">
+                  {type === "presentation" ? <Presentation size={16} /> : type === "spreadsheet" ? <FileSpreadsheet size={16} />
+                    : <FileTypeIcon name={name} kind="file" size={16} />}
+                </span>
+                <span className="session-artifacts-menu__name">{(names.get(name) ?? 0) > 1 ? artifact.path : name}</span>
+              </button>;
+            })}
+          </div>)}
+      </div>}
+    </>}
+  </ActionMenu>;
+}

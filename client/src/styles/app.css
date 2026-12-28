@@ -378,7 +378,8 @@ body:has([aria-modal="true"]) .global-tooltip:not(.global-tooltip--dialog) {
   min-width: 0;
   position: relative;
 }
-.chatview__main {
+.chatview__main,
+.chatview__conversation {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -387,6 +388,13 @@ body:has([aria-modal="true"]) .global-tooltip:not(.global-tooltip--dialog) {
   position: relative;
   container-type: inline-size;
   container-name: chat-main;
+}
+.chatview__body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
 }
 .chatview__scroll-shell {
   flex: 1;

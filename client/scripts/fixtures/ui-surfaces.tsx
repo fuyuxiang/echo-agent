@@ -385,6 +385,10 @@ if (query.get("surface") === "workbench") {
   if (state === "artifact-links") chat.setMessages([...chat.messages, {
     id: "workbench-artifact-links", role: "assistant", complete: true, parts: [
       { kind: "tool_call", toolCall: {
+        toolCallId: "review-declare-site", title: "声明交付文件", kind: "plan", toolName: "todo_write", status: "completed",
+        rawInput: { expectedOutputs: ["site/index.html", "使用 说明.md"] }, content: [],
+      } },
+      { kind: "tool_call", toolCall: {
         toolCallId: "review-write-artifacts", title: "生成交付文件", kind: "edit", status: "completed",
         content: ["site/index.html", "使用 说明.md", ...(query.has("workspaceAudit") ? ["src/internal.ts", ".cache/build.log"] : [])]
           .map(path => ({ type: "diff" as const, diff: { path, old: "", new: "验收内容" } })),

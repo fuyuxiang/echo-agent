@@ -28,7 +28,7 @@ export interface SessionArtifact {
   removed?: boolean;
 }
 
-/** Keep the session menu focused on handoff files. All collected paths remain available to previews and change history. */
+/** File types eligible for the automatic delivery cards in completed replies. */
 export function listSessionDeliverables(artifacts: readonly SessionArtifact[], explicitOutputs: ReadonlySet<string>, cwd?: string): SessionArtifact[] {
   const root = cwd?.replace(/\\/g, "/").replace(/\/$/, "");
   return artifacts.filter(item => {
@@ -39,6 +39,52 @@ export function listSessionDeliverables(artifacts: readonly SessionArtifact[], e
     return !/(?:^|\/)(?:\.git|\.echoagent|\.codex|\.cache|node_modules|logs?|tmp|temp)(?:\/|$)/i.test(localPath)
       && /\.(?:docx?|odt|xlsx?|ods|pptx?|odp|pdf|md|txt|rtf|csv|tsv|html?|png|jpe?g|webp|gif|svg|zip|mp[34]|wav)$/i.test(path);
   });
+}
+
+export function linkedArtifactKeys(reply: ChatMessage, cwd?: string): Set<string> {
+  const keys = new Set<string>();
+  for (const part of reply.parts) {
+    if (part.kind !== "text") continue;
+    for (const match of part.text.matchAll(/\]\(<?([^)>\n]+)>?\)/g)) {
+      try {
+        const target = decodeURIComponent(match[1].replace(/^file:\/\//, ""));
+        keys.add(artifactFileKey(target, cwd));
+      } catch { /* Ignore malformed link destinations. */ }
+    }
+  }
+  return keys;
+}
+
+/** Only promote an available output when the task identifies it as a handoff. */
+export function listSessionSummaryDeliverables(artifacts: readonly SessionArtifact[], messages: readonly ChatMessage[], cwd?: string): SessionArtifact[] {
+  if (!artifacts.length) return [];
+  const declarations = new Map<string, string[]>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.parts) {
+      if (part.kind !== "tool_call") continue;
+      const tool = part.toolCall;
+      const input = tool.rawInput;
+      if (tool.status !== "completed" || tool.mcpError || tool.failureCode
+        || !["todo_write", "plan"].includes(tool.toolName ?? tool.kind)
+        || !input || typeof input !== "object" || !("expectedOutputs" in input)) continue;
+      if (Array.isArray(input.expectedOutputs)) {
+        declarations.set(message.promptId ?? message.id, input.expectedOutputs.filter((path): path is string => typeof path === "string"));
+      }
+    }
+  }
+
+  const declared = new Set([...declarations.values()].flat().map(path => artifactFileKey(path, cwd)));
+  // Older turns may share files in the reply without a structured delivery list.
+  const linked = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "assistant" || !message.complete || declarations.has(message.promptId ?? message.id)) continue;
+    for (const key of linkedArtifactKeys(message, cwd)) linked.add(key);
+  }
+  return artifacts.filter(item => item.status === "completed" && !item.pendingVerification && !item.removed && (
+    item.restoredCopy || item.kind === "document_export" || item.kind === "observed_output"
+    || declared.has(item.id) || linked.has(item.id)
+  )).sort((a, b) => (b.producedAt ?? 0) - (a.producedAt ?? 0));
 }
 
 export function collectSessionArtifacts(messages: ChatMessage[], cwd?: string, catalog: SessionArtifact[] = []): SessionArtifact[] {

@@ -41,12 +41,18 @@ export async function validateWorkspacePresentation(browser, base) {
   const middle = header.getByRole("button", { name: "成果与进度", exact: true });
   const results = page.getByRole("menu", { name: "成果与进度", exact: true });
   const emptyResults = results.getByRole("menuitem", { name: "暂无成果和任务进度" });
+  const openDirectory = results.getByRole("menuitem", { name: "打开工作目录", exact: true });
+  const progress = results.getByRole("menuitem", { name: "任务进度", exact: true });
+  const steps = results.getByRole("list", { name: "计划步骤" }).getByRole("listitem");
+  const deliverables = results.getByRole("group", { name: "最终成果", exact: true });
+  const workFiles = results.getByRole("group", { name: "工作文件", exact: true });
   const headerActions = () => header.locator(".session-header__actions button").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")));
   try {
-    await page.goto(base + "&state=complete", { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await page.goto(base + "&state=complete&workspace=missing", { waitUntil: "domcontentloaded", timeout: 45_000 });
     await middle.press("ArrowDown");
     await emptyResults.waitFor();
     assert.ok(await emptyResults.evaluate(item => item === document.activeElement));
+    assert.equal(await openDirectory.count(), 0);
     await page.keyboard.press("Escape");
     assert.ok(await middle.evaluate(button => button === document.activeElement));
     assert.deepEqual(await headerActions(), ["任务操作", "成果与进度", "展开工作区"]);
@@ -55,7 +61,10 @@ export async function validateWorkspacePresentation(browser, base) {
     await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "tasks_list"));
     await middle.click();
     assert.equal(await emptyResults.getAttribute("aria-disabled"), "true");
-    await page.keyboard.press("Escape");
+    await openDirectory.click();
+    await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "open_path"
+      && call.args.path === call.args.cwd && call.args.path.endsWith("/desktop-client")));
+    assert.ok(await results.isHidden());
     const expand = page.getByRole("button", { name: "展开工作区", exact: true });
     const expandBox = await expand.boundingBox();
     await expand.click();
@@ -122,9 +131,38 @@ export async function validateWorkspacePresentation(browser, base) {
     await page.getByRole("button", { name: "重试加载运行中任务", exact: true }).click();
     await page.getByText("恢复的后台任务", { exact: true }).waitFor();
     await page.goto(base + "&state=plan", { waitUntil: "domcontentloaded", timeout: 45_000 });
+    const compactViewport = page.viewportSize();
+    const wideViewport = { ...compactViewport, width: 1680 };
+    const history = page.locator(".chatview__scroll");
+    const closedHistory = await history.boundingBox();
+    const closedComposer = await composer.boundingBox();
     await middle.click();
-    assert.deepEqual(await results.getByRole("menuitem").allTextContents(), ["任务进度"]);
-    await results.getByRole("menuitem", { name: "任务进度", exact: true }).click();
+    await steps.first().waitFor();
+    assert.deepEqual(await steps.allTextContents(), ["已完成：审查真实业务入口", "进行中：验证工作台交互与交付"]);
+    assert.equal(await results.getByRole("group").count(), 0);
+    assert.equal(await progress.getAttribute("aria-description"), "计划");
+    assert.deepEqual(await history.boundingBox(), closedHistory, "The compact summary overlays the history");
+    assert.deepEqual(await composer.boundingBox(), closedComposer, "The compact summary leaves the composer in place");
+    const compactSummary = await results.boundingBox();
+    assert.ok(Math.abs(compactViewport.width - compactSummary.x - compactSummary.width - 8) < 1, "The compact summary is 8px from the right edge");
+
+    await page.setViewportSize(wideViewport);
+    const dockedHistory = await history.boundingBox();
+    const dockedComposer = await composer.boundingBox();
+    const dockedSummary = await results.boundingBox();
+    assert.ok(dockedSummary.x >= dockedHistory.x + dockedHistory.width - 1, "The wide summary sits alongside the history");
+    assert.ok(Math.abs(wideViewport.width - dockedSummary.x - dockedSummary.width - 8) < 1, "The docked summary keeps the same right inset");
+    await middle.click();
+    await results.waitFor({ state: "hidden" });
+    assert.ok((await history.boundingBox()).width > dockedHistory.width + dockedSummary.width - 1, "Closing the summary restores reading space");
+    assert.ok((await composer.boundingBox()).x > dockedComposer.x + 100, "The composer recenters when the summary closes");
+    await middle.press("ArrowDown");
+    await steps.first().waitFor();
+    await page.setViewportSize(compactViewport);
+    assert.ok(await results.isVisible(), "Resizing keeps the summary open");
+    assert.deepEqual(await history.boundingBox(), closedHistory, "Resizing returns the summary to its overlay layout");
+
+    await progress.click();
     await page.getByRole("region", { name: "任务进度", exact: true }).getByRole("tab", { name: "计划", exact: true }).waitFor();
     await page.getByRole("button", { name: "展开工作区", exact: true }).click();
     await openChanges();
@@ -133,18 +171,73 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.getByRole("button", { name: "关闭标签 变更", exact: true }).click();
     await panel.waitFor({ state: "hidden" });
 
+    await page.goto(base + "&state=empty", { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await middle.click();
+    await emptyResults.waitFor();
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const chat = useSessionStore.getState();
+      chat.startStreaming(chat.sessionId, "live-summary");
+      const { messages } = useSessionStore.getState();
+      chat.setMessages(messages.map(message => ({ ...message, parts: [
+        { kind: "tool_call", toolCall: {
+          toolCallId: "write-cover", title: "准备封面", kind: "edit", status: "completed",
+          content: [{ type: "diff", diff: { path: "cover.png", old: "", new: "示例封面" } }],
+        } },
+        { kind: "tool_call", toolCall: {
+          toolCallId: "declare-slides", title: "声明交付文件", kind: "plan", toolName: "todo_write", status: "completed",
+          rawInput: { expectedOutputs: ["slides.pptx"] }, content: [],
+        } },
+      ] })));
+    });
+    await workFiles.getByRole("menuitem", { name: "cover.png" }).waitFor();
+    assert.equal(await deliverables.count(), 0, "Intermediate images and unwritten declarations do not create a final results section");
+    assert.equal(await steps.count(), 0);
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const chat = useSessionStore.getState();
+      chat.setPlan({ entries: [{ content: "编排演示文稿", status: "in_progress", priority: "high" }] });
+    });
+    await steps.filter({ hasText: "进行中：编排演示文稿" }).waitFor();
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const chat = useSessionStore.getState();
+      chat.setMessages(chat.messages.map(message => ({ ...message, parts: [...message.parts, {
+        kind: "tool_call", toolCall: {
+          toolCallId: "write-slides", title: "生成演示文稿", kind: "edit", status: "completed",
+          content: [{ type: "diff", diff: { path: "slides.pptx", old: "", new: "示例文稿" } }],
+        },
+      }] })));
+      chat.setPlan({ entries: [{ content: "编排演示文稿", status: "completed", priority: "high" }] });
+    });
+    await deliverables.getByRole("menuitem", { name: "slides.pptx" }).waitFor();
+    await steps.filter({ hasText: "已完成：编排演示文稿" }).waitFor();
+    assert.deepEqual(await workFiles.getByRole("menuitem").allTextContents(), ["cover.png"]);
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const chat = useSessionStore.getState();
+      chat.setPlan(null);
+      chat.setMessages(chat.messages.map(message => ({ ...message, parts: [...message.parts, {
+        kind: "tool_call", toolCall: {
+          toolCallId: "remove-cover", title: "删除临时封面", kind: "delete", status: "completed",
+          rawInput: { path: "cover.png" }, content: [],
+        },
+      }] })));
+    });
+    await workFiles.waitFor({ state: "detached" });
+    await steps.first().waitFor({ state: "detached" });
+    assert.ok(await deliverables.isVisible(), "The open summary updates independently of the plan and work files");
+
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await middle.waitFor();
     assert.deepEqual(await headerActions(), ["任务操作", "成果与进度", "展开工作区"]);
     const expandBoxAtRest = await page.getByRole("button", { name: "展开工作区", exact: true }).boundingBox();
     await middle.press("ArrowDown");
-    await results.getByRole("menuitem", { name: "使用 说明.md", exact: true }).waitFor();
-    assert.deepEqual((await results.getByRole("menuitem").allTextContents()).sort(), ["index.html", "使用 说明.md", "查看全部成果"]);
-    await results.getByRole("menuitem", { name: "查看全部成果", exact: true }).click();
-    const all = page.getByRole("menu", { name: "全部成果", exact: true });
-    await all.getByRole("menuitem", { name: "internal.ts", exact: true }).waitFor();
-    await all.getByRole("menuitem", { name: "build.log", exact: true }).waitFor();
-    await all.getByRole("menuitem", { name: "返回成果与进度", exact: true }).click();
+    await deliverables.getByRole("menuitem", { name: "使用 说明.md", exact: true }).waitFor();
+    assert.deepEqual((await deliverables.getByRole("menuitem").allTextContents()).sort(), ["index.html", "使用 说明.md"]);
+    assert.deepEqual((await workFiles.getByRole("menuitem").allTextContents()).sort(), ["build.log", "internal.ts"]);
+    await page.keyboard.press("End");
+    assert.ok(await workFiles.getByRole("menuitem", { name: "build.log", exact: true }).evaluate(item => item === document.activeElement));
     assert.ok(await panel.isHidden());
     await results.getByRole("menuitem", { name: "使用 说明.md", exact: true }).click();
     await panel.waitFor();

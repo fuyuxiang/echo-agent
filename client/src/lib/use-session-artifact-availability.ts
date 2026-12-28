@@ -12,17 +12,19 @@ export function useSessionArtifactAvailability(
   artifacts: SessionArtifact[],
   owner: string | undefined,
   cwd: string | undefined,
+  ready: boolean,
   settled: boolean,
 ) {
   const native = Boolean(owner && cwd && isTauriAvailable());
-  const pathsKey = useMemo(() => JSON.stringify([...new Set(
-    artifacts.filter(needsPathCheck).map(artifact => artifact.path),
+  // Recheck a previously missing path when a completed tool writes it again.
+  const pathsKey = useMemo(() => JSON.stringify([...new Map(
+    artifacts.filter(needsPathCheck).map(artifact => [artifact.path, artifact.producedAt]),
   )]), [artifacts]);
   const [result, setResult] = useState<{ owner: string | undefined; paths: Map<string, boolean> }>();
 
   useEffect(() => {
-    if (!native || !settled) return;
-    const paths: string[] = JSON.parse(pathsKey);
+    if (!native || !ready) return;
+    const paths = (JSON.parse(pathsKey) as [string, number | null][]).map(([path]) => path);
     if (!paths.length) return;
     let generation = 0;
     const refresh = async () => {
@@ -42,9 +44,9 @@ export function useSessionArtifactAvailability(
       if (request === generation) setResult({ owner, paths: checked });
     };
     void refresh();
-    window.addEventListener("focus", refresh);
+    if (settled) window.addEventListener("focus", refresh);
     return () => { ++generation; window.removeEventListener("focus", refresh); };
-  }, [native, settled, pathsKey, owner, cwd]);
+  }, [native, ready, settled, pathsKey, owner, cwd]);
 
   return useMemo(() => {
     const paths = result?.owner === owner ? result?.paths : undefined;
