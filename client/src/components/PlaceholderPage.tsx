@@ -80,8 +80,6 @@ interface PlaceholderPageProps {
   onOpenModelSettings?: () => void;
   /** Current session id (for plugin actions that need a session). */
   sessionId?: string;
-  /** 项目页：进入项目（新建会话并注入说明）。 */
-  onStartProject?: ComponentProps<typeof ProjectsPanel>["onStartProject"];
   onProjectNavigate?: () => void;
   onProjectViewChange?: ComponentProps<typeof ProjectsPanel>["onViewChange"];
   onShowProjectList?: ComponentProps<typeof ProjectsPanel>["onShowProjectList"];
@@ -117,7 +115,6 @@ export function PlaceholderPage({
   onSelectWorkspace,
   onOpenModelSettings,
   sessionId,
-  onStartProject,
   onProjectNavigate,
   onProjectViewChange,
   onShowProjectList,
@@ -142,7 +139,6 @@ export function PlaceholderPage({
           cwd={cwd}
           onSelectWorkspace={onSelectWorkspace}
           onToast={onToast}
-          onStartProject={onStartProject}
           onNavigate={onProjectNavigate}
           onViewChange={onProjectViewChange}
           onShowProjectList={onShowProjectList}

@@ -25,7 +25,7 @@ import {
   useProjectPickerOptions,
 } from "./project-picker";
 import { ProjectDetailView } from "./ProjectDetailView";
-import { filesystemPickDirectory, projectsPrepareWorkspace, type PermissionMode } from "@/lib/agent-client";
+import { filesystemPickDirectory, projectsPrepareWorkspace } from "@/lib/agent-client";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { useUnsavedClose } from "@/lib/use-unsaved-close";
 import { useAppDialog } from "./AppDialog";
@@ -35,8 +35,6 @@ import type { StartProjectConversation } from "@/lib/project-context";
 import type { ProjectViewSelection } from "@/lib/project-view";
 import { displayPath } from "@/lib/display-path";
 import { basenameOf } from "@/lib/drop-utils";
-import { PermissionPicker } from "./PermissionPicker";
-import { selectProjectPermissionMode, usePermissionModeStore } from "@/stores/permission-mode-store";
 
 interface ProjectsPanelProps {
   onStartTeamWork?: StartTeamWork;
@@ -44,7 +42,6 @@ interface ProjectsPanelProps {
   cwd?: string;
   onSelectWorkspace?: (cwd: string) => void;
   onToast?: (msg: string) => void;
-  onStartProject?: (project: ProjectMeta, expectedPermissionMode: PermissionMode) => void | Promise<void>;
   /** Internal project navigation supersedes pending task-opening requests. */
   onNavigate?: () => void;
   onShowProjectList?: () => void;
@@ -70,7 +67,6 @@ export function ProjectsPanel({
   onOpenTeamExecution,
   cwd,
   onToast,
-  onStartProject,
   onNavigate,
   onShowProjectList,
   onViewChange,
@@ -228,23 +224,6 @@ export function ProjectsPanel({
     });
   };
 
-  const startLocalProject = (project: ProjectMeta, returnFocus: HTMLButtonElement | null) => {
-    if (!onStartProject) return;
-    requestConfirmation({
-      title: `为「${project.name}」发起项目任务？`,
-      description: <>
-        <p>工作目录为{project.cwd ? `「${displayPath(project.cwd)}」` : "自动分配的独立任务目录"}。确认后立即发送项目开场消息。</p>
-        <div>任务默认权限 <PermissionPicker inheritTaskDefault showLockedAsText /></div>
-      </>,
-      confirmLabel: "发起项目任务",
-      returnFocus,
-      action: () => {
-        const permissionMode = selectProjectPermissionMode(usePermissionModeStore.getState());
-        if (!permissionMode) throw new Error("请确认任务默认权限后重试。");
-        return onStartProject(project, permissionMode);
-      },
-    });
-  };
   const confirmLocalRemoval = (project: ProjectMeta, name: string, sharedRecord: boolean, returnFocus: HTMLButtonElement | null) => {
     requestConfirmation({
       title: sharedRecord ? `移除「${name}」的本机记录？` : `删除项目「${name}」？`,
@@ -365,15 +344,12 @@ export function ProjectsPanel({
     const shared = sharedId ? sharedById.get(sharedId) ?? checkedSnapshot?.snapshot : undefined;
     const sharedRecord = Boolean(sharedId || openProject.sharedProjects && Object.keys(openProject.sharedProjects).length);
     const name = shared?.name ?? openProject.name;
-    const start = sharedId && onStartTeamWork && (shared?.role === "admin" || shared?.role === "collaborator")
-      ? () => navigateProject(openProject.id, true)
-      : !sharedId && onStartProject ? (returnFocus: HTMLButtonElement | null) => startLocalProject(openProject, returnFocus) : undefined;
     return (
       <>
         <ProjectDetailView
           key={openProject.id}
           project={openProject}
-          actions={items => <ProjectActions items={items} name={name} onStart={start}
+          actions={items => <ProjectActions items={items} name={name}
             onRename={!sharedId || shared?.role === "admin" ? () => handleRename(name, openProject, sharedId) : undefined}
             onDelete={returnFocus => confirmLocalRemoval(openProject, name, sharedRecord, returnFocus)}
             onDeleteShared={shared?.role === "admin" ? returnFocus => confirmSharedDeletion(shared, returnFocus) : undefined}
@@ -435,21 +411,19 @@ export function ProjectsPanel({
 // Project actions
 // ============================================================
 
-function ProjectActions({ items, name, onStart, onRename, onDelete, onDeleteShared, deleteLabel }: {
+function ProjectActions({ items, name, onRename, onDelete, onDeleteShared, deleteLabel }: {
   name: string;
   items?: { label: string; action: () => void; disabled?: boolean }[];
-  onStart?: (returnFocus: HTMLButtonElement | null) => void;
   onRename?: () => void;
   onDelete?: (returnFocus: HTMLButtonElement | null) => void;
   onDeleteShared?: (returnFocus: HTMLButtonElement | null) => void;
   deleteLabel: string;
 }) {
-  if (!onStart && !onRename && !onDelete && !onDeleteShared) return null;
+  if (!items?.length && !onRename && !onDelete && !onDeleteShared) return null;
   return <ActionMenu label={`${name} 更多操作`} menuLabel={`${name} 操作菜单`}
     trigger={<MoreDotsIcon size="sm" />} triggerClassName="pd-btn pd-btn--ghost"
     menuClassName="topbar-actions__menu resource-menu">
     {({ close, triggerRef }) => <>
-      {onStart && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onStart(triggerRef.current); }}>发起项目任务</ActionMenuItem>}
       {items?.map(item => <ActionMenuItem type="button" key={item.label} role="menuitem" className="topbar-actions__item"
         disabled={item.disabled} onClick={() => { close(true); item.action(); }}>{item.label}</ActionMenuItem>)}
       {onRename && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => { close(true); onRename(); }}>重命名</ActionMenuItem>}

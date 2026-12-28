@@ -14,13 +14,11 @@ vi.mock("@/components/ThemeProvider", () => ({ ThemeProvider: ({ children }: { c
 vi.mock("@/components/TitleBar", () => ({ TitleBar: () => null }));
 vi.mock("@/components/HomePage", () => ({HomePage: () => <div>首页</div>}));
 vi.mock("@/components/PlaceholderPage", () => ({PlaceholderPage: (props: ComponentProps<typeof import("@/components/PlaceholderPage").PlaceholderPage>) =>
-  <><button onClick={() => {const project=useProjectsStore.getState().projects[0]; if(project) void Promise.resolve(props.onStartProject?.(project, "ask")).catch(error => props.onToast?.(`启动项目失败：${String(error).replace(/^Error:\s*/, "")}`));}}>启动项目</button>
   <button onClick={() => void props.onStartProjectConversation?.("project-no-cwd", "项目任务", "model-a", {
     cwd: useProjectsStore.getState().projects[0]?.cwd ?? null,
     expectedPermissionMode: "ask",
     teamContext: useProjectsStore.getState().projects[0]?.originShared,
-  }).catch(error => props.onToast?.(`发送失败：${String(error).replace(/^Error:\s*/, "")}`))}>发送项目草稿</button>
-  </>}));
+  }).catch(error => props.onToast?.(`发送失败：${String(error).replace(/^Error:\s*/, "")}`))}>发送项目草稿</button>}));
 vi.mock("@/components/TasksPanel", () => ({ TasksPanel: () => null }));
 vi.mock("@/components/TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("@/components/FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
@@ -78,12 +76,11 @@ async function start() {
   render(<App />); await screen.findByText("首页"); await waitFor(()=>expect(client.providersList).toHaveBeenCalled()); await act(async()=>{}); }
 
 
-async function create(entry: "发送项目草稿" | "启动项目") {
-  if (!screen.queryByRole("button",{name:entry})) {
-    fireEvent.click(screen.getByRole("button",{name:"查看项目"}));
-    await screen.findByRole("button",{name:entry});
+async function sendProjectDraft() {
+  if (!screen.queryByRole("button", { name: "发送项目草稿" })) {
+    fireEvent.click(screen.getByRole("button", { name: "查看项目" }));
   }
-  fireEvent.click(screen.getByRole("button",{name:entry}));
+  fireEvent.click(await screen.findByRole("button", { name: "发送项目草稿" }));
 }
 
 describe("团队项目中的个人会话", () => {
@@ -101,7 +98,7 @@ describe("团队项目中的个人会话", () => {
       id: "shared", role, tasks: [], assets: [], members: [],
       decisions: [{ id: "approved", content: "[约束] 只读快照", revision: 2, status: "active" }],
     } : null);
-    await create("发送项目草稿");
+    await sendProjectDraft();
     return originShared;
   }
 
@@ -128,12 +125,12 @@ describe("团队项目中的个人会话", () => {
   });
 });
 
-describe.each(["发送项目草稿","启动项目"] as const)("%s creation recovery", entry => {
+describe("发送项目草稿与创建恢复", () => {
   it("创建期间离开项目，迟到结果注册原项目但不重新选择会话", async () => {
     await start();
     let finish!: (id: string) => void;
     vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    await create(entry);
+    await sendProjectDraft();
     await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole("button", { name: "返回首页" }));
     await act(async () => { finish("background-project-task"); });
@@ -147,14 +144,14 @@ describe.each(["发送项目草稿","启动项目"] as const)("%s creation recov
     await start();
     vi.mocked(client.agentNewSession).mockRejectedValueOnce(new Error("创建超时，请重试"))
       .mockResolvedValueOnce("reclaimed").mockResolvedValueOnce("next-task");
-    await create(entry);
+    await sendProjectDraft();
     await screen.findByText(/失败：创建超时/);
     const originalCwd = vi.mocked(client.agentNewSession).mock.calls[0][0];
-    await create(entry);
+    await sendProjectDraft();
     await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("reclaimed"));
     expect(vi.mocked(client.agentNewSession).mock.calls[1][0]).toBe(originalCwd);
     expect(useProjectsStore.getState().projects[0].conversations.filter(c => c.sessionId === "reclaimed")).toHaveLength(1);
-    await create(entry);
+    await sendProjectDraft();
     await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("next-task"));
     expect(vi.mocked(client.agentNewSession).mock.calls[2][0]).not.toBe(originalCwd);
   });
@@ -162,9 +159,9 @@ describe.each(["发送项目草稿","启动项目"] as const)("%s creation recov
     await start();
     let finish!: (id: string) => void;
     vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => {finish=resolve;}));
-    await create(entry);
+    await sendProjectDraft();
     await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledOnce());
-    await create(entry);
+    await sendProjectDraft();
     expect(client.agentNewSession).toHaveBeenCalledOnce();
     await act(async () => finish("created-once"));
     await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe("created-once"));
@@ -174,7 +171,7 @@ describe.each(["发送项目草稿","启动项目"] as const)("%s creation recov
   it("手动指定的项目目录保持固定且不分配默认目录", async () => {
     await start();
     act(() => useProjectsStore.setState({projects:useProjectsStore.getState().projects.map(project => ({...project,cwd:"/manual-repository"}))}));
-    await create(entry);
+    await sendProjectDraft();
     await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledWith("/manual-repository", "model-a", undefined, "ask", undefined, "project-no-cwd"));
     expect(client.agentPrepareTaskWorkspace).not.toHaveBeenCalled();
   });

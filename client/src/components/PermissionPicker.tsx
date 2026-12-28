@@ -9,7 +9,7 @@ import { groupPermissionModeGet, groupPermissionModeSet } from "@/features/group
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent,
   DropdownMenuRadioGroup, DropdownMenuRadioItem } from "./ui/dropdown-menu";
 import { useModalFocus } from "@/lib/use-modal-focus";
-import { applyTaskPermissionResult, permissionModeStatusFromEvent, projectPermissionUnavailableReason, syncPendingTaskPermission, usePermissionModeStore } from "@/stores/permission-mode-store";
+import { applyTaskPermissionResult, permissionModeStatusFromEvent, syncPendingTaskPermission, usePermissionModeStore } from "@/stores/permission-mode-store";
 
 const MODES = [
   { id: "ask", label: "请求批准", desc: "编辑外部文件和使用互联网时始终询问", icon: Hand },
@@ -25,7 +25,7 @@ const FULL_ACCESS_DETAILS = [
 ];
 
 export function PermissionPicker({
-  onToast, triggerLabel, compact = false, sessionId, groupId, groupPermissionMode, groupPermissionRevision, disabled = false, deferred = false, inheritTaskDefault = false,
+  onToast, triggerLabel, compact = false, sessionId, groupId, groupPermissionMode, groupPermissionRevision, disabled = false, deferred = false,
 }: {
   onToast?: (msg: string) => void;
   triggerLabel?: string;
@@ -36,8 +36,6 @@ export function PermissionPicker({
   groupPermissionRevision?: number;
   disabled?: boolean;
   deferred?: boolean;
-  inheritTaskDefault?: boolean;
-  showLockedAsText?: boolean;
 }) {
   const saved = usePermissionModeStore(state => sessionId ? state.statuses[sessionId] : state.capabilityStatus);
   const pending = usePermissionModeStore(state => sessionId && !groupId ? state.pending[sessionId] : undefined);
@@ -66,7 +64,6 @@ export function PermissionPicker({
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const current = MODES.find(mode => mode.id === (pending?.mode ?? status?.permissionMode)) ?? MODES[0];
-  const unavailable = status && projectPermissionUnavailableReason(status);
   const close = useCallback(() => {
     setOpen(false);
     trigger.current?.focus();
@@ -159,18 +156,6 @@ export function PermissionPicker({
   const dialog = useModalFocus<HTMLDivElement>(confirm, dismissConfirmation, null, () => trigger.current);
 
   const currentIcon = <current.icon className="permission-picker__trigger-icon" size={14} aria-hidden="true" />;
-  if (inheritTaskDefault) {
-    return (
-      <div className="permission-picker__preview" role="group" aria-label="任务默认权限">
-        {readState?.phase === "failed" || unavailable ? <>
-          <span role="status">{unavailable || (readState?.phase === "failed" && readState.message)}</span>
-          <InlineButton type="button" onClick={() => void refresh()}>重试读取权限</InlineButton>
-        </> : <span className="permission-picker__value" role="status">
-          {currentIcon}{status ? current.label : "正在读取任务默认权限…"}
-        </span>}
-      </div>
-    );
-  }
 
   return (
     <div className={`permission-picker${compact ? " permission-picker--compact" : ""}`}>

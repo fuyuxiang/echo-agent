@@ -474,7 +474,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(within(settings).getByRole("button", { name: "选择文件夹" })).toHaveFocus();
   });
 
-  it("共享项目页头保留管理入口，发起任务先进入执行草稿", async () => {
+  it("共享项目页头保留管理入口，直接使用底部输入框发起任务", async () => {
     vi.mocked(teamProjectRequest).mockImplementation(async action => action === "list" ? [shared] : shared);
     login();
     useProjectsStore.setState({ projects: [linked] });
@@ -487,10 +487,10 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(within(menu).getByRole("menuitem", { name: "重命名" })).toBeVisible();
     expect(within(menu).getByRole("menuitem", { name: "删除共享项目" })).toBeVisible();
     expect(within(menu).getByRole("menuitem", { name: "移除本机记录" })).toBeVisible();
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "发起项目任务" }));
-    const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
+    expect(within(menu).queryByRole("menuitem", { name: "发起项目任务" })).not.toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(await screen.findByRole("textbox", { name: "输入问题或任务" })).toBeVisible();
     expect(screen.queryByText(/执行报告对项目成员可见/)).toBeNull();
-    await waitFor(() => expect(input).toHaveFocus());
     expect(startTeamWork).not.toHaveBeenCalled();
   });
 
@@ -732,21 +732,25 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(useProjectsStore.getState().projects).toEqual([project]);
   });
 
-  it("快速启动确认显示工作目录和锁定的实际权限，再执行开场消息", async () => {
+  it("本地项目菜单不再提供发起任务入口，底部输入框按项目目录和权限发送原文", async () => {
     const item = { ...project, cwd: "/project" };
     useProjectsStore.setState({ projects: [item] });
-    const onStartProject = vi.fn();
-    render(<ProjectsPanel onStartProject={onStartProject} />);
+    const onStartProjectConversation = vi.fn().mockResolvedValue("session-1");
+    render(<ProjectsPanel onStartProjectConversation={onStartProjectConversation}
+      models={[{ id: "model-a", label: "模型" }]} defaultModelId="model-a" />);
     await openFromSidebar(item.id);
     fireEvent.click(screen.getByRole("button", { name: "测试项目 更多操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "发起项目任务" }));
-    const confirmation = screen.getByRole("dialog", { name: "为「测试项目」发起项目任务？" });
-    expect(confirmation).toHaveTextContent("/project");
-    const permission = within(confirmation).getByRole("group", { name: "任务默认权限" });
-    expect(await within(permission).findByText("完全访问权限")).toHaveAttribute("role", "status");
-    expect(onStartProject).not.toHaveBeenCalled();
-    fireEvent.click(within(confirmation).getByRole("button", { name: "发起项目任务" }));
-    await waitFor(() => expect(onStartProject).toHaveBeenCalledWith(item, "always-approve"));
+    const menu = screen.getByRole("menu", { name: "测试项目 操作菜单" });
+    expect(within(menu).queryByRole("menuitem", { name: "发起项目任务" })).not.toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.change(screen.getByRole("textbox", { name: "输入问题或任务" }), { target: { value: "整理项目资料" } });
+    const send = screen.getByRole("button", { name: "发送" });
+    await waitFor(() => expect(send).toBeEnabled());
+    expect(onStartProjectConversation).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    await waitFor(() => expect(onStartProjectConversation).toHaveBeenCalledExactlyOnceWith(
+      item.id, "整理项目资料", "model-a", expect.objectContaining({ cwd: item.cwd, expectedPermissionMode: "always-approve" }),
+    ));
   });
 
   it("页头菜单在底部空间不足时向上展开", async () => {

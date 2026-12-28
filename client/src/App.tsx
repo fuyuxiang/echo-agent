@@ -81,7 +81,6 @@ import {
   invalidateAgentRuntime,
   agentNewSession,
   agentSessionInfo,
-  type PermissionMode,
   agentPrepareTaskWorkspace,
   agentPrepareSend,
   agentSendNow,
@@ -3693,77 +3692,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
   };
 
-  // 在项目关联目录中新建会话，并发送项目开场消息。
-  const handleStartProject = async (project: ProjectMeta, expectedPermissionMode: PermissionMode) => {
-    const modelId = project.defaultModelId
-      ? requireExplicitProjectModel(project.defaultModelId)
-      : requireConfiguredModel();
-    if (!modelId) return;
-    if (!ensureQuotaAllowsSend()) return;
-    let startedSessionId: string | undefined;
-    let startedSessionCwd: string | undefined;
-    try {
-      const created = await createProjectSession(project, modelId, {
-        cwd: project.cwd ?? null,
-        expectedPermissionMode,
-      });
-      if (!created) return;
-      const { sessionId, cwd, creation } = created;
-      startedSessionId = sessionId;
-      startedSessionCwd = cwd;
-      const current = useProjectsStore.getState().projects.find(item => item.id === project.id);
-      if (!current) {
-        throw new Error("原项目已删除，消息尚未发送");
-      }
-      bindCreatedTaskKnowledge(sessionId, creation);
-      if (selectionGenerationRef.current === creation.selection) {
-        setPlaceholderView(null);
-        setCurrentModelId(modelId);
-        sessionsStore.getState().setCurrent(sessionId);
-        sessionStore.getState().setSession(sessionId);
-      }
-      sessionsStore.getState().upsert({
-        sessionId,
-        title: project.name,
-        cwd,
-        projectId: project.id,
-        status: "working",
-        currentModelId: modelId,
-        permissionMode: expectedPermissionMode,
-      });
-      // Register the session as a project conversation.
-      const seed = `开始「${project.name}」项目，请先根据项目配置确认目标、约束和下一步。`;
-      useProjectsStore.getState().addConversation(project.id, {
-        sessionId,
-        title: project.name,
-        createdAt: new Date().toISOString(),
-        modelId,
-        executionMemory: localProjectMemory(current, seed),
-      });
-      await flushProjectPersistence();
-      beginAgentTurn({ sessionId, promptText: seed, displayText: seed, allowBackgroundSession: true });
-    } catch (e) {
-      if (startedSessionId && !sessionsStore.getState().independent.some(entry => entry.sessionId === startedSessionId)) {
-        if (startedSessionCwd) await discardUnstartedTask(startedSessionId, startedSessionCwd);
-      } else if (startedSessionId) {
-        applySessionScopedFailure({
-          failedSessionId: startedSessionId,
-          currentSessionId: sessionStore.getState().sessionId,
-          message: friendlyError(e),
-          setStatus: (sessionId, status) => sessionsStore.getState().upsert({ sessionId, status }),
-          setCurrentError: (message) => sessionStore.getState().setError(message),
-        });
-      }
-      if (friendlyError(e).startsWith("任务默认权限已变化")) {
-        void usePermissionModeStore.getState().refreshProjectPermission();
-      }
-      if (isTaskWorkspaceError(e)) {
-        throw new Error(`${String(e).replace(/^Error:\s*/, "")}。可以进入项目，选择其他工作目录后发送任务。`);
-      }
-      throw e;
-    }
-  };
-
   // Sending the project draft binds its workspace and creates the conversation.
   const handleStartProjectConversation: StartProjectConversation = async (projectId, message, requestedModelId, options) => {
     const project = useProjectsStore.getState().projects.find((p) => p.id === projectId);
@@ -4161,7 +4089,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     onOpenMeetingMinutes: () => handleNavigate("录音转写"),
     onOpenModelSettings: () => openSettings("model"),
     onClientSlashCommand: handleClientSlashCommand,
-    onStartProject: handleStartProject,
     onStartProjectConversation: handleStartProjectConversation,
     onStartTeamWork: handleStartTeamWork,
     onOpenTeamExecution: handleOpenTeamExecution,
