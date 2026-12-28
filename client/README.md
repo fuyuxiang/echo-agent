@@ -6,7 +6,7 @@
 
 EchoPilot 是一个开源桌面 Agent 工作台。你可以在实际工作目录中交给 Agent 一项任务，查看计划和工具调用，处理权限请求，在同一会话中检查文件变更与成果。
 
-当前源码版本为 **2.1.1**。桌面发行目标为 Windows x64、macOS Apple Silicon 和 macOS Intel。 [版本配置](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
+当前源码版本为 **2.1.2**。桌面发行目标为 Windows x64、macOS Apple Silicon 和 macOS Intel。 [版本配置](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
 
 ![EchoPilot 新建任务首页，左侧显示 Echo 助理、项目和任务计数，输入框下方可选择工作目录、权限和模型](docs/images/echoagent-home.png)
 
