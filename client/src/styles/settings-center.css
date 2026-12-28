@@ -57,11 +57,11 @@
 .settings-page-back { align-self: flex-start; }
 
 .settings-modal {
-  --settings-page-width: 768px;
+  --settings-page-width: 850px;
   --settings-page-gutter: 32px;
-  --settings-page-inset: max(var(--settings-page-gutter), (100% - var(--settings-page-width)) / 2);
   --settings-card-gutter: clamp(14px, 2vw, 20px);
-  width: min(1160px, calc(100vw - 48px));
+  width: calc(100vw - 48px);
+  max-width: 1160px;
   height: min(780px, calc(100vh - 48px));
   min-height: min(560px, calc(100vh - 24px));
   border-radius: var(--echo-radius-dialog);
@@ -158,14 +158,15 @@
   width: 36px;
   height: 36px;
   border-radius: var(--echo-radius-control);
+  color: var(--echo-text-weak);
 }
 
 .settings-modal__toolbar {
   position: relative;
   z-index: 3;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 12px var(--settings-page-inset) 6px;
+  gap: 16px;
+  padding: 16px 16px 4px;
   border-bottom: 0;
 }
 
@@ -1447,7 +1448,8 @@ a.help-card:hover {
   }
 
   .settings-modal__toolbar {
-    padding-block: 10px 6px;
+    gap: 8px;
+    padding: 10px var(--settings-page-gutter) 6px;
   }
 
   .settings-modal__page {
