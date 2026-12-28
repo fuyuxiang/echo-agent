@@ -722,7 +722,10 @@ function PlanRow({
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                 if (e.key === "Enter") onSaveEdit();
-                if (e.key === "Escape") onCancelEdit();
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  onCancelEdit();
+                }
               }}
               autoFocus
             />

@@ -50,6 +50,7 @@ import { SubagentPanel } from "./SubagentPanel";
 import { deriveSubagents } from "@/lib/subagents";
 import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { SessionHeader, SessionNavigation, type ProjectSessionBreadcrumb, type SessionNavigationProps, type WorkspaceTarget } from "./SessionHeader";
+import { SessionArtifactsMenu } from "./SessionArtifactsMenu";
 import { useProjectDrawer } from "./ProjectSidePanel";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { QueuePanel } from "./QueuePanel";
@@ -1572,14 +1573,17 @@ export function ChatView({
     const frame = requestAnimationFrame(() => {
       handledAttentionRef.current = attentionRequest;
       if (promotedPermission) return;
-      if (selectedAttention === "plan" && !planOpen) setTaskView("plan");
+      if (selectedAttention === "plan") {
+        if (!planOpen) openTaskProgress("plan");
+        return;
+      }
       const card = trayAttentionRef.current?.querySelector<HTMLElement>(".chatview__attention-item:not([hidden]) :is(.perm-inline, .question-inline, .yield-banner)");
       card?.scrollIntoView?.({ block: "nearest" });
       const input = (card ?? trayAttentionRef.current)?.querySelector<HTMLElement>("input:not(:disabled), textarea:not(:disabled), button:not(:disabled)");
       input?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [attentionRequest, modelLoading, selectedAttention, planOpen, promotedPermission, sessionId]);
+  }, [attentionRequest, modelLoading, openTaskProgress, selectedAttention, planOpen, promotedPermission, sessionId]);
 
   const renderTimelineNode = (node: (typeof timeline)[number]) => {
                 if (node.kind === "date-divider") {
@@ -1769,6 +1773,36 @@ export function ChatView({
     </>;
   };
 
+  const summaryPopover = sessionId && summaryContainer && <SessionArtifactsMenu key={`summary:${sessionId}`} sessionId={sessionId}
+    deliverables={summaryDeliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
+    onOpenWorkspaceDirectory={workspace.cwd && workspace.available && !workspace.busy ? openWorkspaceDirectory : undefined}
+    onOpenTaskProgress={defaultTaskView ? () => openTaskProgress(defaultTaskView) : undefined}
+    taskProgressHint={hasVisiblePlan ? hasExecutionProgress ? "计划 · 运行" : "计划" : hasExecutionProgress ? "运行" : undefined}
+    planEntries={plan?.entries} planText={planApproval?.sessionId === sessionId ? planApproval?.planContent : undefined}
+    portalContainer={summaryContainer}
+    progress={{
+      open: Boolean(taskView),
+      onDismiss: () => setTaskView(null),
+      tabs: taskView && <ViewSelector view={taskView} showPlan={hasVisiblePlan} showExecution={hasExecutionProgress} onChange={view => {
+        if (view === "plan" || view === "subagents") setTaskView(view);
+      }} />,
+      body: <div className="session-task-progress__body" ref={taskPanelRef}>
+        {hasVisiblePlan && visitedTaskViews.current.views.has("plan") && <section hidden={!planOpen}>
+          <PlanPanel sessionId={sessionId} cwd={cwd} hasStoredPlan={hasSessionPlan}
+            planRevision={completedReply} onSend={onSend} onToast={onToast} />
+        </section>}
+        <section hidden={taskView !== "subagents"}>
+          <TasksPanel sessionId={!modelLoading ? sessionId : undefined} refreshSignal={taskRefreshSignal}
+            visible={taskView === "subagents"} onRunningChange={updateRunningTasks} onAvailabilityChange={updateBackgroundAvailability} onToast={onToast}
+            renderSubagents={(runningTasks, stop, isStopping) => (hasSubagentProgress || runningTasks.length > 0)
+              && visitedTaskViews.current.views.has("subagents") && <SubagentPanel messages={messages} cwd={cwd}
+                onOpenSession={onOpenSubagentSession ? openSubagentSession : undefined}
+                restorePoint={subagentScrollRestore} onRestoreReady={restoreSubagentRow}
+                runningTasks={runningTasks} onStop={stop} isStopping={isStopping} />} />
+        </section>
+      </div>,
+    }} />;
+
   return (
     <>
     <div ref={chatRoot} className={"chatview" + (panelOpen && !projectGroup?.panel ? " chatview--with-panel" : "") + (assistantChat ? " assistant-chat" : "")}>
@@ -1778,6 +1812,7 @@ export function ChatView({
             <SessionNavigation sidebarCollapsed={navigation?.sidebarCollapsed} onToggleSidebar={navigation?.onToggleSidebar} />
             <span className="main-topbar__title" title={title}>{title || "Echo"}</span>
           </div>
+          {summaryPopover}
         </header> : sessionId && <SessionHeader key={`header:${sessionId}`} sessionId={sessionId} title={title || "新任务"}
           onRename={onRename} navigation={navigation ?? { onNewTask }} leading={headerLeading}
           projectBreadcrumb={projectBreadcrumb}
@@ -1787,12 +1822,7 @@ export function ChatView({
               <MessagesSquare size={17} aria-hidden="true" />
               {projectGroup.unread > 0 && <b className="project-group-unread" aria-hidden="true">{projectGroup.unread > 99 ? "99+" : projectGroup.unread}</b>}
             </button>}
-          deliverables={summaryDeliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
-          onOpenWorkspaceDirectory={workspace.cwd && workspace.available && !workspace.busy ? openWorkspaceDirectory : undefined}
-          onOpenTaskProgress={defaultTaskView ? () => openTaskProgress(taskView ?? defaultTaskView) : undefined}
-          taskProgressHint={defaultTaskView === "plan" ? hasExecutionProgress ? "计划 · 运行" : "计划" : defaultTaskView ? "运行" : undefined}
-          planEntries={plan?.entries} planText={planApproval?.sessionId === sessionId ? planApproval?.planContent : undefined}
-          summaryContainer={summaryContainer}
+          summary={summaryPopover}
           actions={{ onToast,
             onRewind: hasContent || undoableEmptySession === sessionId ? () => setHistoryAction("rewind") : undefined,
             onFork: hasContent && onForked ? () => { void startContinuation(); } : undefined,
@@ -1810,34 +1840,6 @@ export function ChatView({
         />}
         <div className="chatview__body">
         <div className="chatview__conversation">
-        <section id="session-task-progress" className="session-task-progress" aria-label="任务进度"
-          key={`task-progress:${sessionId}`} hidden={!taskView}>
-          <div className="session-task-progress__header">
-            <strong>任务进度</strong>
-            {taskView && <ViewSelector view={taskView} showPlan={hasVisiblePlan} showExecution={hasExecutionProgress} onChange={view => {
-              if (view === "plan" || view === "subagents") setTaskView(view);
-            }} />}
-            <button type="button" className="main-topbar__btn" aria-label="收起任务进度" onClick={() => {
-              setTaskView(null);
-              document.querySelector<HTMLButtonElement>(".session-header__artifact-toggle")?.focus();
-            }}><X size={16} aria-hidden="true" /></button>
-          </div>
-          <div className="session-task-progress__body" ref={taskPanelRef}>
-            {hasVisiblePlan && visitedTaskViews.current.views.has("plan") && <section hidden={!planOpen}>
-              <PlanPanel sessionId={sessionId ?? undefined} cwd={cwd} hasStoredPlan={hasSessionPlan}
-                planRevision={completedReply} onSend={onSend} onToast={onToast} />
-            </section>}
-            <section hidden={taskView !== "subagents"}>
-              <TasksPanel sessionId={!modelLoading ? sessionId ?? undefined : undefined} refreshSignal={taskRefreshSignal}
-                visible={taskView === "subagents"} onRunningChange={updateRunningTasks} onAvailabilityChange={updateBackgroundAvailability} onToast={onToast}
-                renderSubagents={(runningTasks, stop, isStopping) => (hasSubagentProgress || runningTasks.length > 0)
-                  && visitedTaskViews.current.views.has("subagents") && <SubagentPanel messages={messages} cwd={cwd}
-                    onOpenSession={onOpenSubagentSession ? openSubagentSession : undefined}
-                    restorePoint={subagentScrollRestore} onRestoreReady={restoreSubagentRow}
-                    runningTasks={runningTasks} onStop={stop} isStopping={isStopping} />} />
-            </section>
-          </div>
-        </section>
         {notice}
         {continuationFeedback && <div className="conversation-continuation-feedback" role={continuationFeedback.pending ? "status" : "alert"}>
           <span>{continuationFeedback.pending ? continuationFeedback.refreshing ? "正在刷新原对话…" : "正在创建新对话…" : `创建接续对话失败：${continuationFeedback.error}`}</span>
@@ -2068,7 +2070,7 @@ export function ChatView({
           />
         </div>
         </div>
-        {!assistantChat && sessionId && <div className="session-artifacts-slot" ref={setSummaryContainer} />}
+        {sessionId && <div className="session-artifacts-slot" ref={setSummaryContainer} />}
         </div>
       </div>
 

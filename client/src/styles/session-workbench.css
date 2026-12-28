@@ -140,7 +140,7 @@
   width:min(var(--session-summary-width), calc(100% - 2 * var(--session-summary-inset)));
   max-height:calc(100% - 16px);
 }
-.session-artifacts-slot:empty { display:none; }
+.session-artifacts-slot:not(:has(> .session-artifacts-menu:not([hidden]))) { display:none; }
 /* Leave room for the full 808px reading column alongside the summary. */
 @container chat-main (min-width:1140px) {
   .session-artifacts-slot {
@@ -169,6 +169,7 @@
   overscroll-behavior:contain;
 }
 .session-artifacts-slot > .session-artifacts-menu { position:static; width:100%; min-width:0; overflow-y:auto; }
+.session-artifacts-menu[hidden] { display:none; }
 .session-artifacts-menu__header {
   display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 8px;
   padding-inline-start:8px; min-height:32px;
@@ -222,14 +223,16 @@
 .session-artifacts-menu__progress-entry > span:first-of-type { flex:1; }
 .session-artifacts-menu__progress-hint, .session-artifacts-menu__progress-entry > svg { color:var(--echo-text-medium); }
 .session-artifacts-menu__progress-hint { font-size:var(--echo-caption-size); }
-.session-task-progress { display:flex; flex:none; flex-direction:column; max-height:min(42%, 370px); min-height:0; border-bottom:1px solid var(--echo-border-weak); background:var(--echo-bg-primary); }
+.session-artifacts-menu--progress { display:flex; padding:8px; overflow:hidden; }
+.session-artifacts-slot > .session-artifacts-menu--progress { overflow:hidden; }
+.session-task-progress { display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; }
 .session-task-progress[hidden] { display:none; }
-.session-task-progress__header { display:flex; align-items:center; flex:none; gap:6px; padding:4px 12px; }
-.session-task-progress__header > strong { margin-right:4px; color:var(--echo-text-medium); font-size:var(--echo-caption-size); white-space:nowrap; }
-.session-task-progress__header .workspace-task-tabs { padding:0; border:0; }
-.session-task-progress__header > button { margin-left:auto; }
-.session-task-progress__body { overflow:auto; overscroll-behavior:contain; min-height:0; padding:0 12px 10px; }
+.session-task-progress__header { display:flex; align-items:center; flex:none; gap:6px; padding:0 2px; }
+.session-task-progress__header > strong { flex:1; color:var(--echo-text-strong); font-size:var(--echo-reading-size); }
+.session-task-progress > .workspace-task-tabs { padding:4px 4px 8px; }
+.session-task-progress__body { overflow:auto; overscroll-behavior:contain; min-height:0; padding:0 4px; }
 .session-task-progress__body .tasks-panel, .session-task-progress__body .subagent-panel { max-width:none; }
+.session-task-progress__body .subagent-panel__list { max-height:none; overflow:visible; }
 .chatview .chatview__inner { max-width:808px; padding-left:24px; padding-right:24px; }
 .chatview__main, .chatview .session-header { background:var(--echo-surface-content); }
 .chatview .chatview__inner { gap:22px; padding-top:24px; padding-bottom:20px; }

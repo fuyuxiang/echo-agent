@@ -16,7 +16,7 @@ export interface ActionMenuHandle {
   triggerRef: RefObject<HTMLButtonElement>;
 }
 export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
-  triggerClassName = "main-topbar__btn", menuClassName = "topbar-actions__menu", menuZIndex = MENU_Z_INDEX, children, contentKey, onOpenChange, onBack, portalContainer,
+  triggerClassName = "main-topbar__btn", menuClassName = "topbar-actions__menu", menuZIndex = MENU_Z_INDEX, children, contentKey, onOpenChange, onBack, portalContainer, dialog,
 }: {
   onBack?: () => void;
   contentKey?: string;
@@ -32,9 +32,19 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
   menuZIndex?: CSSProperties["zIndex"];
   /** When supplied, the container controls the menu's layout. */
   portalContainer?: HTMLElement | null;
+  /** An interactive view on the same surface. Keep its content mounted while hidden. */
+  dialog?: {
+    open: boolean;
+    label: string;
+    className?: string;
+    onDismiss: () => void;
+    render: (handle: ActionMenuHandle & { back: () => void }) => ReactNode;
+  };
   children: (handle: ActionMenuHandle) => ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [menuOpen, setOpen] = useState(false);
+  const dialogOpen = dialog?.open ?? false;
+  const open = menuOpen || dialogOpen;
   const [menuPosition, setMenuPosition] = useState<MenuPosition | null>(null);
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -44,9 +54,12 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
 
   const openChangeRef = useRef(onOpenChange);
   openChangeRef.current = onOpenChange;
+  const dismissDialogRef = useRef<(() => void) | undefined>(undefined);
+  dismissDialogRef.current = dialogOpen ? dialog?.onDismiss : undefined;
 
   const closeMenu = useCallback((restoreFocus = false) => {
     setOpen(false);
+    dismissDialogRef.current?.();
     openChangeRef.current?.(false);
     setMenuPosition(null);
     if (restoreFocus) {
@@ -60,6 +73,10 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
     setOpen(true);
     openChangeRef.current?.(true);
   }, [busy]);
+  const returnToMenu = () => {
+    openMenu();
+    dismissDialogRef.current?.();
+  };
 
   const updateMenuPosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -122,7 +139,7 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
       window.removeEventListener("scroll", updateMenuPosition, true);
       observer?.disconnect();
     };
-  }, [open, updateMenuPosition, contentKey, portalContainer]);
+  }, [open, dialogOpen, updateMenuPosition, contentKey, portalContainer]);
 
   // A portalled menu is not contained by rootRef, so outside-click checks both trees.
   useEffect(() => {
@@ -134,7 +151,7 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
       closeMenu();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
       closeMenu(true);
     };
@@ -153,13 +170,21 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
   }, [open, closeMenu]);
 
   useEffect(() => {
-    if (!open || (!portalContainer && !menuPosition) || !pendingFocusRef.current) return;
+    if (!open || (!portalContainer && !menuPosition)) return;
+    if (dialogOpen) {
+      if (!menuRef.current?.contains(document.activeElement)) {
+        menuRef.current?.focus({ preventScroll: true });
+      }
+      pendingFocusRef.current = null;
+      return;
+    }
+    if (!pendingFocusRef.current) return;
     const items = Array.from(
       menuRef.current?.querySelectorAll<HTMLButtonElement>(MENU_ITEM_SELECTOR) ?? [],
     );
     items[pendingFocusRef.current === "first" ? 0 : items.length - 1]?.focus();
     pendingFocusRef.current = null;
-  }, [open, menuPosition, contentKey, portalContainer]);
+  }, [open, dialogOpen, menuPosition, contentKey, portalContainer]);
 
   // Never leave one session's menu open after navigation reuses this component.
   useEffect(() => {
@@ -167,6 +192,7 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
   }, [resetKey, closeMenu]);
 
   const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (dialogOpen) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "ArrowLeft" && onBack) { event.preventDefault(); onBack(); return; }
     if (event.key === "Tab") {
@@ -218,7 +244,7 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
         data-tip={busy ? "正在处理" : label}
         disabled={busy}
         aria-busy={busy}
-        aria-haspopup="menu"
+        aria-haspopup={dialogOpen ? "dialog" : "menu"}
         aria-controls={open ? menuId : undefined}
         aria-expanded={open}
         onClick={(event) => {
@@ -227,7 +253,7 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
           else openMenu();
         }}
         onKeyDown={(event) => {
-          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          if (dialogOpen || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
           event.preventDefault();
           openMenu(event.key === "ArrowUp" ? "last" : "first");
         }}
@@ -235,19 +261,22 @@ export function ActionMenu({ label, menuLabel, trigger, resetKey, busy = false,
         {trigger}
       </button>
 
-      {open && typeof document !== "undefined" && createPortal(
+      {(open || dialog) && typeof document !== "undefined" && createPortal(
         <div
           ref={menuRef}
           id={menuId}
-          className={menuClassName}
+          className={dialogOpen && dialog?.className ? `${menuClassName} ${dialog.className}` : menuClassName}
           style={portalContainer ? undefined : menuStyle}
-          role="menu"
-          aria-label={menuLabel}
+          hidden={!open}
+          role={dialogOpen ? "dialog" : "menu"}
+          tabIndex={dialogOpen ? -1 : undefined}
+          aria-label={dialogOpen ? dialog?.label : menuLabel}
           data-placement={menuPosition?.placement}
           onClick={(event) => event.stopPropagation()}
           onKeyDown={handleMenuKeyDown}
         >
-          {children({ close: closeMenu, triggerRef })}
+          {menuOpen && !dialogOpen && children({ close: closeMenu, triggerRef })}
+          {dialog?.render({ close: closeMenu, triggerRef, back: returnToMenu })}
         </div>,
         portalContainer ?? document.body,
       )}

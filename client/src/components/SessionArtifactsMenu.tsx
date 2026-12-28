@@ -1,4 +1,5 @@
-import { Check, ChevronRight, Circle, CircleDot, FileSpreadsheet, FolderOpen, ListChecks, Presentation } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Circle, CircleDot, FileSpreadsheet, FolderOpen, ListChecks, Presentation, X } from "lucide-react";
+import type { ReactNode } from "react";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import type { PlanEntry } from "@/lib/types";
 import { FileTypeIcon } from "@/lib/file-type-icon";
@@ -14,7 +15,7 @@ const planStatus = {
 
 export function SessionArtifactsMenu({
   sessionId, deliverables, allArtifacts, onOpenArtifact, onOpenWorkspaceDirectory, onOpenTaskProgress, taskProgressHint,
-  planEntries = [], planText, portalContainer,
+  planEntries = [], planText, portalContainer, progress,
 }: {
   sessionId: string;
   deliverables: readonly SessionArtifact[];
@@ -26,6 +27,7 @@ export function SessionArtifactsMenu({
   planEntries?: readonly PlanEntry[];
   planText?: string;
   portalContainer?: HTMLElement | null;
+  progress?: { open: boolean; onDismiss: () => void; tabs: ReactNode; body: ReactNode };
 }) {
   const deliverableIds = new Set(deliverables.map(artifact => artifact.id));
   const workFiles = allArtifacts.filter(artifact => artifact.status === "completed" && !artifact.pendingVerification
@@ -42,6 +44,26 @@ export function SessionArtifactsMenu({
   return <ActionMenu label="成果与进度" menuLabel="成果与进度" resetKey={sessionId} portalContainer={portalContainer}
     contentKey={empty ? "empty" : "overview"}
     triggerClassName="main-topbar__btn session-header__artifact-toggle" menuClassName="topbar-actions__menu session-artifacts-menu"
+    dialog={progress && {
+      open: progress.open,
+      label: "成果与进度",
+      className: "session-artifacts-menu--progress",
+      onDismiss: progress.onDismiss,
+      render: ({ back, close }) => <section id="session-task-progress" className="session-task-progress"
+        aria-label="任务进度" hidden={!progress.open}>
+        <div className="session-task-progress__header">
+          <button type="button" className="main-topbar__btn" aria-label="返回成果与进度" onClick={back}>
+            <ArrowLeft size={16} aria-hidden="true" />
+          </button>
+          <strong>任务进度</strong>
+          <button type="button" className="main-topbar__btn" aria-label="收起任务进度" onClick={() => close(true)}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+        {progress.tabs}
+        {progress.body}
+      </section>,
+    }}
     trigger={<ListChecks size={18} aria-hidden="true" />}>
     {({ close }) => <>
       <div className="session-artifacts-menu__header">
@@ -69,7 +91,7 @@ export function SessionArtifactsMenu({
         ) : planPreview && <p className="session-artifacts-menu__plan-text">{planPreview}</p>}
         <button type="button" role="menuitem" className="topbar-actions__item session-artifacts-menu__progress-entry"
           aria-label="任务进度" aria-description={taskProgressHint} aria-controls="session-task-progress"
-          onClick={() => { close(true); onOpenTaskProgress(); }}>
+          onClick={onOpenTaskProgress}>
           <ListChecks size={17} aria-hidden="true" />
           <span>任务进度</span>
           {taskProgressHint && <span className="session-artifacts-menu__progress-hint" aria-hidden="true">{taskProgressHint}</span>}

@@ -1769,6 +1769,7 @@ it("在任务进度中读取和导出会话计划，同名工作区交付件仍�
     expect(ipc).toHaveBeenCalledWith("document_export", {
       sessionId, request: { title: "执行计划", markdown: content, format: "md" },
     }, undefined);
+    fireEvent.click(screen.getByRole("button", { name: "返回成果与进度" }));
     expect((await openConversationArtifacts()).getByRole("menuitem", { name: /^执行计划\.md/ })).toBeVisible();
   } finally {
     vi.unstubAllGlobals();

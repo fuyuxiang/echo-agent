@@ -4,9 +4,6 @@ import { PanelRight } from "lucide-react";
 import { SidebarToggleIcon, EchoNewTaskIcon, FolderIcon } from "@/foundation/components/Icon/icons";
 import { TopbarTitle } from "./TopbarTitle";
 import { TopbarActions, type TopbarActionsProps } from "./TopbarActions";
-import { SessionArtifactsMenu } from "./SessionArtifactsMenu";
-import type { SessionArtifact } from "@/lib/session-artifacts";
-import type { PlanEntry } from "@/lib/types";
 
 import type { WorkspaceView } from "@/lib/use-unified-tabs";
 
@@ -38,8 +35,7 @@ export function SessionNavigation({ sidebarCollapsed, onToggleSidebar, onNewTask
 /** One non-scrolling session header. Domain state and workspace navigation stay in ChatView. */
 export function SessionHeader({ sessionId, title, onRename, actions, searchable, activeView,
   onView, onToggleWorkspace, onFind, findOpen, navigation, leading, historyDisabled, projectBreadcrumb,
-  deliverables = [], allArtifacts = deliverables, onOpenArtifact, onOpenWorkspaceDirectory, onOpenTaskProgress,
-  taskProgressHint, planEntries, planText, summaryContainer, projectActions,
+  summary, projectActions,
 }: {
   sessionId: string;
   title: string;
@@ -55,15 +51,7 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
   leading?: ReactNode;
   historyDisabled?: boolean;
   projectBreadcrumb?: ProjectSessionBreadcrumb;
-  deliverables?: readonly SessionArtifact[];
-  allArtifacts?: readonly SessionArtifact[];
-  onOpenArtifact?: (artifact: SessionArtifact) => void;
-  onOpenWorkspaceDirectory?: () => void;
-  onOpenTaskProgress?: () => void;
-  taskProgressHint?: string;
-  planEntries?: readonly PlanEntry[];
-  planText?: string;
-  summaryContainer?: HTMLElement | null;
+  summary?: ReactNode;
   projectActions?: ReactNode;
 }) {
   const sessionTitle = onRename
@@ -90,9 +78,7 @@ export function SessionHeader({ sessionId, title, onRename, actions, searchable,
       {projectActions}
       <TopbarActions key={sessionId} sessionId={sessionId} title={title} {...actions} historyDisabled={historyDisabled}
         onFind={searchable ? onFind : undefined} findOpen={findOpen} />
-      <SessionArtifactsMenu sessionId={sessionId} deliverables={deliverables} allArtifacts={allArtifacts} onOpenArtifact={onOpenArtifact}
-        onOpenWorkspaceDirectory={onOpenWorkspaceDirectory} onOpenTaskProgress={onOpenTaskProgress}
-        taskProgressHint={taskProgressHint} planEntries={planEntries} planText={planText} portalContainer={summaryContainer} />
+      {summary}
       {!activeView && <button type="button" className="main-topbar__btn session-header__workspace-toggle"
         aria-label="展开工作区" data-tip="展开工作区"
         aria-expanded={false} aria-controls="session-workspace"
