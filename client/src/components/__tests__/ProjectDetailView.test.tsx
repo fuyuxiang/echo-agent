@@ -61,12 +61,6 @@ function openTaskList() {
   fireEvent.click(screen.getByRole("menuitem", { name: "全部任务" }));
 }
 
-function openWorkspaceDialog() {
-  fireEvent.click(screen.getByRole("button", { name: "项目更多操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "我的工作目录" }));
-  return screen.getByRole("dialog", { name: "我的工作目录" });
-}
-
 async function send() {
   const button = screen.getByRole("button", { name: "发送" });
   await waitFor(() => expect(button).toBeEnabled());
@@ -206,9 +200,9 @@ it("accepts a manual task again after returning it for rework", async () => {
   const rework = screen.getByRole("dialog", { name: "退回任务修改" });
   fireEvent.change(within(rework).getByRole("textbox", { name: /退回原因/ }), { target: { value: "补充验收来源" } });
   fireEvent.click(within(rework).getByRole("button", { name: "退回任务" }));
+  await waitFor(() => expect(rework).not.toBeInTheDocument());
   const task = screen.getByRole("region", { name: "任务：手工交付" });
   expect(await within(task).findByText("有阻塞")).toBeVisible();
-  await waitFor(() => expect(rework).not.toBeInTheDocument());
   fireEvent.change(within(task).getByRole("combobox", { name: "任务状态" }), { target: { value: "completed" } });
   fireEvent.click(within(await screen.findByRole("dialog", { name: "确认验收任务？" })).getByRole("button", { name: "确认验收" }));
   await waitFor(() => expect(within(task).queryByText("有阻塞")).toBeNull());
@@ -282,21 +276,14 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     const project = { ...baseProject, assets: [{ id: "a", name: "A.md", path: "/private-project/A.md", kind: "file" as const }] };
     resetStores(project);
     useSessionsStore.getState().setDraft("project-assets:p1", '["a"]');
-    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/missing").mockResolvedValueOnce("/available");
+    useSessionsStore.getState().setDraft("project-workspace:p1", "/missing");
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/available");
     const start = vi.fn()
       .mockRejectedValueOnce(new Error("无法解析会话工作区：/missing"))
       .mockResolvedValueOnce("session-1");
     render(<ProjectDetailView project={project} onBack={vi.fn()} onStartConversation={start} models={models} defaultModelId="model-a" picker={picker} />);
-    const chooseFolder = (dialog: HTMLElement) =>
-      fireEvent.click(within(dialog).getByRole("button", { name: "选择文件夹" }));
-    const close = (dialog: HTMLElement) =>
-      fireEvent.click(within(dialog).getByRole("button", { name: "关闭我的工作目录" }));
     const input = screen.getByRole("textbox", { name: "输入问题或任务" });
     fireEvent.change(input, { target: { value: "保留这条任务草稿" } });
-    const initial = openWorkspaceDialog();
-    chooseFolder(initial);
-    await within(initial).findByText("/missing");
-    close(initial);
     await send();
     expect(await screen.findByRole("alert")).toHaveTextContent("工作目录不可用");
     expect(input).toHaveValue("保留这条任务草稿");
@@ -305,13 +292,15 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "重新选择工作目录" }));
     const recovery = screen.getByRole("dialog", { name: "我的工作目录" });
     expect(within(recovery).getByText("/missing")).toBeVisible();
-    chooseFolder(recovery);
+    const chooseFolder = within(recovery).getByRole("button", { name: "选择文件夹" });
+    expect(chooseFolder).toHaveFocus();
+    fireEvent.click(chooseFolder);
     await within(recovery).findByText("/available");
-    close(recovery);
+    fireEvent.click(within(recovery).getByRole("button", { name: "关闭我的工作目录" }));
     await send();
     await waitFor(() => expect(start).toHaveBeenLastCalledWith("p1", "保留这条任务草稿", "model-a", expect.objectContaining({ cwd: "/available", expectedPermissionMode: "ask" })));
     await waitFor(() => expect(useSessionsStore.getState().drafts["project-workspace:p1"]).toBeUndefined());
-    expect(within(openWorkspaceDialog()).getAllByText("/workspace")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "重新选择工作目录" })).toBeNull();
     expect(useProjectsStore.getState().projects[0].cwd).toBe("/workspace");
   });
 
@@ -319,8 +308,11 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     resetStores();
     useSessionsStore.getState().setDraft("project:p1", "请检查 @src/index.ts#start");
     vi.mocked(filesystemPickDirectory).mockResolvedValue("/other");
-    render(<ProjectDetailView project={baseProject} onBack={vi.fn()} models={models} defaultModelId="model-a" picker={picker} />);
-    const directory = openWorkspaceDialog();
+    const start = vi.fn().mockRejectedValueOnce(new Error("无法解析会话工作区：/workspace"));
+    render(<ProjectDetailView project={baseProject} onBack={vi.fn()} onStartConversation={start} models={models} defaultModelId="model-a" picker={picker} />);
+    await send();
+    fireEvent.click(await screen.findByRole("button", { name: "重新选择工作目录" }));
+    const directory = screen.getByRole("dialog", { name: "我的工作目录" });
     const choose = () => fireEvent.click(within(directory).getByRole("button", { name: "选择文件夹" }));
     choose();
     const confirmation = await screen.findByRole("dialog", { name: "更改草稿的工作目录？" });
@@ -337,6 +329,9 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "切换目录" }));
     await waitFor(() => expect(within(directory).getAllByText("/workspace")).toHaveLength(2));
     expect(screen.getByRole("textbox", { name: "输入问题或任务" })).toHaveValue("请检查 @src/index.ts#start");
+    fireEvent.click(within(directory).getByRole("button", { name: "修改默认目录" }));
+    const settings = screen.getByRole("dialog", { name: "项目设置" });
+    expect(within(settings).getByRole("button", { name: "选择文件夹" })).toHaveFocus();
   });
 
   it.each([true, false])("工作项使用当前所选目录和资料，独立草稿存在时保留设置 %s", async hasSeparateDraft => {
@@ -411,6 +406,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     expect(screen.queryByRole("group", { name: "本次项目资料" })).toBeNull();
     expect(screen.queryByRole("complementary")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "项目更多操作" }));
+    expect(screen.queryByRole("menuitem", { name: "我的工作目录" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "项目设置" }));
     const advanced = screen.getByText("高级选项");
     expect(advanced.closest("details")).not.toHaveAttribute("open");
@@ -419,7 +415,7 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     expect(screen.getByRole("textbox", { name: /^项目指令/ })).toHaveValue(project.instructions ?? "");
   });
 
-  it("项目主页使用任务会话输入框，工作目录由项目菜单管理", async () => {
+  it("项目主页使用任务会话输入框，不单独显示工作目录", async () => {
     resetStores({ ...baseProject, instructions: "只在完成时保存" });
     render(
       <ProjectDetailView

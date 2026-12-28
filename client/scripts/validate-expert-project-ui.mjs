@@ -70,10 +70,6 @@ try {
   await closeParticipants(page);
   await page.getByRole('textbox',{name:'输入问题或任务'}).waitFor();
   await page.locator('.project-home-composer .echo-composer--compact').getByRole('textbox',{name:'输入问题或任务'}).waitFor();
-  await projectAction(page,'我的工作目录');
-  const directory=page.getByRole('dialog',{name:'我的工作目录'});
-  await directory.getByRole('button',{name:'选择文件夹'}).waitFor();
-  await directory.getByRole('button',{name:'关闭我的工作目录'}).click();
   assert.equal(await page.locator('.project-task-row').count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-task-home.png`),fullPage:true});
   await openTasks(page);
@@ -110,7 +106,9 @@ try {
   await page.getByRole('region',{name:'本机工作目录'}).getByRole('button',{name:'打开目录'}).waitFor();
   assert.equal(await page.locator('.project-unified-materials').evaluate(el=>el.scrollWidth>el.clientWidth+1),false,`${width} ${theme}: workspace files overflow`);
   await page.locator('.project-surface-heading').getByRole('button',{name:'产品需求梳理 更多操作',exact:true}).click();
+  assert.equal(await page.getByRole('menuitem',{name:'我的工作目录',exact:true}).count(),0);
   await page.getByRole('menuitem',{name:'项目设置',exact:true}).click();
+  await page.getByRole('dialog',{name:'项目设置',exact:true}).getByRole('button',{name:'选择文件夹'}).waitFor();
   assert.equal(await page.locator('.project-settings-advanced').first().getAttribute('open'),null);
   await page.getByText('高级选项',{exact:true}).click();
   await page.getByRole('button',{name:'选择技能',exact:true}).waitFor();

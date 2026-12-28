@@ -450,7 +450,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(useProjectsStore.getState().projects).toHaveLength(1);
   });
 
-  it("从项目菜单进入本人提醒和默认目录，关闭后回到项目", async () => {
+  it("从项目菜单进入本人提醒和项目设置，关闭后回到项目", async () => {
     login();
     vi.mocked(teamProjectRequest).mockImplementation(async action => action === "snapshot" ? shared : [shared]);
     useProjectsStore.setState({ projects: [linked] });
@@ -466,12 +466,12 @@ describe("ProjectsPanel 项目操作菜单", () => {
     const close = within(dialog).getByRole("button", { name: "关闭我的提醒" });
     await waitFor(() => expect(close).toBeEnabled());
     fireEvent.click(close);
-    await menu("我的工作目录");
-    const directory = await screen.findByRole("dialog", { name: "我的工作目录" });
-    await waitFor(() => expect(within(directory).getByRole("button", { name: "选择文件夹" })).toHaveFocus());
-    fireEvent.click(within(directory).getByRole("button", { name: "修改默认目录" }));
+    await menu("项目设置");
     const settings = await screen.findByRole("dialog", { name: "项目设置" });
-    expect(within(settings).getByRole("button", { name: "选择文件夹" })).toHaveFocus();
+    expect(within(settings).getByRole("heading", { name: "默认工作目录" })).toBeVisible();
+    expect(within(settings).getByRole("button", { name: "选择文件夹" })).toBeEnabled();
+    fireEvent.click(within(settings).getByRole("button", { name: "关闭项目设置" }));
+    expect(screen.getByRole("button", { name: /更多操作$/ })).toBeVisible();
   });
 
   it("共享项目页头保留管理入口，直接使用底部输入框发起任务", async () => {

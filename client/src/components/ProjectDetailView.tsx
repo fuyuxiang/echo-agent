@@ -980,7 +980,6 @@ export function ProjectDetailView({
   };
   const settingsDisabled = !!settingsProjectId && !workspace.snapshot;
   const menuItems = [
-    { label: "我的工作目录", action: openWorkspaceDialog },
     ...(sharedId && canEditTeamProject(workspace.snapshot?.role) ? [{ label: "我的提醒", action: () => setRemindersOpen(true) }] : []),
     { label: "项目设置", action: openSettings, disabled: settingsDisabled },
     { label: "本机讨论", action: () => openGroup(true) },

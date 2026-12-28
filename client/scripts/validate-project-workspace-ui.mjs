@@ -253,11 +253,11 @@ try {
       await creation.getByRole('button', { name: '创建项目', exact: true }).click();
       await page.getByRole('textbox', { name: '输入问题或任务' }).waitFor();
       await checkProjectComposer(page);
-      await projectAction(page, '我的工作目录');
-      const directory = page.getByRole('dialog', { name: '我的工作目录' });
-      await directory.getByRole('heading', { name: '项目默认目录' }).waitFor();
-      assert.ok(await directory.getByRole('button', { name: '选择文件夹' }).isVisible());
-      await directory.getByRole('button', { name: '关闭我的工作目录' }).click();
+      await projectAction(page, '项目设置');
+      const settings = page.getByRole('dialog', { name: '项目设置', exact: true });
+      await settings.getByRole('heading', { name: '默认工作目录' }).waitFor();
+      assert.ok(await settings.getByRole('button', { name: '选择文件夹' }).isVisible());
+      await settings.getByRole('button', { name: '关闭项目设置' }).click();
       await projectAction(page, '本机讨论');
       const discussion = page.getByRole('region', { name: '项目对话', exact: true });
       await discussion.getByRole('heading', { name: '开始项目讨论', exact: true }).waitFor();

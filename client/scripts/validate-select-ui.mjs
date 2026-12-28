@@ -190,7 +190,7 @@ try {
       await page.getByRole("button", { name: "客户交付 更多操作", exact: true }).click();
       const projectMenu = page.getByRole("menu", { name: "客户交付 操作菜单" });
       assert.deepEqual(await projectMenu.getByRole("menuitem").allTextContents(), [
-        "我的工作目录", "我的提醒", "项目设置", "本机讨论", "项目进展", "问项目", "全部任务", "定时工作", "活动记录",
+        "我的提醒", "项目设置", "本机讨论", "项目进展", "问项目", "全部任务", "定时工作", "活动记录",
         "备份项目", "重命名", "移除本机记录", "删除共享项目",
       ]);
       assert.equal(await page.evaluate(() => window.reviewCalls.filter(call => call.args?.action === "delete").length), 0);
