@@ -30,6 +30,9 @@
 .assistant-chat__bubble,
 .assistant-chat .assistant-introduction p,
 .assistant-chat .assistant-update p {
+  /* Keep the bubble padding outside the selectable text layout in WebKit. */
+  display: flex;
+  flex-direction: column;
   width: fit-content;
   max-width: min(100%, 44rem);
   box-sizing: border-box;
@@ -41,7 +44,8 @@
 
 .assistant-chat__bubble > .markdown-body + .markdown-body { margin-top: 8px; }
 .assistant-chat__bubble > .markdown-body > :first-child { margin-top: 0; }
-.assistant-chat__bubble > .markdown-body > :last-child { margin-bottom: 0; }
+.assistant-chat__bubble > .markdown-body > :last-child,
+.assistant-chat__bubble > .markdown-body > div:only-child > p:last-child { margin-bottom: 0; }
 
 .assistant-chat__failure-detail summary { cursor: pointer; color: var(--echo-text-medium); }
 .assistant-chat__failure-detail p { margin: 4px 0 0; white-space: pre-wrap; }

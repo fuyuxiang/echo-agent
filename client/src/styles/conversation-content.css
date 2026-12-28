@@ -143,6 +143,8 @@
 }
 
 .reply-quotes__excerpt blockquote {
+  display: flex;
+  flex-direction: column;
   margin: 0;
   padding: 4px 8px;
   border-inline-start: 2px solid var(--echo-border-default);
@@ -365,7 +367,10 @@
 }
 
 .msg__bubble {
-  padding: 12px 16px;
+  /* Keep text in a separate flex item so WebKit leaves the bubble padding unselected. */
+  display: flex;
+  flex-direction: column;
+  padding: 10px 16px;
   border: 1px solid var(--echo-border-weak);
   border-radius: var(--echo-radius-card);
   background: var(--echo-surface-conversation);

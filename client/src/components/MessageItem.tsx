@@ -545,19 +545,21 @@ export const MessageItem = memo(function MessageItem({
           {message.replyQuotes?.length ? <div className="msg__reply-quotes"><ReplyQuotes quotes={message.replyQuotes} /></div> : null}
           {(!hasReplyQuotes || plainText || attachments.length > 0) && <div className={"msg__bubble" + (attachments.length ? " msg__bubble--with-attachments" : "")}>
             <AttachmentList key={`${sessionId ?? ""}:${message.id}`} paths={attachments} cwd={cwd} variant="message" />
-            {message.parts.map((p, i) => {
-              if (p.kind !== "text") return null;
-              const visibleText = stripInjectedUserContext(p.text);
-              return (
-                <span key={i}>
-                  {highlightSegments(visibleText, findQuery ?? "").map((segment, segmentIndex) =>
-                    segment.hit
-                      ? <mark className="find-hit" key={segmentIndex}>{segment.text}</mark>
-                      : <span key={segmentIndex}>{segment.text}</span>
-                  )}
-                </span>
-              );
-            })}
+            <div>
+              {message.parts.map((p, i) => {
+                if (p.kind !== "text") return null;
+                const visibleText = stripInjectedUserContext(p.text);
+                return (
+                  <span key={i}>
+                    {highlightSegments(visibleText, findQuery ?? "").map((segment, segmentIndex) =>
+                      segment.hit
+                        ? <mark className="find-hit" key={segmentIndex}>{segment.text}</mark>
+                        : <span key={segmentIndex}>{segment.text}</span>
+                    )}
+                  </span>
+                );
+              })}
+            </div>
           </div>}
           {!assistantChat && <div className="msg__footer">
             <MessageTime time={formatMessageTime(message.sentAt, messageDay)} label="发送于" />

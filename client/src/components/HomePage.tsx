@@ -210,7 +210,7 @@ export function HomePage({
                   <div>
                     <div className={"msg__bubble" + (pendingTask.attachments.length ? " msg__bubble--with-attachments" : "")}>
                       <AttachmentList paths={pendingTask.attachments} cwd={cwd} variant="message" />
-                      {stripInjectedUserContext(pendingTask.text)}
+                      <div>{stripInjectedUserContext(pendingTask.text)}</div>
                     </div>
                   </div>
                 </div>

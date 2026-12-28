@@ -144,7 +144,7 @@
 .chatview__main, .chatview .session-header { background:var(--echo-surface-content); }
 .chatview .chatview__inner { gap:22px; padding-top:24px; padding-bottom:20px; }
 .chatview .msg--user > div { max-width:85%; }
-.chatview .msg__bubble { font-size:var(--echo-reading-size); line-height:1.65; background:var(--echo-bg-tertiary); border-color:transparent; border-radius:16px; }
+.chatview .msg__bubble { font-size:var(--echo-reading-size); line-height:1.5; background:var(--echo-bg-tertiary); border-color:transparent; border-radius:16px; }
 .chatview .msg--assistant { font-size:var(--echo-reading-size); line-height:1.65; }
 .chatview .msg--assistant > div { width:100%; min-width:0; }
 .chatview .msg__header { margin-bottom:10px; }

@@ -86,10 +86,15 @@
   margin: 0;
 }
 .markdown-body blockquote {
+  display: flex;
+  flex-direction: column;
   margin: 0 0 12px;
   padding: 4px 0 4px 12px;
   border-left: 3px solid var(--md-blockquote-border);
   color: var(--md-blockquote-fg);
+}
+.markdown-body blockquote > p:last-child {
+  margin-bottom: 0;
 }
 .markdown-body hr {
   border: none;
@@ -256,6 +261,11 @@
   line-height: 1.6;
   font-family: var(--echo-font-code-family, ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace);
   overflow-x: auto;
+}
+
+.md-code-pre:has(> code:only-child) {
+  display: flex;
+  flex-direction: column;
 }
 
 /* ---------- mermaid / latex ---------- */
