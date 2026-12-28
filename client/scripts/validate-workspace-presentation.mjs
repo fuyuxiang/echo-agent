@@ -231,6 +231,31 @@ export async function validateWorkspacePresentation(browser, base) {
     await steps.first().waitFor({ state: "detached" });
     assert.ok(await deliverables.isVisible(), "The open summary updates independently of the plan and work files");
 
+    const longName = "android-acceptance-journey-and-screenshot-regression-test-results.json";
+    const project = "C:\\Users\\Taurus\\Documents\\EchoAgent\\Tasks\\bdff0081-1d42-439a-98ac-1234567890ab";
+    await page.evaluate(async paths => {
+      const { useSessionStore } = await import("/src/stores/session-store.ts");
+      const chat = useSessionStore.getState();
+      chat.setMessages([...chat.messages, { id: "long-paths", role: "assistant", complete: true, parts: [{
+        kind: "tool_call", toolCall: {
+          toolCallId: "write-project", title: "生成工程文件", kind: "edit", status: "completed",
+          content: paths.map(path => ({ type: "diff", diff: { path, old: "", new: "示例内容" } })),
+        },
+      }] }]);
+    }, [longName, project + "\\app\\build.gradle", project + "\\core\\build.gradle",
+      ...Array.from({ length: 20 }, (_, index) => "app/src/Result" + index + ".java")]);
+    const longLabel = results.getByText(longName, { exact: true });
+    await longLabel.waitFor();
+    assert.ok(await results.evaluate(menu => menu.scrollWidth === menu.clientWidth && menu.scrollHeight > menu.clientHeight),
+      "Long file lists should scroll only vertically");
+    assert.ok(await longLabel.evaluate(label => label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === "ellipsis"));
+    await longLabel.hover();
+    await page.getByRole("tooltip").filter({ hasText: longName }).waitFor();
+    const appBuild = results.getByRole("menuitem", { name: project + "\\app\\build.gradle", exact: true });
+    assert.equal(await appBuild.textContent(), "build.gradle · app");
+    await appBuild.hover();
+    await page.getByRole("tooltip").filter({ hasText: project + "\\app\\build.gradle" }).waitFor();
+
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 });
     await middle.waitFor();
     assert.deepEqual(await headerActions(), ["任务操作", "成果与进度", "展开工作区"]);
