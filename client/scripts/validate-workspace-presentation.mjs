@@ -341,14 +341,39 @@ export async function validateWorkspacePresentation(browser, base) {
     assert.match(await panel.getByRole("textbox", { name: "预览网址" }).inputValue(), /example\.org/);
 
     await tab("接口.md").click();
-    await panel.getByRole("button", { name: "最大化", exact: true }).click();
-    await panel.getByRole("button", { name: "恢复", exact: true }).waitFor();
+    const sessionTitle = await header.locator(".main-topbar__title").innerText();
+    const fillWorkspace = panel.getByRole("button", { name: "铺满工作区", exact: true });
+    const restoreSplit = panel.getByRole("button", { name: "恢复分屏视图", exact: true });
+    const exitFullView = panel.getByRole("button", { name: "退出全屏视图", exact: true });
+    const returnToChat = panel.getByRole("button", { name: `${sessionTitle}，返回主会话`, exact: true });
+    await fillWorkspace.click();
+    await exitFullView.waitFor();
     assert.equal(await header.isVisible(), false, "Maximized workspace owns the top row");
-    const maximizedCloseBox = await panel.getByRole("button", { name: "收起工作区", exact: true }).boundingBox();
-    assert.ok(expandBoxAtRest && maximizedCloseBox
-      && Math.abs(expandBoxAtRest.x - maximizedCloseBox.x) < 1 && Math.abs(expandBoxAtRest.y - maximizedCloseBox.y) < 1
-      && Math.abs(expandBoxAtRest.width - maximizedCloseBox.width) < 1 && Math.abs(expandBoxAtRest.height - maximizedCloseBox.height) < 1,
-      `Maximized collapse control takes over the expand entry position: ${JSON.stringify({ expandBoxAtRest, maximizedCloseBox })}`);
+    assert.equal(await returnToChat.innerText(), sessionTitle);
+    const [chatBox, splitBox, stripBox, exitBox] = await Promise.all(
+      [returnToChat, restoreSplit, mainTabs, exitFullView].map(control => control.boundingBox()),
+    );
+    assert.ok(chatBox && splitBox && stripBox && exitBox && expandBoxAtRest
+      && chatBox.x + chatBox.width <= splitBox.x && splitBox.x + splitBox.width <= stripBox.x
+      && Math.abs(exitBox.x + exitBox.width - expandBoxAtRest.x - expandBoxAtRest.width) < 1
+      && Math.abs(exitBox.y - expandBoxAtRest.y) < 1,
+      `The full-width header keeps the conversation and restore control before the tabs and the exit on the right: ${JSON.stringify({ chatBox, splitBox, stripBox, exitBox })}`);
+    await restoreSplit.hover();
+    await page.getByRole("tooltip").filter({ hasText: /^恢复分屏视图$/ }).waitFor();
+    await restoreSplit.press("Enter");
+    await header.waitFor();
+    assert.ok(await fillWorkspace.evaluate(button => button === document.activeElement));
+    assert.equal(await tab("接口.md").getAttribute("aria-selected"), "true");
+    await fillWorkspace.click();
+    await exitFullView.click();
+    await header.waitFor();
+    assert.equal(await tab("接口.md").getAttribute("aria-selected"), "true");
+    await fillWorkspace.click();
+    await returnToChat.click();
+    await panel.waitFor({ state: "hidden" });
+    await page.waitForFunction(() => document.activeElement?.matches(".chatview__main .echo-composer__input"));
+    await header.getByRole("button", { name: "展开工作区", exact: true }).press("Enter");
+    await page.waitForFunction(() => document.activeElement?.matches(".tool-side-panel__exit--expanded"));
     await page.evaluate(async () => {
       const { useSessionStore } = await import("/src/stores/session-store.ts");
       useSessionStore.getState().startStreaming("review-conversation", "workspace-maximized-stop");
@@ -356,7 +381,7 @@ export async function validateWorkspacePresentation(browser, base) {
     await panel.getByRole("button", { name: "停止主任务", exact: true }).click();
     await page.waitForFunction(() => window.workbenchCalls.some(call => call.command === "review_cancel"
       && call.args.promptId === "workspace-maximized-stop"));
-    await panel.getByRole("button", { name: "恢复", exact: true }).waitFor();
+    await exitFullView.waitFor();
     await requestApproval("workspace-full-approval");
     await dismissApproval("workspace-full-approval", "拒绝本次", "deny");
     await composer.waitFor();
@@ -489,7 +514,7 @@ export async function validateWorkspacePresentation(browser, base) {
     await dismissApproval("workspace-side-approval", "允许一次", "allow");
     const mainComposer = page.locator(".chatview__main .echo-composer");
     const mainQuote = mainComposer.getByRole("button", { name: "1 条引用", exact: true });
-    await panel.getByRole("button", { name: "最大化", exact: true }).click();
+    await panel.getByRole("button", { name: "铺满工作区", exact: true }).click();
     await panel.getByRole("button", { name: "引用到主会话", exact: true }).click();
     await mainQuote.waitFor();
     await page.waitForFunction(() => document.activeElement === document.querySelector(".chatview__main .echo-composer__input"));

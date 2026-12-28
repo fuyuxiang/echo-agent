@@ -295,7 +295,7 @@ describe("ToolSidePanel navigation collapse", () => {
     const { container } = renderPanel("fileTree");
     const file = await screen.findByRole("treeitem", { name: /notes.md/ });
     expect(container.querySelector(".task-details__list--split")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "最大化" }));
+    fireEvent.click(screen.getByRole("button", { name: "铺满工作区" }));
     expect(container.querySelector(".task-details__list--split")).toBeInTheDocument();
     fireEvent.click(file);
     fireEvent.click(screen.getByRole("button", {name: "文件列表布局"}));
@@ -345,7 +345,7 @@ describe("ToolSidePanel navigation collapse", () => {
       })));
       openPanelView("文件");
       expect(await screen.findByText("当前目录暂无可见文件。")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "最大化" }));
+      fireEvent.click(screen.getByRole("button", { name: "铺满工作区" }));
       expect(screen.getByRole("button", { name: "文件列表布局" })).toBeInTheDocument();
     } finally {
       vi.unstubAllGlobals();

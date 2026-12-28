@@ -39,7 +39,7 @@ import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { ArtifactTabsBar } from "./workspace-panel/ArtifactTabsBar";
 import { FileTreeView } from "./workspace-panel/FileTreeView";
 import { ActionMenu } from "./ActionMenu";
-import { ArrowLeft, Settings2, FolderOpen, ExternalLink, Copy, RotateCw, Plus, MessageSquarePlus, MessagesSquare, PanelRightClose, Save, Send, Square, Wrench } from "lucide-react";
+import { ArrowLeft, ChevronRight, MessageCircle, Settings2, FolderOpen, ExternalLink, Copy, RotateCw, Plus, MessageSquarePlus, MessagesSquare, PanelRightClose, Save, Send, Square, Wrench } from "lucide-react";
 import { BrowserPreview, type BrowserArtifactEditContext, type BrowserOpenRequest, type BrowserTabAction, type BrowserTabState } from "./BrowserPreview";
 import { WorkspaceStart } from "./workspace-panel/WorkspaceStart";
 import { WorkspaceGit } from "./workspace-panel/WorkspaceGit";
@@ -105,6 +105,7 @@ const NAV_SASH_WIDTH = 5;
 
 interface ToolSidePanelProps {
   open: boolean;
+  sessionTitle?: string;
   onEditDocument?: (context: DocumentEditContext) => void;
   documentAgentDisabled?: boolean;
   approvalPending?: boolean;
@@ -160,6 +161,7 @@ interface ToolSidePanelProps {
 
 export function ToolSidePanel({
   open,
+  sessionTitle = "主会话",
   onEditDocument,
   documentAgentDisabled,
   approvalPending = false,
@@ -621,7 +623,9 @@ export function ToolSidePanel({
   const [documentEditing, setDocumentEditing] = useState(false);
   const [maximized, setMaximized] = useState(() => getWorkspacePresentation(owner, "maximized") === true);
   const canSplit = panelMaxWidth >= MIN_WIDTH;
-  const fullView = !canSplit || (maximized && !approvalPending);
+  const expandedView = canSplit && maximized && !approvalPending;
+  const fullView = !canSplit || expandedView;
+  const viewModeButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => { saveWorkspacePresentation(owner, "maximized", maximized); }, [owner, maximized]);
   const [pinned, setPinned] = useState(false);
   const [navCollapsed, setNavCollapsed] = useState(false);
@@ -853,19 +857,37 @@ export function ToolSidePanel({
     handleViewChange("start");
     requestAnimationFrame(() => panelRef.current?.querySelector<HTMLInputElement>(".workspace-launcher__search input")?.focus());
   };
+  const restoreSplitView = () => {
+    if (panelRef.current?.contains(document.activeElement)
+      && document.activeElement?.closest(".tool-side-panel__conversation")) {
+      viewModeButtonRef.current?.focus({ preventScroll: true });
+    }
+    setMaximized(false);
+  };
   return <aside id="session-workspace" hidden={!open} ref={panelRef} className={"tool-side-panel task-details" + (fullView ? " tool-side-panel--maximized" : "") + (resizePreview ? " tool-side-panel--resizing" : "")}
     style={fullView ? undefined : { width: `${renderedPanelWidth}px` }} aria-label="工作区面板"
     onKeyDown={event => {
       if (event.key !== "Escape" || event.defaultPrevented || !fullView || (event.target as HTMLElement).closest("[role=dialog], [role=alertdialog], .workspace-terminal")) return;
       event.preventDefault();
-      if (canSplit) setMaximized(false);
+      if (canSplit) restoreSplitView();
       else returnToChat();
     }}>
     {!fullView && <div className="tool-side-panel__edge-sash" role="separator" tabIndex={0} aria-orientation="vertical"
       aria-label="调整工作面板宽度" aria-valuemin={MIN_WIDTH} aria-valuemax={panelMaxWidth} aria-valuenow={renderedPanelWidth}
       onPointerDown={event => beginResize(event, "panel")} onKeyDown={event => resizeByKey(event, "panel")} />}
     <div className="task-details__shell">
-      <header className="tool-side-panel__header" data-tauri-drag-region={fullView ? "" : undefined}>
+      <header className={"tool-side-panel__header" + (expandedView ? " tool-side-panel__header--expanded" : "")} data-tauri-drag-region={fullView ? "" : undefined}>
+        {expandedView && <div className="tool-side-panel__conversation">
+          <button type="button" className="tool-side-panel__conversation-title" aria-label={`${sessionTitle}，返回主会话`}
+            data-tip={`${sessionTitle} · 返回主会话`} onClick={returnToChat}>
+            <MessageCircle size={16} aria-hidden="true" />
+            <span>{sessionTitle}</span>
+          </button>
+          <button type="button" className="tool-side-panel__icon-btn tool-side-panel__restore-split"
+            aria-label="恢复分屏视图" data-tip="恢复分屏视图" onClick={restoreSplitView}>
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>
+        </div>}
         {(onBack || listView && !showList && !split) && <button type="button" className="tool-side-panel__icon-btn" onClick={navigateBack} aria-label={backLabel} title={backLabel}><ArrowLeft size={16} /></button>}
         <ArtifactTabsBar tabs={visibleTabs} activeTabId={activeTabId} fixedTabId={currentSurface?.id}
           onCloseFixedTab={currentSurface ? closeEmptyWorkspace : undefined}
@@ -877,8 +899,15 @@ export function ToolSidePanel({
             disabled={stopMainTaskDisabled} onClick={onStopMainTask} aria-label="停止主任务" title="停止主任务并保留会话记录">
             <Square size={14} fill="currentColor" aria-hidden="true" />
           </button>}
-          {canSplit && <button type="button" className="tool-side-panel__icon-btn" disabled={approvalPending} onClick={() => setMaximized(m => !m)} aria-label={maximized ? "恢复" : "最大化"} title={maximized ? "恢复并排" : "铺满工作区"}>{maximized ? <RestoreIcon size="sm" /> : <MaximizeIcon size="sm" />}</button>}
-          <button type="button" className="tool-side-panel__icon-btn" onClick={returnToChat} aria-label="收起工作区" title="收起工作区"><PanelRightClose size={16} aria-hidden="true" /></button>
+          {canSplit && <button type="button" ref={viewModeButtonRef}
+            className={"tool-side-panel__icon-btn" + (expandedView ? " tool-side-panel__exit tool-side-panel__exit--expanded" : "")}
+            disabled={approvalPending} onClick={expandedView ? restoreSplitView : () => setMaximized(true)}
+            aria-label={expandedView ? "退出全屏视图" : "铺满工作区"}
+            data-tip={expandedView ? undefined : "铺满工作区"}>
+            {expandedView ? <><RestoreIcon size="sm" />退出全屏视图</> : <MaximizeIcon size="sm" />}
+          </button>}
+          {!expandedView && <button type="button" className="tool-side-panel__icon-btn tool-side-panel__exit"
+            onClick={returnToChat} aria-label="收起工作区" title="收起工作区"><PanelRightClose size={16} aria-hidden="true" /></button>}
         </div>
       </header>
       {!showToolDetail && <ViewSelector view={view} onChange={handleViewChange} />}

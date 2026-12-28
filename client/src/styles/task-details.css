@@ -52,11 +52,53 @@
   border-bottom-color:var(--echo-border-weak);
 }
 .task-details .tool-side-panel__actions { flex:none; gap:6px; margin-left:auto; }
-.task-details .tool-side-panel__actions .tool-side-panel__icon-btn:last-child { background:var(--echo-bg-hover); border-radius:var(--echo-radius-full); }
+.task-details .tool-side-panel__exit { background:var(--echo-bg-hover); border-radius:var(--echo-radius-full); }
+.task-details .tool-side-panel__exit--expanded {
+  flex:none;
+  width:auto;
+  gap:6px;
+  padding-inline:12px;
+  color:var(--echo-text-strong);
+  font:inherit;
+  font-size:var(--echo-caption-size);
+  font-weight:600;
+  white-space:nowrap;
+}
+.task-details .tool-side-panel__exit:hover,
+.task-details .tool-side-panel__restore-split:hover { background:var(--echo-bg-active); }
+.tool-side-panel__conversation {
+  display:flex;
+  align-items:center;
+  gap:4px;
+  min-width:0;
+  max-width:34%;
+  margin-inline-end:6px;
+}
+.tool-side-panel__conversation-title {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  min-width:0;
+  height:32px;
+  padding-inline:8px;
+  border:0;
+  border-radius:var(--echo-radius-control);
+  background:transparent;
+  color:var(--echo-text-medium);
+  font:inherit;
+  font-size:var(--echo-caption-size);
+  font-weight:500;
+  cursor:pointer;
+}
+.tool-side-panel__conversation-title:hover { background:var(--echo-bg-hover); color:var(--echo-text-strong); }
+.tool-side-panel__conversation-title > svg { flex:none; }
+.tool-side-panel__conversation-title > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.task-details .tool-side-panel__restore-split { background:var(--echo-bg-hover); border-radius:var(--echo-radius-full); }
 .task-details .tool-side-panel__actions .tool-side-panel__icon-btn--stop { position:relative; margin-right:6px; }
 .task-details .tool-side-panel__actions .tool-side-panel__icon-btn--stop::after { content:""; position:absolute; top:8px; left:calc(100% + 6px); width:1px; height:16px; background:var(--echo-border-default); pointer-events:none; }
 .task-details .tool-side-panel__actions .tool-side-panel__icon-btn--stop:hover:not(:disabled) { color:var(--echo-color-text-danger); background:color-mix(in srgb, var(--echo-danger) 10%, transparent); }
 .task-details .artifact-tabs { flex:1 1 0; min-width:0; max-width:100%; }
+.task-details .tool-side-panel__header--expanded > .artifact-tabs { flex:0 1 auto; }
 .task-details .artifact-tabs__list { padding:2px; gap:4px; overscroll-behavior-x:contain; }
 .task-details .artifact-tab {
   flex:1 1 200px;
