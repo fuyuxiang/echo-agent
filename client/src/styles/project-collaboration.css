@@ -61,7 +61,7 @@
 .project-settings-advanced > summary .project-workspace-hint { margin-inline-start:auto; text-align:right; color:var(--echo-text-tertiary); }
 .project-settings-advanced h4 { margin:0; font-size:var(--echo-ui-text-size); font-weight:600; }
 .project-settings-advanced .project-settings-choice { flex-wrap:wrap; margin-bottom:0; }
-@media(max-width:700px) { .project-detail-members { gap:6px; } .project-detail-members > .project-sharing-badge { display:none; } .project-material-row { flex-wrap:wrap; } .project-material-actions { width:100%; padding-left:36px; } .project-unified-tasks .pd-toolbar { flex-wrap:wrap; gap:12px; } }
+@media(max-width:700px) { .project-detail-members { gap:6px; } .project-detail-members > .project-sharing-badge { display:none; } .project-material-row { flex-wrap:wrap; } .project-material-actions { width:100%; padding-left:36px; } }
 .project-material-row { flex-wrap:wrap; }
 .project-material-history { flex-basis:100%; margin-left:36px; font-size:var(--echo-caption-size); color:var(--echo-text-secondary); }
 .project-material-history > div { display:flex; gap:12px; align-items:center; margin-top:8px; }
