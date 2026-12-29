@@ -1,6 +1,9 @@
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { CalendarClock, ArrowDown, ArrowUp, ArrowUpRight, AtSign, CheckSquare, Copy, Link2, ListChecks, ListTodo, MoreHorizontal, Paperclip, Pencil, Reply, Sparkles, Trash2, X } from "lucide-react";
+import { CalendarClock, ArrowDown, Image as ImageIcon, Users, ArrowUp, ArrowUpRight, AtSign, CheckSquare, Copy, Link2, ListChecks, ListTodo, MoreHorizontal, Paperclip, Pencil, Reply, Sparkles, Trash2, X } from "lucide-react";
 import { isProjectPlanningRequest, mentionRecipients, moveMentions, projectAtToken } from "@/lib/project-mentions";
+import { chatFileAccept, removeChatFiles, stageChatFiles, useChatFiles, type ChatFile } from "@/lib/project-chat-files";
+import { extractFilesFromClipboard } from "@/lib/clipboard-paste";
+import { ChatFileDrafts, ChatImageDialog, ChatMessageFile, useProjectFileDrop } from "./ProjectChatFiles";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { builtinExpertAvatar } from "@/lib/builtin-capabilities";
 import { ExpertAvatar } from "./experts-panel/experts/ExpertAvatar";
@@ -18,6 +21,8 @@ type MentionRequest = { member: ProjectChatAuthor; sequence: number; text?: stri
 
 export interface ProjectConversationProps {
   scopeKey?: string;
+  sharedProjectId?: string;
+  chatFilesEnabled?: boolean;
   messages: ProjectChatMessage[];
   members: ProjectChatAuthor[];
   memberDetails?: Record<string, string>;
@@ -108,11 +113,11 @@ const MessageText = memo(function MessageText({ text, kind }: Pick<ProjectChatAu
 
 function messageSummary(message: ProjectChatMessage) {
   if (message.retracted) return "消息已撤回";
-  const summary = message.text.trim() || message.attachments?.map(file => file.title).join("、") || "项目消息";
+  const summary = message.text.trim() || message.files?.map(file => file.name).join("、") || message.attachments?.map(file => file.title).join("、") || "项目消息";
   return summary.length > 160 ? `${Array.from(summary).slice(0, 140).join("")}…` : summary;
 }
 
-export function ProjectConversation({ scopeKey, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
+export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
   onPlanTasks, assignmentCard, assignmentSourceId, decisionSuggestion, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
   composition, onDraftChange, onCompositionChange, onSend, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
   onOpenReference, onProposeDecision, onSchedule, onCreateTask, onExecuteMessage, onSendForExecution, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
@@ -141,6 +146,40 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
   const [pending, setPending] = useState(false);
   const [olderPending, setOlderPending] = useState(false);
   const [sendError, setSendError] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [image, setImage] = useState<{file: ChatFile; src: string}>();
+  const preview = (file: ChatFile, src: string) => setImage({ file, src });
+  const fileScope = sharedProjectId && scopeKey ? scopeKey : "";
+  const groupFiles = useChatFiles(fileScope);
+  useEffect(() => {
+    if (!image) return;
+    const stillVisible = groupFiles.some(file => file.id === image.file.id)
+      || messages.some(message => !message.retracted && message.files?.some(file => file.id === image.file.id));
+    if (!stillVisible) setImage(undefined);
+  }, [image, messages, groupFiles]);
+  useEffect(() => {
+    if (!fileScope || !canSend || focusMessageId) return;
+    // The group can finish loading after its panel or drawer has taken focus.
+    const frame = requestAnimationFrame(() => {
+      const close = textarea.current?.closest(".project-group-panel")?.querySelector(".project-panel-close");
+      if (close && document.activeElement === close) textarea.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [canSend, fileScope, focusMessageId]);
+  const addFiles = async (sources: File[] | string[]) => {
+    if (!canSend || !fileScope || !sources.length || pending || preparing) return;
+    if (!chatFilesEnabled) { setSendError("请升级组织服务后再发送群附件"); return; }
+    setPreparing(true);
+    setSendError("");
+    try {
+      textarea.current?.focus({ preventScroll: true });
+      await stageChatFiles(fileScope, sources, selectedAttachments.length);
+    } catch (cause) {
+      if (mounted.current && contextRef.current === scope) setSendError(String(cause).replace(/^Error:\s*/, ""));
+    } finally { if (mounted.current) setPreparing(false); }
+  };
+  const { root, over } = useProjectFileDrop(Boolean(fileScope && canSend), addFiles);
   const [pendingJump, setPendingJump] = useState<string>();
   const [loadedJump, setLoadedJump] = useState<string>();
   const [replyTo, setReplyTo] = useState(composition?.replyTo);
@@ -231,7 +270,7 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
   }, [pendingJump, loadedJump, history, contentRef, pauseFollowing]);
 
   useEffect(() => {
-    if (!onReadLatest || !latest || loading || error || readingHistory || pendingJump) return;
+    if (image || !onReadLatest || !latest || loading || error || readingHistory || pendingJump) return;
     const markIfVisible = () => {
       const viewport = scrollRef.current;
       if (viewport && !document.hidden && document.hasFocus() && viewport.clientHeight > 0 && isNearScrollBottom(viewport, 8)) {
@@ -251,7 +290,7 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
       document.removeEventListener("visibilitychange", markIfVisible);
       window.removeEventListener("focus", markIfVisible);
     };
-  }, [error, focusMessageId, latest?.sequence, loading, onReadLatest, pendingJump, readingHistory, scrollRef]);
+  }, [image, error, focusMessageId, latest?.sequence, loading, onReadLatest, pendingJump, readingHistory, scrollRef]);
 
   useEffect(() => {
     if (draftRef.current === draft) return;
@@ -301,7 +340,11 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
     const expected = draftRef.current;
     textarea.current?.focus();
     requestAnimationFrame(() => {
-      if (draftRef.current === expected) textarea.current?.setSelectionRange(position, position);
+      const input = textarea.current;
+      // A new selection made before this frame takes priority over the mention.
+      if (input && input.selectionStart === input.selectionEnd && draftRef.current === expected) {
+        input.setSelectionRange(position, position);
+      }
     });
   };
 
@@ -407,14 +450,17 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
   const canCollaborate = (ids: string[]) => ids.length >= 2 &&
     ids.every(id => recipients.some(member => member.id === id && member.kind === "expert"));
   let draftRecipients: string[] = [];
-  if ((collaborationEnabled || onSendForExecution) && draft.includes("@")) {
+  if (draft.includes("@")) {
     try { draftRecipients = mentionRecipients(draft, recipients, mentions.current); }
     catch { /* Ambiguous names are reported on send. */ }
   }
+  const mentionsAssistant = draftRecipients.some(id => recipients.some(member => member.id === id && member.kind !== "human"));
   const showCollaboration = collaborationEnabled && canCollaborate(draftRecipients);
   const showExecution = onSendForExecution && draftRecipients.some(id => recipients.some(member => member.kind === "echo" && member.id === id));
   const send = async (collaborate = false, execute = false) => {
-    if (!canSend || chooseTask || inFlight.current || composing.current || (!draft.trim() && !selectedAttachments.length && !taskIds.length)) return;
+    if (!canSend || preparing || chooseTask || inFlight.current || composing.current || (!draft.trim() && !selectedAttachments.length && !taskIds.length && !groupFiles.length)) return;
+    if (groupFiles.length && !chatFilesEnabled) { setSendError("请升级组织服务后再发送群附件"); return; }
+    if (groupFiles.length + selectedAttachments.length > 10) { setSendError("一条消息最多添加 10 个附件"); return; }
     const submitting = draft;
     const revision = editRevision.current;
     const target = replyTo;
@@ -431,13 +477,15 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
         return { id, title: title.slice(0, 130), kind: "task" as const };
       });
       const outgoing: ProjectChatDraft = { text: submitting.trim(), mentionIds, ...(collaborate ? { collaborate: true } : {}), ...(target ? { replyTo: target } : {}),
+        ...(groupFiles.length && { pendingFileIds: groupFiles.map(file => file.id) }),
         ...(references.length && { references }), ...(selectedAttachments.length ? { attachmentIds: selectedAttachments.map(file => file.id) } : {}) };
       if (execute && onSendForExecution) await onSendForExecution(outgoing);
-      else if (onPlanTasks && isProjectPlanningRequest(outgoing)) {
+      else if (!groupFiles.length && onPlanTasks && isProjectPlanningRequest(outgoing)) {
         if (target && !replyingTo) throw new Error("请先加载原消息，再提取任务。");
         const sources = replyingTo ? [replyingTo] : messages.filter(message => !message.retracted && message.author.kind !== "system").slice(-12);
         await onPlanTasks(sources, outgoing);
       } else await onSend(outgoing);
+      if (outgoing.pendingFileIds) removeChatFiles(fileScope, outgoing.pendingFileIds);
       if (!mounted.current || contextRef.current !== scope) return;
       if (revision === editRevision.current) {
         if (draftRef.current === submitting) updateText("", 0);
@@ -483,7 +531,15 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
     if (event.key === "Enter" && !event.shiftKey && !event.altKey) { event.preventDefault(); void send(); }
   };
 
-  return <section className="project-conversation" aria-label="项目对话">
+  return <section className="project-conversation" aria-label="项目对话" ref={root}
+    data-project-chat={fileScope ? "shared" : undefined} data-file-over={over || undefined}
+    onDragOver={event => { if (fileScope && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+    onDrop={event => {
+      if (!fileScope || !event.currentTarget.contains(event.target as Node) || !event.dataTransfer.files.length) return;
+      event.preventDefault();
+      void addFiles(Array.from(event.dataTransfer.files));
+    }}>
+    {image && <ChatImageDialog name={image.file.name} src={image.src} onClose={() => setImage(undefined)} />}
     <div className="project-conversation__scroll" role="region" aria-label="项目消息记录" tabIndex={0} ref={scrollRef} onScroll={event => {
       if (!scope || !latest) return;
       const viewport = event.currentTarget;
@@ -549,8 +605,8 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
                       {normalActions && onSchedule && /每(?:个?工作日|天|日|周|星期|月)|定期|定时|周期性/.test(message.text) &&
                         <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog"
                           onClick={() => { close(true); onSchedule(message); }}><CalendarClock size={15} />创建定时工作</ActionMenuItem>}
-                      {normalActions && message.text.trim() && onExecuteMessage && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onExecuteMessage(message); }}><CheckSquare size={15} aria-hidden="true" />交给 Echo 执行</ActionMenuItem>}
-                      {normalActions && onCreateTask && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onCreateTask(message); }}><ArrowUpRight size={15} aria-hidden="true" />从消息创建任务</ActionMenuItem>}
+                      {normalActions && message.text.trim() && onExecuteMessage && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onExecuteMessage(message); }}><CheckSquare size={15} aria-hidden="true" />{message.files?.length ? "仅将文字和项目资料交给 Echo 执行" : "交给 Echo 执行"}</ActionMenuItem>}
+                      {normalActions && onCreateTask && <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" aria-haspopup="dialog" onClick={() => { close(true); onCreateTask(message); }}><ArrowUpRight size={15} aria-hidden="true" />{message.files?.length ? "从消息创建任务（不含群附件）" : "从消息创建任务"}</ActionMenuItem>}
                       {normalActions && tasks.size > 0 && !pending && taskIds.length < 10 &&
                         <ActionMenuItem type="button" role="menuitem" className="topbar-actions__item" onClick={() => {
                           close(); selectReply(message.id); setChooseTask(true);
@@ -568,6 +624,8 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
                   <Reply size={13} aria-hidden="true" /><span>{quoted ? `${quoted.author.name} · ${messageSummary(quoted)}` : "查看原消息"}</span>
                 </InlineButton>}
                 {!message.retracted && message.text && <div className="project-conversation__text"><MessageText kind={message.author.kind} text={message.text} /></div>}
+                {!message.retracted && sharedProjectId && message.files?.map(file =>
+                  <ChatMessageFile key={file.id} file={file} projectId={sharedProjectId} preview={preview} />)}
                 {!message.retracted && !!message.attachments?.length && <div className="project-conversation__attachments" aria-label="附加文档">
                   {message.attachments.map(file => <InlineButton className="project-conversation__file" type="button" key={`${file.id}:${file.version ?? ""}`} disabled={!onOpenAttachment}
                     aria-label={`查看文档 ${file.title}${file.version != null ? ` 版本 ${file.version}` : ""}`} onClick={() => onOpenAttachment?.(file.id)}>
@@ -652,16 +710,34 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
             <IconButton label={`移除引用任务 ${tasks.get(id) ?? ""}`} disabled={pending} onClick={() => changeTasks(taskIds.filter(taskId => taskId !== id))}><X size={14} aria-hidden="true" /></IconButton></div>)}
           {selectedAttachments.map(file => <div key={file.id}><Paperclip size={13} aria-hidden="true" /><span>{file.title}</span>{onRemoveAttachment && <IconButton label={`移除附件 ${file.title}`} disabled={pending} onClick={() => onRemoveAttachment(file.id)}><X size={14} aria-hidden="true" /></IconButton>}</div>)}
         </div>}
+        {groupFiles.length > 0 && <ChatFileDrafts files={groupFiles} scope={fileScope} pending={pending} preview={preview} />}
+        {preparing && <small role="status">正在读取本机附件…</small>}
         <label className="project-conversation__sr" id={composerLabel} htmlFor={`${composerLabel}-field`}>项目消息</label>
         <textarea id={`${composerLabel}-field`} ref={textarea} value={draft} rows={2} maxLength={MAX_MESSAGE_LENGTH} placeholder="发送消息，@同事、AI 专家或 Echo…"
           aria-autocomplete="list" aria-controls={options.length ? menuId : undefined} aria-activedescendant={options.length ? `${menuId}-${activeIndex}` : undefined}
+          onPaste={event => {
+            if (!fileScope) return;
+            const items = extractFilesFromClipboard(event.clipboardData.items);
+            const files = items.length ? items.map(item => new File([item.blob], item.suggestedName, { type: item.mime }))
+              : Array.from(event.clipboardData.files ?? []);
+            if (!files.length) return;
+            event.preventDefault();
+            void addFiles(files);
+          }}
           onChange={event => updateText(event.target.value, event.target.selectionStart)}
           onFocus={event => { setFocused(true); setCaret(event.target.selectionStart); }}
           onSelect={event => { setCaret(event.currentTarget.selectionStart); }}
           onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={keyDown} />
         <div className="project-conversation__tools">
           {onAddFiles && <IconButton label="添加项目资料" disabled={pending} onClick={onAddFiles}><Paperclip size={17} aria-hidden="true" /></IconButton>}
-          {recipients.length > 0 && <Button size="compact" variant="ghost" aria-label="提及成员" onClick={() => insertMention()}><AtSign size={17} aria-hidden="true" /><span>提及</span></Button>}
+          {fileScope && chatFilesEnabled && <>
+            <input type="file" hidden multiple accept={chatFileAccept} ref={fileInput} onChange={event => {
+              void addFiles(Array.from(event.currentTarget.files ?? []));
+              event.currentTarget.value = "";
+            }} />
+            <IconButton label="添加图片或文件" disabled={pending || preparing} onClick={() => fileInput.current?.click()}><ImageIcon size={17} /></IconButton>
+          </>}
+          {recipients.length > 0 && <Button size="compact" variant="ghost" aria-label="提及成员" onClick={() => insertMention()}><AtSign size={17} aria-hidden="true" />{!fileScope && <span>提及</span>}</Button>}
           {taskOptions.length > 0 && <IconButton label="引用任务" disabled={pending || taskIds.length >= 10}
             onClick={() => setChooseTask(!chooseTask)} aria-expanded={chooseTask}><Link2 size={17} aria-hidden="true" /></IconButton>}
           <span className="project-conversation__keyhint">{showCollaboration ? "Enter 普通发送" : "Enter 发送 · Shift + Enter 换行"}</span>
@@ -669,10 +745,12 @@ export function ProjectConversation({ scopeKey, messages, members, memberDetails
             title="发送并启动选中的专家协作" onClick={() => void send(true)}>发起协作</Button>}
           {showExecution && <Button type="button" size="compact" disabled={pending || chooseTask}
             onClick={() => void send(false, true)}>交给 Echo 执行</Button>}
-          <IconButton label="发送项目消息" type="submit" variant="brand" loading={pending} disabled={chooseTask || (!draft.trim() && !selectedAttachments.length && !taskIds.length)}><ArrowUp size={18} aria-hidden="true" /></IconButton>
+          <IconButton label="发送项目消息" type="submit" variant="brand" loading={pending} disabled={preparing || chooseTask || (!draft.trim() && !selectedAttachments.length && !taskIds.length && !groupFiles.length)}><ArrowUp size={18} aria-hidden="true" /></IconButton>
         </div>
       </form>}
-      {visibilityLabel && <p className="project-conversation__visibility">{visibilityLabel}</p>}
+      {mentionsAssistant && (groupFiles.length > 0 || !!replyingTo?.files?.length) &&
+        <p className="project-conversation__status" role="status">Echo 和专家无法读取群附件。如需分析文件，请添加项目资料。</p>}
+      {visibilityLabel && <p className="project-conversation__visibility">{sharedProjectId && <Users size={12} aria-hidden="true" />}{visibilityLabel}</p>}
     </div>
   </section>;
 }

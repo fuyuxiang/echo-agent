@@ -258,9 +258,9 @@ describe("ProjectsPanel 项目操作菜单", () => {
     }
   });
 
-  it.each(["details", "workbench"])("saves the shared model and scope through the %s entry", async entry => {
+  it.each(["group", "workbench"])("saves the shared model and scope through the %s entry", async entry => {
     login();
-    const projectSettings: ProjectConversationSettings = {
+    let projectSettings: ProjectConversationSettings = {
       modelId: null, activeModelId: "default", modelOptions: [{ id: "default", label: "组织默认模型" }, { id: "review", label: "核验模型" }],
       scopeIds: [], scopeOptions: [{ id: "standards", name: "组织验收标准" }], revision: 1, canManage: true,
     };
@@ -270,7 +270,10 @@ describe("ProjectsPanel 项目操作菜单", () => {
       if (action === "snapshot") return shared;
       if (action === "conversation") return { messages: [], experts: [] };
       if (action === "conversationSettings") return projectSettings;
-      if (action === "updateConversationSettings") return { ...projectSettings, activeModelId: "review", modelId: "review", scopeIds: ["standards"], revision: 2 };
+      if (action === "updateConversationSettings") {
+        projectSettings = { ...projectSettings, activeModelId: "review", modelId: "review", scopeIds: ["standards"], revision: 2 };
+        return projectSettings;
+      }
       throw new Error(`Unexpected action ${action}`);
     });
     const user = userEvent.setup();
@@ -283,28 +286,35 @@ describe("ProjectsPanel 项目操作菜单", () => {
       await waitFor(() => expect(settings).toBeEnabled());
       await user.click(settings);
       await user.click(screen.getByText("高级选项"));
+      await user.click(await screen.findByRole("button", { name: "共享对话设置" }));
     } else {
       await user.click(await screen.findByRole("button", { name: "项目群" }));
-      await user.click(await screen.findByRole("button", { name: "项目成员" }));
+      await user.click(await screen.findByRole("button", { name: "群设置" }));
     }
-    const container = await screen.findByRole(entry === "workbench" ? "dialog" : "complementary", { name: entry === "workbench" ? "项目设置" : "项目详情" });
-    await user.click(await within(container).findByRole("button", { name: "共享对话设置" }));
-    const dialog = await screen.findByRole("dialog", { name: "共享对话设置" });
+    const dialog = await screen.findByRole("dialog", { name: entry === "workbench" ? "共享对话设置" : "群设置" });
     const model = await within(dialog).findByRole("combobox", { name: "共享对话模型" });
     expect(within(dialog).getByRole("checkbox", { name: /项目文档/ })).toBeChecked();
     await user.click(model);
     const menu = await screen.findByRole("listbox", { name: "共享对话模型" });
     await user.click(within(menu).getByRole("option", { name: "核验模型" }));
     await user.click(within(dialog).getByRole("checkbox", { name: "组织验收标准" }));
-    await user.click(within(dialog).getByRole("button", { name: "保存共享设置" }));
+    if (entry === "group") {
+      await user.click(within(dialog).getByRole("button", { name: /项目成员/ }));
+      await user.click(await screen.findByRole("button", { name: "继续编辑" }));
+      expect(model).toHaveValue("review");
+    }
+    await user.click(within(dialog).getByRole("button", { name: entry === "workbench" ? "保存共享设置" : "保存" }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     expect(teamProjectRequest).toHaveBeenCalledWith("updateConversationSettings", shared.id, { expectedRevision: 1, modelId: "review", scopeIds: ["standards"] }, undefined, expect.anything());
     if (entry === "workbench") {
       await user.click(screen.getByRole("button", { name: "关闭项目设置" }));
       await user.click(screen.getByRole("button", { name: "项目群" }));
-      await user.click(await screen.findByRole("button", { name: "项目成员" }));
     }
-    expect(screen.getByText("模型 · 核验模型")).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "项目消息" })).toBeVisible();
+    await user.click(await screen.findByRole("button", { name: "群设置" }));
+    const saved = await screen.findByRole("dialog", { name: "群设置" });
+    expect(await within(saved).findByRole("combobox", { name: "共享对话模型" })).toHaveValue("review");
+    expect(within(saved).getByRole("checkbox", { name: "组织验收标准" })).toBeChecked();
   });
 
   it("项目页头菜单通过 body portal 渲染，不受页面堆叠上下文限制", async () => {

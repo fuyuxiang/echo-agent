@@ -16,7 +16,7 @@ vi.mock("@/components/TitleBar", () => ({ TitleBar: () => null }));
 vi.mock("@/components/HomePage", () => ({HomePage: () => <div>首页</div>}));
 vi.mock("@/components/PlaceholderPage", () => ({PlaceholderPage: (props: ComponentProps<typeof import("@/components/PlaceholderPage").PlaceholderPage>) =>
   <ProjectsPanel cwd="/workspace" models={[{ id: "model-a", label: "Model A" }]} defaultModelId="model-a"
-    onNavigate={props.onProjectNavigate} onStartProjectConversation={props.onStartProjectConversation}
+    onNavigate={props.onProjectNavigate} onStartProjectConversation={props.onStartProjectConversation} onStartTeamWork={props.onStartTeamWork}
     onViewChange={props.onProjectViewChange} onShowProjectList={props.onShowProjectList}
     onOpenSession={props.onOpenSession} onOpenProjectWorkItemSession={props.onOpenProjectWorkItemSession}
     onToast={props.onToast} />}));
@@ -34,6 +34,8 @@ vi.mock("@/components/Sidebar", () => ({Sidebar: (props: ComponentProps<typeof i
       打开任务详情 {task.title}
     </button>))}
   <button onClick={() => props.onSelect("work-session", "/workspace")}>从侧栏打开项目会话</button>
+  <button onClick={() => props.onSelect("second-session", "/workspace")}>同项目第二个任务</button>
+  <button onClick={() => props.onSelect("other-session", "/workspace")}>打开 B 的任务</button>
   <button onClick={props.onOpenAssistant}>打开我的助理</button>
   <button onClick={() => props.onNavigate?.("项目")}>查看项目</button>
   <button onClick={() => props.onNewSession()}>返回首页</button>
@@ -59,6 +61,7 @@ vi.mock("@/components/ChatView", async () => {
       files={[{id:"artifact", path:"/workspace/output-test/report.md", title:"report.md", toolCallId:"write",
         kind:"file", status:"completed", verifiedOutput:true, producedAt:100}]}
       onSaveProject={props.onSaveProjectArtifact} shareInProjectGroup={props.projectGroup?.canShare} />}
+    {props.projectGroup && <button aria-expanded={!!props.projectGroup.panel} onClick={props.projectGroup.onToggle}>项目群</button>}
     {props.projectGroup?.panel?.(false)}
   </> };
 });
@@ -128,6 +131,117 @@ async function sendProjectDraft() {
   await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
 }
+
+async function startGroupNavigation() {
+  await start();
+  const original = useProjectsStore.getState().projects[0];
+  const project = { ...original, sharedProjects: { account: "shared", other: "shared" } };
+  const snapshot = { id: "shared", name: project.name, role: "admin", scopeId: "scope", ownerId: "a",
+    revision: 1, updatedAt: 100, goal: "", members: [], assets: [], decisions: [], events: [], runs: [] };
+  const task = { id: "team-task", title: "执行项目任务", description: "执行项目任务", revision: 1, status: "pending" };
+  const previousInvoke = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "org_project_request" && args && "action" in args) {
+      switch (args.action) {
+        case "list": return [snapshot];
+        case "snapshot": case "claimTask": return { ...snapshot, tasks: [task] };
+        case "createTask": return { id: task.id };
+        case "capabilities": return { version: 3, taskIdentity: true, projectConversation: true };
+        case "conversation": return { messages: [], experts: [] };
+      }
+    }
+    if (command === "project_conversation_snapshot") return { messages: [], experts: [] };
+    return previousInvoke(command, args);
+  });
+  const conversation = (sessionId: string) => ({ sessionId, title: sessionId, createdAt: original.createdAt });
+  act(() => {
+    useOrgSessionStore.getState().setSession({ loggedIn: true, accountId: "account", accountGeneration: 1 });
+    useProjectsStore.setState({ projects: [
+      { ...project, conversations: [conversation("work-session"), conversation("second-session")] },
+      { ...original, id: "project-b", name: "项目 B", sharedProjects: { account: "shared-b" }, conversations: [conversation("other-session")] },
+    ] });
+    for (const sessionId of ["work-session", "second-session", "other-session"]) {
+      useSessionsStore.getState().upsert({ sessionId, cwd: "/workspace", currentModelId: "model-a", updatedAt: original.createdAt });
+    }
+  });
+}
+
+const clickNavigation = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const groupMessage = () => screen.findByRole("textbox", { name: "项目消息" });
+async function expectSelected(id: string) {
+  await waitFor(() => expect(useSessionsStore.getState().currentSessionId).toBe(id));
+  await screen.findByTestId("session-cwd");
+}
+
+it("切换任务仅在同项目、同组织下保留已开启的项目群和草稿", async () => {
+  await startGroupNavigation();
+  clickNavigation("从侧栏打开项目会话");
+  await expectSelected("work-session");
+  clickNavigation("项目群");
+  const input = await groupMessage();
+  fireEvent.change(input, { target: { value: "等反馈" } });
+  clickNavigation("同项目第二个任务");
+  await expectSelected("second-session");
+  expect(screen.getByRole("textbox", { name: "项目消息" })).toBe(input);
+  expect(input).toHaveValue("等反馈");
+  clickNavigation("打开 B 的任务");
+  await expectSelected("other-session");
+  expect(screen.getByRole("button", { name: "项目群" })).toHaveAttribute("aria-expanded", "false");
+  clickNavigation("从侧栏打开项目会话");
+  await expectSelected("work-session");
+  expect(screen.getByRole("button", { name: "项目群" })).toHaveAttribute("aria-expanded", "false");
+  clickNavigation("项目群");
+  expect(await groupMessage()).toHaveValue("等反馈");
+  act(() => useOrgSessionStore.getState().setSession({ loggedIn: true, accountId: "other", accountGeneration: 1 }));
+  expect(screen.getByRole("button", { name: "项目群" })).toHaveAttribute("aria-expanded", "false");
+});
+
+it.each(["个人", "团队"])("新建任务时保留同项目群，%s任务打开后仍可继续编辑群草稿", async kind => {
+  await startGroupNavigation();
+  clickNavigation("从侧栏打开项目会话");
+  await expectSelected("work-session");
+  clickNavigation("项目群");
+  fireEvent.change(await groupMessage(), { target: { value: "群草稿" } });
+  clickNavigation("新建项目对话");
+  expect(await screen.findByRole("textbox", { name: "输入问题或任务" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "项目群" })).toHaveAttribute("aria-expanded", "true");
+  if (kind === "团队") {
+    clickNavigation("Project 更多操作");
+    fireEvent.click(await screen.findByRole("menuitem", { name: "发起团队任务" }));
+  }
+  await sendProjectDraft();
+  await expectSelected("new-session");
+  expect(await groupMessage()).toHaveValue("群草稿");
+});
+
+it("新建任务时手动关闭项目群，任务就绪后不再自动打开", async () => {
+  await startGroupNavigation();
+  clickNavigation("新建项目对话");
+  fireEvent.click(await screen.findByRole("button", { name: "项目群" }));
+  await groupMessage();
+  let finish!: (id: string) => void;
+  vi.mocked(client.agentNewSession).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await sendProjectDraft();
+  await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledOnce());
+  clickNavigation("关闭项目群");
+  await act(async () => finish("created-session"));
+  await expectSelected("created-session");
+  expect(screen.getByRole("button", { name: "项目群" })).toHaveAttribute("aria-expanded", "false");
+});
+
+it("本机讨论不会在进入项目任务时自动切成共享群", async () => {
+  await startGroupNavigation();
+  clickNavigation("新建项目对话");
+  await screen.findByRole("textbox", { name: "输入问题或任务" });
+  clickNavigation("项目群");
+  await groupMessage();
+  clickNavigation("Project 更多操作");
+  fireEvent.click(screen.getByRole("menuitem", { name: "本机讨论" }));
+  await screen.findByRole("button", { name: "关闭本机讨论" });
+  clickNavigation("从侧栏打开项目会话");
+  await expectSelected("work-session");
+  expect(screen.getByRole("button", { name: "项目群" })).toHaveAttribute("aria-expanded", "false");
+});
 
 it("保存任务成果到项目，明确共享后将版本化资料加入群草稿", async () => {
   await start();

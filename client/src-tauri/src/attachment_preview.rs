@@ -12,6 +12,7 @@ use base64::Engine as _;
 use tauri::State;
 
 const MAX_SOURCE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_PROJECT_CHAT_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_THUMB_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_IMAGE_DIMENSION: u32 = 20_000;
 const MAX_DECODE_ALLOC: u64 = 160 * 1024 * 1024;
@@ -141,26 +142,35 @@ fn preview_data_sync(source: &Path) -> Result<String, String> {
     } else {
         MAX_SOURCE_BYTES
     };
+    read_attachment_base64(source, limit)
+}
+
+fn read_attachment_base64(source: &Path, limit: u64) -> Result<String, String> {
     let bytes = crate::shell_fs::read_regular_file_bounded(source, limit)?;
     if supported_extension(source) {
-        // Inspect headers before handing an original to the WebView. A tiny
-        // compressed source must not expand into an unbounded browser bitmap.
-        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(|_| "无法识别图片格式".to_string())?;
-        let (width, height) = reader
-            .into_dimensions()
-            .map_err(|_| "无法读取图片，文件可能已损坏".to_string())?;
-        if width == 0
-            || height == 0
-            || width > MAX_IMAGE_DIMENSION
-            || height > MAX_IMAGE_DIMENSION
-            || u64::from(width) * u64::from(height) * 4 > MAX_DECODE_ALLOC
-        {
-            return Err("图片尺寸过大，请用系统应用查看原图".into());
-        }
+        validate_image_preview(&bytes)?;
     }
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+pub(crate) fn validate_image_preview(bytes: &[u8]) -> Result<(), String> {
+    // Inspect headers before handing an original to the WebView. A tiny
+    // compressed source must not expand into an unbounded browser bitmap.
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| "无法识别图片格式".to_string())?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|_| "无法读取图片，文件可能已损坏".to_string())?;
+    if width == 0
+        || height == 0
+        || width > MAX_IMAGE_DIMENSION
+        || height > MAX_IMAGE_DIMENSION
+        || u64::from(width) * u64::from(height) * 4 > MAX_DECODE_ALLOC
+    {
+        return Err("图片尺寸过大，请用系统应用查看原图".into());
+    }
+    Ok(())
 }
 
 /// Full originals are loaded only by an explicit preview gesture. Use the
@@ -177,9 +187,100 @@ pub async fn attachment_preview_data(
         .map_err(|error| format!("附件预览任务失败：{error}"))?
 }
 
+/// Native drops have a separate upload budget from generic binary previews.
+#[tauri::command]
+pub async fn project_chat_file_data(
+    access: State<'_, crate::shell_fs::FilesystemAccess>,
+    path: String,
+) -> Result<String, String> {
+    project_chat_file_data_authorized(&access, Path::new(&path)).await
+}
+
+async fn project_chat_file_data_authorized(
+    access: &crate::shell_fs::FilesystemAccess,
+    path: &Path,
+) -> Result<String, String> {
+    let source = access.require_authorized_file(path)?;
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase);
+    if !supported_extension(&source)
+        && !matches!(
+            extension.as_deref(),
+            Some("txt" | "md" | "csv" | "pdf" | "docx" | "pptx" | "xlsx")
+        )
+    {
+        return Err("不支持该群附件类型".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        read_attachment_base64(&source, MAX_PROJECT_CHAT_FILE_BYTES)
+    })
+    .await
+    .map_err(|error| format!("群附件读取任务失败：{error}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn project_chat_preserves_granted_text_up_to_five_mib() {
+        let temp = tempfile::tempdir().unwrap();
+        let access = crate::shell_fs::FilesystemAccess::default();
+        let path = temp.path().join("data.CSV");
+        let bytes = vec![b'a'; 5 * 1024 * 1024];
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(project_chat_file_data_authorized(&access, &path)
+            .await
+            .is_err());
+        access.authorize_file(&path).unwrap();
+        let encoded = project_chat_file_data_authorized(&access, &path)
+            .await
+            .unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+            bytes
+        );
+        assert!(preview_data_sync(&path).is_err());
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(bytes.len() as u64 + 1)
+            .unwrap();
+        assert!(project_chat_file_data_authorized(&access, &path)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn project_chat_checks_upload_formats_and_image_headers() {
+        let temp = tempfile::tempdir().unwrap();
+        let access = crate::shell_fs::FilesystemAccess::default();
+        for extension in [
+            "md", "txt", "pdf", "docx", "pptx", "xlsx", "xls", "exe", "png",
+        ] {
+            let path = temp.path().join(format!("sample.{extension}"));
+            std::fs::write(&path, b"not an image").unwrap();
+            access.authorize_file(&path).unwrap();
+            let result = project_chat_file_data_authorized(&access, &path).await;
+            assert_eq!(
+                result.is_ok(),
+                !matches!(extension, "xls" | "exe" | "png"),
+                "{extension}"
+            );
+        }
+        let path = temp.path().join("image.PNG");
+        image::RgbaImage::new(2, 2).save(&path).unwrap();
+        access.authorize_file(&path).unwrap();
+        assert_eq!(
+            project_chat_file_data_authorized(&access, &path)
+                .await
+                .unwrap(),
+            preview_data_sync(&path).unwrap()
+        );
+    }
 
     #[test]
     fn original_preview_preserves_image_bytes_above_one_megabyte() {

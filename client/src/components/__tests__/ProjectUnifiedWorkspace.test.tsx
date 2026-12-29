@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { ProjectDetailView } from "../ProjectDetailView";
 import * as projectFiles from "@/lib/project-files";
 import * as orgClient from "@/lib/org-client";
@@ -106,6 +107,67 @@ it.each(["existing message", "composer"])("starts one Echo task from the project
    expect(await screen.findByRole("button", {name:"任务 · 复核项目报价"})).toBeVisible();
  } finally { download.mockRestore(); }
 });
+it.each(["项目首页", "任务会话"])("%s的成员与群设置弹窗保留群消息、阅读位置和草稿", async entry => {
+  const user = userEvent.setup();
+  const members = [
+    { userId: "a", username: "owner", displayName: "宋航", role: "admin" as const, status: "active" },
+    { userId: "lin", username: "lin", displayName: "林夏", role: "collaborator" as const, status: "active" },
+    { userId: "hidden", username: "closed", displayName: "已离开", role: "viewer" as const, status: "disabled" },
+  ];
+  api.caps.mockResolvedValue({ version: 3, projectConversation: true, projectUnread: true });
+  api.request.mockImplementation(async action => {
+    if (action === "list") return [snapshot];
+    if (action === "snapshot") return { ...snapshot, members };
+    if (action === "conversation") return { messages: [{ id: "m", text: "正在讨论", sequence: 1, createdAt: 100,
+      author: { id: "lin", name: "林夏", kind: "human" } }], experts: [], lastReadSequence: 0 };
+    if (action === "readConversation") return { lastReadSequence: 1, unreadCount: 0 };
+    throw new Error("Unexpected action " + action);
+  });
+  const embedded = entry === "任务会话" ? vi.fn() : undefined;
+  render(<ProjectDetailView project={project} onBack={vi.fn()} models={models} picker={picker} onCloseEmbeddedGroup={embedded} />);
+  if (!embedded) await user.click(screen.getByRole("button", { name: "项目群" }));
+  const input = await screen.findByRole("textbox", { name: "项目消息" });
+  await screen.findByText("正在讨论");
+  await user.type(input, "我的草稿");
+  const history = screen.getByRole("region", { name: "项目消息记录" });
+  history.scrollTop = 23;
+  const trigger = screen.getByRole("button", { name: "项目成员" });
+  await user.click(trigger);
+  const membersDialog = screen.getByRole("dialog", { name: "项目成员" });
+  expect(within(membersDialog).getByText("2 人")).toBeVisible();
+  expect(within(membersDialog).getByText("项目负责人")).toBeVisible();
+  expect(within(membersDialog).queryByText("已离开")).toBeNull();
+  expect(input).toBeVisible();
+  const search = within(membersDialog).getByRole("searchbox", { name: "搜索成员" });
+  expect(search).toHaveFocus();
+  await user.type(search, "lin");
+  expect(within(membersDialog).getByText("林夏")).toBeVisible();
+  expect(within(membersDialog).queryByText("宋航")).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(trigger).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "群设置" }));
+  const settings = screen.getByRole("dialog", { name: "群设置" });
+  expect(within(settings).getByRole("button", { name: /AI 专家/ })).toBeVisible();
+  expect(api.request.mock.calls.some(([action]) => action === "conversationSettings")).toBe(false);
+  Object.defineProperty(history, "clientHeight", { value: 200 });
+  Object.defineProperty(history, "scrollHeight", { value: 223 });
+  fireEvent.scroll(history);
+  const read = () => api.request.mock.calls.some(([action]) => action === "readConversation");
+  expect(read()).toBe(false);
+  await user.click(within(settings).getByRole("button", { name: /项目成员/ }));
+  const reopened = screen.getByRole("dialog", { name: "项目成员" });
+  await user.click(within(reopened).getByRole("button", { name: /林夏/ }));
+  await user.click(screen.getByRole("button", { name: "@林夏" }));
+  expect(screen.queryByRole("dialog", { name: "群设置" })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "项目消息" })).toBe(input);
+  expect(input).toHaveValue("我的草稿 @林夏 ");
+  expect(input).toHaveFocus();
+  expect(history.scrollTop).toBe(23);
+  fireEvent.scroll(history);
+  await waitFor(() => expect(read()).toBe(true));
+  if (embedded) expect(embedded).not.toHaveBeenCalled();
+});
+
 it("从成员详情直接分配任务，取消后可再次分配并返回该成员", async () => {
   const member = { userId: "lin", username: "lin", displayName: "林夏", role: "collaborator" as const, status: "active" };
   const tasks: TeamProjectSnapshot["tasks"] = [];

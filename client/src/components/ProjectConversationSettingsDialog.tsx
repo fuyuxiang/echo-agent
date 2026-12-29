@@ -1,21 +1,20 @@
 import { InlineButton } from "@/components/Button";
 import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Box, ChevronRight, Users, X } from "lucide-react";
 import { captureTeamProjectOperation, projectCollaborationError, teamProjectRequest, type ProjectConversationSettings } from "@/lib/team-project-client";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { useUnsavedClose } from "@/lib/use-unsaved-close";
 import { Select } from "./Select";
 
-export function projectConversationModelLabel(settings?: ProjectConversationSettings) {
-  if (!settings) return "组织模型";
+function projectConversationModelLabel(settings: ProjectConversationSettings) {
   if (!settings.activeModelId) return "模型暂不可用";
   return settings.modelOptions.find(option => option.id === settings.activeModelId)?.label ?? settings.activeModelId;
 }
 
-export function ProjectConversationSettingsDialog({ projectId, scope, onSettings, onClose }: {
+export function ProjectConversationSettingsDialog({ projectId, scope, group, onClose }: {
   projectId: string;
   scope: string;
-  onSettings: (settings: ProjectConversationSettings) => void;
+  group?: { enabled: boolean; memberCount: number; expertCount: number; onOpen: (view: "members" | "experts", dirty: boolean) => void };
   onClose: () => void;
 }) {
   const [original, setOriginal] = useState<ProjectConversationSettings>();
@@ -25,16 +24,17 @@ export function ProjectConversationSettingsDialog({ projectId, scope, onSettings
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
-  const onSettingsRef = useRef(onSettings);
-  onSettingsRef.current = onSettings;
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const modelChanged = !!original && model !== (original.modelId ?? "");
   const scopesChanged = !!original && (scopeIds.length !== original.scopeIds.length || scopeIds.some(id => !original.scopeIds.includes(id)));
   const dirty = modelChanged || scopesChanged;
   const { requestClose, closeDialog } = useUnsavedClose({ dirty, busy, onClose, scopeKey: scope });
   const focus = useModalFocus<HTMLDivElement>(true, requestClose);
+  const enabled = group?.enabled ?? true;
+  const title = group ? "群设置" : "共享对话设置";
 
   useEffect(() => {
+    if (!enabled) return;
     let current = true;
     const identity = captureTeamProjectOperation();
     setError("");
@@ -46,10 +46,9 @@ export function ProjectConversationSettingsDialog({ projectId, scope, onSettings
       setOriginal(value);
       setModel(value.modelId ?? "");
       setScopeIds(value.scopeIds);
-      onSettingsRef.current(value);
     })().catch(error => { if (current) setError(projectCollaborationError(error)); });
     return () => { current = false; };
-  }, [loadAttempt, projectId]);
+  }, [enabled, loadAttempt, projectId]);
 
   const save = async () => {
     if (!original?.canManage || !dirty || busy) return;
@@ -57,13 +56,13 @@ export function ProjectConversationSettingsDialog({ projectId, scope, onSettings
     setBusy(true);
     setError("");
     try {
-      const result = await teamProjectRequest<ProjectConversationSettings>("updateConversationSettings", projectId, {
+      await teamProjectRequest<ProjectConversationSettings>("updateConversationSettings", projectId, {
         expectedRevision: original.revision,
         ...(modelChanged ? { modelId: model || null } : {}),
         ...(scopesChanged ? { scopeIds } : {}),
       }, undefined, identity);
       identity.assertCurrent();
-      if (alive.current) { onSettingsRef.current(result); onClose(); }
+      if (alive.current) onClose();
     } catch (error) {
       if (alive.current) setError(projectCollaborationError(error));
     } finally { if (alive.current) setBusy(false); }
@@ -72,28 +71,40 @@ export function ProjectConversationSettingsDialog({ projectId, scope, onSettings
   const toggleScope = (id: string) => setScopeIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
   const unavailable = scopeIds.filter(id => !original?.scopeOptions.some(option => option.id === id));
   return <><div className="modal-overlay" onClick={requestClose}>
-    <div ref={focus} className="create-colleague-dialog project-settings-dialog" role="dialog" aria-modal="true" aria-label="共享对话设置" tabIndex={-1} onClick={event => event.stopPropagation()}>
-      <div className="create-colleague-header"><h3>共享对话设置</h3><InlineButton type="button" className="create-colleague-close" aria-label="关闭共享对话设置" onClick={requestClose}><X size={18} /></InlineButton></div>
+    <div ref={focus} className={`create-colleague-dialog project-settings-dialog${group ? " project-group-dialog project-group-settings" : ""}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onClick={event => event.stopPropagation()}>
+      <div className="create-colleague-header"><h3>{title}</h3><InlineButton type="button" className="create-colleague-close" aria-label={`关闭${title}`} title="关闭" onClick={requestClose}><X size={18} /></InlineButton></div>
       <div className="create-colleague-body project-settings-fields">
-        {!original && !error && <p role="status">正在读取模型和知识范围…</p>}
-        {original && <>
-          <label className="project-settings-field">共享对话模型
+        {group && <>
+          <section className="project-group-options"><h4>群聊</h4>
+            <InlineButton type="button" disabled={busy} onClick={() => group.onOpen("members", dirty)}>
+              <Users size={17} aria-hidden="true" />项目成员<small>{group.memberCount} 人</small><ChevronRight size={15} aria-hidden="true" />
+            </InlineButton>
+            <InlineButton type="button" disabled={busy} onClick={() => group.onOpen("experts", dirty)}>
+              <Box size={17} aria-hidden="true" />AI 专家<small><img src="/app-icon.png" alt="" />Echo{group.expertCount > 0 && ` + ${group.expertCount}`}</small><ChevronRight size={15} aria-hidden="true" />
+            </InlineButton>
+          </section>
+          <h4>共享对话</h4>
+        </>}
+        {!enabled && <p className="project-workspace-hint" role="status">组织服务暂不支持配置共享对话模型和知识范围。</p>}
+        {enabled && !original && !error && <p role="status">正在读取模型和知识范围…</p>}
+        {enabled && original && <>
+          <label className="project-settings-field">{group ? "对话模型" : "共享对话模型"}
             <Select aria-label="共享对话模型" value={model} disabled={busy || !original.canManage} onChange={event => setModel(event.target.value)}>
               <option value="">跟随组织默认</option>
               {original.modelId && !original.modelOptions.some(option => option.id === original.modelId) && <option value={original.modelId} disabled>原选模型暂不可用</option>}
               {original.modelOptions.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
             </Select>
-            <small>Echo、项目专家和组织端项目问答使用此模型。当前使用 {projectConversationModelLabel(original)}。</small>
+            <small>{group ? "Echo 和项目专家在群里回复时会使用这个模型。" : `Echo、项目专家和组织端项目问答使用此模型。当前使用 ${projectConversationModelLabel(original)}。`}</small>
           </label>
           {!original.modelOptions.length && <p role="status" className="project-workspace-hint">请联系组织管理员配置并开放共享对话模型。</p>}
           <fieldset className="project-conversation-knowledge" disabled={busy || !original.canManage}>
-            <legend>可用于共享回答的知识</legend>
+            <legend>{group ? "可用知识" : "可用于共享回答的知识"}</legend>
             <label><input type="checkbox" checked disabled readOnly /> 项目文档 <small>始终包含</small></label>
             {original.scopeOptions.filter(option => original.canManage || scopeIds.includes(option.id)).map(option => <label key={option.id}>
               <input type="checkbox" checked={scopeIds.includes(option.id)} onChange={() => toggleScope(option.id)} /> {option.name}
             </label>)}
             {unavailable.map((id, index) => <InlineButton type="button" key={id} className="pd-btn pd-btn--ghost pd-btn--small" onClick={() => toggleScope(id)}>{`移除不可用范围${unavailable.length > 1 ? ` ${index + 1}` : ""}`}</InlineButton>)}
-            <p className="project-workspace-hint">可以补充所有项目成员均有权阅读的组织知识；成员和资料权限变化后，服务会重新检查来源。</p>
+            {!group && <p className="project-workspace-hint">可以补充所有项目成员均有权阅读的组织知识；成员和资料权限变化后，服务会重新检查来源。</p>}
           </fieldset>
           {!original.canManage && <p className="project-workspace-hint">只有项目管理员可以修改共享对话设置。</p>}
         </>}
@@ -101,7 +112,7 @@ export function ProjectConversationSettingsDialog({ projectId, scope, onSettings
       </div>
       <div className="create-colleague-footer">
         <InlineButton type="button" className="pd-btn" onClick={requestClose} disabled={busy}>{original?.canManage ? "取消" : "关闭"}</InlineButton>
-        {original?.canManage && <InlineButton type="button" className="pd-btn pd-btn--primary" onClick={() => void save()} disabled={busy || !dirty}>{busy ? "保存中…" : "保存共享设置"}</InlineButton>}
+        {enabled && original?.canManage && <InlineButton type="button" className="pd-btn pd-btn--primary" onClick={() => void save()} disabled={busy || !dirty}>{busy ? "保存中…" : group ? "保存" : "保存共享设置"}</InlineButton>}
       </div>
     </div>
   </div>{closeDialog}</>;

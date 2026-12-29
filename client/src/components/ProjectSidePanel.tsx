@@ -7,6 +7,7 @@ import type { ProjectResource } from "./ProjectResourcePreview";
 
 export type ProjectPanel =
   | { type: "overview" | "activity" | "progress" | "materials" }
+  | { type: "group"; view: "members" | "experts" | "settings"; personId?: string }
   | { type: "person"; id: string }
   | { type: "task"; id: string }
   | { type: "resource"; value: ProjectResource; localDiscussion?: boolean; organization?: TeamProjectOperation };
@@ -25,10 +26,10 @@ export function useProjectDrawer(root: RefObject<HTMLDivElement>) {
 }
 
 /** Docked context stays keyboard-accessible alongside the conversation. Only the drawer traps focus. */
-export function ProjectSidePanel({ title, drawer, children, onClose, onBack, autoFocus, headerActions, hidden, className = "" }: {
+export function ProjectSidePanel({ title, titleSuffix, drawer, children, onClose, onBack, autoFocus, headerActions, hidden, className = "" }: {
   title: string; drawer: boolean; children: ReactNode; onClose: () => void;
   onBack?: () => void; autoFocus: boolean;
-  headerActions?: ReactNode; hidden?: boolean; className?: string;
+  headerActions?: ReactNode; titleSuffix?: ReactNode; hidden?: boolean; className?: string;
 }) {
   const ref = useModalFocus<HTMLElement>(drawer && !hidden, onClose, undefined, undefined, target =>
     target instanceof HTMLTextAreaElement && target.matches('.project-conversation textarea[aria-activedescendant]'));
@@ -52,7 +53,7 @@ export function ProjectSidePanel({ title, drawer, children, onClose, onBack, aut
     }}>
     <header className="project-panel-bar">
       {onBack && <InlineButton type="button" className="pd-btn pd-btn--ghost" aria-label="返回上一级" onClick={onBack}><ArrowLeft size={16} /></InlineButton>}
-      <h2>{title === "项目上下文" ? "项目详情" : title}</h2>
+      <h2>{title === "项目上下文" ? "项目详情" : title}{titleSuffix}</h2>
       {headerActions}
       <InlineButton type="button" className="pd-btn pd-btn--ghost project-panel-close" data-modal-initial-focus aria-label={title === "项目上下文" ? "收起项目上下文" : `关闭${title}`} onClick={onClose}><X size={17} /></InlineButton>
     </header>

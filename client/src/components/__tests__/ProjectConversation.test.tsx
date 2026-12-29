@@ -513,3 +513,21 @@ it("links a task through an explicit reply, then removes the secondary link when
   view.rerender(<Conversation {...props} messages={[origin, { ...link, retracted: true }]} />);
   expect(screen.queryByText("打开任务 t1")).toBeNull();
 });
+
+it("选择提及后保留用户新选区，替换草稿时不重复插入名字", () => {
+  render(<Conversation />);
+  const input = screen.getByRole("textbox", { name: "项目消息" }) as HTMLTextAreaElement;
+  act(() => input.focus());
+  fireEvent.change(input, { target: { value: "@Ec" } });
+  const callbacks: FrameRequestCallback[] = [];
+  const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => callbacks.push(callback));
+  try {
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toHaveValue("@Echo ");
+    input.select();
+    act(() => callbacks.forEach(callback => callback(0)));
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
+  } finally {
+    frame.mockRestore();
+  }
+});

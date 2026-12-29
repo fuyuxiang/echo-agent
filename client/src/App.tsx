@@ -1621,7 +1621,21 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const projectAccount = useOrgSessionStore(state => state.session?.loggedIn ? projectSharingAccount(state.session) : undefined);
   const groupProjectId = currentProject && projectAccount ? sharedProjectId(currentProject, projectAccount) : undefined;
   const organizationRevision = useOrgSessionStore(state => state.boundaryRevision);
-  const taskGroupScope = groupProjectId ? JSON.stringify([currentProject?.id, groupProjectId, organizationRevision]) : undefined;
+  const groupScope = (projectId?: string, sharedId?: string) => projectId && sharedId && projectAccount
+    ? JSON.stringify([projectId, projectAccount, sharedId, organizationRevision]) : undefined;
+  const taskGroupScope = groupScope(currentProject?.id, groupProjectId);
+  // A user can close the group while a task is loading or being created.
+  const visibleGroup = useRef<string>();
+  useLayoutEffect(() => {
+    visibleGroup.current = placeholderView === "项目" ? groupScope(projectView?.projectId, projectView?.visibleGroupId)
+      : !placeholderView && taskProjectGroup === taskGroupScope ? taskGroupScope : undefined;
+  });
+  const retainedProjectGroup = (projectId?: string) => {
+    if (!visibleGroup.current || !projectAccount || !projectId) return undefined;
+    const project = useProjectsStore.getState().projects.find(item => item.id === projectId);
+    const target = project && groupScope(projectId, sharedProjectId(project, projectAccount));
+    return target === visibleGroup.current ? target : undefined;
+  };
   const groupProject = useSharedProjectSummary(groupProjectId);
   const closeTaskProjectGroup = useCallback(() => setTaskProjectGroup(undefined), []);
   useLayoutEffect(() => {
@@ -1962,7 +1976,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   };
   const handleOpenProjects = () => navigate("项目", showProjectList);
   const handleOpenProject = (projectId: string, focusDraft = false, tab: ProjectTab = "overview") => {
-    navigate("项目", () => useProjectsStore.getState().setActiveProjectId(projectId, focusDraft, tab));
+    const nextTab = focusDraft && retainedProjectGroup(projectId) ? "conversation" : tab;
+    navigate("项目", () => useProjectsStore.getState().setActiveProjectId(projectId, focusDraft, nextTab));
   };
 
   const ensureQuotaAllowsSend = (): boolean => {
@@ -3024,13 +3039,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       // Search owns dismissal so it can show the load error and retry.
       if (intent?.kind !== "search") setSearchOpen(false);
     }
-    if (intent?.kind === "project-work-item") {
-      if (project && account && projectView?.projectId === project.id && projectView.tab === "conversation") {
-        const id = sharedProjectId(project, account);
-        if (id) setTaskProjectGroup(JSON.stringify([project.id, id, useOrgSessionStore.getState().boundaryRevision]));
-      }
-    } else if (!isSubagentNavigation && !refreshingFocusedSession) {
-      closeTaskProjectGroup();
+    if (!isSubagentNavigation && !refreshingFocusedSession) {
+      const sameOrigin = intent?.kind !== "project-work-item" || intent.projectId === project?.id;
+      setTaskProjectGroup(sameOrigin ? retainedProjectGroup(project?.id) : undefined);
     }
     if (intent?.kind === "subagent") {
       const point = { ...intent.source, childSessionId: sessionId };
@@ -3732,7 +3743,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
 
       // Open only if this creation still owns the navigation intent.
       if (selectionGenerationRef.current === creation.selection) {
-        closeTaskProjectGroup();
+        setTaskProjectGroup(retainedProjectGroup(projectId));
         setPlaceholderView(null);
         setCurrentModelId(modelId);
         sessionsStore.getState().setCurrent(sessionId);
@@ -3880,10 +3891,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       identity.assertCurrent();
       sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectAccount: account, currentModelId: actualModel, permissionMode, status: "working" });
       if (!capability?.autoGrant && selectionGenerationRef.current === selection) {
-        const groupScope = localProject && JSON.stringify([localProject.id, project.id, useOrgSessionStore.getState().boundaryRevision]);
-        if (groupScope && (taskProjectGroup === groupScope || projectView?.projectId === localProject.id && projectView.tab === "conversation")) {
-          setTaskProjectGroup(groupScope);
-        } else closeTaskProjectGroup();
+        setTaskProjectGroup(retainedProjectGroup(localProject?.id));
         sessionsStore.getState().setCurrent(sessionId); sessionStore.getState().setSession(sessionId); setCurrentModelId(actualModel); setPlaceholderView(null);
       }
       if (!beginAgentTurn({ sessionId, promptText: prompt, displayText: task.title, attachments, allowBackgroundSession: true })) throw new Error("执行未能发送，请重新打开执行后重试");

@@ -37,6 +37,42 @@ async function composerGeometry(page, mainSelector, footerSelector) {
     };
   }, main);
 }
+async function checkProjectGroupSplit(page, group, main, initialWidth, targetWidth) {
+  const handle = page.getByRole('separator', { name: '调整项目群宽度' });
+  const message = group.getByRole('textbox', { name: '项目消息' });
+  const draft = await message.inputValue();
+  const assertWidth = async width => {
+    const bounds = await group.boundingBox();
+    const grip = await handle.boundingBox();
+    assert.ok(Math.abs(bounds.width - width) <= 1, `Expected group width ${width}, got ${bounds.width}`);
+    assert.ok(Math.abs(grip.x + grip.width / 2 - bounds.x) <= 1, 'Handle follows the group edge');
+  };
+  await assertWidth(initialWidth);
+  const drag = async distance => {
+    const box = await handle.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + distance, y, { steps: 4 });
+  };
+  await message.focus();
+  await drag(initialWidth - targetWidth);
+  await page.mouse.up();
+  await assertWidth(targetWidth);
+  assert.equal(await message.evaluate(element => document.activeElement === element), true);
+  await drag(60);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await assertWidth(targetWidth);
+  await group.getByRole('button', { name: '展开项目群' }).click();
+  assert.equal(await main.isVisible(), false);
+  assert.equal(await handle.isVisible(), false);
+  await group.getByRole('button', { name: '还原项目群' }).click();
+  await assertWidth(targetWidth);
+  assert.equal(await main.isVisible(), true);
+  assert.equal(await message.inputValue(), draft);
+}
+
 try {
   browser = await (await reviewChromium()).launch({ headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) });
   for (const [width, height] of [[420, 900], [1440, 900], [1280, 720], [1366, 768], [1920, 1080], [1024, 680]]) for (const theme of ['light', 'dark']) {
@@ -376,6 +412,11 @@ try {
       await checkProjectComposer(page);
       await page.evaluate(() => document.fonts.ready);
       const projectComposer = await composerGeometry(page, '.project-workspace-main', '.project-home-composer');
+      await header(page).getByRole('button', { name: '项目群' }).click();
+      const homeGroup = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '项目群', exact: true });
+      await homeGroup.getByRole('textbox', { name: '项目消息' }).fill('首页群聊草稿');
+      if (width >= 880) await checkProjectGroupSplit(page, homeGroup, page.locator('.project-workspace-main'), 444, 566);
+      else assert.equal(await page.getByRole('separator', { name: '调整项目群宽度' }).count(), 0);
       await page.goto(`${review}&surface=project-task`);
       await page.locator('.chatview__footer .echo-composer--compact').waitFor();
       await page.evaluate(() => document.fonts.ready);
@@ -397,10 +438,8 @@ try {
       const groupBounds = await group.boundingBox();
       if (width >= 880) {
         assert.ok(task.x + task.width <= groupBounds.x + 1, 'Task and project group fit side by side');
-        await group.getByRole('button', {name:'展开项目群'}).click();
-        assert.equal(await page.locator('.chatview__main').isVisible(), false);
-        await group.getByRole('button', {name:'还原项目群'}).click();
-      }
+        await checkProjectGroupSplit(page, group, page.locator('.chatview__main'), 566, 480);
+      } else assert.equal(await page.getByRole('separator', { name: '调整项目群宽度' }).count(), 0);
       await group.getByRole('button', {name:'查看文档 核对资料.md 版本 1'}).click();
       await page.getByRole('dialog', {name:'预览：核对资料.md'}).getByText('核对资料原文').waitFor();
       await page.keyboard.press('Escape');

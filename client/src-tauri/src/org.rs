@@ -51,6 +51,8 @@ const MAX_SKILL_UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_LOCAL_JSON_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_JSON_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_JSON_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+// Only a conversation send can carry 5 MiB of base64-encoded local files.
+const MAX_CHAT_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SSE_EVENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SSE_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SERVER_URL_CHARS: usize = 2_048;
@@ -1662,12 +1664,24 @@ async fn authenticated_response_for_context(
     if path.len() > 8_192 || !path.starts_with('/') {
         return Err("organization request path is invalid or too long".into());
     }
+    let limit = if method == Method::POST
+        && path.starts_with("/api/v1/projects/")
+        && path.ends_with("/conversation")
+        && body.as_ref().is_some_and(|v| v["files"].is_array())
+    {
+        MAX_CHAT_REQUEST_BYTES
+    } else {
+        MAX_JSON_REQUEST_BYTES
+    };
     if body.as_ref().is_some_and(|value| {
         serde_json::to_vec(value)
-            .map(|bytes| bytes.len() > MAX_JSON_REQUEST_BYTES)
+            .map(|bytes| bytes.len() > limit)
             .unwrap_or(true)
     }) {
-        return Err("organization request body exceeds 4 MiB".into());
+        return Err(format!(
+            "organization request body exceeds {} MiB",
+            limit >> 20
+        ));
     }
     let mut original_context: Option<AccountContext> = None;
     for attempt in 0..2 {
@@ -2556,9 +2570,16 @@ pub async fn org_project_request(
     expected_generation: u64,
 ) -> Result<Value, String> {
     let context = project_operation_context(&state.inner, expected_generation).await?;
+    let limit = if action == "sendConversationMessage"
+        && body.as_ref().is_some_and(|v| v["files"].is_array())
+    {
+        MAX_CHAT_REQUEST_BYTES
+    } else {
+        64 * 1024
+    };
     if body
         .as_ref()
-        .is_some_and(|value| value.to_string().len() > 64 * 1024)
+        .is_some_and(|value| value.to_string().len() > limit)
     {
         return Err("项目请求过大".into());
     }

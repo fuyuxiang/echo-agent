@@ -28,7 +28,7 @@ try {
     };
     try {
       const loseReceipt = theme === 'dark';
-      await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/__ui-review?surface=assignment&linked=1&theme=' + theme + (loseReceipt ? '&loseReceipt' : ''), { timeout: 90000 });
+      await page.goto('http://127.0.0.1:' + server.httpServer.address().port + '/__ui-review?surface=assignment&linked=1&groupSettings&theme=' + theme + (loseReceipt ? '&loseReceipt' : ''), { timeout: 90000 });
       await page.evaluate(async () => {
         const { useProjectsStore } = await import('/src/stores/projects-store.ts');
         useProjectsStore.getState().setActiveProjectId('review-local-project', false, 'conversation');
@@ -37,18 +37,34 @@ try {
       await chat.getByText(/周五评审项目协作方案/).waitFor({ timeout: 15000 });
       await page.evaluate(() => document.fonts.ready);
       assert.equal(await page.getByRole('tablist', { name: '项目内容' }).count(), 0);
-      const panel = page.getByRole('complementary', { name: '项目详情' });
+      const panel = page.getByRole('dialog', { name: '项目成员', exact: true });
+      const settings = page.getByRole('dialog', { name: '群设置', exact: true });
+      const experts = page.getByRole('dialog', { name: 'AI 专家', exact: true });
+      const composer = chat.getByRole('textbox', { name: '项目消息', exact: true });
+      await composer.fill('保留群草稿');
+      await page.getByRole('button', { name: '群设置', exact: true }).click();
+      await settings.getByRole('checkbox', { name: '团队设计规范' }).waitFor();
+      await shot('group-settings');
+      await settings.getByRole('button', { name: /项目成员/ }).click();
+      await panel.getByRole('button', { name: /林夏/ }).waitFor();
+      assert.ok(await chat.isVisible());
+      await panel.getByRole('button', { name: '返回上一级' }).click();
+      await settings.getByRole('button', { name: '取消' }).click();
+      await page.getByRole('button', { name: '项目成员', exact: true }).click();
+      await panel.getByRole('button', { name: /林夏/ }).waitFor();
+      assert.ok(await chat.isVisible());
+      await shot('team-discussion');
       if (width === 1440) {
-        if (!(await panel.isVisible())) await page.getByRole('button', { name: '项目成员', exact: true }).click();
-        await panel.getByRole('button', { name: /林夏/ }).waitFor();
-        await shot('team-discussion');
         await panel.getByRole('button', { name: '邀请同事', exact: true }).click();
         const invite = page.getByRole('dialog', { name: '项目参与者' });
         await invite.getByRole('searchbox').fill('李明');
         await invite.getByRole('button', { name: /李明/ }).waitFor();
         await shot('invite');
         await invite.getByRole('button', { name: '关闭参与者' }).click();
-        await panel.getByRole('button', { name: '添加专家' }).click();
+        await panel.getByRole('button', { name: '关闭项目成员' }).click();
+        await page.getByRole('button', { name: '群设置', exact: true }).click();
+        await settings.getByRole('button', { name: /AI 专家/ }).click();
+        await experts.getByRole('button', { name: '添加专家' }).click();
         const add = page.getByRole('dialog', { name: '添加项目专家' });
         await add.getByRole('combobox').first().selectOption({ label: '业务分析师' });
         await add.getByRole('textbox', { name: '项目职责' }).fill('核对需求与验收依据');
@@ -56,10 +72,10 @@ try {
         await add.getByRole('button', { name: '预览共享内容' }).click();
         const publish = page.getByRole('dialog', { name: '发布项目专家' });
         await publish.getByRole('button', { name: '发布到本项目' }).click();
-        await panel.getByRole('button', { name: /业务分析师/ }).waitFor();
-        await panel.getByRole('button', { name: '关闭项目详情' }).click();
-      }
-      const composer = chat.getByRole('textbox', { name: '项目消息', exact: true });
+        await experts.getByRole('button', { name: /业务分析师/ }).waitFor();
+        await experts.getByRole('button', { name: '关闭AI 专家' }).click();
+      } else await page.keyboard.press('Escape');
+      assert.equal(await composer.inputValue(), '保留群草稿');
       await composer.fill('@');
       await chat.getByRole('option', { name: /产品专家/ }).waitFor();
       await chat.getByRole('option', { name: /林夏/ }).waitFor();
@@ -105,15 +121,19 @@ try {
       if (width === 1440) {
         await page.getByRole('button', { name: '项目成员', exact: true }).click();
         await panel.getByRole('button', { name: /林夏/ }).click();
-        const member = page.getByRole('complementary', { name: '成员详情' });
+        const member = page.getByRole('dialog', { name: '成员详情' });
         await member.getByRole('button', { name: /补齐竞品调研/ }).waitFor();
         await shot('member');
         await member.getByRole('button', { name: '返回上一级' }).click();
-        await panel.getByRole('button', { name: /产品专家/ }).click();
-        const expert = page.getByRole('complementary', { name: '专家详情' });
+        await panel.getByRole('button', { name: '关闭项目成员' }).click();
+        await page.getByRole('button', { name: '群设置', exact: true }).click();
+        await settings.getByRole('button', { name: /AI 专家/ }).click();
+        await experts.getByRole('button', { name: /产品专家/ }).click();
+        const expert = page.getByRole('dialog', { name: '专家详情' });
         await expert.getByRole('button', { name: /补齐竞品调研/ }).waitFor();
         await shot('expert');
         await expert.getByRole('button', { name: '返回上一级' }).click();
+        await experts.getByRole('button', { name: '关闭AI 专家' }).click();
       }
       await openProgress(page);
       const tasks = page.locator('.project-progress-row');

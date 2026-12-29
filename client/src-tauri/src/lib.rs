@@ -1162,6 +1162,8 @@ pub fn run() {
             org::org_bootstrap,
             org::org_project_request,
             org::project_workflow::org_project_submit_delivery,
+            org::project_workflow::org_project_read_chat_image,
+            org::project_workflow::org_project_save_chat_file,
             org::project_workflow::org_project_read_delivery,
             org::project_workflow::org_project_save_delivery,
             org::project_workflow::org_project_copy_input,
@@ -1245,6 +1247,7 @@ pub fn run() {
             // Safe, bounded previews for local chat image attachments.
             attachment_preview::attachment_thumbnail,
             attachment_preview::attachment_preview_data,
+            attachment_preview::project_chat_file_data,
             // Persist clipboard file blobs under app_data_dir and
             // hand back a path so the existing attachments pipeline (multimodal
             // send, thumbnails, ACP metadata) keeps working.

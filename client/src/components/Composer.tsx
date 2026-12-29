@@ -65,6 +65,7 @@ import {
   extractFilesFromClipboard,
   blobToBytes,
 } from "@/lib/clipboard-paste";
+import { nativeDropTarget } from "@/lib/drop-utils";
 import { AttachmentKind, classifyAttachment } from "@/lib/user-message";
 import {
   parseSessionControlCommand,
@@ -1010,9 +1011,15 @@ export function Composer({
           }
           const pane = input.closest("[data-composer-pane]");
           const point = payload.position;
+          const hit = point && nativeDropTarget(point);
+          const main = input.closest(".chatview__main, .project-workspace-main");
+          const group = main?.closest(".chatview, .project-hub")?.querySelector(".project-group-panel:not([hidden])");
+          if (group && !main?.contains(hit ?? null)) {
+            setDragHovering(false);
+            return;
+          }
           if (pane?.closest(".chatview--with-panel")) {
-            const targetPane = (point && document.elementFromPoint?.(point.x / window.devicePixelRatio, point.y / window.devicePixelRatio))
-              ?.closest("[data-composer-pane]");
+            const targetPane = hit?.closest("[data-composer-pane]");
             if (targetPane ? targetPane !== pane : pane.matches(".workspace-side-chat")) {
               setDragHovering(false);
               return;

@@ -85,6 +85,43 @@ async fn private_bytes(
     Ok(bytes)
 }
 
+fn chat_file_path(project: &str, file: &str) -> Result<String, String> {
+    let project = uuid::Uuid::parse_str(project).map_err(|_| "项目 ID 无效")?;
+    let file = uuid::Uuid::parse_str(file).map_err(|_| "群附件 ID 无效")?;
+    Ok(format!(
+        "/api/v1/projects/{project}/conversation/files/{file}"
+    ))
+}
+
+#[tauri::command]
+pub async fn org_project_read_chat_image(
+    state: State<'_, OrgState>,
+    project_id: String,
+    file_id: String,
+    expected_generation: u64,
+) -> Result<tauri::ipc::Response, String> {
+    let path = chat_file_path(&project_id, &file_id)?;
+    let context = project_operation_context(&state.inner, expected_generation).await?;
+    let bytes = private_bytes(&state, &path, &context, 5 * 1024 * 1024).await?;
+    crate::attachment_preview::validate_image_preview(&bytes)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn org_project_save_chat_file(
+    window: tauri::Window,
+    state: State<'_, OrgState>,
+    project_id: String,
+    file_id: String,
+    suggested_name: String,
+    expected_generation: u64,
+) -> Result<Option<String>, String> {
+    let path = chat_file_path(&project_id, &file_id)?;
+    let context = project_operation_context(&state.inner, expected_generation).await?;
+    let app = window.app_handle().clone();
+    save_organization_download(app, window, state, suggested_name, context, path).await
+}
+
 #[tauri::command]
 pub async fn org_project_read_delivery(
     state: State<'_, OrgState>,
@@ -196,6 +233,16 @@ fn check_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chat_files_require_a_project_and_file_uuid() {
+        let id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            chat_file_path(&id, &id).unwrap(),
+            format!("/api/v1/projects/{id}/conversation/files/{id}")
+        );
+        assert!(chat_file_path(&id, "../file").is_err());
+        assert!(chat_file_path("wrong", &id).is_err());
+    }
     #[test]
     fn project_delivery_routes_are_resource_scoped() {
         let id = uuid::Uuid::new_v4().to_string();

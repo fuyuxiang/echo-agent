@@ -8,6 +8,7 @@ import { artifactFileKey, sessionPlanOwner } from "@/lib/artifact-file-key";
  */
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SidebarLayoutContext } from "@/lib/sidebar-layout";
+import { clamp, readStoredDimension, startPanelResize, writeStoredDimension } from "@/lib/panel-resize";
 import type { ToolCallView } from "@/stores/session-store";
 import type { SessionArtifact } from "@/lib/session-artifacts";
 import { ARTIFACT_CATALOG_EVENT, authorizeDocumentArtifact, isTaskArtifact } from "@/lib/artifact-catalog";
@@ -691,6 +692,7 @@ export function ToolSidePanel({
       panel ? MIN_WIDTH : MIN_NAV_WIDTH, panel ? panelMaxWidth : navMaxWidth, panel ? -1 : 1,
       next => setResizePreview({ kind, width: next }), panel ? setWidth : setNavWidth,
       () => { resizeCleanup.current = null; setResizePreview(null); });
+    if (resizeCleanup.current) event.currentTarget.focus({ preventScroll: true });
   };
   const resizeByKey = (event: React.KeyboardEvent<HTMLDivElement>, kind: "panel" | "nav") => {
     if (resizeCleanup.current) return;
@@ -1525,10 +1527,6 @@ function basename(p: string): string {
   return i >= 0 ? norm.slice(i + 1) : norm;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
-}
-
 function getViewportWidth(): number {
   return typeof window === "undefined"
     ? DEFAULT_WIDTH / MAX_WIDTH_RATIO
@@ -1537,77 +1535,4 @@ function getViewportWidth(): number {
 
 function getPanelMaxWidth(viewportWidth: number): number {
   return Math.max(MIN_WIDTH, viewportWidth * MAX_WIDTH_RATIO);
-}
-
-function readStoredDimension(
-  key: string,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
-  if (typeof window === "undefined") return fallback;
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (raw == null) return fallback;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? clamp(parsed, min, max) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeStoredDimension(key: string, value: number): void {
-  try {
-    window.localStorage.setItem(key, String(value));
-  } catch {
-    // localStorage 被禁用不影响当前会话内的面板使用。
-  }
-}
-
-/** Preview is transient; only a matching pointer release commits a preference. */
-function startPanelResize(
-  event: React.PointerEvent<HTMLDivElement>, currentWidth: number,
-  minimum: number, maximum: number, direction: number,
-  preview: (width: number) => void, commit: (width: number) => void, done: () => void,
-): (() => void) | null {
-  if (event.button !== 0 || event.isPrimary === false) return null;
-  event.preventDefault();
-  const handle = event.currentTarget, pointerId = event.pointerId, startX = event.clientX;
-  const widthAt = (x: number) => clamp(currentWidth + direction * (x - startX), minimum, maximum);
-  let finished = false;
-  const finish = (next?: PointerEvent) => {
-    if (finished || next && next.pointerId !== pointerId) return;
-    finished = true;
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", finish);
-    window.removeEventListener("pointercancel", finish);
-    window.removeEventListener("blur", cancel);
-    window.removeEventListener("resize", cancel);
-    window.removeEventListener("keydown", key, true);
-    handle.removeEventListener("lostpointercapture", finish);
-    if (next?.type === "pointerup") commit(widthAt(next.clientX));
-    done();
-    if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
-  };
-  const cancel = () => finish();
-  const move = (next: PointerEvent) => {
-    if (next.pointerId !== pointerId) return;
-    if (next.buttons === 0) { cancel(); return; }
-    preview(widthAt(next.clientX));
-  };
-  const key = (next: KeyboardEvent) => {
-    if (next.key !== "Escape") return;
-    next.preventDefault(); next.stopPropagation(); cancel();
-  };
-  preview(currentWidth);
-  handle.focus({ preventScroll: true });
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", finish);
-  window.addEventListener("pointercancel", finish);
-  window.addEventListener("blur", cancel);
-  window.addEventListener("resize", cancel);
-  window.addEventListener("keydown", key, true);
-  handle.addEventListener("lostpointercapture", finish);
-  try { handle.setPointerCapture(pointerId); } catch { /* Window listeners support older WebViews. */ }
-  return cancel;
 }

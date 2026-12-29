@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { captureTeamProjectOperation, teamProjectRequest, type ProjectReadState } from "./team-project-client";
 import { updateSharedProjectReadState } from "./project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
+import { chatFilesForSend, type ChatFile } from "./project-chat-files";
 import { flushProjectPersistence } from "@/stores/projects-store";
 
 export interface ProjectChatAuthor {
@@ -35,6 +36,7 @@ export interface ProjectChatMessage {
   mentionIds?: string[];
   references?: ProjectChatReference[];
   attachments?: ProjectChatAttachment[];
+  files?: ChatFile[];
   missingDocuments?: boolean;
   revision?: number;
   retracted?: boolean;
@@ -61,6 +63,7 @@ export interface ProjectChatDraft {
   mentionIds: string[];
   replyTo?: string;
   attachmentIds?: string[];
+  pendingFileIds?: string[];
   references?: ProjectChatReference[];
 }
 
@@ -295,7 +298,9 @@ export function useProjectConversation({ projectId, sharedId, scope, enabled, po
     await mutate(async () => {
       if (sharedId) {
         const identity = captureTeamProjectOperation();
-        const reply = await teamProjectRequest<SharedMessage>("sendConversationMessage", sharedId, message, undefined, identity);
+        const { pendingFileIds, ...body } = message;
+        const payload = pendingFileIds?.length ? { ...body, files: chatFilesForSend(scope, pendingFileIds) } : body;
+        const reply = await teamProjectRequest<SharedMessage>("sendConversationMessage", sharedId, payload, undefined, identity);
         identity.assertCurrent();
         if (reply) saved = sharedChatMessage(reply);
       } else saved = await sendLocalProjectConversation(projectId, message, modelId, allowReplies);

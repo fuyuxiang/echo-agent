@@ -28,7 +28,7 @@ async function openParticipants(page) {
 }
 async function closeParticipants(page) {
  await page.getByRole('button',{name:'关闭参与者'}).click();
- for (const name of ['关闭项目详情','关闭项目群']) {
+ for (const name of ['关闭项目成员','关闭项目群']) {
   const close=page.getByRole('button',{name,exact:true});
   if(await close.isVisible()) await close.click();
  }
@@ -52,7 +52,7 @@ try {
   await page.getByRole('button',{name:'保存',exact:true}).click();
   await page.getByRole('dialog').waitFor({state:'hidden'});
   assert(await page.evaluate(()=>window.reviewCalls.some(call=>call.command==='agents_configure_definition'&&call.args.settings.skills.includes('analysis')&&call.args.settings.model==='organization/model')));
-  await page.goto(base+'&surface=projects&discussionScopes=1');
+  await page.goto(base+'&surface=projects&discussionScopes=1&groupSettings');
   await page.getByRole('heading',{name:'项目',exact:true}).waitFor();
   await page.getByText('从侧边栏打开或新建项目。', {exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'新建团队项目'}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-projects.png`),fullPage:true});
@@ -94,7 +94,9 @@ try {
   await page.getByRole('button',{name:'关闭任务详情'}).click();
   await page.getByRole('button',{name:'项目群',exact:true}).click();
   await page.getByRole('button',{name:'项目成员',exact:true}).click();
-  await page.locator('.project-person').filter({hasText:'项目负责人'}).click();
+  const members=page.getByRole('dialog',{name:'项目成员',exact:true});
+  await members.getByRole('searchbox').fill('owner');
+  await members.getByRole('button',{name:/项目负责人/}).click();
   await page.getByRole('button',{name:'分配任务',exact:true}).click();
   const newTask=page.getByRole('dialog',{name:'新建任务',exact:true});
   assert.equal(await newTask.getByRole('combobox',{name:'负责人'}).inputValue(),'a');
@@ -135,10 +137,18 @@ try {
   await group.click();
   await page.getByText('这条消息只在组织讨论中显示。',{exact:true}).first().waitFor();
   await page.getByRole('button',{name:'项目成员',exact:true}).click();
-  const panel=page.getByRole(width < 900 ? 'dialog':'complementary',{name:'项目详情',exact:true});
+  const panel=page.getByRole('dialog',{name:'项目成员',exact:true});
   await panel.getByRole('heading',{name:/项目成员/}).waitFor();
   await page.screenshot({path:join(output,`${width}-${theme}-viewer-project-details.png`),fullPage:true});
-  await panel.getByRole('button',{name:'关闭项目详情',exact:true}).click();
+  assert.equal(await panel.getByRole('button',{name:'邀请同事'}).count(),0);
+  await panel.getByRole('button',{name:'关闭项目成员',exact:true}).click();
+  await page.getByRole('button',{name:'群设置',exact:true}).click();
+  const viewerSettings=page.getByRole('dialog',{name:'群设置',exact:true});
+  assert.ok(await viewerSettings.getByRole('combobox',{name:'共享对话模型'}).isDisabled());
+  assert.ok(await viewerSettings.getByRole('checkbox',{name:'团队设计规范'}).isDisabled());
+  assert.equal(await viewerSettings.getByRole('button',{name:'保存'}).count(),0);
+  await page.keyboard.press('Escape');
+  await viewerSettings.waitFor({state:'hidden'});
   await page.getByRole('button',{name:'关闭项目群'}).click();
   await projectAction(page,'项目进展');
   const progress=page.getByRole('dialog',{name:'项目进展',exact:true});

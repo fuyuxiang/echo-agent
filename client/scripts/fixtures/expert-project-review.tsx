@@ -50,6 +50,17 @@ const projectMessages: ProjectChatMessage[] = workspaceReview || scopeReview ? [
 }] : [];
 const projectExperts: ProjectChatExpert[] = [];
 const projectReceipts = new Set<string>();
+const groupMessages:ProjectChatMessage[] = [];
+const groupImages = new Map<string, ArrayBuffer>();
+if (taskReview && params.has("chatFiles")) {
+ shared.members.push({userId:"b",username:"lin",displayName:"林夏",role:"collaborator",status:"active"},
+  {userId:"c",username:"zhou",displayName:"周屿",role:"collaborator",status:"active"});
+ groupMessages.push(
+  {id:"review-refund",sequence:2,createdAt:Date.now()-180000,author:{id:"b",name:"林夏",kind:"human"},text:"上次评审时，客服提到退款中和已退款的订单很容易看混。"},
+  {id:"review-filter",sequence:3,createdAt:Date.now()-120000,author:{id:"c",name:"周屿",kind:"human"},text:"能把这两种状态分开筛选吗？核对订单时会快一些。"},
+  {id:"review-confirm",sequence:4,createdAt:Date.now()-60000,author:{id:"a",name:"项目负责人",kind:"human"},text:"可以，我整理一下，发张截图给大家确认。"}
+ );
+}
 if(workspaceReview){
  project.name="客户洞察与产品规划";project.description="汇总客户反馈，形成有依据、可落地的产品规划与交付文档。";
  project.skills=[{id:"/review/skills/analysis",name:"数据分析"}];
@@ -79,17 +90,34 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
   case "agents_update":return expert;
   case "skills_list":return [{name:"writing",displayName:"文档撰写",description:"形成结构化报告与交付文档",enabled:true,scope:"user"},{name:"analysis",path:"/review/skills/analysis",displayName:"数据分析",description:"整理数据、识别趋势并形成建议",enabled:true,scope:"server",capability:{declared:false,state:"instruction_only",ready:true,capabilities:[],checks:[]}},{name:"retired",displayName:"已停用技能",enabled:false,scope:"user"},...(params.has("projectPicker") ? pickerSkills : [])];
   case "mcp_list":return [{name:"docs",displayName:"组织文档",enabled:true,live:true,status:"ready",tools:[],source:"user"},{name:"repo",displayName:"代码仓库",enabled:true,live:true,status:"ready",tools:[],source:"user"},{name:"mail",displayName:"企业邮箱",enabled:true,authRequired:true,tools:[],source:"user"}];
+  case "org_project_read_chat_image":return groupImages.get(args.fileId);
   case "org_project_request":{
    if(organizationOffline)throw new Error("refresh organization session: error sending request for url (https://isolated.example/api/v1/auth/refresh)");
    if(params.get("service")==="unsupported")throw new Error("接口不存在");
    if(args.action==="list")return structuredClone([...(created?[shared]:[]),remote].filter(project=>!deletedProjects.has(project.id)));
-   if(args.action==="capabilities")return {version:6,assignmentBatches:!!assignment,taskDependencies:!!assignment,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
+   if(args.action==="capabilities")return {version:6,projectChatFiles:params.has("chatFiles"),projectConversationSettings:params.has("groupSettings"),assignmentBatches:!!assignment,taskDependencies:!!assignment,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
+   if(args.action==="conversationSettings" && params.has("groupSettings"))return {
+    revision:1, canManage:(args.projectId===remote.id?remote:shared).role==="admin", modelId:null, activeModelId:"organization/model",
+    modelOptions:[{id:"organization/model",label:"组织推理模型"}],scopeOptions:[{id:"design", name:"团队设计规范"}],scopeIds:["design"],
+   };
    if (assignment && args.projectId === shared.id) {
      const result = assignment(args.action, args.body, args.resourceId);
      if (result !== undefined) return result;
    }
-   if(args.action==="conversation"&&scopeReview)return {messages:[{id:"org-discussion",sequence:1,createdAt:Date.now(),author:{id:"a",name:"项目负责人",kind:"human"},text:"这条消息只在组织讨论中显示。",
-    attachments:taskReview ? [{id:"task-group-file",title:"核对资料.md",version:1}] : undefined}],experts:[],hasOlder:false};
+   if(args.action==="sendConversationMessage" && params.has("chatFiles")){
+    const files=args.body.files.map(({name,mime,base64}:{name:string;mime:string;base64:string})=>{
+     const id=crypto.randomUUID();
+     const bytes=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+     groupImages.set(id,bytes.buffer);
+     return {id,name,mime,size:bytes.length};
+    });
+    const message:ProjectChatMessage={id:args.body.clientRequestId,sequence:groupMessages.length+2,createdAt:Date.now(),
+     text:args.body.text,files,author:{id:"a",name:"项目负责人",kind:"human"}};
+    groupMessages.push(message);
+    return message;
+   }
+   if(args.action==="conversation"&&scopeReview)return {messages:[{id:"org-discussion",sequence:1,createdAt:Date.now()-240000,author:{id:"a",name:"项目负责人",kind:"human"},text:params.has("chatFiles")?"今天先看订单列表的状态筛选，原始需求在这里。":"这条消息只在组织讨论中显示。",
+    attachments:taskReview ? [{id:"task-group-file",title:"核对资料.md",version:1}] : undefined},...groupMessages],experts:[],hasOlder:false};
    if(args.action==="delete"){
     const target=args.projectId===remote.id?remote:args.projectId===shared.id?shared:undefined;
     if(!target||target.role!=="admin")throw new Error("当前项目角色无权执行此操作");
@@ -148,6 +176,16 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
 if(params.get("linked")==="1")project.sharedProjects={"review-account":shared.id};
 if(taskReview) {
  useSessionStore.getState().setSession("project-workbench-session");
+ if(params.has("chatFiles"))useSessionStore.getState().setMessages([
+  {id:"input",role:"user",complete:true,promptId:"review",parts:[{kind:"text",text:"把订单状态筛选的需求整理成表格，方便发给群里确认。"}]},
+  {id:"response",role:"assistant",complete:true,promptId:"review",parts:[{kind:"text",text:[
+   "建议保留四个筛选项，把已发起退款和已完成退款的订单分开显示。",
+   "","### 订单状态筛选","", "| 筛选项 | 显示范围 | 客服核对内容 |","| --- | --- | --- |",
+   "| 全部 | 所有订单 | 查看完整记录 |","| 已支付 | 支付成功且未申请退款 | 确认到账时间 |",
+   "| 退款中 | 已申请，尚未完成 | 跟进退款进度 |","| 已退款 | 退款已完成 | 核对退款金额 |",
+   "","退款中和已退款都保留文字标签，避免只靠颜色区分。"
+  ].join("\n")}]}
+ ]);
  useSessionsStore.setState({currentSessionId:"project-workbench-session", independent:[{sessionId:"project-workbench-session",
   title:"整理评审材料",cwd:project.cwd,status:"completed"}]});
 }

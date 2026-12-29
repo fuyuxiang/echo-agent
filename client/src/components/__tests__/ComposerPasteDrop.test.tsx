@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Composer } from "../Composer";
+import { ProjectConversation } from "../ProjectConversation";
 import { invoke } from "@tauri-apps/api/core";
 
 // Tauri shell 接口被 Composer 调用,这里集中拦截以驱动 paste / drop 流程。
@@ -25,6 +26,7 @@ async function defaultInvoke(
   cmd: string,
   args: { suggestedName?: string; mime?: string; paths?: string[] },
 ) {
+    if (cmd === "project_chat_file_data") return btoa("test");
     if (cmd === "save_attachment_blob") {
       // 保留 suggestedName 原值,这样 chip 显示的 basename 跟测试期望一致。
       return `/fake/appdata/clipboard-images/${args.suggestedName ?? "image.png"}`;
@@ -427,6 +429,46 @@ describe("Composer drag-drop via Tauri native event", () => {
     expect(await screen.findByText("a.png")).toBeInTheDocument();
     expect(await screen.findByText("b.jpg")).toBeInTheDocument();
   });
+
+  it.each([["chatview", "chatview__main"], ["project-hub", "project-workspace-main"]])(
+    "%s 原生拖放只添加到指针所在的项目群或主会话", async (root, mainClass) => {
+      const onSend = vi.fn();
+      render(<div className={root}>
+        <div className={mainClass} data-composer-pane><Composer {...base} /></div>
+        <aside className="project-group-panel">
+          <ProjectConversation scopeKey={root} sharedProjectId="org-project" chatFilesEnabled
+            messages={[]} members={[]} canSend draft="" onDraftChange={vi.fn()} onSend={onSend} />
+        </aside>
+      </div>);
+      const main = document.querySelector<HTMLElement>("." + mainClass)!;
+      const group = screen.getByRole("complementary");
+      const original = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+      const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh; Intel Mac OS X");
+      vi.stubGlobal("devicePixelRatio", 2);
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: (x: number) =>
+        x >= 900 ? within(group).getByRole("textbox") : main });
+      const drop = async (x: number, path: string) => {
+        await act(async () => {
+          for (const callback of dragDropCallbacks) callback({ payload: { type: "drop", paths: [path], position: { x, y: 300 } } });
+        });
+      };
+      try {
+        expect(dragDropCallbacks).toHaveLength(2);
+        await drop(1100, "/work/group.txt");
+        expect(await within(group).findByText("group.txt")).toBeVisible();
+        expect(within(main).queryByText("group.txt")).toBeNull();
+        userAgent.mockReturnValue("Windows NT 10.0");
+        await drop(1200, "/work/task.txt");
+        expect(await within(main).findByText("task.txt")).toBeVisible();
+        expect(within(group).queryByText("task.txt")).toBeNull();
+        expect(onSend).not.toHaveBeenCalled();
+      } finally {
+        userAgent.mockRestore();
+        vi.unstubAllGlobals();
+        if (original) Object.defineProperty(document, "elementFromPoint", original);
+        else Reflect.deleteProperty(document, "elementFromPoint");
+      }
+    });
 
   it("并排聊天的原生拖放只把文件交给命中的会话", async () => {
     render(<div className="chatview--with-panel">

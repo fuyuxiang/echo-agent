@@ -56,6 +56,7 @@ import { ViewSelector } from "./workspace-panel/ViewSelector";
 import { SessionHeader, SessionNavigation, type ProjectSessionBreadcrumb, type SessionNavigationProps, type WorkspaceTarget } from "./SessionHeader";
 import { SessionArtifactsMenu } from "./SessionArtifactsMenu";
 import { useProjectDrawer } from "./ProjectSidePanel";
+import { ProjectGroupSplit } from "./ProjectGroupSplit";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { QueuePanel } from "./QueuePanel";
 import { useMessageQueueStore } from "@/stores/message-queue-store";
@@ -1825,7 +1826,8 @@ export function ChatView({
 
   return (
     <>
-    <div ref={chatRoot} className={"chatview" + (panelOpen && !projectGroup?.panel ? " chatview--with-panel" : "") + (assistantChat ? " assistant-chat" : "")}>
+    <ProjectGroupSplit rootRef={chatRoot} enabled={Boolean(projectGroup?.panel) && !groupDrawer}
+      className={"chatview" + (panelOpen && !projectGroup?.panel ? " chatview--with-panel" : "") + (assistantChat ? " assistant-chat" : "")}>
       <div className="chatview__main" data-composer-pane ref={chatMainRef}>
         {assistantChat ? <header className="main-topbar assistant-chat__header" data-tauri-drag-region>
           <div className="assistant-chat__identity">
@@ -2193,7 +2195,7 @@ export function ChatView({
         canExecute={canExecuteHistory}
         action={historyAction} onActionDone={() => { if (useSessionStore.getState().sessionId === sessionId) setHistoryAction(null); }} onRewound={onRewound}
         onToast={onToast} />}
-    </div>
+    </ProjectGroupSplit>
     </>
   );
 }
