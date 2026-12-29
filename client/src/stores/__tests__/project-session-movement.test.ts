@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { projectsSave } from "@/lib/agent-client";
-import { useProjectsStore, type ProjectMeta } from "../projects-store";
+import { flushProjectPersistence, useProjectsStore, type ProjectMeta } from "../projects-store";
 import type { SessionSummary } from "@/lib/types";
 
 vi.mock("@/lib/agent-client", () => ({
@@ -57,6 +57,36 @@ describe("project session movement", () => {
     vi.mocked(projectsSave).mockRejectedValueOnce(new Error("disk full"));
     await expect(useProjectsStore.getState().moveSessionToProject("p1", session)).rejects.toThrow("disk full");
     expect(useProjectsStore.getState().projects[0].conversations).toEqual([]);
+  });
+
+  it("移入首写失败但并发标题写入确认了归属时，移入成功且无需重试", async () => {
+    const store = useProjectsStore.getState();
+    store.addConversation("p1", { sessionId: "active", title: "旧标题", createdAt: project.createdAt });
+    await flushProjectPersistence();
+    let failFirst!: (reason: Error) => void;
+    let finishSecond!: () => void;
+    vi.mocked(projectsSave).mockClear()
+      .mockImplementationOnce(() => new Promise((_, reject) => { failFirst = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishSecond = resolve; }));
+
+    const moved = store.moveSessionToProject("p1", session);
+    const outcome = vi.fn();
+    void moved.then(() => outcome("success"), () => outcome("failure"));
+    await vi.waitFor(() => expect(projectsSave).toHaveBeenCalledTimes(1));
+    store.updateConversationTitle("p1", "active", "新标题");
+    failFirst(new Error("disk full"));
+    await vi.waitFor(() => expect(projectsSave).toHaveBeenCalledTimes(2));
+    const earlyReceipt = outcome.mock.calls.length;
+    finishSecond();
+    await flushProjectPersistence();
+    await expect(moved).resolves.toBeUndefined();
+    expect(earlyReceipt).toBe(0);
+    expect(projectsSave).toHaveBeenLastCalledWith(useProjectsStore.getState().projects);
+    expect(useProjectsStore.getState().projects[0].conversations).toMatchObject([
+      { sessionId: "s1", pendingProjectContext: true }, { sessionId: "active", title: "新标题" },
+    ]);
+    expect(useProjectsStore.getState().persistError).toBeNull();
+    expect(localStorage.getItem("echoagent.projects.pending-backend-sync")).toBeNull();
   });
 
   it("团队项目中的个人会话不能移出或改绑为普通会话", async () => {

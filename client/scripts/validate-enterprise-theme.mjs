@@ -70,7 +70,7 @@ try {
       await page.evaluate(font => { document.documentElement.style.fontSize = `${16 * font / 13}px`; }, font);
       await page.mouse.move(0, 0);
     };
-    const capture = async (name, { requiredMarks = false, requiredText = [] } = {}) => {
+    const capture = async (name, { requiredMarks = false, requiredText = [], requiredContrastText = [] } = {}) => {
       activeScenario = { ...activeScenario, capture: name };
       const colors = await page.evaluate(inspectRenderedColors);
       const geometry = await page.evaluate(() => ({
@@ -83,6 +83,7 @@ try {
       assert.equal(geometry.overflow, false, `${JSON.stringify(context)}: viewport overflow`);
       if (requiredMarks) assert(colors.controls.some(control => control.role === "selection-mark"), `${name}: no selection glyph was measured`);
       for (const text of requiredText) assert([...colors.text, ...colors.manual].some(item => item.text.includes(text)), `${name}: expected visible text was not measured: ${text}`);
+      for (const text of requiredContrastText) assert(colors.text.some(item => item.text === text), `${name}: missing automatic contrast measurement for ${text}`);
       assert.deepEqual(pageErrors, [], `${JSON.stringify(context)}: browser errors`);
       const file = `${name}-${geometry.theme}-${width}-${font}.png`;
       await page.screenshot({ path: join(output, file), timeout: 60000 });
@@ -216,8 +217,10 @@ try {
     await page.getByRole("button", { name: "每日 AI 新闻简报", exact: true }).click();
     await capture("schedules-run-records");
     await go(documents, {});
-    await page.locator(".tool-side-panel").waitFor();
-    await capture("document-workspace");
+    // The side panel mounts before the lazy document editor and its table.
+    const headers = ["时间", "儿童安排", "家长安排"];
+    for (const text of headers) await page.locator(".document-paper th").filter({ hasText: text }).first().waitFor();
+    await capture("document-workspace", { requiredContrastText: headers });
 
     errors.push(...pageErrors);
     await page.close();

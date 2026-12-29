@@ -213,6 +213,7 @@ const DIRTY_KEY = "echoagent.projects.pending-backend-sync";
 const DELETIONS_KEY = "echoagent.projects.pending-deletions";
 const HYDRATION_BASE_KEY = "echoagent.projects.hydration-base";
 let persistChain: Promise<void> = Promise.resolve();
+let lastSaved: { revision: number; projects: ProjectMeta[] } | undefined;
 let persistRevision = 0;
 let catalogRead: { base?: ProjectMeta[]; ready: Promise<void> } | undefined;
 let catalogReadFailure: { base?: ProjectMeta[]; pending: boolean; error: unknown } | undefined;
@@ -385,9 +386,10 @@ function persist(list: ProjectMeta[], detachedSessionId?: string, removedProject
       // Writes waiting for hydration can include later edits. Use the deletion
       // intents that go with that snapshot so its first write journals cleanup.
       removals = [...rememberedProjectDeletions()].filter(id => !snapshot.some(project => project.id === id));
-      if (removals.length) return projectsSave(snapshot, detachedSessionId, removals);
-      if (detachedSessionId) return projectsSave(snapshot, detachedSessionId);
-      return projectsSave(snapshot);
+      if (removals.length) await projectsSave(snapshot, detachedSessionId, removals);
+      else if (detachedSessionId) await projectsSave(snapshot, detachedSessionId);
+      else await projectsSave(snapshot);
+      lastSaved = { revision, projects: snapshot };
     });
   void persistChain.then(() => {
     if (removals.length) {
@@ -770,7 +772,36 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
           pendingProjectContext: true,
         })), ...project.conversations],
       } : project);
-      await commitMembership(next);
+      const revision = persistRevision;
+      try {
+        await commitMembership(next);
+      } catch (error) {
+        // A later edit can save the move even if the last queued write fails.
+        // Check the last native receipt and the current ownership together.
+        const moved = new Set(distinct.map(session => session.sessionId));
+        const isMoved = (row: { sessionId?: string; createdAt?: string }) =>
+          row.createdAt === now && !!row.sessionId && moved.has(row.sessionId);
+        const hasMove = (snapshot: ProjectMeta[]) =>
+          snapshot.find(project => project.id === id)?.conversations.filter(isMoved).length === moved.size;
+        while (hasMove(get().projects)) {
+          const pending = persistChain;
+          await pending.catch(() => {});
+          if (!hasMove(get().projects)) break;
+          if (lastSaved && lastSaved.revision > revision && hasMove(lastSaved.projects)) return;
+          if (pending !== persistChain) continue;
+          // None of the queued writes confirmed these links. Undo just this
+          // move, preserving the other edits and their pending-sync marker.
+          const restored = get().projects.map(project => project.id !== id ? project : {
+            ...project,
+            conversations: project.conversations.filter(row => !isMoved(row)),
+            tasks: project.tasks.filter(row => row.source !== "conversation" || !isMoved(row)),
+          });
+          set({ projects: restored });
+          saveLocal(restored);
+          break;
+        }
+        throw error;
+      }
     },
     associateForkWithSourceProject: async (sourceSessionId, fork) => {
       if (!fork.sessionId || fork.sessionId === sourceSessionId || fork.hidden || fork.sessionKind === "subagent") {
@@ -960,6 +991,37 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
   };
 });
 
+/** Replay only the fields edited since the cache was read, keeping newer disk values. */
+function rebaseFields<T extends object>(base: T, local: T, stored: T, skip: (keyof T)[] = []): T {
+  const result = { ...stored };
+  const keys = new Set([...Object.keys(base), ...Object.keys(local)] as (keyof T)[]);
+  for (const key of keys) {
+    if (skip.includes(key) || JSON.stringify(base[key]) === JSON.stringify(local[key])) continue;
+    if (key in local) result[key] = local[key];
+    else delete result[key];
+  }
+  return result;
+}
+
+function rebaseRows<T extends object>(
+  base: T[], local: T[], stored: T[], key: (row: T) => string, insert: "start" | "end",
+): T[] {
+  if (base === local) return stored;
+  const initial = new Map(base.map(row => [key(row), row]));
+  const current = new Map(local.map(row => [key(row), row]));
+  const saved = new Set(stored.map(key));
+  const rows: T[] = [];
+  for (const row of stored) {
+    const before = initial.get(key(row));
+    const after = current.get(key(row));
+    // Only a row present in the base can have been deleted locally.
+    if (!before) rows.push(row);
+    else if (after) rows.push(rebaseFields(before, after, row));
+  }
+  const added = local.filter(row => !initial.has(key(row)) && !saved.has(key(row)));
+  return insert === "start" ? [...added, ...rows] : [...rows, ...added];
+}
+
 function rebaseProjects(
   baseProjects: ProjectMeta[], latest: ProjectMeta[], backend: ProjectMeta[], allowMigration: boolean,
 ): ProjectMeta[] {
@@ -975,21 +1037,15 @@ function rebaseProjects(
       if (JSON.stringify(base) !== JSON.stringify(local) || allowMigration) merged.push(local);
       continue;
     }
-    const result = { ...stored } as Record<string, unknown>;
-    const initial = base as unknown as Record<string, unknown>;
-    const updated = local as unknown as Record<string, unknown>;
-    for (const key of new Set([...Object.keys(initial), ...Object.keys(updated)])) {
-      if (key === "sharedProjects" || key === "deletedSharedProjects") continue;
-      if (JSON.stringify(initial[key]) === JSON.stringify(updated[key])) continue;
-      if (key in updated) result[key] = updated[key];
-      else delete result[key];
-    }
+    const result = rebaseFields(base, local, stored, ["sharedProjects", "deletedSharedProjects", "tasks", "conversations"]);
+    result.conversations = rebaseRows(base.conversations, local.conversations, stored.conversations, row => row.sessionId, "start");
+    result.tasks = rebaseRows(base.tasks, local.tasks, stored.tasks, row => row.id, "end");
     const sharedProjects = rebaseProjectIdsByAccount(base.sharedProjects, local.sharedProjects, stored.sharedProjects);
     const deletedSharedProjects = rebaseProjectIdsByAccount(base.deletedSharedProjects, local.deletedSharedProjects, stored.deletedSharedProjects);
     for (const [account, deleted] of Object.entries(deletedSharedProjects ?? {})) {
       if (sharedProjects?.[account] === deleted) delete sharedProjects[account];
     }
-    merged.push({ ...result as unknown as ProjectMeta, sharedProjects, deletedSharedProjects });
+    merged.push({ ...result, sharedProjects, deletedSharedProjects });
   }
   for (const stored of backend) {
     if (!localById.has(stored.id) && !baseById.has(stored.id)) merged.push(stored);

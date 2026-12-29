@@ -29,6 +29,8 @@
 .document-table-scroll table { margin:0; }
 .document-paper td,.document-paper th { border:1px solid var(--echo-border-default); padding:8px 10px; min-width:70px; vertical-align:top; position:relative; }
 .document-paper th { font-weight:600; background:var(--echo-bg-secondary); text-align:left; }
+/* White document pages keep dark ink even when the surrounding app is dark. */
+:is(.office-workbench__custom .document-paper, [data-word-layout] .document-paper, .document-paper[data-word-layout]) th { background:#f8f9fb; }
 .document-paper :is(td,th) > :last-child { margin-bottom:0; }
 .document-editor { outline:none; cursor:text; }
 .document-editor:focus { border-color:var(--echo-input-focus-border); }

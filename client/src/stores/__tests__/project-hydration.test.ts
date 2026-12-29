@@ -46,6 +46,49 @@ describe("project hydration concurrency", () => {
     expect(calls[calls.length - 1]?.[0]).toEqual(useProjectsStore.getState().projects);
   });
 
+  it("启动读取期间移入会话并更新标题，写入和重读都保留同项目的后端任务", async () => {
+    const store = useProjectsStore.getState();
+    const { createdAt } = store.projects[0];
+    store.addConversation("p1", { sessionId: "active", title: "旧标题", createdAt });
+    await flushProjectPersistence();
+    const cached = useProjectsStore.getState().projects;
+    const taskId = store.addTask("p1", "后端手工任务");
+    store.addConversation("p1", { sessionId: "unseen", title: "后端会话", createdAt });
+    store.updateTask("p1", "session:active", { status: "completed" });
+    await flushProjectPersistence();
+    const disk = useProjectsStore.getState().projects;
+    useProjectsStore.setState({ projects: cached });
+    vi.mocked(projectsSave).mockClear();
+
+    let finishRead!: (projects: ProjectMeta[]) => void;
+    vi.mocked(projectsLoad).mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));
+    const loading = hydrateProjectsFromBackend();
+    const moving = store.moveSessionToProject("p1", {
+      sessionId: "incoming", title: "移入任务", cwd: "/original", currentModelId: "m1",
+    });
+    store.updateConversationTitle("p1", "active", "新标题");
+    finishRead(disk);
+    await Promise.all([loading, moving]);
+
+    const check = ([saved]: ProjectMeta[]) => {
+      expect(saved.tasks).toHaveLength(4);
+      expect(saved.tasks).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: taskId, title: "后端手工任务" }),
+        expect.objectContaining({ sessionId: "unseen", title: "后端会话" }),
+        expect.objectContaining({ sessionId: "active", title: "新标题", status: "completed" }),
+        expect.objectContaining({ sessionId: "incoming", title: "移入任务" }),
+      ]));
+      expect(saved.conversations.map(c => c.sessionId)).toEqual(["incoming", "unseen", "active"]);
+    };
+    const writes = vi.mocked(projectsSave).mock.calls;
+    expect(writes.length).toBeGreaterThan(0);
+    for (const [snapshot] of writes) check(snapshot as ProjectMeta[]);
+    vi.mocked(projectsLoad).mockResolvedValueOnce(structuredClone(writes[writes.length - 1][0]));
+    useProjectsStore.setState({ projects: [] });
+    await hydrateProjectsFromBackend();
+    check(useProjectsStore.getState().projects);
+  });
+
   it("恢复为空的后端目录不会被旧浏览器缓存回填", async () => {
     vi.mocked(projectsLoad).mockResolvedValueOnce([]);
     await hydrateProjectsFromBackend();
