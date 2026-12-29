@@ -454,7 +454,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   height: auto;
   border-radius: var(--echo-radius-control);
   color: var(--sidebar-text);
-  font-size: var(--echo-caption-size);
+  font-size: var(--echo-ui-text-size);
   transition: background-color 140ms ease, color 140ms ease;
 }
 
@@ -484,6 +484,8 @@ body.vscode-dark #sidebar-task-filter-menu {
 
 .sidebar__conv-type { display: none; }
 
+.sidebar__node-name,
+.sidebar__conv-title { color: var(--sidebar-text); }
 .sidebar__conv-title { font-size: inherit; font-weight: 500; }
 .sidebar__project-task-status {
   flex: none;
@@ -508,7 +510,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   .sidebar__section-head .sidebar__section-action--hover,
   .sidebar__section-head > .task-filter-trigger { transition: none; }
 }
-.sidebar__conv--active .sidebar__conv-title { color: var(--echo-text-strong); font-weight: 600; }
+.sidebar__conv--active .sidebar__conv-title { font-weight: 600; }
 
 .sidebar__conv--selecting { padding-inline-end: 0; }
 

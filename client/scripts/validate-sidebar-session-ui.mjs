@@ -397,15 +397,18 @@ async function verifySessionLayout() {
         taskHeading: textStyle(".sidebar__list-section--tasks .sidebar__section-label"),
         project: textStyle(".sidebar__node-name"),
         projectTask: textStyle(".sidebar__children .sidebar__conv-title"),
+        independentTask: textStyle(".sidebar__list-section--tasks .sidebar__conv--active .sidebar__conv-title"),
       };
     });
     assert.deepEqual(hierarchy.projectHeading, hierarchy.taskHeading, "project and task headings share their typography");
     assert.ok(hierarchy.navigation.size > hierarchy.projectHeading.size, "navigation text is larger than collection headings");
-    assert.ok(hierarchy.projectHeading.size > hierarchy.project.size, "collection headings are larger than project names");
+    assert.equal(hierarchy.projectHeading.size, hierarchy.project.size, "project headings and names use the same size");
     assert.equal(hierarchy.project.size, hierarchy.projectTask.size, "project and task text uses the same size");
+    assert.equal(hierarchy.projectTask.size, hierarchy.independentTask.size, "project and independent tasks use the same size");
     assert.ok(hierarchy.project.weight < hierarchy.projectTask.weight, "task text has more weight than its project name");
     assert.notEqual(hierarchy.projectHeading.color, hierarchy.project.color);
-    assert.notEqual(hierarchy.project.color, hierarchy.projectTask.color);
+    assert.equal(hierarchy.project.color, hierarchy.projectTask.color, "project and task names share their text color");
+    assert.equal(hierarchy.projectTask.color, hierarchy.independentTask.color, "project and independent tasks share their text color");
     const geometry = () => page.locator(".sidebar__conv").evaluateAll(rows => rows.map(row => {
       const box = element => {
         if (!element) return null;
@@ -430,7 +433,7 @@ async function verifySessionLayout() {
     const center = box => (box.top + box.bottom) / 2;
     for (const item of before) {
       assert.ok(item.title.width >= 4 * item.titleSize, `${item.id}: title must retain room for at least three Chinese characters and an ellipsis (${item.title.width}px at ${item.titleSize}px)`);
-      assert.ok(Math.abs(item.titleSize - 12 * fontSize / 13) < 0.02, "titles use the 12px size and respect the font preference");
+      assert.ok(Math.abs(item.titleSize - fontSize) < 0.02, "titles use the 13px size and respect the font preference");
       assert.equal(item.titleWeight, item.id === "sidebar-task-0" ? "600" : "500");
       assert.ok(item.row.height >= 32 && item.row.height <= 64, "rows must retain the confirmed 32px minimum and adapt to enlarged text");
       assert.ok(item.heading.right <= item.action.left - 1, "the menu must not cover the title and its markers");
