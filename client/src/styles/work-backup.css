@@ -193,7 +193,6 @@ details[open] > .data-settings__link svg:last-child { transform: rotate(90deg); 
   color: inherit;
   font: inherit;
 }
-.work-backup__passwords input:focus { border-color: var(--echo-border-focus); outline: none; }
 .work-backup__passwords input::placeholder { color: var(--echo-text-weak); }
 .work-backup__protection p[role="status"] { color: var(--echo-status-error); }
 .work-backup__file + p { margin-top: 20px; }

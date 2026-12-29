@@ -11,7 +11,7 @@ let browser;
 const inspect = locator => locator.evaluate(element => {
   const style = getComputedStyle(element);
   return { focused: element === document.activeElement, width: style.outlineWidth, style: style.outlineStyle, color: style.outlineColor,
-    shadow: style.boxShadow, background: style.backgroundColor, border: style.borderTopColor,
+    shadow: style.boxShadow, background: style.backgroundColor, border: style.borderTopColor, borderWidth: style.borderTopWidth,
     policyWidth: style.getPropertyValue("--echo-focus-outline-width"), policyColor: style.getPropertyValue("--echo-focus-ring"),
     mode: document.documentElement.dataset.inputModality };
 });
@@ -19,7 +19,16 @@ const neutral = color => {
   const channels = color.match(/[\d.]+/g)?.slice(0, 3).map(Number);
   return channels?.length === 3 && Math.max(...channels) - Math.min(...channels) <= 30;
 };
+async function checkField(locator) {
+  const state = await inspect(locator);
+  assert(state.focused);
+  assert.equal(state.borderWidth, "1px");
+  assert.equal(state.style, "none", "An outline doubles the focused field border at rounded corners");
+  assert.equal(state.shadow, "none");
+  return state;
+}
 async function checkFocus(locator, keyboard) {
+  await locator.and(locator.page().locator(":focus")).waitFor({ state: "attached", timeout: 3000 });
   const state = await inspect(locator);
   assert(state.focused, "Control lost functional focus");
   assert.equal(state.mode, keyboard ? "keyboard" : "pointer");
@@ -76,13 +85,19 @@ try {
     await page.keyboard.press("Escape");
 
     const name = page.getByRole("textbox", { name: "名称", exact: true });
+    const resting = await inspect(name);
     await name.click(); await name.fill("工作区名称");
-    const input = await inspect(name);
-    assert.equal(input.width, "1px"); assert(neutral(input.color)); assert.equal(input.shadow, "none");
-    await page.getByRole("textbox", { name: "错误名称", exact: true }).click();
-    const invalid = await inspect(page.getByRole("textbox", { name: "错误名称", exact: true }));
-    assert.equal(invalid.width, "1px"); assert.equal(invalid.color, invalid.border); assert(!neutral(invalid.color), "Error state lost its distinct color");
+    const input = await checkField(name);
+    assert.notEqual(input.border, resting.border);
+    assert(neutral(input.border));
+    await name.press("Tab");
+    const invalid = await checkField(page.getByRole("textbox", { name: "错误名称", exact: true }));
+    assert(!neutral(invalid.border), "Error state lost its distinct color");
+    await page.keyboard.press("Tab");
+    assert.equal((await checkField(page.getByRole("textbox", { name: "说明", exact: true }))).border, input.border);
     const select = page.getByRole("combobox", { name: "选择范围", exact: true });
+    await select.focus();
+    assert.equal((await checkField(select)).border, input.border);
     await select.click(); await page.getByRole("listbox", { name: "选择范围", exact: true }).getByRole("option", { name: "所有工作区", exact: true }).click();
     assert.equal(await select.inputValue(), "second");
     await select.press("ArrowDown"); await select.press("Home"); await select.press("Enter");
@@ -99,6 +114,9 @@ try {
     assert(neutral(toast.color));
     await page.emulateMedia({ forcedColors: "active" });
     assert.equal((await inspect(notice)).width, "2px");
+    const forcedResting = await inspect(name);
+    await name.focus();
+    assert.notEqual((await checkField(name)).border, forcedResting.border, "High contrast focus must remain visible");
     await notice.click(); await checkFocus(notice, false);
     await page.emulateMedia({ forcedColors: "none" });
     assert.deepEqual(errors, []);

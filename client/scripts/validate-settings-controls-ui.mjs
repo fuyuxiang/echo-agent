@@ -217,8 +217,12 @@ try {
     await page.mouse.move(0,0);await page.mouse.up();
     await page.goto(`${base}/__ui-review?surface=general&theme=${theme}`,{waitUntil:"networkidle"});
     await page.keyboard.press("Tab");
-    const field=page.getByRole("combobox",{name:"搜索设置",exact:true});await field.focus();
-    assert.equal(await field.evaluate(element=>getComputedStyle(element).outlineStyle),"solid",`${theme}: field focus missing`);
+    const field=page.getByRole("combobox",{name:"搜索设置",exact:true});
+    await field.blur();
+    const restingBorder=await field.evaluate(element=>getComputedStyle(element).borderTopColor);
+    await field.focus();
+    assert.notEqual(await field.evaluate(element=>getComputedStyle(element).borderTopColor),restingBorder,`${theme}: field focus missing`);
+    assert.equal(await field.evaluate(element=>getComputedStyle(element).outlineStyle),"none",`${theme}: duplicate input outline`);
     await page.close();
   }
   // Settings and project actions share the same semantic primary pair.

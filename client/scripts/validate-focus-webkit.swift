@@ -131,8 +131,11 @@ final class FocusReview: NSObject, WKNavigationDelegate, WKScriptMessageHandler 
             stage = 'keyboard dialog';
             await key(36,'\r'); await wait(() => document.querySelector('[role="dialog"] button:focus')); checks.push(focus(true));
             await key(53,'\u001b'); await wait(() => !document.querySelector('[role="dialog"]'));
-            const field=document.querySelector('input[aria-label="名称"]'); await click(field);
-            const s=getComputedStyle(field); assert(document.activeElement===field && s.outlineWidth==='1px' && s.boxShadow==='none','Text field focus must remain visible without halo'); checks.push({inputOutline:s.outline});
+            const field=document.querySelector('input[aria-label="名称"]'), resting=getComputedStyle(field).borderTopColor;
+            await click(field);
+            const s=getComputedStyle(field);
+            assert(document.activeElement===field && s.borderTopWidth==='1px' && s.borderTopColor!==resting && s.outlineStyle==='none' && s.boxShadow==='none','Text field focus must use one visible border');
+            checks.push({inputBorder:s.borderTop});
             report({action:'done',theme:document.documentElement.dataset.theme,font:new URLSearchParams(location.search).get('font'),checks});
           } catch(error) { report({action:'fail',error:String(error)+'\n'+error.stack+'\n'+JSON.stringify({stage,checks,mode:document.documentElement.dataset.inputModality,focused:document.activeElement?.outerHTML.slice(0,300),body:document.body.innerText.slice(0,500)})}); }
         })();

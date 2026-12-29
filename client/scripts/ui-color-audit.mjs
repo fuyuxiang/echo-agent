@@ -79,23 +79,20 @@ export function inspectRenderedColors() {
     else text.push(item);
   }
   const controls = [];
-  for (const e of document.querySelectorAll(".form-control,.settings-input,.capability-search input,[data-slot='checkbox'],.echo-switch,.meeting-panel__create input,.meeting-panel__create select,.meeting-source__check")) {
+  for (const e of document.querySelectorAll(".form-control,.settings-input,.capability-search input,[data-slot='checkbox'],.echo-switch,.meeting-panel__create input,.meeting-panel__create select,.meeting-source__check,.echo-composer")) {
     if (!visible(e) || e.closest(":disabled,[aria-disabled=true],.echo-switch--disabled,.echo-checkbox--disabled")) continue;
     const s = style(e);
     const background = pixel(e, [0, 0, 0, 0]);
-    const boundaryColor = e.matches(".echo-switch") ? e.hasAttribute("data-checked") ? s.borderTopColor : s.backgroundColor : s.borderTopColor;
-    controls.push({selector:label(e),role:"boundary",ratio:ratio(pixel(e,rgba(boundaryColor)), e.matches(".echo-switch") ? pixel(e.parentElement,[0,0,0,0]) : background),threshold:3});
-    if (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) controls.push({selector:label(e),role:"focus",ratio:ratio(pixel(e.parentElement,rgba(s.outlineColor)),pixel(e.parentElement,[0,0,0,0])),threshold:3});
-  }
-  for (const e of document.querySelectorAll(".echo-composer")) {
-    if (!visible(e)) continue;
-    const s = style(e);
     const outer = pixel(e.parentElement, [0, 0, 0, 0]);
+    if (!e.matches(".echo-composer")) {
+      const boundaryColor = e.matches(".echo-switch") ? e.hasAttribute("data-checked") ? s.borderTopColor : s.backgroundColor : s.borderTopColor;
+      controls.push({selector:label(e),role:"boundary",ratio:ratio(pixel(e,rgba(boundaryColor)), e.matches(".echo-switch") ? outer : background),threshold:3});
+    }
     if (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) {
       controls.push({selector:label(e),role:"focus",ratio:ratio(pixel(e.parentElement,rgba(s.outlineColor)),outer),threshold:3});
-    } else if (e.matches(":focus-within") && s.borderTopStyle === "solid" && parseFloat(s.borderTopWidth) > 0) {
+    } else if (e.matches(".echo-composer:focus-within, :is(input,textarea,select):focus") && s.borderTopStyle === "solid" && parseFloat(s.borderTopWidth) > 0) {
       const paint = rgba(s.borderTopColor);
-      const inside = ratio(pixel(e, paint), pixel(e, [0, 0, 0, 0]));
+      const inside = ratio(pixel(e, paint), background);
       const outside = ratio(pixel(e.parentElement, paint), outer);
       controls.push({selector:label(e),role:"focus",ratio:Math.min(inside,outside),threshold:3});
     }

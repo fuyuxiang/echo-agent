@@ -43,17 +43,15 @@ async function checkTextInputFocus(input, token = "--echo-search-text") {
     return {
       active: element === document.activeElement,
       border: style.borderTopColor,
-      outline: style.outlineColor,
-      offset: style.outlineOffset,
-      width: style.outlineWidth,
+      outline: style.outlineStyle,
+      width: style.borderTopWidth,
       shadow: style.boxShadow,
       expectedColor,
     };
   }, token);
   assert.ok(focus.active, "Text input lost focus");
   assert.equal(focus.border, focus.expectedColor, "Input focus border uses a non-neutral color");
-  assert.equal(focus.outline, focus.expectedColor, "Input focus outline uses a non-neutral color");
-  assert.ok(parseFloat(focus.offset) <= -parseFloat(focus.width), "Input has an external outline");
+  assert.equal(focus.outline, "none", "Input focus must not double the border");
   assert.equal(focus.width, "1px", "Input focus indicator is missing or too thick");
   assert.equal(focus.shadow, "none", "Input has a focus halo");
   return focus;

@@ -114,7 +114,6 @@
   flex:1; min-width:0; padding:7px 9px; resize:none; font:inherit; color:inherit;
   background:var(--echo-bg-secondary); border:1px solid transparent; border-radius:7px;
 }
-.document-feedback textarea:focus-visible { outline:2px solid var(--echo-focus-ring); outline-offset:-2px; }
 .office-workbench .document-feedback__confirm { width:30px; height:30px; padding:0; border-radius:50%; }
 .office-workbench .document-feedback__confirm:not(:disabled) { color:white; background:var(--echo-brand); }
 .document-feedback__failure {

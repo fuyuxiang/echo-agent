@@ -180,16 +180,15 @@ export async function validateWorkspacePresentation(browser, base) {
     await chooseLauncher();
     await tab("新标签页").waitFor();
     const launcherSearch = panel.getByRole("searchbox", { name: "查找工作区文件或输入网址" });
-    assert.ok(await launcherSearch.evaluate(input => input === document.activeElement));
+    await launcherSearch.and(page.locator(":focus")).waitFor();
     const searchFocus = await launcherSearch.evaluate(input => {
       const field = getComputedStyle(input.closest("form"));
       const text = getComputedStyle(input);
       return { innerOutline: text.outlineStyle, outerOutline: field.outlineStyle,
-        outerWidth: field.outlineWidth, outerOffset: field.outlineOffset, matchesBorder: field.outlineColor === field.borderTopColor,
-        neutral: new Set(field.outlineColor.match(/\d+/g)?.slice(0, 3)).size === 1 };
+        borderWidth: field.borderTopWidth, neutral: new Set(field.borderTopColor.match(/\d+/g)?.slice(0, 3)).size === 1 };
     });
-    assert.deepEqual(searchFocus, { innerOutline: "none", outerOutline: "solid", outerWidth: "1px", outerOffset: "-1px", matchesBorder: true, neutral: true },
-      "Search focus uses a single neutral inset indicator instead of blue and inner rectangular outlines");
+    assert.deepEqual(searchFocus, { innerOutline: "none", outerOutline: "none", borderWidth: "1px", neutral: true },
+      "Search focus uses only the enclosing field's neutral border");
     assert.equal(await panel.getByRole("button", { name: "终端", exact: true }).count(), 1);
     assert.equal(await panel.getByRole("button", { name: "成果", exact: true }).count(), 0);
     assert.equal(await panel.getByRole("button", { name: "任务", exact: true }).count(), 0);

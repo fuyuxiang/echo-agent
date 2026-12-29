@@ -38,6 +38,7 @@ try {
       await input.click();
       await settleComposer();
       assert.equal(await input.evaluate(e => getComputedStyle(e).outlineStyle), "none", "Textarea stacks a second focus ring");
+      assert.equal(await composer.evaluate(e => getComputedStyle(e).outlineStyle), "none", "Composer outline doubles its focus border");
       assert.notEqual(await composer.evaluate(e => getComputedStyle(e).borderTopColor), restingBorder,
         "Text focus must visibly change the compound composer's boundary");
       const focus = (await page.evaluate(inspectRenderedColors)).controls.filter(control => control.role === "focus" && control.selector.includes("echo-composer"));
