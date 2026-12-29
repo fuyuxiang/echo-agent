@@ -6,7 +6,7 @@
 
 EchoPilot is an open-source desktop workspace for AI agents. Assign work in a real directory, follow the agent's plan and tool calls, handle approvals, and review file changes and deliverables in the same session.
 
-The source version is **2.1.2**. Desktop distribution targets Windows x64, macOS on Apple Silicon, and macOS on Intel. [Version configuration](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
+The source version is **2.1.3**. Desktop distribution targets Windows x64, macOS on Apple Silicon, and macOS on Intel. [Version configuration](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
 
 ![EchoPilot home screen with the Echo assistant, project and task counts, and the task composer with workspace, permission, and model controls](docs/images/echoagent-home.png)
 

@@ -57,9 +57,11 @@ describe("恢复后关联工作文件夹", () => {
     await waitFor(() => expect(choose("官网")).toBeEnabled());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     fireEvent.click(choose("官网"));
-    await screen.findByRole("dialog");
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(choose("官网")).toHaveFocus();
+    const dialog = await screen.findByRole("dialog");
+    const cancel = within(dialog).getByRole("button", { name: "取消" });
+    await waitFor(() => expect(cancel).toHaveFocus());
+    fireEvent.keyDown(cancel, { key: "Escape" });
+    await waitFor(() => expect(choose("官网")).toHaveFocus());
     expect(screen.getByRole("status")).toHaveTextContent("已关联 0 / 1");
     expect(linkWorkFolder).not.toHaveBeenCalled();
   });
@@ -68,6 +70,7 @@ describe("恢复后关联工作文件夹", () => {
     vi.mocked(filesystemPickDirectory).mockRejectedValueOnce(new Error("无法打开文件夹选择器"));
     vi.mocked(linkWorkFolder).mockRejectedValueOnce(new Error("工作文件夹不可用"));
     render(<WorkFolderLinks projects={[web, { ...store, name: web.name }]} />);
+    const progress = screen.getByRole("status");
     const row = within(screen.getAllByRole("listitem")[1]);
     fireEvent.click(row.getByRole("button"));
     expect(await row.findByRole("alert")).toHaveTextContent("无法打开文件夹选择器");
@@ -75,7 +78,7 @@ describe("恢复后关联工作文件夹", () => {
     const popup = await screen.findByRole("dialog");
     fireEvent.click(confirmButton());
     expect(await within(popup).findByRole("alert")).toHaveTextContent("工作文件夹不可用");
-    expect(screen.getByRole("status")).toHaveTextContent("已关联 0 / 2");
+    expect(progress).toHaveTextContent("已关联 0 / 2");
     fireEvent.click(confirmButton());
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已关联 1 / 2"));
     expect(linkWorkFolder).toHaveBeenLastCalledWith(store.id, "D:/新电脑/网站");

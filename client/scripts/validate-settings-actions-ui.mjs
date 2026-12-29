@@ -9,6 +9,9 @@ assert.equal(process.argv.length, 2, "Run the complete settings action review");
 assert.notEqual(process.env.UI_REVIEW_BASELINE, "1", "Validate the working tree, not the baseline");
 const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-settings-actions-")));
 const server = await createUiReviewServer(0);
+const address = `http://127.0.0.1:${server.httpServer.address().port}/__ui-review`;
+// The first navigation compiles the shared fixture's module graph on a cold Vite server.
+const navigation = { waitUntil: "domcontentloaded", timeout: 90_000 };
 const results = [];
 writeFileSync(join(output, "settings-actions.json"), "[]\n");
 let browser;
@@ -40,7 +43,7 @@ try {
       // existing model fixture to make empty/personal account state explicit.
       const parameters = new URLSearchParams({ surface: "model", theme,
         modelSettingsReview: "1", modelAccount: populated ? "personal" : "none" });
-      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?${parameters}`);
+      await page.goto(`${address}?${parameters}`, navigation);
       const geometry = await assertSettingsActionsSeparated(page);
       const rootFontSize = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
       assert(Math.abs(rootFontSize - 16 * font / 13) < 0.001, "Requested settings font size must actually be applied");
@@ -53,7 +56,7 @@ try {
   }
   for (const [width, height, theme] of [[1280, 800, "light"], [1024, 680, "dark"]]) {
     const page = await browser.newPage({ viewport: { width, height }, colorScheme: theme });
-    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=data&theme=${theme}&backupReview`);
+    await page.goto(`${address}?surface=data&theme=${theme}&backupReview`, navigation);
     const group = page.locator('[data-setting-id="full-backup"]');
     await group.locator(":scope > summary").click();
     const choose = group.getByRole("button", { name: "选择成果", exact: true });
@@ -71,7 +74,7 @@ try {
     await page.close();
   }
   const backup = await browser.newPage({ viewport: { width: 1024, height: 680 }, colorScheme: "dark" });
-  await backup.goto(`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?surface=data&theme=dark&backupReview=many`);
+  await backup.goto(`${address}?surface=data&theme=dark&backupReview=many`, navigation);
   await backup.locator('[data-setting-id="full-backup"] > summary').click();
   const saveBackup = backup.getByRole("button", { name: "导出备份", exact: true });
   await backup.getByRole("button", { name: "选择成果", exact: true }).click();

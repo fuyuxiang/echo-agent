@@ -834,18 +834,10 @@ fn edit_presentation(
         return Ok((originals, None));
     };
     let manual = matches!(edit, SlideEdit::Manual(_));
-    let formatting;
-    let replacements;
-    match edit {
-        SlideEdit::Assisted(edit) => {
-            formatting = Some(&edit.formatting);
-            replacements = edit.replacements.clone();
-        }
-        SlideEdit::Manual(value) => {
-            formatting = None;
-            replacements = manual_slide_replacements(&runs, expected, value)?;
-        }
-    }
+    let (formatting, replacements) = match edit {
+        SlideEdit::Assisted(edit) => (Some(&edit.formatting), edit.replacements.clone()),
+        SlideEdit::Manual(value) => (None, manual_slide_replacements(&runs, expected, value)?),
+    };
     if replacements.len() != runs.len() {
         return Err(INVALID.into());
     }

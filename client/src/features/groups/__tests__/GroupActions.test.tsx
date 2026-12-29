@@ -57,14 +57,15 @@ it("删除失败保留群聊和草稿，重试成功后清理当前选择及持�
   useGroupStore.setState({groups:structuredClone(records),current:structuredClone(records[0]),currentId:id,drafts:{[id]:"正文",[`options:${id}`]:"{}"},outbox:{[id]:"待发送"},readRevisions:{[id]:2}});
   vi.mocked(groupDelete).mockRejectedValueOnce(new Error("尚未确认停止"));
   await mount();
-  fireEvent.click(screen.getByRole("button",{name:`管理专家团 ${id}`}));
+  const trigger = screen.getByRole("button",{name:`管理专家团 ${id}`});
+  fireEvent.click(trigger);
   fireEvent.click(screen.getByRole("menuitem",{name:"删除专家团…"}));
   const dialog=screen.getByRole("alertdialog");
   expect(dialog).toHaveTextContent("群聊、工作记录、群约定和记忆将永久删除，无法恢复");
   fireEvent.click(within(dialog).getByRole("button",{name:"删除"}));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("尚未确认停止");
   expect(useGroupStore.getState().drafts[id]).toBe("正文");
-  expect(screen.getByRole("button",{name:`管理专家团 ${id}`})).toBeInTheDocument();
+  expect(trigger).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button",{name:"删除"}));
   await waitFor(()=>expect(screen.queryByRole("alertdialog")).toBeNull());
   expect(useGroupStore.getState().groups).toHaveLength(0);

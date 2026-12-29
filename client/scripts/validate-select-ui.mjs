@@ -161,7 +161,9 @@ try {
       await page.getByText("暂时无法连接组织服务", { exact: true }).waitFor();
       const projectMenuTrigger = page.locator(".project-surface-heading").getByRole("button", { name: /更多操作$/ });
       await projectMenuTrigger.click();
-      assert.equal(await page.getByRole("menuitem", { name: "问项目", exact: true }).isEnabled(), false);
+      const askProject = page.getByRole("menuitem", { name: "问项目", exact: true });
+      await askProject.waitFor();
+      assert.equal(await askProject.isEnabled(), false);
       await page.keyboard.press("Escape");
       await page.getByText("暂时无法连接组织服务", { exact: true }).waitFor();
       await page.getByRole("button", { name: "资料与成果" }).click();
@@ -193,6 +195,7 @@ try {
       await openProject(page, "shared:00000000-0000-4000-8000-000000000002");
       assert.equal(await page.locator(".project-connection-notice").count(), 0);
       await page.getByRole("button", { name: "客户交付 更多操作", exact: true }).click();
+      await page.getByRole("menuitem", { name: "项目进展", exact: true }).waitFor();
       assert.equal(await page.getByRole("menuitem", { name: "删除共享项目", exact: true }).count(), 0);
       assert.equal(await page.getByRole("menuitem", { name: "全部任务", exact: true }).count(), 0);
       await page.getByRole("menuitem", { name: "项目进展", exact: true }).click();
@@ -203,6 +206,7 @@ try {
       await openProject(page, "shared:00000000-0000-4000-8000-000000000002");
       await page.getByRole("button", { name: "客户交付 更多操作", exact: true }).click();
       const projectMenu = page.getByRole("menu", { name: "客户交付 操作菜单" });
+      await projectMenu.waitFor();
       assert.deepEqual(await projectMenu.getByRole("menuitem").allTextContents(), [
         "我的提醒", "项目设置", "本机讨论", "项目进展", "问项目", "定时工作", "活动记录",
         "备份项目", "重命名", "移除本机记录", "删除共享项目",

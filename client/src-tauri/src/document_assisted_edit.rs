@@ -81,9 +81,8 @@ fn collect(
 
     // ProseMirror positions use UTF-16 and one boundary on either side of
     // containers. The root has neither boundary, and leaf nodes occupy one.
-    match node.get("type").and_then(Value::as_str) {
-        Some("hardBreak" | "horizontalRule") => return Ok(from + 1),
-        _ => (),
+    if let Some("hardBreak" | "horizontalRule") = node.get("type").and_then(Value::as_str) {
+        return Ok(from + 1);
     }
     let boundary = usize::from(!path.is_empty());
     let mut pos = from + boundary;

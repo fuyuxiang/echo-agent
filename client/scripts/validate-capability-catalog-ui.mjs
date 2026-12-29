@@ -547,8 +547,8 @@ try {
     await page.screenshot({ path: join(output, `${width}-${theme}-connectors.png`) });
     assert.equal(await page.getByRole("checkbox", { name: "停用 MCP 服务 项目文件", exact: true }).count(), 0);
     await connectorList.getByRole("button", { name: "查看详情 项目文件", exact: true }).click();
-    assert.equal(await page.getByRole("checkbox", { name: "停用 MCP 服务 项目文件", exact: true }).locator("..").getAttribute("title"), "停用本机各任务中的此连接器");
-    assert.equal(await page.getByRole("checkbox", { name: "停用工具 读取文件" }).locator("..").getAttribute("title"), "仅影响当前会话");
+    assert.equal(await page.getByRole("checkbox", { name: "停用 MCP 服务 项目文件", exact: true }).getAttribute("title"), "停用本机各任务中的此连接器");
+    assert.equal(await page.getByRole("checkbox", { name: "停用工具 读取文件" }).getAttribute("title"), "仅影响当前会话");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
     assert.deepEqual(errors, []);
     console.log(`Catalog verified at ${width}px in ${theme} mode`);

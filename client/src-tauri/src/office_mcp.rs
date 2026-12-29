@@ -489,7 +489,9 @@ async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<
         .session_workspace(session_id)?;
     let access = app.state::<crate::shell_fs::FilesystemAccess>();
     let workspace = access.require_workspace(&session_cwd.to_string_lossy())?;
-    let has_slide_images = slide_image_references(request.slides.as_ref()).next().is_some();
+    let has_slide_images = slide_image_references(request.slides.as_ref())
+        .next()
+        .is_some();
     if (request.pdf_pages.is_some() || has_slide_images)
         && dunce::simplified(&workspace) != dunce::simplified(&session_cwd)
     {
@@ -629,7 +631,13 @@ fn stage_pdf_inputs(paths: &[PathBuf]) -> Result<(tempfile::TempDir, Vec<PathBuf
 
 fn stage_slide_images(
     paths: &[(usize, PathBuf)],
-) -> Result<(tempfile::TempDir, BTreeMap<usize, crate::document_export::SlideImage>), String> {
+) -> Result<
+    (
+        tempfile::TempDir,
+        BTreeMap<usize, crate::document_export::SlideImage>,
+    ),
+    String,
+> {
     use crate::document_export::SlideImage;
     use image::ImageFormat::{Jpeg, Png};
 
@@ -640,8 +648,9 @@ fn stage_slide_images(
     let mut remaining = MAX_SLIDE_IMAGE_BYTES;
     let mut images = BTreeMap::new();
     for (index, source) in paths {
-        let bytes = crate::shell_fs::read_regular_file_bounded(source, remaining.min(MAX_IMAGE_BYTES))
-            .map_err(|error| format!("读取第 {} 页图片失败：{error}", index + 1))?;
+        let bytes =
+            crate::shell_fs::read_regular_file_bounded(source, remaining.min(MAX_IMAGE_BYTES))
+                .map_err(|error| format!("读取第 {} 页图片失败：{error}", index + 1))?;
         remaining -= bytes.len() as u64;
         let (format, mime) = match image::guess_format(&bytes) {
             Ok(Png) => (Png, "png"),

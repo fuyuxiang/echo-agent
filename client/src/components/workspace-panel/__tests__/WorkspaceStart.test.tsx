@@ -12,11 +12,13 @@ beforeEach(() => { localStorage.removeItem(WORKSPACE_LAUNCHER_STORAGE_KEY); vi.c
 afterEach(() => vi.restoreAllMocks());
 
 describe("workspace launcher customization", () => {
-  it("toggles a pin without opening a tool or closing the menu, and persists after remount", () => {
+  it("toggles a pin without opening a tool or closing the menu, and persists after remount", async () => {
     const view = render(<WorkspaceStart {...props} />);
     openMenu();
+    const menu = screen.getByRole("menu", { name: "工作区工具" });
+    await waitFor(() => expect(menu).toBeVisible());
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "取消固定变更" }));
-    expect(screen.getByRole("menu", { name: "工作区工具" })).toBeVisible();
+    expect(menu).toBeVisible();
     expect(screen.getByRole("menuitemcheckbox", { name: "固定变更" })).toHaveAttribute("aria-checked", "false");
     expect(home().queryByRole("button", { name: "变更" })).not.toBeInTheDocument();
     expect(props.onView).not.toHaveBeenCalled();

@@ -161,9 +161,11 @@ try {
       const [surface,variant]=spec.split(":");
       const params=new URLSearchParams({ surface,theme,extensionState:"populated" });
       if(variant) params.set(surface==="page"?"label":"state",variant);
-      await page.goto(`${address(server)}/__ui-review?${params}`, {waitUntil:"networkidle"});
-      try { await page.locator("#root > *").first().waitFor(); }
-      catch (error) {
+      try {
+        // The first surface also loads the module graph from a cold Vite server.
+        await page.goto(`${address(server)}/__ui-review?${params}`, { waitUntil: "networkidle", timeout: 90_000 });
+        await page.locator("#root > *").first().waitFor();
+      } catch (error) {
         const context = { spec, scenario, url: page.url(), errors, error: String(error) };
         console.error("Surface did not render:", JSON.stringify(context));
         writeFileSync(join(output, "surface-render-failure.json"), JSON.stringify(context, null, 2));
@@ -257,7 +259,8 @@ try {
         const original=await backdrop.getAttribute("style");
         await backdrop.evaluate(element=>element.style.setProperty("background-color","rgb(0, 0, 0)","important"));
         const negative=await inspectButtonBackgrounds(page,theme);
-        assert(negative.black.some(button=>button.classes==="group-detail-backdrop"),"Mask classification hid an incorrect black button");
+        assert(negative.black.some(button => button.classes.split(/\s+/).includes("group-detail-backdrop")),
+          "Mask classification hid an incorrect black button");
         await backdrop.evaluate((element,original)=>original===null ? element.removeAttribute("style") : element.setAttribute("style",original),original);
         assertButtonBackgrounds(await inspectButtonBackgrounds(page,theme),"Restored drawer mask");
       }

@@ -37,11 +37,12 @@ describe("useUnsavedClose", () => {
     content.focus();
     fireEvent.keyDown(content, { key: "Escape" });
     const confirmation = screen.getByRole("alertdialog", { name: "舍弃未保存的修改？" });
-    expect(within(confirmation).getByRole("button", { name: "继续编辑" })).toHaveFocus();
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    const continueEditing = within(confirmation).getByRole("button", { name: "继续编辑" });
+    await waitFor(() => expect(continueEditing).toHaveFocus());
+    fireEvent.keyDown(continueEditing, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(content).toHaveValue("保留草稿");
-    expect(content).toHaveFocus();
+    await waitFor(() => expect(content).toHaveFocus());
     fireEvent.click(screen.getByRole("button", { name: "关闭编辑器" }));
     fireEvent.click(screen.getByRole("button", { name: "舍弃" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
