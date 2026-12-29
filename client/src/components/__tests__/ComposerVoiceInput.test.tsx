@@ -11,6 +11,11 @@ import {
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@tauri-apps/api/core")>(),
+  invoke,
+}));
 
 const props = { streaming: false, apiReady: true, onSend: vi.fn(() => true), onCancel: vi.fn() };
 const microphone = () => screen.getByRole("button", { name: "语音输入" });
@@ -42,6 +47,7 @@ beforeEach(() => {
   useKeyboardShortcuts.setState({ shortcuts: {} });
   resetVoiceRegistry();
   vi.clearAllMocks();
+  invoke.mockReset().mockResolvedValue(null);
   vi.useFakeTimers();
 });
 afterEach(() => {
@@ -89,6 +95,77 @@ describe("Composer continuous voice input", () => {
     fireEvent.blur(field);
     act(() => vi.advanceTimersByTime(600));
     expect(rounds).toHaveLength(0);
+  });
+
+  it("refines only the completed dictation across recognition rounds and keeps the earlier draft", async () => {
+    const rounds = dictation();
+    const refined = "将登录失败提示放在密码框下方，并补充测试。";
+    invoke.mockResolvedValue(refined);
+    render(<Composer {...props} modelId="personal/model" />);
+    fireEvent.change(input(), { target: { value: "已有草稿" } });
+    fireEvent.click(microphone());
+    act(() => {
+      rounds[0].onresult?.(result("登录失败提示放顶部，"));
+      rounds[0].onend?.();
+      vi.advanceTimersByTime(300);
+    });
+    expect(invoke).not.toHaveBeenCalledWith("refine_dictation", expect.anything());
+    fireEvent.click(microphone());
+    await act(async () => {
+      rounds[1].onresult?.(result("哦不对，放密码框下面，再补个测试。"));
+      rounds[1].onend?.();
+    });
+    expect(invoke.mock.calls.filter(([command]) => command === "refine_dictation")).toEqual([
+      ["refine_dictation", {
+        transcript: "登录失败提示放顶部，哦不对，放密码框下面，再补个测试。",
+        modelId: "personal/model",
+      }],
+    ]);
+    expect(input()).toHaveValue(`已有草稿 ${refined}`);
+    expect(props.onSend).not.toHaveBeenCalled();
+  });
+
+  it("keeps the visible raw transcript when refinement fails", async () => {
+    const rounds = dictation();
+    invoke.mockImplementation(command => command === "refine_dictation"
+      ? Promise.reject(new Error("model timed out")) : Promise.resolve(null));
+    render(<Composer {...props} />);
+    fireEvent.click(microphone());
+    fireEvent.click(microphone());
+    await act(async () => {
+      rounds[0].onresult?.(result("原始语音草稿"));
+      rounds[0].onend?.();
+    });
+    expect(input()).toHaveValue("原始语音草稿");
+  });
+
+  it.each([
+    ["edit", "我修改的草稿"],
+    ["send", ""],
+    ["switch", "另一条草稿"],
+  ])("ignores a pending refinement after a draft %s", async (action, expected) => {
+    const rounds = dictation();
+    let resolveRefinement!: (text: string) => void;
+    invoke.mockImplementation(command => command === "refine_dictation"
+      ? new Promise<string>(resolve => { resolveRefinement = resolve; }) : Promise.resolve(null));
+    const view = render(<Composer {...props} />);
+    fireEvent.click(microphone());
+    fireEvent.click(microphone());
+    act(() => {
+      rounds[0].onresult?.(result("原始语音草稿"));
+      rounds[0].onend?.();
+    });
+    expect(input()).toHaveValue("原始语音草稿");
+    if (action === "edit") {
+      fireEvent.change(input(), { target: { value: "我修改的草稿" } });
+    } else if (action === "send") {
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "发送" })));
+      expect(props.onSend).toHaveBeenCalledExactlyOnceWith("原始语音草稿", []);
+    } else {
+      view.rerender(<Composer {...props} draftKey="another" draft="另一条草稿" />);
+    }
+    await act(async () => resolveRefinement("迟到的整理结果"));
+    expect(input()).toHaveValue(expected);
   });
 
   it("starts a hold-to-talk dictation while the task input is not focused", () => {

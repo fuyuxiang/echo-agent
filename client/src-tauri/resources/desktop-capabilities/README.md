@@ -20,6 +20,7 @@
 | 软件测试验证 | `factory-testing` |
 | 软件交付验收 | `factory-acceptance` |
 | 录音转写 | `echo-audio-transcription` |
+| 智能语音输入 | `echo-voice-drafting` |
 | 方案提案 | `echo-proposal-writing` |
 | 知识整理 | `echo-knowledge-organization` |
 | 邮件撰写 | `echo-email-drafting` |

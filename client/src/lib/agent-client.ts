@@ -1205,6 +1205,10 @@ export function setBuiltinInstalled(kind: "skill" | "expert", name: string, inst
   return invoke("desktop_builtin_set_installed", { kind, name, installed });
 }
 
+export function refineDictation(transcript: string, modelId?: string): Promise<string | null> {
+  return invoke("refine_dictation", { transcript, modelId: modelId ?? null });
+}
+
 /** Add a skill path (directory or file) to `[skills].paths` and rescan. */
 export async function skillsAdd(path: string, cwd?: string): Promise<void> {
   await invoke<void>("skills_add", { path, cwd: cwd ?? null });

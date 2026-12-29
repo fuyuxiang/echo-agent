@@ -40,6 +40,7 @@
     "factory-testing": {"group": "engineering", "icon": 5, "title": "软件测试验证", "examples": ["逐项执行候选版本的验收检查，记录可复跑的命令和实际结果。"]},
     "factory-acceptance": {"group": "engineering", "icon": 50, "title": "软件交付验收", "examples": ["核对候选指纹和测试证据，用新数据复跑核心流程并给出验收结论。"]},
     "echo-audio-transcription": {"group": "office", "icon": 7, "title": "录音转写", "examples": ["通过会议纪要录下这场访谈，生成带时间戳的转写原文。", "整理这份已导出的转写，保留时间戳和说话人，标出听不清的片段。"]},
+    "echo-voice-drafting": {"group": "content", "icon": 7, "title": "智能语音输入", "examples": ["登录失败提示放顶部，哦不对，放密码框下面，再补个测试。", "把这段整理成编程需求：登录失败时在密码框下提示，并补一个测试。", "整理成工作汇报：本周完成登录改版，接口联调在等测试环境，下周补回归。", "把接下来这段整理成待办：明天小王确认接口，周五我补测试。"]},
     "echo-proposal-writing": {"group": "business", "icon": 8, "title": "方案提案", "examples": ["将客户需求和现有资源整理成一份可以评审的服务方案。"]},
     "echo-knowledge-organization": {"group": "office", "icon": 9, "title": "知识整理", "examples": ["盘点这些文档的版本和访问范围，制作一个可检索的专题目录。"]},
     "echo-email-drafting": {"group": "office", "icon": 10, "title": "邮件撰写", "examples": ["根据这些事实起草一封向客户确认交付范围的邮件。"]},

@@ -56,6 +56,7 @@ import {
   filesystemPickFiles,
   filesystemAttachmentStats,
   discardAttachmentBlob,
+  refineDictation,
   saveAttachmentBlob,
   skillsList,
   type AttachmentFileStat,
@@ -821,25 +822,37 @@ export function Composer({
     const baseText = textRef.current;
     const separator = baseText && !/\s$/.test(baseText) ? " " : "";
     let committedText = "";
+    let visibleTranscript = "";
     let ended = false;
     const isCurrentVoice = () => !ended && isCurrentDraftEpoch(epoch) && voiceSessionRef.current === voiceSession;
+    const showTranscript = (transcript: string) => {
+      if (!isCurrentVoice()) return;
+      visibleTranscript = transcript;
+      updateText(`${baseText}${separator}${transcript}`, true);
+    };
     const finish = () => {
       if (!isCurrentVoice()) return;
       ended = true;
       if (recognitionRef.current && heldVoice.current?.recognition === recognitionRef.current) clearHeldVoice();
       recognitionRef.current = null;
       setVoiceStatus("idle");
+      const rawDraft = `${baseText}${separator}${visibleTranscript}`;
+      if (!visibleTranscript.trim() || textRef.current !== rawDraft) return;
+      const revision = localRevisionRef.current;
+      void refineDictation(visibleTranscript, modelId).then(refined => {
+        if (!refined || !isCurrentDraftEpoch(epoch) || voiceSessionRef.current !== voiceSession
+          || localRevisionRef.current !== revision || textRef.current !== rawDraft) return;
+        updateText(`${baseText}${separator}${refined}`, true);
+      }).catch(() => { /* The original transcript is already in the draft. */ });
     };
     setVoiceStatus("listening");
     try {
       const stopRecognition = provider.listen("zh-CN", {
-        onInterim: interim => {
-          if (isCurrentVoice()) updateText(`${baseText}${separator}${committedText}${interim}`, true);
-        },
+        onInterim: interim => showTranscript(committedText + interim),
         onFinal: finalDelta => {
           if (!isCurrentVoice()) return;
           committedText += finalDelta;
-          updateText(`${baseText}${separator}${committedText}`, true);
+          showTranscript(committedText);
         },
         onError: reason => {
           if (!isCurrentVoice()) return;

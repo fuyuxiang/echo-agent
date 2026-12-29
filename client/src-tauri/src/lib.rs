@@ -26,6 +26,7 @@ mod desktop_tray_model;
 mod desktop_validation;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod desktop_window;
+mod dictation;
 mod document_export;
 mod document_store;
 mod document_verification;
@@ -1150,6 +1151,7 @@ pub fn run() {
             skill_installer::skills_uninstall_package,
             skill_extraction::skills_extract,
             skill_extraction::skills_save_extracted,
+            dictation::refine_dictation,
             // organization server connection, RAG, documents, and managed Skills
             org::org_login,
             org::org_logout,
