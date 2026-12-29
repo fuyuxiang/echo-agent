@@ -2755,13 +2755,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     sessionStore.getState().reset();
     setCurrentModelId(resolveConfiguredModelId(models, newSessionModelOverrideRef.current, init?.auth.defaultModelId));
   };
-  const handleStartOrganizationConversation = () => {
-    const knowledge = useKnowledgeStore.getState();
-    knowledge.setDefaultSources(["organization"]);
-    knowledge.setDefaultOrganizationScopeIds([]);
-    handleNewSession();
-  };
-
   /** Navigate to home page without resetting session state (used after expert summon). */
   const handleGoHome = () => {
     setCapabilityVisit(null);
@@ -4074,7 +4067,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     onNavigate: handleNavigate,
     onOpenSession: handleSelectSession,
     onGoHome: handleGoHome,
-    onStartOrganizationConversation: handleStartOrganizationConversation,
     onStartOrganizationExpert: handleStartWithExpert,
     onToast: showToast,
     sessionId: workspaceDeferred ? undefined : currentSessionId ?? undefined,

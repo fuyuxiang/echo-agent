@@ -92,24 +92,6 @@
 .org-resource-empty>svg { color:var(--echo-brand); }
 .org-resource-empty strong { color:var(--echo-text-strong); font-size:var(--echo-content-title-size); }
 .org-resource-empty p { margin:0 0 6px; font-size:var(--echo-ui-text-size); line-height:1.6; }
-.org-workspace__welcome {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px auto;
-  align-items: center;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--echo-border-default);
-  border-radius: var(--echo-radius-card);
-  background: var(--echo-surface-content);
-}
-.org-workspace__welcome h3 { margin: 0; font-size: var(--echo-content-title-size); }
-.org-workspace__welcome p { margin: 4px 0 0; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
-.org-workspace__welcome img { display: block; width: 100%; height: auto; mix-blend-mode: multiply; filter: grayscale(1); }
-[data-theme="dark"] .org-workspace__welcome img { mix-blend-mode:screen; filter:grayscale(1) invert(1) brightness(1.2); }
-.org-workspace .org-overview p { font-size:var(--echo-body-size); }
-.org-workspace .org-overview__metrics span { font-size:var(--echo-ui-text-size); }
-.org-workspace .org-overview__metrics small { font-size:var(--echo-caption-size); line-height:1.6; }
-.org-workspace .org-overview__metrics strong { font-size:var(--echo-font-display-compact-size); }
 .org-workspace .org-library__row:last-child { border-bottom:0; }
 .org-skill-card__managed { display:flex; align-items:center; gap:5px; color:var(--echo-text-weak); font-size:var(--echo-caption-size); }
 .org-workspace .org-submissions,.org-workspace .org-document-submissions { padding:0; border:0; }
@@ -446,8 +428,4 @@
   .org-resource-select { flex: 1 1 7em; min-width: 0; }
   .org-resource-list-actions { justify-content: flex-end; flex-wrap: wrap; max-width: 100%; }
   .org-resource-pagination { min-height: 44px; gap: 6px; padding-top: 6px; }
-  .org-workspace__welcome img { display: none; }
-  .org-workspace__welcome { grid-template-columns: minmax(0, 1fr) auto; }
-  .org-workspace .org-overview__metrics { grid-template-columns: 1fr; }
-  .org-workspace .org-overview__metrics button { border-left: 0; border-top: 1px solid var(--echo-border-default); }
 }

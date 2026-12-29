@@ -114,7 +114,7 @@
 
 - 共享项目需要组织账号和支持项目功能的组织服务。部署时应用服务端数据库迁移，通过 `GET /api/v1/projects/capabilities` 核对能力。新建协作任务需要 `taskIdentity: true`。组织讨论需要 `020_project_conversation.sql`、`021_project_conversation_revisions.sql` 和 `projectConversation: true`。对话设置和未读提醒还需要 022、023 迁移以及对应的 `projectConversationSettings`、`projectUnread` 能力。
 - 启用组织专家需要服务端应用 `024_organization_experts.sql` 和 `025_organization_expert_lifecycle.sql`，并在组织初始化响应中声明 `organizationExperts.version: 2`。如果「我的发布」显示「需要重新发布」，可在确认内容与发布范围后重新共享。
-- 在「更多 → 组织」查看共享文档、经验与 Skill 的发布进度。出现「安全检查未通过」时查看详情，提示需要人工复核时联系组织管理员。组织文档的文件夹上传和目录浏览取决于服务端能力。
+- 在「更多 → 组织」查看共享文档与 Skill 的发布进度。出现「安全检查未通过」时查看详情，提示需要人工复核时联系组织管理员。组织文档的文件夹上传和目录浏览取决于服务端能力。
 - 组织服务声明 `clientReporting.version: 1` 时，客户端会上报设备心跳及组织模型和受管 Skill 的应用状态。回执仅针对组织受管配置。跨设备联调见 [原生应用与真实模型](testing.md#原生应用与真实模型)。
 
 ## 维护入口

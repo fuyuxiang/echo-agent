@@ -9,7 +9,7 @@ const base=`http://127.0.0.1:${server.httpServer.address().port}/__ui-review?sur
 let browser, activePage;
 const evidence=[],errors=[];
 // Use persisted reading sizes, including the supported minimum window with
-// both the default and widest sidebar. Empty overview pages miss list collapse.
+// both the default and widest sidebar.
 const layouts = [
   [1440,900,'light',13,false,248], [1100,760,'dark',13,false,248],
   [768,720,'light',18,true,248], [390,760,'dark',13,true,248],
@@ -37,7 +37,7 @@ try {
     await page.locator('.org-workspace .management-toolbar').getByRole('heading',{name:'组织',exact:true}).waitFor();
     await page.addStyleTag({content:`html {font-size:${16*font/13}px!important}`});
     const screenshotSuffix=`${width}-${height}-${theme}-${font}-${sidebar}-${collapsed?'collapsed':'expanded'}`;
-    for(const [tab,label] of [['overview','概览'],['memories','经验'],['documents','文档'],['skills','Skill'],['experts','专家']]){
+    for(const [tab,label] of [['documents','文档'],['skills','Skill'],['experts','专家']]){
       await page.locator('.org-memory__nav button').filter({hasText:label}).click();
       if(tab==='experts') await page.locator('.org-expert-row').first().waitFor();
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
@@ -73,8 +73,8 @@ try {
           const rect=el.getBoundingClientRect();
           return el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
         }),`${screenshotSuffix}: expert download is clipped`);
-      } else if(tab!=='overview'){
-        const action=page.locator(tab==='memories'?'.org-memory-summary':tab==='documents'?'.org-document-library__row .org-library__actions button':'.org-skill-card footer button').first();
+      } else {
+        const action=page.locator(tab==='documents'?'.org-document-library__row .org-library__actions button':'.org-skill-card footer button').first();
         await action.scrollIntoViewIfNeeded();
         assert(await action.evaluate(el=>{
           const rect=el.getBoundingClientRect(),viewport=el.closest('.org-resource-scroll').getBoundingClientRect();
@@ -109,46 +109,26 @@ try {
   page.setDefaultTimeout(15000);
     page.setDefaultNavigationTimeout(45000);
   page.on('pageerror',error=>errors.push(error.message));
-  console.log('interaction: independent pagination');
+  console.log('interaction: document pagination and search');
   await page.goto(`${base}&orgState=many`);
   await page.locator('.org-resource-results').waitFor();
-  await page.locator('.org-memory__nav button').filter({hasText:'经验'}).click();
   await page.getByRole('button',{name:'下一页',exact:true}).click();
-  await page.getByText('21. 发布前先核对部署版本和数据库迁移状态，再验证关键接口。确认影响范围后执行回滚。',{exact:true}).waitFor();
-  await page.locator('.org-resource-scroll').evaluate(el=>el.scrollTop=180);
+  await page.waitForFunction(()=>document.querySelector('.org-resource-pagination>div>span')?.textContent==='2 / 7');
+  await page.locator('.org-memory__nav button').filter({hasText:'Skill'}).click();
   await page.locator('.org-memory__nav button').filter({hasText:'文档'}).click();
-  await page.locator('.org-memory__nav button').filter({hasText:'经验'}).click();
-  assert.equal(await page.locator('.org-resource-scroll').evaluate(el=>el.scrollTop),180);
+  assert.equal(await page.locator('.org-resource-pagination>div>span').innerText(),'2 / 7');
   await page.getByRole('button',{name:'刷新',exact:true}).click();
-  await page.getByRole('button',{name:'刷新',exact:true}).waitFor({state:'visible'});
   await page.waitForFunction(()=>!document.querySelector('[aria-label="刷新"]').disabled);
-  assert.equal(await page.locator('.org-resource-pagination>div>span').innerText(),'2 / 13');
-  assert.equal(await page.locator('.org-resource-scroll').evaluate(el=>el.scrollTop),180);
-  console.log('interaction: full search');
-  await page.getByRole('searchbox',{name:'搜索经验'}).fill('末页记录');
+  assert.equal(await page.locator('.org-resource-pagination>div>span').innerText(),'2 / 7');
+  await page.getByRole('searchbox',{name:'搜索文档'}).fill('末页记录');
   await page.getByText('共 1 项',{exact:true}).waitFor();
-  await page.getByRole('button',{name:/245\. 末页记录/}).click();
-  await page.getByRole('dialog',{name:'经验详情'}).waitFor();
-  await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'清空搜索',exact:true}).click();
-  await page.getByText('共 245 项',{exact:true}).waitFor();
-  console.log('interaction: history');
+  await page.getByText('共 126 项',{exact:true}).waitFor();
   await page.getByRole('button',{name:'我的提交',exact:true}).click();
-  assert.equal(await page.locator('.org-submissions>div').count(),20);
-  for(let n=0;n<5;n++) {await page.getByRole('button',{name:'下一页',exact:true}).click();await page.waitForFunction(n=>document.querySelector('.org-resource-pagination>div>span')?.textContent?.startsWith(`${n+2} /`),n);}
-  await page.getByText('经验提交 111：记录任务处理和交付步骤。',{exact:true}).waitFor();
-  console.log('interaction: draft');
-  await page.getByRole('button',{name:'新增经验',exact:true}).click();
-  const form=page.getByRole('dialog',{name:'提交经验',exact:true});
-  await form.getByRole('textbox',{name:'经验内容',exact:true}).fill('发布前检查回滚脚本');
-  await page.keyboard.press('Escape');
-  await form.waitFor({state:'hidden'});
-  console.log('interaction: draft');
-  await page.getByRole('button',{name:'新增经验',exact:true}).click();
-  await form.waitFor();
-  assert.equal(await form.getByRole('textbox',{name:'经验内容',exact:true}).inputValue(),'发布前检查回滚脚本');
-  await form.getByRole('button',{name:'提交',exact:true}).click();
-  await form.waitFor({state:'hidden'});
+  assert.equal(await page.locator('.org-document-submissions__row').count(),20);
+  await page.getByRole('button',{name:'下一页',exact:true}).click();
+  await page.getByText('交付报告 21.md',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'已发布',exact:true}).click();
   console.log('interaction: install');
   await page.locator('.org-memory__nav button').filter({hasText:'Skill'}).click();
   await page.getByRole('combobox',{name:'同步偏好'}).selectOption('available');
@@ -211,7 +191,7 @@ try {
   await page.waitForFunction(()=>!document.querySelector('.org-resource-grid--experts').matches('[aria-busy="true"]'));
   await page.keyboard.press('Escape');
   assert(await expert.evaluate(el=>el===document.activeElement));
-  await page.getByRole('navigation',{name:'组织功能'}).getByRole('button',{name:'经验',exact:true}).click();
+  await page.getByRole('navigation',{name:'组织功能'}).getByRole('button',{name:'文档',exact:true}).click();
   await page.getByRole('navigation',{name:'组织功能'}).getByRole('button',{name:'专家',exact:true}).click();
   await page.getByRole('button',{name:'召唤研发协作专家',exact:true}).waitFor();
   await expert.click();
@@ -282,15 +262,6 @@ try {
     await modalPage.goto(`${base}&orgState=many&orgPending=1&collapsed=1`);
     await modalPage.locator('.org-resource-results').waitFor();
     await modalPage.addStyleTag({content:'html{font-size:22px!important}'});
-    await modalPage.locator('.org-memory__nav button').filter({hasText:'经验'}).click();
-    await modalPage.getByRole('button',{name:'新增经验',exact:true}).click();
-    const form=modalPage.getByRole('dialog',{name:'提交经验',exact:true});
-    const box=await form.locator('.org-editor-dialog').boundingBox();
-    assert(box.x>=0&&box.y>=0&&box.x+box.width<=width+1&&box.y+box.height<=height+1,`${width}: memory editor exceeds viewport`);
-    assert(await form.getByRole('button',{name:'提交',exact:true}).isVisible());
-    await modalPage.screenshot({path:join(output,`memory-editor-${width}.png`)});
-    await modalPage.keyboard.press('Escape');
-    await form.waitFor({state:'hidden'});
     await modalPage.locator('.org-memory__nav button').filter({hasText:'Skill'}).click();
     await modalPage.getByRole('button',{name:'新增 Skill',exact:true}).click();
     const skillDialog=modalPage.getByRole('dialog',{name:'提交 Skill',exact:true});

@@ -68,8 +68,6 @@ interface PlaceholderPageProps {
   onCapabilityBack?: () => void;
   configureConnector?: boolean;
   initialConnectorName?: string;
-  /** Start a new task with organization knowledge selected once. */
-  onStartOrganizationConversation?: () => void;
   onStartOrganizationExpert?: (agent: AgentEntry) => void;
   /** Surface transient feedback (errors, success toasts). */
   onToast?: (message: string) => void;
@@ -108,7 +106,6 @@ export function PlaceholderPage({
   onCapabilityBack,
   configureConnector,
   initialConnectorName,
-  onStartOrganizationConversation,
   onStartOrganizationExpert,
   onToast,
   cwd,
@@ -162,7 +159,7 @@ export function PlaceholderPage({
   }
 
   if (label === "组织") {
-    return <DeferredPanel><OrganizationMemoryPanel onToast={onToast} cwd={cwd} onStartConversation={onStartOrganizationConversation} onStartExpert={onStartOrganizationExpert} /></DeferredPanel>;
+    return <DeferredPanel><OrganizationMemoryPanel onToast={onToast} onStartExpert={onStartOrganizationExpert} /></DeferredPanel>;
   }
 
   if (["专家·技能·连接器", "技能", "连接器"].includes(label)) {

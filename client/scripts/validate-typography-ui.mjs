@@ -10,7 +10,7 @@ const pages = [
     [".atm-task-card__prompt", 13], [".atm-task-card__details", 12]]],
   ["management-knowledge", {}, [[".management-toolbar__title", 18]]],
   ["management-meetings", {}, [[".management-toolbar__title", 18], [".meeting-library__heading", 16]]],
-  ["organization-shell", { orgState: "many" }, [[".management-toolbar__title", 18], [".org-workspace__welcome h3", 16], [".org-workspace__welcome p", 14]]],
+  ["organization-shell", { orgState: "many" }, [[".management-toolbar__title", 18], [".org-memory__nav button", 14]]],
   ["capabilities", { label: "技能" }, [[".resource-row__title", 14], [".resource-row__description", 13], [".resource-row__meta", 12]]],
   ["capabilities", { label: "插件" }, [[".resource-row__title", 14], [".resource-row__description", 13], [".resource-row__meta", 12]]],
   ["assistant", {}, [[".settings-section__title", 24], [".settings-section__desc", 14], [".settings-group__title", 16]]],
@@ -99,9 +99,6 @@ try {
             const { useProjectsStore } = await import("/src/stores/projects-store.ts");
             useProjectsStore.getState().setActiveProjectId("collection-project-0", false, "conversation");
           });
-        }
-        if (surface === "organization-shell") {
-          await page.getByRole("button", { name: "概览", exact: true }).click();
         }
         const label = query.label ?? surface;
         await checkText(page, label, text, 18, compact);

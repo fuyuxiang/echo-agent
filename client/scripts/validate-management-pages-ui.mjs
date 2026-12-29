@@ -281,7 +281,7 @@ try {
           await page.goto(`${baseUrl}/__ui-review?surface=organization-shell&theme=${theme}&orgState=many&orgExperts=1`);
           const toolbar = page.locator(".org-workspace__page-header");
           const tabs = page.getByRole("navigation", { name: "组织功能" });
-          for (const [tab, name] of [["经验", "新增经验"], ["Skill", "新增 Skill"]]) {
+          for (const [tab, name] of [["Skill", "新增 Skill"]]) {
             await tabs.getByRole("button", { name: tab, exact: true }).click();
             await checkPrimaryAction(toolbar.getByRole("button", { name, exact: true }), theme, 16, true);
           }

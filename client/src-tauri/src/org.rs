@@ -4085,10 +4085,8 @@ fn library_query_path(
     if !matches!(
         resource,
         "summary"
-            | "memories"
             | "documents"
             | "skills"
-            | "memory-submissions"
             | "document-submissions"
             | "skill-submissions"
     ) {
@@ -4171,126 +4169,6 @@ pub async fn org_library_query(
         .unwrap_or_default();
     annotate_device_skill_state(&mut page, inventory.as_ref(), &failures);
     Ok(page)
-}
-
-#[tauri::command]
-pub async fn org_list_memories(
-    state: State<'_, OrgState>,
-    scope_id: Option<String>,
-    kind: Option<String>,
-    query: Option<String>,
-) -> Result<Value, String> {
-    if let Some(scope_id) = scope_id.as_deref() {
-        validate_resource_id(scope_id, "organization scope id")?;
-    }
-    if let Some(kind) = kind.as_deref() {
-        if !matches!(
-            kind,
-            "fact" | "decision" | "convention" | "pitfall" | "howto"
-        ) {
-            return Err("organization memory kind is invalid".into());
-        }
-    }
-    if let Some(query) = query.as_deref() {
-        validate_bounded_text(query, "organization memory query", MAX_QUERY_CHARS, true)?;
-    }
-    let mut url = Url::parse("http://local/api/v1/memories").unwrap();
-    {
-        let mut pairs = url.query_pairs_mut();
-        if let Some(scope) = scope_id {
-            pairs.append_pair("scope", &scope);
-        }
-        if let Some(kind) = kind {
-            pairs.append_pair("kind", &kind);
-        }
-        if let Some(query) = query {
-            pairs.append_pair("q", &query);
-        }
-    }
-    let request_path = format!(
-        "{}{}",
-        url.path(),
-        url.query()
-            .map(|query| format!("?{query}"))
-            .unwrap_or_default()
-    );
-    authenticated_json(&state.inner, Method::GET, &request_path, None).await
-}
-
-#[tauri::command]
-pub async fn org_memory_promotions_mine(state: State<'_, OrgState>) -> Result<Value, String> {
-    authenticated_json(&state.inner, Method::GET, "/api/v1/promotions/mine", None).await
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn org_submit_memory_candidate(
-    state: State<'_, OrgState>,
-    target_scope_id: String,
-    kind: String,
-    content: String,
-    rationale: Option<String>,
-    outcome: Option<String>,
-    workspace_ref: Option<String>,
-    valid_until: Option<i64>,
-    sensitivity: Option<u8>,
-) -> Result<Value, String> {
-    validate_resource_id(&target_scope_id, "organization target scope id")?;
-    if !matches!(
-        kind.as_str(),
-        "fact" | "decision" | "convention" | "pitfall" | "howto"
-    ) {
-        return Err("organization memory kind is invalid".into());
-    }
-    validate_bounded_text(&content, "organization memory content", 2_000, false)?;
-    for (value, label, max) in [
-        (rationale.as_deref(), "organization memory rationale", 2_000),
-        (outcome.as_deref(), "organization memory outcome", 2_000),
-        (
-            workspace_ref.as_deref(),
-            "organization workspace reference",
-            1_000,
-        ),
-    ] {
-        if let Some(value) = value {
-            validate_bounded_text(value, label, max, true)?;
-        }
-    }
-    let sensitivity = sensitivity.unwrap_or(0);
-    if sensitivity > 3 {
-        return Err("organization memory sensitivity must be from 0 to 3".into());
-    }
-    let mut payload = json!({
-        "kind": kind,
-        "content": content,
-        "confidence": 0.7,
-        "observedAt": chrono::Utc::now().timestamp_millis(),
-        "sensitivity": sensitivity
-    });
-    if let Some(value) = rationale {
-        payload["rationale"] = json!(value);
-    }
-    if let Some(value) = outcome {
-        payload["outcome"] = json!(value);
-    }
-    if let Some(value) = workspace_ref {
-        payload["workspaceRef"] = json!(value);
-    }
-    if let Some(value) = valid_until {
-        payload["validUntil"] = json!(value);
-    }
-    authenticated_json(
-        &state.inner,
-        Method::POST,
-        "/api/v1/promotions",
-        Some(json!({
-            "payloadType": "memory",
-            "payload": payload,
-            "source": "manual",
-            "targetScope": target_scope_id
-        })),
-    )
-    .await
 }
 
 #[tauri::command]

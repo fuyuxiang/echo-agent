@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   orgLibraryQuery, orgLibrarySummary, type OrgLibraryPage, type OrgLibraryQuery,
-  type OrgLibraryResource, type OrgLibrarySummary, type OrgMemory, type OrgDocument,
-  type OrgSkill, type MemoryPromotion, type Submission,
+  type OrgLibraryResource, type OrgLibrarySummary, type OrgDocument,
+  type OrgSkill, type Submission,
 } from "@/lib/org-client";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 
 export interface LibraryItems {
-  memories: OrgMemory; documents: OrgDocument; skills: OrgSkill;
-  "memory-submissions": MemoryPromotion; "document-submissions": Submission; "skill-submissions": Submission;
+  documents: OrgDocument; skills: OrgSkill;
+  "document-submissions": Submission; "skill-submissions": Submission;
 }
-export const libraryResources: OrgLibraryResource[] = ["memories", "documents", "skills", "memory-submissions", "document-submissions", "skill-submissions"];
+export const libraryResources: OrgLibraryResource[] = ["documents", "skills", "document-submissions", "skill-submissions"];
 const defaultQuery = (): OrgLibraryQuery => ({ scopeId: "", query: "", filter: "", page: 1, size: 20 });
 type Pages = { [K in OrgLibraryResource]: OrgLibraryPage<LibraryItems[K]> & { loading: boolean; error: string | null } };
 type Queries = Record<OrgLibraryResource, OrgLibraryQuery>;

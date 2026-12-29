@@ -77,7 +77,7 @@ export interface DocumentPage {
   size: number;
 }
 
-export type OrgLibraryResource = "memories" | "documents" | "skills" | "memory-submissions" | "document-submissions" | "skill-submissions";
+export type OrgLibraryResource = "documents" | "skills" | "document-submissions" | "skill-submissions";
 export interface OrgDocumentFolder { id: string; name: string; scopeId: string; parentId: string | null; scopeName?: string }
 export interface OrgLibraryQuery { scopeId: string; query: string; filter: string; page: number; size: number; folderId?: string }
 export interface OrgLibraryPage<T> {
@@ -86,11 +86,11 @@ export interface OrgLibraryPage<T> {
   documentTotal?: number; folderTotal?: number;
 }
 export interface OrgLibrarySummary {
-  memories: number; documents: number; documentReady: number; documentProcessing: number;
+  documents: number; documentReady: number; documentProcessing: number;
   documentKeywordOnly?: number;
   documentSemanticPartial?: number;
   skills: number; skillInstalled: number; skillMandatory: number;
-  memoryPending: number; documentPending: number; skillPending: number;
+  documentPending: number; skillPending: number;
 }
 export const orgLibraryQuery = <T>(resource: OrgLibraryResource, query: OrgLibraryQuery) =>
   invoke<OrgLibraryPage<T>>("org_library_query", { resource, ...query });
@@ -201,42 +201,6 @@ export interface OrgSkill {
   };
 }
 
-export type OrgMemoryKind = "fact" | "decision" | "convention" | "pitfall" | "howto";
-
-export interface OrgMemory {
-  id: string;
-  kind: OrgMemoryKind;
-  content: string;
-  rationale?: string | null;
-  evidence: Array<{ type?: string; id?: string; loc?: string }>;
-  confidence: number;
-  observedAt?: number | null;
-  validFrom?: number | null;
-  validUntil?: number | null;
-  workspaceRef?: string | null;
-  outcome?: string | null;
-  trust: "reported" | "reviewed" | "verified";
-  stale: boolean;
-  status: "active" | "superseded" | "retired";
-  scopeId: string;
-  scopeKind: OrgScopeKind;
-  scopeName: string;
-  authorName?: string | null;
-  updatedAt: number;
-}
-
-export interface MemoryPromotion {
-  id: string;
-  payloadType: "memory" | "document";
-  payload: Partial<OrgMemory> & { kind?: OrgMemoryKind; content?: string };
-  source: string;
-  state: "pending" | "approved" | "rejected" | "withdrawn";
-  scopeName: string;
-  scopeKind: OrgScopeKind;
-  reviewNote?: string | null;
-  createdAt: number;
-}
-
 export interface SkillSyncResult {
   cursor: string;
   leaseUntil: number;
@@ -264,31 +228,6 @@ export const orgLogout = () => invoke<void>("org_logout");
 export const orgListScopes = () => invoke<OrgScope[]>("org_list_scopes");
 export const orgListDocuments = (scopeId?: string, query?: string, page = 1, size = 20) =>
   invoke<DocumentPage>("org_list_documents", { scopeId: scopeId ?? null, query: query ?? null, page, size });
-export const orgListMemories = (scopeId?: string, kind?: OrgMemoryKind, query?: string) =>
-  invoke<OrgMemory[]>("org_list_memories", {
-    scopeId: scopeId ?? null,
-    kind: kind ?? null,
-    query: query ?? null,
-  });
-export const orgMemoryPromotionsMine = () =>
-  invoke<MemoryPromotion[]>("org_memory_promotions_mine");
-export const orgSubmitMemoryCandidate = (input: {
-  targetScopeId: string;
-  kind: OrgMemoryKind;
-  content: string;
-  rationale?: string;
-  outcome?: string;
-  workspaceRef?: string;
-  validUntil?: number;
-  sensitivity?: number;
-}) => invoke<{ promotionId: string; state: string }>("org_submit_memory_candidate", {
-  ...input,
-  rationale: input.rationale || null,
-  outcome: input.outcome || null,
-  workspaceRef: input.workspaceRef || null,
-  validUntil: input.validUntil ?? null,
-  sensitivity: input.sensitivity ?? 0,
-});
 export const orgSubmitDocument = (filePath: string, scopeId: string, title?: string, tags?: string[], folderId?: string | null, expectedGeneration?: number) =>
   invoke<{ submissionId?: string | null; docId?: string | null; state: string; documentStatus?: string; dedup?: boolean }>(
     "org_submit_document",

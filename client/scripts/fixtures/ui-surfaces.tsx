@@ -213,11 +213,6 @@ const uploadedOrgExpert = () => ({
 const orgScopeSample = (index: number) => index % 3 === 0
   ? { scopeId: "mine", scopeKind: "personal", scopeName: "我的空间" }
   : { scopeId: "team", scopeKind: "team", scopeName: "产品研发团队" };
-let orgMemorySamples = Array.from({length:orgMany?245:0},(_,index)=>({
-  id:`memory-${index}`,kind:index%2?"howto":"decision",content:`${index+1}. ${index===244?"末页记录：":""}发布前先核对部署版本和数据库迁移状态，再验证关键接口。${index===0?"保留故障日志用于复盘。".repeat(30):"确认影响范围后执行回滚。"}`,
-  rationale:"适用于日常发布和版本验收，减少遗漏导致的回归问题。",outcome:"验收结果可追踪，问题处理路径更明确。",
-  evidence:[],confidence:.94,trust:"verified",stale:false,status:"active",updatedAt:1,...orgScopeSample(index),
-}));
 let orgSkillSamples = Array.from({length:orgMany?67:0},(_,index)=>({
   skillId:`skill-${index}`,versionId:`version-${index}`,name:`${["需求评审","发布验证","接口诊断","文档整理"][index%4]} ${index+1}${index===0?" · 核心业务流程交付校验":""}`,
   description:"检查需求、实现与交付结果的一致性，生成可以继续使用的验证报告。",version:"1.2.0",mandatory:index%5===0,enabled:index%5===0||index%2===0,allowPersonalOverride:true,updatedAt:1,...orgScopeSample(index),
@@ -228,7 +223,6 @@ let orgSkillSamples = Array.from({length:orgMany?67:0},(_,index)=>({
 const orgSkillInstallFailure = query.get("orgSkillInstallFailure") === "1";
 const orgDocumentSamples = orgEmpty?[]:orgMany?Array.from({length:126},(_,index)=>({...orgDocuments[index%3],id:`document-${index}`,title:`${index+1}. ${index===125?"末页记录：":""}${orgDocuments[index%3].title}`,ownerId:index%2?"review-user":"other-user",...orgScopeSample(index)})):orgDocuments;
 if (orgKeywordOnly || orgSemanticPartial) orgDocumentSamples.slice(0, 1).forEach(item => Object.assign(item, {ftsStatus:"ready",vectorStatus:"degraded",chunkCount:33,vectorChunkCount:orgSemanticPartial?32:0}));
-let orgPromotionSamples = Array.from({length:orgMany?111:0},(_,index)=>({id:`promotion-${index}`,payloadType:"memory",payload:{kind:"howto",content:`经验提交 ${index+1}：记录任务处理和交付步骤。`},source:"user",state:"approved",createdAt:1,...orgScopeSample(index)}));
 const orgSkillSubmissionSamples = Array.from({length:orgMany?113:0},(_,index)=>({id:`skill-submission-${index}`,name:`接口诊断提交 ${index+1}`,version:"1.2.0",state:"approved",scanStatus:"passed",createdAt:1,...orgScopeSample(index)}));
 const orgDocumentSubmissionSamples = Array.from({length:orgMany?121:0},(_,index)=>({id:`doc-submission-${index}`,title:`交付报告 ${index+1}.md`,sourceType:"md",byteSize:100,state:"approved",scanStatus:"passed",createdAt:1,...orgScopeSample(index)}));
 if (query.get("orgPending") === "1") {
@@ -971,11 +965,11 @@ Object.assign(window, {
         case "org_library_query": {
           orgLibraryCalls.push({...args});
           if(args.resource === "summary")return {
-            memories:orgMemorySamples.length,documents:orgDocumentSamples.length,documentReady:orgDocumentSamples.filter(item=>item.status==="ready").length,documentProcessing:0,
+            documents:orgDocumentSamples.length,documentReady:orgDocumentSamples.filter(item=>item.status==="ready").length,documentProcessing:0,
             documentKeywordOnly:orgDocumentSamples.filter((item:any)=>item.vectorStatus==="degraded"&&item.vectorChunkCount===0).length,
             documentSemanticPartial:orgDocumentSamples.filter((item:any)=>item.vectorStatus==="degraded"&&item.vectorChunkCount>0).length,
             skills:orgSkillSamples.length,skillInstalled:orgSkillSamples.filter(item=>item.enabled).length,skillMandatory:orgSkillSamples.filter(item=>item.mandatory).length,
-            memoryPending:orgPromotionSamples.filter(item=>item.state==="pending").length,documentPending:orgDocumentSubmissionSamples.filter(item=>item.state==="pending").length,skillPending:orgSkillSubmissionSamples.filter(item=>item.state==="pending").length,
+            documentPending:orgDocumentSubmissionSamples.filter(item=>item.state==="pending").length,skillPending:orgSkillSubmissionSamples.filter(item=>item.state==="pending").length,
           };
           if (args.resource === "documents" && query.get("orgFolders") === "1") {
             const folder={id:"folder-project",name:"项目资料",scopeId:"team",scopeName:"产品研发团队",parentId:null};
@@ -987,9 +981,9 @@ Object.assign(window, {
             const docs=searching||!atRoot&&!atProject?[{...orgDocuments[0],title:"需求说明.docx",folderId:nested.id,folderPath:"项目资料/设计"}]:atRoot?[{...orgDocuments[1],title:"已有文档.xlsx",folderId:null,folderPath:""}]:[];
             return {supportsFolders:true,folders,items:docs,total:folders.length+docs.length,documentTotal:docs.length,folderTotal:folders.length,page:1,size:20,breadcrumbs:atRoot?[]:atProject?[folder]:[folder,nested]};
           }
-          const source: any[] = args.resource === "memories" ? orgMemorySamples : args.resource === "documents" ? orgDocumentSamples : args.resource === "skills" ? orgSkillSamples : args.resource === "memory-submissions" ? orgPromotionSamples : args.resource === "document-submissions" ? orgDocumentSubmissionSamples : orgSkillSubmissionSamples;
+          const source: any[] = args.resource === "documents" ? orgDocumentSamples : args.resource === "skills" ? orgSkillSamples : args.resource === "document-submissions" ? orgDocumentSubmissionSamples : orgSkillSubmissionSamples;
           const items=source.filter(item=>(!args.scopeId || item.scopeId===args.scopeId) && (!args.query || JSON.stringify(item).includes(args.query)) && (!args.filter ||
-            (args.resource==="memories"?item.kind===args.filter:args.resource==="skills"?args.filter==="installed"?item.enabled:args.filter==="mandatory"?item.mandatory:!item.enabled:args.resource==="documents"?args.filter==="keywordOnly"?item.vectorStatus==="degraded"&&item.vectorChunkCount===0:args.filter==="semanticPartial"?item.vectorStatus==="degraded"&&item.vectorChunkCount>0:item.status===args.filter:item.state===args.filter)));
+            (args.resource==="skills"?args.filter==="installed"?item.enabled:args.filter==="mandatory"?item.mandatory:!item.enabled:args.resource==="documents"?args.filter==="keywordOnly"?item.vectorStatus==="degraded"&&item.vectorChunkCount===0:args.filter==="semanticPartial"?item.vectorStatus==="degraded"&&item.vectorChunkCount>0:item.status===args.filter:item.state===args.filter)));
           return {items:items.slice(((args.page??1)-1)*(args.size??20),(args.page??1)*(args.size??20)),total:items.length,page:args.page??1,size:args.size??20};
         }
         case "org_experts": {
@@ -1042,7 +1036,6 @@ Object.assign(window, {
           return { installed: orgSkillSamples.filter(item => item.deviceInstallation.state === "installed"), removed: [], cursor: "review", leaseUntil: 1 };
         }
         case "org_publish_skill": return {state:"approved"};
-        case "org_submit_memory_candidate": orgPromotionSamples=[{id:"review-new-promotion",payloadType:"memory",payload:{kind:args.kind,content:args.content},source:"user",state:"pending",createdAt:1,scopeId:args.targetScopeId,scopeKind:"team",scopeName:"产品研发团队"},...orgPromotionSamples];return {promotionId:"review-new-promotion",state:"pending"};
         case "org_session":
           await organizationConnectionReady;
           return { loggedIn: orgLoggedIn && query.get("surface") !== "organization-login", accountGeneration: organizationExpertGeneration, organizationMemoryEnabled: !orgCapability, serverUrl: "https://10.132.19.82:8787", user: orgUser, bootstrap: { apiVersion: 1, user: orgUser, scopes: orgScopes, organizationExperts: query.get("orgExperts") === "1" ? { version: 2 } : undefined, policy: { allowPersonalCloud: true, allowSkillSubmission: true }, serverTime: 1 } };
@@ -1053,7 +1046,7 @@ Object.assign(window, {
           const items = orgDocuments.filter((document) => !args.scopeId || document.scopeId === args.scopeId);
           return { items, total: items.length, page: 1, size: 20 };
         }
-        case "org_list_memories": case "org_list_skills": case "org_skill_submissions_mine": case "org_memory_promotions_mine": return [];
+        case "org_list_skills": case "org_skill_submissions_mine": return [];
         case "org_document_submissions_mine_page": return { items: [], total: 0, page: 1, size: 20 };
         case "org_fetch_document": return { docId: args.docId, text: "Sheet: 模型设计\n列(2): 指标 | 口径\n第1行: 指标=活跃用户, 口径=当日登录人数", chunks: [{ seq: 0, text: "Sheet: 模型设计\n列(2): 指标 | 口径\n第1行: 指标=活跃用户, 口径=当日登录人数" }] };
         case "plugin:event|listen": {
@@ -1260,7 +1253,7 @@ function ManagementReviewFixture({ surface, children }: { surface: string; child
       <SidebarResizeHandle layout={layout} />
       <main className="app__main">
         <PageChromeProvider macOS={query.get("platform") === "mac"} sidebarCollapsed={layout.collapsed} onToggleSidebar={() => layout.setCollapsed(false)} onNewTask={() => {}}>
-          {children ?? <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setBackgroundSettingsOpen(true); }} onStartOrganizationConversation={() => {}} onStartOrganizationExpert={agent => orgExpertCalls.push({ command: "summon", name: agent.name })} />}
+          {children ?? <PlaceholderPage label={label} cwd="/review/EchoAgent" onOpenAutomationSettings={(section) => { if (section === "general") setBackgroundSettingsOpen(true); }} onStartOrganizationExpert={agent => orgExpertCalls.push({ command: "summon", name: agent.name })} />}
         </PageChromeProvider>
       </main>
     </div>
@@ -1385,7 +1378,7 @@ function Fixture() {
     {recoverySent && query.has("recovery") && <p role="note" style={{position:"absolute",top:0,left:0,maxWidth:"100%",background:"var(--echo-bg-secondary)",fontSize:12,padding:8}}>{recoverySent}</p>}
   </div>;
   if (["projects", "organization-shell", "automation-templates", "management-experts", "management-knowledge", "management-schedules", "management-meetings"].includes(surface)) return <ManagementReviewFixture surface={surface} />;
-  if (surface === "organization" || surface === "organization-login") return <div style={{ height: "100%", overflow: "auto" }}><OrganizationMemoryPanel onStartConversation={() => {}} /></div>;
+  if (surface === "organization" || surface === "organization-login") return <div style={{ height: "100%", overflow: "auto" }}><OrganizationMemoryPanel /></div>;
   if (surface === "meeting") return <MeetingMinutesPanel />;
   if (surface === "permission-picker") return <div style={{ position: "relative", height: "100%", background: "var(--echo-bg-secondary)" }}>
     <div style={{ position: "absolute", left: "46%", top: "63%" }}><PermissionPicker /></div>
