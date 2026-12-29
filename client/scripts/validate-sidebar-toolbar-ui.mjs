@@ -201,6 +201,7 @@ try {
       await filter.press("ArrowDown");
       await scope.getByRole("menuitemradio", { name: "全部项目" }).click();
       const projectName = row.locator(".sidebar__node-open");
+      const projectWeight = () => projectName.locator(".sidebar__node-name").evaluate(title => getComputedStyle(title).fontWeight);
       const projectDisclosure = row.locator(".sidebar__node-disclosure");
       assert.equal(await projectDisclosure.getAttribute("aria-expanded"), "true");
       assert.ok(await projectDisclosure.locator(".lucide-folder-open").isVisible());
@@ -215,6 +216,7 @@ try {
       await projectName.click();
       await projects.locator(".project-surface-heading").waitFor();
       assert.equal(await projectName.getAttribute("aria-current"), "page");
+      assert.equal(await projectWeight(), "600");
       assert.equal(await projectDisclosure.getAttribute("aria-expanded"), "false");
       assert.equal(await row.getByRole("button", { name: "项目主页" }).count(), 0);
       await projectDisclosure.click();
@@ -225,11 +227,18 @@ try {
         useProjectsStore.getState().addTask("sidebar-project-0", "准备验收材料");
       });
       const todo = row.getByRole("button", { name: "准备验收材料 · 待开始" });
+      const taskWeight = () => todo.locator(".sidebar__conv-title").evaluate(title => getComputedStyle(title).fontWeight);
+      assert.equal(await taskWeight(), "500");
       await todo.click();
       await projects.getByRole("region", { name: "任务：准备验收材料" }).waitFor();
       await projects.waitForFunction(() => document.querySelector("[data-task-id] button[aria-current='page']"));
+      assert.equal(await projectWeight(), "500");
+      assert.equal(await taskWeight(), "600");
       await projects.screenshot({ path: join(output, `sidebar-project-task-${theme}.png`) });
       await projects.getByRole("button", { name: "关闭任务详情" }).click();
+      await projectName.and(projects.locator('[aria-current="page"]')).waitFor();
+      assert.equal(await projectWeight(), "600");
+      assert.equal(await taskWeight(), "500");
       await row.locator('[data-session-id="sidebar-child-0"]').hover();
       await row.getByRole("button", { name: "项目会话 1的会话操作", exact: true }).click();
       await projects.getByRole("menuitem", { name: "任务详情", exact: true }).click();

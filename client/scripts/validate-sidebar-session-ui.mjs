@@ -405,7 +405,9 @@ async function verifySessionLayout() {
     assert.equal(hierarchy.projectHeading.size, hierarchy.project.size, "project headings and names use the same size");
     assert.equal(hierarchy.project.size, hierarchy.projectTask.size, "project and task text uses the same size");
     assert.equal(hierarchy.projectTask.size, hierarchy.independentTask.size, "project and independent tasks use the same size");
-    assert.ok(hierarchy.project.weight < hierarchy.projectTask.weight, "task text has more weight than its project name");
+    for (const item of [hierarchy.projectHeading, hierarchy.taskHeading, hierarchy.project, hierarchy.projectTask]) {
+      assert.equal(item.weight, 500, "section headings and unselected names use medium weight");
+    }
     assert.notEqual(hierarchy.projectHeading.color, hierarchy.project.color);
     assert.equal(hierarchy.project.color, hierarchy.projectTask.color, "project and task names share their text color");
     assert.equal(hierarchy.projectTask.color, hierarchy.independentTask.color, "project and independent tasks share their text color");
@@ -578,6 +580,9 @@ async function verifyNarrowCards() {
     await card.waitFor({ state: "detached" });
     await task.press("Enter");
     await task.and(page.locator('[aria-current="page"]')).waitFor();
+    const titleWeight = row => row.locator(".sidebar__conv-title").evaluate(title => getComputedStyle(title).fontWeight);
+    assert.equal(await titleWeight(task), "600");
+    assert.equal(await titleWeight(page.locator('[data-session-id="sidebar-task-0"]')), "500");
     await page.close();
   }
   console.log("Sidebar hover cards passed narrow light/dark layouts and keyboard dismissal/selection.");

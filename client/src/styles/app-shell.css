@@ -377,7 +377,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   background: transparent;
   color: color-mix(in srgb, var(--sidebar-text) 72%, var(--sidebar-muted));
   font: inherit;
-  font-weight: 400;
+  font-weight: 500;
   text-align: start;
   cursor: pointer;
   user-select: none;
