@@ -2,7 +2,7 @@ import { Button as MaiaButton } from "@/components/ui/button";
 import { InlineButton } from "@/components/Button";
 import { useExecutionGrants } from "@/lib/project-execution-grants";
 import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
-import { AssistantWelcome, AssistantWeixinDialog } from "@/components/AssistantWelcome";
+import { useAssistantActions } from "@/components/AssistantActions";
 import { assistantChatUpdates, assistantChatVisible, assistantLegacyMessages, assistantOpen, assistantPreferences, assistantSessionScope, assistantUnreadCount, type AssistantChatUpdate, type AssistantLegacyMessage, type AssistantPreferences, type AssistantSessionScope } from "@/lib/assistant-client";
 import { bindTeamProjectSession, canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, teamProjectRequest, type OpenTeamExecution, type TeamProjectSnapshot, type StartTeamWork } from "@/lib/team-project-client";
 import { useHasProjectReminders, useProjectReminders } from "@/lib/project-reminders";
@@ -154,7 +154,6 @@ import {
 } from "./lib/telemetry-contract";
 import { IS_MACOS, IS_WINDOWS } from "./lib/platform";
 import { friendlyError, isMissingModelAuth, isTaskWorkspaceError } from "./lib/error-format";
-import { weixinDisconnect } from "./lib/weixin-client";
 import { applySessionScopedFailure } from "./lib/session-scoped-failure";
 import { isGlobalShortcutBlocked } from "./lib/keyboard-scope";
 import { matchesShortcut } from "./lib/keyboard-shortcuts";
@@ -406,7 +405,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const [assistantHistory, setAssistantHistory] = useState<{ sessionId: string; messages: AssistantLegacyMessage[]; error?: string }>();
   const [assistantHistoryRevision, setAssistantHistoryRevision] = useState(0);
   const [assistantUnread, setAssistantUnread] = useState(0);
-  const [assistantWeixinMode, setAssistantWeixinMode] = useState<"bind" | "rebind">();
   const openingAssistant = useRef(false);
   const openCurrentAssistant = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
@@ -1718,13 +1716,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const currentAssistant = assistantSession?.sessionId === currentSessionId ? assistantSession : undefined;
   const scopeError = assistantScopeError?.sessionId === currentSessionId ? assistantScopeError?.message : undefined;
   const assistantScope = currentAssistant?.scope;
-  const { requestConfirmation: confirmWeixinDisconnect, dialog: weixinDisconnectDialog } =
-    useAppDialog(assistantScope && !placeholderView ? currentSessionId : null);
-  const updateWeixinConnection = (connected: boolean) => {
-    setAssistantSession(current => current?.sessionId === currentSessionId && current?.scope
-      ? { ...current, scope: { ...current.scope, weixinConnected: connected } }
-      : current);
-  };
+  const assistantActions = useAssistantActions(
+    assistantScope && !assistantScope.historyOnly && !scopeError && !placeholderView ? currentSessionId : null,
+    currentAssistant?.name || "Echo",
+    saved => setAssistantSession(previous => previous && { ...previous, name: saved.name || "Echo" }),
+    showToast,
+  );
   const assistantSendBlocked = !!(assistantScope?.historyOnly || scopeError || (assistantWorkspaceCandidate && !currentAssistant));
   const streaming = sessionStore((s) => s.streaming);
   const newSessionPolicyBlocksModel = Boolean(init?.auth.modelPolicyRestricted
@@ -2149,26 +2146,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         : /^(?:解绑微信|解除微信绑定)$/.test(action) ? "disconnect"
         : /^(?:查看)?(?:微信连接|微信绑定)(?:状态)?$/.test(action) ? "status" : undefined;
       if (mode) {
-        if (mode === "disconnect") {
-          if (assistantScope.weixinConnected) {
-            confirmWeixinDisconnect({
-              title: "解除微信绑定？",
-              description: "本机将停止收发微信消息并删除绑定凭据，可重新扫码绑定。",
-              confirmLabel: "解除绑定",
-              danger: true,
-              action: async () => {
-                await weixinDisconnect();
-                updateWeixinConnection(false);
-              },
-            });
-          } else {
-            showToast("微信尚未连接");
-          }
-        } else if (mode === "rebind" || !assistantScope.weixinConnected) {
-          setAssistantWeixinMode(mode === "rebind" ? "rebind" : "bind");
-        } else {
-          showToast("微信已连接");
-        }
+        await assistantActions.command(mode);
         return true;
       }
     }
@@ -4005,11 +3983,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   useEffect(() => {
     if (viewingAssistant && assistantScope?.historyOnly) void openCurrentAssistant.current();
   }, [viewingAssistant, currentSessionId, assistantScope?.historyOnly]);
-  useEffect(() => {
-    if (!assistantWorkspaceCandidate || placeholderView) setAssistantWeixinMode(undefined);
-  }, [assistantWorkspaceCandidate, placeholderView]);
 
-  const chatVisible = Boolean(currentSessionId && !placeholderView && !settingsOpen && !searchOpen && !assistantWeixinMode);
+  const chatVisible = Boolean(currentSessionId && !placeholderView && !settingsOpen && !searchOpen && !assistantActions.modalOpen);
   useEffect(() => {
     if (!viewingAssistant || !currentSessionId || !("__TAURI_INTERNALS__" in window)) return;
     let active = true;
@@ -4207,10 +4182,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 <ChatView
                   taskRefreshSignal={taskRefreshSignal}
                   assistantChat={viewingAssistant}
-                  introduction={viewingAssistant
-                    ? <AssistantWelcome name={currentAssistant?.name || "Echo"} connected={!!assistantScope?.weixinConnected}
-                        onConnect={assistantScope?.historyOnly || scopeError ? undefined : () => setAssistantWeixinMode("bind")} />
-                    : undefined}
+                  assistantActions={assistantActions.header}
+                  introduction={viewingAssistant ? assistantActions.introduction : undefined}
                   assistantUpdates={assistantUpdates?.sessionId === currentSessionId ? assistantUpdates?.entries : undefined}
                   assistantHistory={assistantHistory?.sessionId === currentSessionId ? assistantHistory.messages : undefined}
                   onOpenAssistantTask={sessionId => {
@@ -4396,14 +4369,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           />
         </Suspense>
       )}
-      {assistantWeixinMode && assistantWorkspaceCandidate && <AssistantWeixinDialog key={assistantWeixinMode}
-        mode={assistantWeixinMode}
-        onClose={() => setAssistantWeixinMode(undefined)}
-        onConnected={() => {
-          updateWeixinConnection(true);
-          setAssistantWeixinMode(undefined);
-        }} />}
-      {weixinDisconnectDialog}
+      {assistantActions.dialogs}
       {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsPanel

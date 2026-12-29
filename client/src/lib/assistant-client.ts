@@ -19,6 +19,8 @@ export interface AssistantSessionScope {
 }
 
 export const assistantPreferences = () => invoke<AssistantPreferences>("assistant_preferences");
+export const saveAssistantPreferences = (preferences: AssistantPreferences, expected: AssistantPreferences) =>
+  invoke<AssistantPreferences>("assistant_save_preferences", { preferences, expected });
 export interface AssistantChatUpdate {
   id: string;
   body: string;

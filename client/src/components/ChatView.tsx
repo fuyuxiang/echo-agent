@@ -181,6 +181,7 @@ export function ChatView({
   headerLeading,
   assistantChat = false,
   introduction,
+  assistantActions,
   assistantUpdates,
   assistantHistory,
   onOpenAssistantTask,
@@ -262,6 +263,7 @@ export function ChatView({
   headerLeading?: ReactNode;
   assistantChat?: boolean;
   introduction?: ReactNode;
+  assistantActions?: ReactNode;
   assistantUpdates?: AssistantChatUpdate[];
   assistantHistory?: AssistantLegacyMessage[];
   onOpenAssistantTask?: (sessionId: string) => void;
@@ -1830,7 +1832,11 @@ export function ChatView({
             <SessionNavigation sidebarCollapsed={navigation?.sidebarCollapsed} onToggleSidebar={navigation?.onToggleSidebar} />
             <span className="main-topbar__title" title={title}>{title || "Echo"}</span>
           </div>
-          {summaryPopover}
+          <div className="assistant-chat__actions">
+            {assistantActions}
+            {assistantActions && summaryPopover && <span className="assistant-chat__divider" aria-hidden="true" />}
+            {summaryPopover}
+          </div>
         </header> : sessionId && <SessionHeader key={`header:${sessionId}`} sessionId={sessionId} title={title || "新任务"}
           onRename={onRename} navigation={navigation ?? { onNewTask }} leading={headerLeading}
           projectBreadcrumb={projectBreadcrumb}

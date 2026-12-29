@@ -37,7 +37,7 @@ static SEND_LOCKS: OnceLock<
 > = OnceLock::new();
 static OPEN_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Preferences {
     pub name: String,
@@ -47,7 +47,7 @@ pub(crate) struct Preferences {
     pub proactive: ProactiveMode,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum ReplyStyle {
     #[default]
@@ -85,7 +85,30 @@ enum PreferenceRequest {
     Reset,
 }
 
+impl From<Preferences> for PreferenceRequest {
+    fn from(preferences: Preferences) -> Self {
+        Self::Update {
+            name: Some(preferences.name),
+            nickname: Some(preferences.nickname),
+            style: Some(preferences.style),
+            instructions: Some(preferences.instructions),
+            proactive: Some(preferences.proactive),
+        }
+    }
+}
+
 impl PreferenceRequest {
+    fn apply_checked(
+        self,
+        current: Preferences,
+        expected: Option<&Preferences>,
+    ) -> Result<Preferences, String> {
+        if expected.is_some_and(|previous| previous != &current) {
+            return Err("助手偏好已更新，请重新打开编辑窗口后再保存".into());
+        }
+        self.apply(current)
+    }
+
     fn apply(self, mut current: Preferences) -> Result<Preferences, String> {
         match self {
             Self::Read => return Ok(current),
@@ -444,12 +467,25 @@ pub(crate) fn assistant_preferences() -> Result<Preferences, String> {
     Ok(read_store()?.preferences)
 }
 
-fn update_preferences(app: &AppHandle, request: PreferenceRequest) -> Result<Preferences, String> {
+#[tauri::command]
+pub(crate) fn assistant_save_preferences(
+    app: AppHandle,
+    preferences: Preferences,
+    expected: Preferences,
+) -> Result<Preferences, String> {
+    update_preferences(&app, preferences.into(), Some(&expected))
+}
+
+fn update_preferences(
+    app: &AppHandle,
+    request: PreferenceRequest,
+    expected: Option<&Preferences>,
+) -> Result<Preferences, String> {
     if matches!(&request, PreferenceRequest::Read) {
         return assistant_preferences();
     }
     let (preferences, cancelled) = update(|store| {
-        store.preferences = request.apply(store.preferences.clone())?;
+        store.preferences = request.apply_checked(store.preferences.clone(), expected)?;
         let mode = store.preferences.proactive;
         let cancelled = cancel_updates(store, |entry| {
             mode == ProactiveMode::Off
@@ -2376,7 +2412,7 @@ pub(crate) async fn call_tool(
             if !matches!(&request, PreferenceRequest::Read) && !has_live_prompt(session_id) {
                 return Err("当前回合已结束，偏好未修改".into());
             }
-            Ok(json!(update_preferences(app, request)?))
+            Ok(json!(update_preferences(app, request, None)?))
         }
         "assistant_tasks" => task_context(app, &scope, args).await,
         "assistant_files" => {
@@ -5045,6 +5081,31 @@ mod tests {
         let restored = serde_json::to_vec(&store).unwrap();
         let mut restored: Store = serde_json::from_slice(&restored).unwrap();
         assert_eq!(notice_batch(&mut restored).next().unwrap().id, "200");
+    }
+
+    #[test]
+    fn preference_editor_validates_and_preserves_intervening_chat_edits() {
+        let original = Preferences::default();
+        let mut draft = Preferences {
+            name: " 小回 ".into(),
+            instructions: "第一行\n第二行".into(),
+            style: ReplyStyle::Detailed,
+            proactive: ProactiveMode::Off,
+            ..Default::default()
+        };
+        let edited = PreferenceRequest::from(draft.clone())
+            .apply_checked(original.clone(), Some(&original))
+            .unwrap();
+        assert_eq!(edited.name, "小回");
+        assert_eq!(edited.instructions, draft.instructions);
+        assert_eq!(edited.style, draft.style);
+        assert_eq!(edited.proactive, ProactiveMode::Off);
+        assert!(PreferenceRequest::from(original.clone())
+            .apply_checked(edited, Some(&original))
+            .unwrap_err()
+            .contains("重新打开"));
+        draft.nickname = "长".repeat(41);
+        assert!(PreferenceRequest::from(draft).apply(original).is_err());
     }
 
     #[test]

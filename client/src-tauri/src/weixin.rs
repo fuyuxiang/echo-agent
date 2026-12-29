@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,6 +24,8 @@ use crate::sessions::SessionSummary;
 const API_BASE: &str = "https://ilinkai.weixin.qq.com";
 const PROTOCOL_VERSION: &str = "2.4.9";
 const CREDENTIAL_ACCOUNT: &str = "echoagent-weixin-personal";
+const SESSION_EXPIRED: &str = "微信接口返回错误 -14";
+const STATUS_CHANGED: &str = "weixin://status-changed";
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_REPLY_CHARS: usize = 3_600;
 pub(crate) const MAX_REPLY_BYTES: usize = 32_000;
@@ -534,17 +536,93 @@ pub(crate) struct WeixinState {
     login_generation: AtomicU64,
     worker: Mutex<Option<JoinHandle<()>>>,
     outbox_worker: Mutex<Option<JoinHandle<()>>>,
-    worker_generation: AtomicU64,
-    worker_alive: AtomicBool,
-    outbox_alive: AtomicBool,
+    connection: Mutex<Connection>,
     output: Mutex<HashMap<(String, String), ReplyOutput>>,
     pending: Mutex<InteractionCodes>,
     assistant_turns: Mutex<HashMap<String, AssistantTurn>>,
     prompt_gates: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    last_success: Mutex<Option<SystemTime>>,
-    last_error: Mutex<Option<String>>,
-    outbox_error: Mutex<Option<String>>,
-    paused_until: Mutex<Option<Instant>>,
+}
+
+#[derive(Default)]
+struct Connection {
+    generation: u64,
+    running: bool,
+    last_success: Option<SystemTime>,
+    last_error: Option<String>,
+    outbox_error: Option<String>,
+    paused_until: Option<Instant>,
+}
+
+impl Connection {
+    fn reset(&mut self, running: bool) -> u64 {
+        *self = Self {
+            generation: self.generation + 1,
+            running,
+            ..Default::default()
+        };
+        self.generation
+    }
+
+    fn pause_remaining(&self) -> Option<Duration> {
+        self.paused_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+    }
+
+    // Ignore late responses from the previous QR login. Compare only the state
+    // visible to the user so an ordinary successful poll emits no event.
+    fn update(&mut self, generation: u64, change: impl FnOnce(&mut Self)) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        let before = self.status(true, true);
+        change(self);
+        self.status(true, true) != before
+    }
+
+    fn report(&mut self, outbox: bool, error: Option<String>) {
+        if error.as_deref() == Some(SESSION_EXPIRED) {
+            self.paused_until = Some(Instant::now() + Duration::from_secs(3600));
+            self.last_error = None;
+            self.outbox_error = None;
+        } else if outbox {
+            self.outbox_error = error;
+        } else {
+            if error.is_none() {
+                self.last_success = Some(SystemTime::now());
+                if self.pause_remaining().is_none() {
+                    self.paused_until = None;
+                }
+            }
+            self.last_error = error;
+        }
+    }
+
+    fn status(&self, binding_present: bool, has_credential: bool) -> ConnectionStatus {
+        let connected = binding_present && has_credential;
+        let session_expired = connected && self.paused_until.is_some();
+        let last_error = if session_expired {
+            Some("微信会话已失效，可重新扫码绑定".into())
+        } else {
+            self.last_error
+                .as_ref()
+                .or(self.outbox_error.as_ref())
+                .cloned()
+        };
+        let healthy = connected && self.running && last_error.is_none();
+        ConnectionStatus {
+            binding_present,
+            connected,
+            connecting: healthy && self.last_success.is_none(),
+            session_expired,
+            online: healthy
+                && self.last_success.is_some_and(|instant| {
+                    instant
+                        .elapsed()
+                        .is_ok_and(|age| age < Duration::from_secs(90))
+                }),
+            last_error,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -679,23 +757,70 @@ struct WorkerGuard {
     outbox: bool,
 }
 
-impl Drop for WorkerGuard {
-    fn drop(&mut self) {
+impl WorkerGuard {
+    fn is_current(&self) -> bool {
+        self.app
+            .state::<WeixinState>()
+            .connection
+            .lock()
+            .unwrap()
+            .generation
+            == self.generation
+    }
+
+    async fn wait_if_paused(&self) -> bool {
+        let pause = self
+            .app
+            .state::<WeixinState>()
+            .connection
+            .lock()
+            .unwrap()
+            .pause_remaining();
+        if let Some(remaining) = pause {
+            tokio::time::sleep(remaining.min(Duration::from_secs(30))).await;
+        }
+        pause.is_some()
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Connection)) {
         let state = self.app.state::<WeixinState>();
-        if state.worker_generation.load(Ordering::SeqCst) == self.generation {
-            if self.outbox {
-                state.outbox_alive.store(false, Ordering::SeqCst);
-            } else {
-                state.worker_alive.store(false, Ordering::SeqCst);
-            }
+        if state
+            .connection
+            .lock()
+            .unwrap()
+            .update(self.generation, change)
+        {
+            let _ = self.app.emit(STATUS_CHANGED, ());
         }
     }
+
+    fn report(&self, error: Option<String>) {
+        self.update(|connection| connection.report(self.outbox, error));
+    }
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.update(|connection| connection.running = false);
+    }
+}
+
+#[derive(PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionStatus {
+    binding_present: bool,
+    connected: bool,
+    connecting: bool,
+    session_expired: bool,
+    online: bool,
+    last_error: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WeixinStatus {
-    connected: bool,
+    #[serde(flatten)]
+    connection: ConnectionStatus,
     bot_id: Option<String>,
     active_session: Option<String>,
     active_session_title: Option<String>,
@@ -704,8 +829,6 @@ pub(crate) struct WeixinStatus {
     shared_sessions: Vec<SharedSession>,
     pending_replies: usize,
     context_ready: bool,
-    online: bool,
-    last_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -844,6 +967,9 @@ async fn api_post(
         .map_err(|_| "微信接口返回格式无效".to_string())?;
     let ret = value.get("ret").and_then(Value::as_i64).unwrap_or(0);
     let errcode = value.get("errcode").and_then(Value::as_i64).unwrap_or(0);
+    if errcode == -14 || ret == -14 {
+        return Err(SESSION_EXPIRED.into());
+    }
     if ret != 0 || errcode != 0 {
         return Err(format!(
             "微信接口返回错误 {}",
@@ -1493,6 +1619,7 @@ async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), St
             }
             retire("微信已接受附件")
         }
+        Err(error) if error == SESSION_EXPIRED => Err(error),
         Err(error) => {
             tracing::warn!(%error, "Weixin attachment receipt is uncertain; waiting for the channel echo");
             Ok(())
@@ -1647,12 +1774,30 @@ fn default_workspace(binding: &Binding) -> Option<&str> {
         .or_else(|| binding.allowed_workspaces.first().map(String::as_str))
 }
 
+fn connection_status(
+    state: &WeixinState,
+    binding_present: bool,
+) -> Result<ConnectionStatus, String> {
+    let has_credential = binding_present
+        && crate::org::credential_read(CREDENTIAL_ACCOUNT)?.is_some_and(|value| !value.is_empty());
+    Ok(state
+        .connection
+        .lock()
+        .unwrap()
+        .status(binding_present, has_credential))
+}
+
 #[tauri::command]
 pub(crate) fn weixin_status(state: State<'_, WeixinState>) -> Result<WeixinStatus, String> {
     let binding = load_binding()?;
-    let connected = binding.is_some()
-        && crate::org::credential_read(CREDENTIAL_ACCOUNT)?.is_some_and(|value| !value.is_empty());
-    let sessions = crate::sessions::list_all_sessions(true).unwrap_or_default();
+    let sessions = if binding
+        .as_ref()
+        .is_some_and(|b| b.active_session.is_some() || !b.shared_sessions.is_empty())
+    {
+        crate::sessions::list_all_sessions(true).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let active_session_title = binding
         .as_ref()
         .and_then(|value| value.active_session.as_ref())
@@ -1680,7 +1825,7 @@ pub(crate) fn weixin_status(state: State<'_, WeixinState>) -> Result<WeixinStatu
         })
         .unwrap_or_default();
     Ok(WeixinStatus {
-        connected,
+        connection: connection_status(&state, binding.is_some())?,
         bot_id: binding.as_ref().map(|value| value.bot_id.clone()),
         active_session: binding
             .as_ref()
@@ -1698,35 +1843,12 @@ pub(crate) fn weixin_status(state: State<'_, WeixinState>) -> Result<WeixinStatu
         pending_replies: binding
             .as_ref()
             .map_or(0, |value| value.outbox.len() + value.file_outbox.len()),
-        context_ready: binding
-            .as_ref()
-            .is_some_and(|value| value.context_token.is_some()),
-        online: connected
-            && state.worker_alive.load(Ordering::SeqCst)
-            && state.outbox_alive.load(Ordering::SeqCst)
-            && state.last_error.lock().unwrap().is_none()
-            && state
-                .paused_until
-                .lock()
-                .unwrap()
+        context_ready: binding.as_ref().is_some_and(|value| {
+            value
+                .context_token
                 .as_ref()
-                .is_none_or(|until| Instant::now() >= *until)
-            && state
-                .last_success
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|instant| {
-                    instant
-                        .elapsed()
-                        .is_ok_and(|age| age < Duration::from_secs(90))
-                }),
-        last_error: state
-            .outbox_error
-            .lock()
-            .unwrap()
-            .clone()
-            .or_else(|| state.last_error.lock().unwrap().clone()),
+                .is_some_and(|token| !token.is_empty())
+        }),
     })
 }
 
@@ -1852,12 +1974,10 @@ pub(crate) async fn weixin_qr_poll(
         {
             return Err("扫码已结束，请重新获取二维码".into());
         }
-        let connected = load_binding()?.is_some() && token().is_ok();
+        // A redirect supplies no new credential and cannot repair an expired login.
+        let connected = connection_status(&state, load_binding()?.is_some())?.online;
         if connected {
             *active = None;
-            drop(active);
-            start_worker(&app);
-            let _ = app.emit("assistant://binding-changed", ());
         }
         return Ok(QrPoll {
             status: status.into(),
@@ -2395,9 +2515,7 @@ fn shutdown_identity(
 
 pub(crate) async fn shutdown(app: &AppHandle) {
     let state = app.state::<WeixinState>();
-    state.worker_generation.fetch_add(1, Ordering::SeqCst);
-    state.worker_alive.store(false, Ordering::SeqCst);
-    state.outbox_alive.store(false, Ordering::SeqCst);
+    state.connection.lock().unwrap().reset(false);
     if let Some(worker) = state.worker.lock().unwrap().take() {
         worker.abort();
     }
@@ -2420,10 +2538,6 @@ pub(crate) async fn weixin_disconnect(app: AppHandle) -> Result<(), String> {
         state.login_generation.fetch_add(1, Ordering::SeqCst);
     }
     shutdown(&app).await;
-    *app.state::<WeixinState>().last_success.lock().unwrap() = None;
-    *app.state::<WeixinState>().last_error.lock().unwrap() = None;
-    *app.state::<WeixinState>().outbox_error.lock().unwrap() = None;
-    *app.state::<WeixinState>().paused_until.lock().unwrap() = None;
     app.state::<WeixinState>()
         .pending
         .lock()
@@ -2931,50 +3045,29 @@ pub(crate) fn init(app: &AppHandle) {
 
 fn start_worker(app: &AppHandle) {
     let state = app.state::<WeixinState>();
-    let generation = state.worker_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    state.worker_alive.store(false, Ordering::SeqCst);
-    state.outbox_alive.store(false, Ordering::SeqCst);
+    let running = !matches!(load_binding(), Ok(None));
+    let generation = state.connection.lock().unwrap().reset(running);
     if let Some(old) = state.worker.lock().unwrap().take() {
         old.abort();
     }
     if let Some(old) = state.outbox_worker.lock().unwrap().take() {
         old.abort();
     }
-    *state.last_success.lock().unwrap() = None;
-    *state.last_error.lock().unwrap() = None;
-    *state.outbox_error.lock().unwrap() = None;
-    *state.paused_until.lock().unwrap() = None;
-    if matches!(load_binding(), Ok(None)) {
+    if !running {
         return;
     }
-    let app = app.clone();
-    let outbox_app = app.clone();
-    *state.worker.lock().unwrap() = Some(tauri::async_runtime::spawn(async move {
-        let _guard = WorkerGuard {
-            app: app.clone(),
-            generation,
-            outbox: false,
-        };
-        app.state::<WeixinState>()
-            .worker_alive
-            .store(true, Ordering::SeqCst);
-        worker_loop(app).await;
-    }));
-    *state.outbox_worker.lock().unwrap() = Some(tauri::async_runtime::spawn(async move {
-        let _guard = WorkerGuard {
-            app: outbox_app.clone(),
-            generation,
-            outbox: true,
-        };
-        outbox_app
-            .state::<WeixinState>()
-            .outbox_alive
-            .store(true, Ordering::SeqCst);
-        outbox_loop(outbox_app).await;
-    }));
+    let guard = |outbox| WorkerGuard {
+        app: app.clone(),
+        generation,
+        outbox,
+    };
+    *state.worker.lock().unwrap() = Some(tauri::async_runtime::spawn(worker_loop(guard(false))));
+    *state.outbox_worker.lock().unwrap() =
+        Some(tauri::async_runtime::spawn(outbox_loop(guard(true))));
 }
 
-async fn outbox_loop(app: AppHandle) {
+async fn outbox_loop(worker: WorkerGuard) {
+    let app = &worker.app;
     let mut failures = 0_u32;
     loop {
         let notified = OUTBOX_NOTIFY
@@ -2986,25 +3079,16 @@ async fn outbox_loop(app: AppHandle) {
             Ok(Some(value)) => value,
             Ok(None) => return,
             Err(error) => {
-                *app.state::<WeixinState>().outbox_error.lock().unwrap() =
-                    Some(format!("读取微信发送队列失败，正在重试：{error}"));
+                worker.report(Some(format!("读取微信发送队列失败，正在重试：{error}")));
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }
         };
-        let pause = app
-            .state::<WeixinState>()
-            .paused_until
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|until| until.checked_duration_since(Instant::now()));
-        if let Some(remaining) = pause {
-            tokio::time::sleep(remaining.min(Duration::from_secs(30))).await;
+        if worker.wait_if_paused().await {
             continue;
         }
         if binding.outbox.is_empty() && binding.file_outbox.is_empty() {
-            *app.state::<WeixinState>().outbox_error.lock().unwrap() = None;
+            worker.report(None);
             notified.await;
             continue;
         }
@@ -3018,8 +3102,7 @@ async fn outbox_loop(app: AppHandle) {
             continue;
         }
         if let Err(error) = token() {
-            *app.state::<WeixinState>().outbox_error.lock().unwrap() =
-                Some(format!("读取微信凭据失败，正在重试：{error}"));
+            worker.report(Some(format!("读取微信凭据失败，正在重试：{error}")));
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
@@ -3029,7 +3112,7 @@ async fn outbox_loop(app: AppHandle) {
             .and_then(|message| message.echo_update_id.as_deref());
         let result = if binding.outbox.is_empty() {
             deliver_file_head(
-                &app,
+                app,
                 binding
                     .file_outbox
                     .front()
@@ -3038,27 +3121,25 @@ async fn outbox_loop(app: AppHandle) {
             )
             .await
         } else {
-            deliver_outbox_head(&app).await
+            deliver_outbox_head(app).await
         };
+        if !worker.is_current() {
+            return;
+        }
         match result {
             Ok(()) => {
                 failures = 0;
-                *app.state::<WeixinState>().outbox_error.lock().unwrap() = None;
+                worker.report(None);
             }
             Err(error) => {
                 tracing::warn!(%error, "Weixin reply remains queued");
-                let paused = error.contains("错误 -14");
-                if paused {
-                    *app.state::<WeixinState>().paused_until.lock().unwrap() =
-                        Some(Instant::now() + Duration::from_secs(3600));
-                }
-                *app.state::<WeixinState>().outbox_error.lock().unwrap() = Some(if paused {
-                    "微信服务要求暂停连接 1 小时，待发送回复将在恢复后重试".into()
+                worker.report(Some(if error == SESSION_EXPIRED {
+                    error.clone()
                 } else {
                     format!("微信回复发送失败，正在重试：{error}")
-                });
+                }));
                 if let Some(id) = echo_update {
-                    crate::assistant::report_weixin_delivery(&app, id, Err(&error));
+                    crate::assistant::report_weixin_delivery(app, id, Err(&error));
                 }
                 failures = (failures + 1).min(5);
                 tokio::time::sleep(Duration::from_secs((5_u64 << (failures - 1)).min(80))).await;
@@ -3383,7 +3464,8 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
     }
 }
 
-async fn worker_loop(app: AppHandle) {
+async fn worker_loop(worker: WorkerGuard) {
+    let app = &worker.app;
     let mut failures = 0_u32;
     let mut notified_start = false;
     loop {
@@ -3391,35 +3473,24 @@ async fn worker_loop(app: AppHandle) {
             Ok(Some(value)) => value,
             Ok(None) => return,
             Err(error) => {
-                *app.state::<WeixinState>().last_error.lock().unwrap() =
-                    Some(format!("读取微信通道配置失败，正在重试：{error}"));
+                worker.report(Some(format!("读取微信通道配置失败，正在重试：{error}")));
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }
         };
-        let pause = app
-            .state::<WeixinState>()
-            .paused_until
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|until| until.checked_duration_since(Instant::now()));
-        if let Some(remaining) = pause {
-            tokio::time::sleep(remaining.min(Duration::from_secs(30))).await;
+        if worker.wait_if_paused().await {
             continue;
         }
         if let Err(error) = recover_inflight(&binding) {
             tracing::warn!(%error, "failed to reconcile unfinished Weixin command");
-            *app.state::<WeixinState>().last_error.lock().unwrap() =
-                Some(format!("恢复未完成的微信指令失败，正在重试：{error}"));
+            worker.report(Some(format!("恢复未完成的微信指令失败，正在重试：{error}")));
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
         let token = match token() {
             Ok(value) => value,
             Err(error) => {
-                *app.state::<WeixinState>().last_error.lock().unwrap() =
-                    Some(format!("读取微信凭据失败，正在重试：{error}"));
+                worker.report(Some(format!("读取微信凭据失败，正在重试：{error}")));
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }
@@ -3427,6 +3498,11 @@ async fn worker_loop(app: AppHandle) {
         if !notified_start {
             match notify_lifecycle(&binding, &token, true).await {
                 Ok(()) => notified_start = true,
+                Err(error) if error == SESSION_EXPIRED => {
+                    tracing::warn!(%error, "failed to notify Weixin channel start");
+                    worker.report(Some(error));
+                    continue;
+                }
                 Err(error) => tracing::warn!(%error, "failed to notify Weixin channel start"),
             }
         }
@@ -3438,48 +3514,36 @@ async fn worker_loop(app: AppHandle) {
             Duration::from_secs(50),
         )
         .await;
+        if !worker.is_current() {
+            return;
+        }
         let response = match response {
             Ok(value) => value,
             Err(error) => {
                 tracing::warn!(%error, "Weixin polling failed");
-                let stale = error.contains("错误 -14");
-                if stale {
-                    *app.state::<WeixinState>().paused_until.lock().unwrap() =
-                        Some(Instant::now() + Duration::from_secs(3600));
-                }
-                *app.state::<WeixinState>().last_error.lock().unwrap() = Some(if stale {
-                    "微信会话暂时失效，已按服务端要求暂停连接 1 小时".into()
-                } else {
-                    error
-                });
+                worker.report(Some(error));
                 failures = (failures + 1).min(6);
-                let delay = if stale {
-                    3600
-                } else {
-                    (5_u64 << (failures - 1)).min(120)
-                };
+                let delay = (5_u64 << (failures - 1)).min(120);
                 tokio::time::sleep(Duration::from_secs(delay)).await;
                 continue;
             }
         };
         let Some(messages) = response.get("msgs").and_then(Value::as_array) else {
-            *app.state::<WeixinState>().last_error.lock().unwrap() =
-                Some("微信消息响应缺少有效消息列表，正在重试".into());
+            worker.report(Some("微信消息响应缺少有效消息列表，正在重试".into()));
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         };
         let messages = messages.clone();
         let mut processed_all = true;
         for message in messages {
-            if let Err(error) = process_message(&app, &binding, &message).await {
+            if let Err(error) = process_message(app, &binding, &message).await {
                 tracing::warn!(%error, "Weixin message failed");
                 processed_all = false;
                 break;
             }
         }
         if !processed_all {
-            *app.state::<WeixinState>().last_error.lock().unwrap() =
-                Some("处理微信消息失败，正在重试".into());
+            worker.report(Some("处理微信消息失败，正在重试".into()));
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
@@ -3496,15 +3560,13 @@ async fn worker_loop(app: AppHandle) {
                 Ok(())
             }) {
                 tracing::warn!(%error, "failed to save Weixin cursor");
-                *app.state::<WeixinState>().last_error.lock().unwrap() =
-                    Some(format!("保存微信消息进度失败，正在重试：{error}"));
+                worker.report(Some(format!("保存微信消息进度失败，正在重试：{error}")));
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }
         }
         failures = 0;
-        *app.state::<WeixinState>().last_success.lock().unwrap() = Some(SystemTime::now());
-        *app.state::<WeixinState>().last_error.lock().unwrap() = None;
+        worker.report(None);
     }
 }
 
@@ -3730,17 +3792,18 @@ async fn process_message(app: &AppHandle, start: &Binding, message: &Value) -> R
         .and_then(Value::as_str)
         .filter(|v| !v.is_empty());
     if let Some(context) = context {
-        let bot_id = binding.bot_id.clone();
+        let first_context = binding.context_token.as_ref().is_none_or(String::is_empty);
         binding = mutate_binding(|current| {
-            if current.bot_id != bot_id {
-                return Err("微信绑定已变化".into());
-            }
+            authorization.require_current(current)?;
             current.context_token = Some(context.into());
             OUTBOX_NOTIFY
                 .get_or_init(tokio::sync::Notify::new)
                 .notify_one();
             Ok(())
         })?;
+        if first_context {
+            let _ = app.emit(STATUS_CHANGED, ());
+        }
     }
     let mut input = String::new();
     if let Some(items) = message.get("item_list").and_then(Value::as_array) {
@@ -5005,6 +5068,59 @@ mod tests {
         .unwrap();
         assert!(legacy.projects.is_empty());
         assert_eq!(legacy.sources[0].session_id, "shared-task");
+    }
+
+    #[test]
+    fn weixin_connection_reports_transitions_without_repeating_poll_events() {
+        let mut connection = super::Connection::default();
+        let generation = connection.reset(true);
+        assert!(connection.status(true, true).connecting);
+        let missing = connection.status(true, false);
+        assert!(missing.binding_present && !missing.connected && !missing.connecting);
+        assert_eq!(json!(missing)["bindingPresent"], true);
+        assert!(connection.update(generation, |c| c.report(false, None)));
+        assert!(connection.status(true, true).online);
+        assert!(!connection.update(generation, |c| c.report(false, None)));
+        for outbox in [false, true] {
+            let timeout = |c: &mut super::Connection| c.report(outbox, Some("微信连接超时".into()));
+            assert!(connection.update(generation, timeout));
+            assert!(!connection.update(generation, timeout));
+            let offline = connection.status(true, true);
+            assert!(offline.connected && !offline.online && !offline.session_expired);
+            assert!(connection.update(generation, |c| c.report(outbox, None)));
+            assert!(connection.status(true, true).online);
+        }
+    }
+
+    #[test]
+    fn weixin_session_expiry_is_shared_by_both_workers_and_isolated_across_rebinds() {
+        for outbox in [false, true] {
+            let mut connection = super::Connection::default();
+            let previous = connection.reset(true);
+            let expire = |c: &mut super::Connection| {
+                c.report(outbox, Some("微信接口返回错误 -14".into()));
+            };
+            connection.update(previous, |c| {
+                c.report(false, Some("微信接口返回错误 -140".into()))
+            });
+            assert!(!connection.status(true, true).session_expired);
+            assert!(connection.update(previous, expire));
+            let paused = connection.status(true, true);
+            assert!(paused.connected && paused.session_expired && !paused.online);
+            assert_eq!(json!(paused)["sessionExpired"], true);
+            assert!(connection.pause_remaining().is_some());
+            connection.update(previous, |c| c.report(!outbox, None));
+            assert!(connection.status(true, true).session_expired);
+            connection.paused_until = Some(super::Instant::now() - super::Duration::from_secs(1));
+            assert!(connection.update(previous, |c| c.report(false, None)));
+            assert!(connection.status(true, true).online);
+            assert!(connection.update(previous, expire));
+            let current = connection.reset(true);
+            assert!(!connection.update(previous, expire));
+            assert!(connection.status(true, true).connecting);
+            assert!(connection.update(current, |c| c.report(false, None)));
+            assert!(connection.status(true, true).online);
+        }
     }
 
     #[test]

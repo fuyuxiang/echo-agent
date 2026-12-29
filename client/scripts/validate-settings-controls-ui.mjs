@@ -114,7 +114,7 @@ try {
     for(const surface of surfaces) {
       await page.goto(`${base}/__ui-review?surface=${surface}&theme=${theme}&settingsDesign=1&notificationState=records`,{waitUntil:"networkidle"});
       await page.locator(surfaceRoot(surface)).waitFor();
-      if (surface === "weixin-connected") await page.getByRole("status").filter({ hasText: "微信已连接" }).waitFor();
+      if (surface === "weixin-connected") await page.getByRole("region", { name: "Echo 欢迎消息" }).getByText("微信已连接", { exact: true }).waitFor();
       assert(Math.abs(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)) - 16*font/13) < .01,`${surface}: requested reading size was reset`);
       await inspect(page,{surface,width,height,theme,font});
       if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","assistant","personalize","memory","usage","data","security","help","weixin-connected"].includes(surface)) {
@@ -200,20 +200,20 @@ try {
     }
     await page.goto(`${base}/__ui-review?surface=weixin-unconnected&theme=${theme}`,{waitUntil:"networkidle"});
     // The bind dialog requests the initial QR code automatically.
-    const primary=page.getByRole("button",{name:"刷新二维码",exact:true});
-    await primary.hover();
-    const primaryHover=await primary.evaluate(element=>{
-      const probe=document.createElement("span");probe.style.backgroundColor="var(--echo-button-primary-bg-hover)";element.append(probe);
+    const refresh=page.getByRole("button",{name:"刷新二维码",exact:true});
+    await refresh.hover();
+    const refreshHover=await refresh.evaluate(element=>{
+      const probe=document.createElement("span");probe.style.backgroundColor="var(--echo-button-ghost-bg-hover)";element.append(probe);
       const expected=getComputedStyle(probe).backgroundColor;probe.remove();return {actual:getComputedStyle(element).backgroundColor,expected};
     });
-    assert.equal(primaryHover.actual,primaryHover.expected,`${theme}: primary hover drift`);
-    const bounds=await primary.boundingBox();
+    assert.equal(refreshHover.actual,refreshHover.expected,`${theme}: QR refresh hover drift`);
+    const bounds=await refresh.boundingBox();
     await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await page.mouse.down();
-    const pressed=await primary.evaluate(element=>{
-      const probe=document.createElement("span");probe.style.backgroundColor="var(--echo-button-primary-bg-active)";element.append(probe);
+    const pressed=await refresh.evaluate(element=>{
+      const probe=document.createElement("span");probe.style.backgroundColor="var(--echo-button-ghost-bg-active)";element.append(probe);
       const expected=getComputedStyle(probe).backgroundColor;probe.remove();return {actual:getComputedStyle(element).backgroundColor,expected};
     });
-    assert.equal(pressed.actual,pressed.expected,`${theme}: primary pressed drift`);
+    assert.equal(pressed.actual,pressed.expected,`${theme}: QR refresh pressed drift`);
     await page.mouse.move(0,0);await page.mouse.up();
     await page.goto(`${base}/__ui-review?surface=general&theme=${theme}`,{waitUntil:"networkidle"});
     await page.keyboard.press("Tab");

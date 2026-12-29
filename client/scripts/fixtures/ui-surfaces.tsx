@@ -1,5 +1,7 @@
 import { AssistantWelcome, AssistantWeixinDialog } from "../../src/components/AssistantWelcome";
+import { useAssistantActions } from "@/components/AssistantActions";
 import { defaultAssistantPreferences } from "../../src/lib/assistant-client";
+import type { WeixinStatus } from "../../src/lib/weixin-client";
 import { replyQuotePayload } from "../../src/lib/user-message";
 import { BrowserPreview } from "../../src/components/BrowserPreview";
 import { AboutDialog } from "../../src/components/AboutDialog";
@@ -459,6 +461,29 @@ let reviewListenerId = 0;
 const emitReviewEvent = (event: string, payload: unknown) => {
   for (const [id, listener] of reviewListeners) if (listener.event === event) callbacks.get(listener.handler)?.({event,id,payload});
 };
+const assistantSurface = query.get("surface") ?? "";
+const assistantReview = ["weixin-connected", "weixin-offline", "weixin-expired", "weixin-pending", "weixin-unbound"].includes(assistantSurface);
+const unboundWeixin: WeixinStatus = {
+  bindingPresent: false, connected: false, online: false, allowedWorkspaces: [], sharedSessions: [], pendingReplies: 0,
+};
+let reviewWeixin: WeixinStatus = unboundWeixin;
+let reviewPreferences = defaultAssistantPreferences;
+if (assistantReview) {
+  useSessionStore.getState().setSession("assistant-fixture");
+  const offline = assistantSurface === "weixin-offline";
+  const expired = assistantSurface === "weixin-expired";
+  if (assistantSurface !== "weixin-unbound") reviewWeixin = {
+    bindingPresent: true, connected: true, botId: "review-bot", activeSession: "review-session-12345678",
+    activeSessionTitle: "准备发布说明", allowedWorkspaces: ["/review/EchoAgent"], defaultWorkspace: "/review/EchoAgent",
+    sharedSessions: [{ sessionId: "review-session-12345678", title: "准备发布说明", cwd: "/review/EchoAgent" }],
+    contextReady: assistantSurface !== "weixin-pending", online: !offline && !expired, sessionExpired: expired,
+    pendingReplies: offline ? 3 : 0, lastError: offline ? "微信连接超时" : expired ? "微信会话已失效，可重新扫码绑定" : undefined,
+  };
+  Object.assign(window, { updateReviewWeixin: (patch: Partial<WeixinStatus>) => {
+    reviewWeixin = { ...reviewWeixin, ...patch };
+    emitReviewEvent("weixin://status-changed", null);
+  } });
+}
 let networkApproval: {sessionId: string; resolve: () => void; reject: (error: Error) => void} | null = null;
 const networkApprovalRequest = () => networkApproval ? {requestId:"review-network-approval",sessionId:networkApproval.sessionId,
   tool:"automation_set_private_network",title:"允许访问本机和内网",description:"请确认当前任务确实需要访问本地服务和内网站点。",details:{allowed:true}} : null;
@@ -700,7 +725,11 @@ Object.assign(window, {
         }
         case "agents_defaults_get": return { defaultModel: "", defaultPermission: "ask", rememberToolApprovals: true };
         case "agent_auth_status": return { ready: false, providers: [], runtimeReady: false, synchronized: true, runtimeModels: [], reason: "尚未配置可用模型" };
-        case "assistant_preferences": return defaultAssistantPreferences;
+        case "assistant_preferences": return reviewPreferences;
+        case "assistant_save_preferences":
+          reviewPreferences = args.preferences;
+          emitReviewEvent("assistant://preferences", reviewPreferences);
+          return reviewPreferences;
         case "desktop_preferences_get": return { closeToTray, showNotificationTaskTitle: notificationTitlePreview };
         case "echo_agent_data_dir": return "/Users/review/.echo-agent";
         case "open_echo_agent_data_dir": return;
@@ -908,12 +937,19 @@ Object.assign(window, {
         case "notify_channel_set_enabled": channels = channels.map(channel => channel.id === args.id ? { ...channel, enabled: args.enabled } : channel); return;
         case "notify_channel_remove": channels = channels.filter(channel => channel.id !== args.id); return;
         case "notify_channel_test": return { ok: true };
-        case "weixin_status": return query.get("surface") === "weixin-offline"
-          ? { connected: true, botId: "review-bot", activeSession: "review-session-12345678", allowedWorkspaces: ["/review/EchoAgent"], sharedSessions: [{ sessionId: "review-session-12345678", title: "准备发布说明", cwd: "/review/EchoAgent" }], pendingReplies: 3, online: false, lastError: "微信连接超时" }
-          : query.get("surface") === "weixin-connected"
-          ? { connected: true, botId: "review-bot", activeSession: "review-session-12345678", allowedWorkspaces: ["/review/EchoAgent"], sharedSessions: [{ sessionId: "review-session-12345678", title: "准备发布说明", cwd: "/review/EchoAgent" }], pendingReplies: 0, online: true }
-          : { connected: false, allowedWorkspaces: [], sharedSessions: [], pendingReplies: 0, online: false };
-        case "weixin_revoke_session": return { connected: true, botId: "review-bot", allowedWorkspaces: ["/review/EchoAgent"], sharedSessions: [], pendingReplies: 0, online: true };
+        case "weixin_status": return reviewWeixin;
+        case "weixin_disconnect":
+          reviewWeixin = unboundWeixin;
+          emitReviewEvent("assistant://binding-changed", null);
+          return;
+        case "weixin_set_workspaces":
+          reviewWeixin = { ...reviewWeixin, allowedWorkspaces: args.workspaces, defaultWorkspace: args.defaultWorkspace };
+          emitReviewEvent("assistant://binding-changed", null);
+          return reviewWeixin;
+        case "weixin_revoke_session":
+          reviewWeixin = { ...reviewWeixin, sharedSessions: reviewWeixin.sharedSessions.filter(item => item.sessionId !== args.sessionId) };
+          emitReviewEvent("assistant://binding-changed", null);
+          return reviewWeixin;
         case "agent_list_workspaces": return [{ cwd: "/review/EchoAgent", sessionCount: 3 }, { cwd: "/review/设计系统", sessionCount: 2 }];
         case "weixin_qr_start": return { qrUrl: "https://weixin.qq.com/x/review-qr" };
         case "weixin_qr_poll": return { status: "expired", connected: false };
@@ -949,6 +985,7 @@ Object.assign(window, {
           return {status:"success"};
         }
         case "tasks_list":
+          if (assistantReview) return [];
           if (query.has("persistentBackgroundTask")) {
             return [{ id: "preview-service", source: "task", description: "本地预览服务", status: "running", sessionId: args.sessionId }];
           }
@@ -1262,6 +1299,18 @@ function ManagementReviewFixture({ surface, children }: { surface: string; child
   </div>;
 }
 
+function AssistantReviewFixture() {
+  const [name, setName] = useState("Echo");
+  const actions = useAssistantActions("assistant-fixture", name, saved => setName(saved.name || "Echo"), () => {});
+  return <div className="app">
+    <main className="app__main">
+      <ChatView assistantChat title={name} assistantActions={actions.header} introduction={actions.introduction}
+        onSend={() => true} onCancel={() => {}} />
+    </main>
+    {actions.dialogs}
+  </div>;
+}
+
 function Fixture() {
   const surface = query.get("surface") ?? "memory";
   const aliases: Record<string, string> = { "技能管理": "技能", "连接器管理": "连接器", "插件管理": "插件" };
@@ -1383,11 +1432,11 @@ function Fixture() {
   if (surface === "permission-picker") return <div style={{ position: "relative", height: "100%", background: "var(--echo-bg-secondary)" }}>
     <div style={{ position: "absolute", left: "46%", top: "63%" }}><PermissionPicker /></div>
   </div>;
-  if (["weixin-connected", "weixin-offline", "weixin-unconnected"].includes(surface)) {
-    return surface === "weixin-unconnected"
-      ? <AssistantWeixinDialog mode="bind" onClose={() => {}} onConnected={() => {}} />
-      : <div className="assistant-chat"><AssistantWelcome name="Echo" connected /></div>;
+  if (surface === "weixin-unconnected") return <AssistantWeixinDialog mode="bind" onClose={() => {}} onConnected={() => {}} />;
+  if (surface === "weixin-connected" && query.has("settingsDesign")) {
+    return <div className="assistant-chat"><AssistantWelcome name="Echo" status="微信已连接" /></div>;
   }
+  if (assistantReview) return <AssistantReviewFixture />;
   return <>
     <SettingsPanel open onOpenOrganization={modelSettingsReview ? () => { modelSettingsReview.calls.logins++; } : undefined}
       initialModelId={query.get("initialModelId") ?? undefined}

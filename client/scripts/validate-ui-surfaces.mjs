@@ -30,7 +30,11 @@ page.setDefaultNavigationTimeout(60000);
   const errors = [];
   let layouts = 0;
   page.on("pageerror", error => errors.push(error.message));
-  const surfaces = ["memory", "personal-memory", "security", "notify-channels", "weixin-connected", "weixin-offline", "weixin-unconnected", "capabilities", "permission-picker", "organization", "conversation", "meeting"];
+  const assistantStates = {
+    "weixin-unbound": "绑定微信", "weixin-connected": "微信已连接", "weixin-offline": "微信重连中",
+    "weixin-expired": "微信会话失效", "weixin-pending": "微信待激活",
+  };
+  const surfaces = ["memory", "personal-memory", "security", "notify-channels", ...Object.keys(assistantStates), "weixin-unconnected", "capabilities", "permission-picker", "organization", "conversation", "meeting"];
   for (const surface of ["collapsed-project", "collapsed-capabilities"]) {
     for (const platform of ["mac", "other"]) {
       for (const width of [1440, 768]) {
@@ -221,7 +225,7 @@ page.setDefaultNavigationTimeout(60000);
         continue;
       }
       if (surface === "capabilities") await page.getByRole("region", { name: "我的专家" }).waitFor();
-      else if (surface === "weixin-unconnected") await page.getByRole("dialog", { name: "在微信继续 Echo 对话" }).waitFor();
+      else if (surface === "weixin-unconnected") await page.getByRole("dialog", { name: "绑定微信" }).waitFor();
       else if (surface.startsWith("weixin-")) await page.getByRole("region", { name: "Echo 欢迎消息" }).waitFor();
       else await page.getByRole("dialog", { name: "设置" }).waitFor();
       await page.locator("select.form-control:disabled:visible").first().waitFor({ state: "hidden" });
@@ -237,9 +241,77 @@ page.setDefaultNavigationTimeout(60000);
         const fields = await page.locator(".permission-rule-builder .form-control").evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height));
         assert.ok(Math.max(...fields) - Math.min(...fields) < 1, "permission controls have inconsistent heights");
       }
-      if (surface === "weixin-connected" || surface === "weixin-offline") {
-        await page.getByText("微信已连接", { exact: true }).waitFor();
+      if (assistantStates[surface]) {
+        const header = page.locator(".assistant-chat__header");
+        const edit = header.getByRole("button", { name: "编辑助手" });
+        const weixin = header.getByRole("button", { name: assistantStates[surface], exact: true });
+        await weixin.waitFor();
+        await edit.waitFor();
+        await header.getByRole("button", { name: "成果与进度" }).waitFor();
+        assert.ok(await header.evaluate(node => node.scrollWidth <= node.clientWidth + 1), `${surface}: header overflow`);
+        if (surface !== "weixin-connected") assert.equal(await page.getByText("微信已连接", { exact: true }).count(), 0);
         assert.equal(await page.getByRole("dialog").count(), 0);
+        await page.screenshot({ path: join(output, `${surface}-${width}-${theme}.png`) });
+        if (surface === "weixin-unbound") {
+          await weixin.click();
+          await page.getByRole("dialog", { name: "绑定微信" }).getByRole("img", { name: "微信绑定二维码" }).waitFor();
+        }
+        if (surface === "weixin-connected") {
+          await edit.click();
+          const editor = page.getByRole("dialog", { name: "编辑助手" });
+          const name = editor.getByRole("textbox", { name: "助手名称" });
+          await name.fill("小回");
+          await page.screenshot({ path: join(output, `assistant-editor-${width}-${theme}.png`) });
+          await editor.getByRole("button", { name: "保存", exact: true }).click();
+          await editor.waitFor({ state: "hidden" });
+          await header.getByText("小回", { exact: true }).waitFor();
+          await edit.click();
+          await name.waitFor();
+          assert.equal(await name.inputValue(), "小回");
+          await editor.getByRole("button", { name: "取消" }).click();
+          await weixin.click();
+          const manage = page.getByRole("menuitem", { name: "管理微信授权" });
+          await manage.waitFor();
+          await page.screenshot({ path: join(output, `weixin-menu-${width}-${theme}.png`) });
+          await manage.click();
+          const access = page.getByRole("dialog", { name: "管理微信授权" });
+          const workspace = access.getByRole("checkbox", { name: "/review/设计系统" });
+          await workspace.check();
+          await page.screenshot({ path: join(output, `weixin-permissions-${width}-${theme}.png`) });
+          await access.getByRole("button", { name: "保存", exact: true }).click();
+          await access.waitFor({ state: "hidden" });
+          await weixin.click();
+          await manage.click();
+          assert.ok(await workspace.isChecked());
+        }
+        if (surface === "weixin-offline") {
+          await page.evaluate(() => window.updateReviewWeixin({ sessionExpired: true }));
+          await header.getByRole("button", { name: "微信会话失效" }).waitFor({ timeout: 3000 });
+          await page.getByRole("button", { name: "关闭微信提醒" }).click();
+          await page.evaluate(() => window.updateReviewWeixin({ sessionExpired: false, online: true, lastError: null }));
+          await header.getByRole("button", { name: "微信已连接" }).waitFor({ timeout: 3000 });
+        }
+        if (surface === "weixin-expired") {
+          await page.getByText("微信会话已失效", { exact: true }).waitFor();
+          await weixin.click();
+          await page.getByText("清除本机绑定", { exact: true }).click();
+          const confirmation = page.getByRole("alertdialog", { name: "清除本机微信绑定？" });
+          await confirmation.getByRole("button", { name: "清除绑定" }).click();
+          await header.getByRole("button", { name: "绑定微信", exact: true }).waitFor();
+          await page.getByText("微信绑定已解除", { exact: true }).waitFor();
+        }
+        if (surface === "weixin-pending") {
+          await weixin.click();
+          await page.getByText("查看激活步骤", { exact: true }).click();
+          const activation = page.getByRole("dialog", { name: "微信已绑定" });
+          await activation.getByText("等待首条微信消息").waitFor();
+          await page.screenshot({ path: join(output, `weixin-activation-${width}-${theme}.png`) });
+          await page.evaluate(() => window.updateReviewWeixin({ contextReady: true }));
+          await activation.waitFor({ state: "hidden", timeout: 3000 });
+          await header.getByRole("button", { name: "微信已连接" }).waitFor({ timeout: 3000 });
+        }
+        layouts += 1;
+        continue;
       }
       if (surface === "weixin-unconnected") {
         await page.getByRole("img", { name: "微信绑定二维码" }).waitFor();

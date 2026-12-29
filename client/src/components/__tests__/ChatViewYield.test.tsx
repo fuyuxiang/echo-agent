@@ -613,7 +613,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     const view = (connected: boolean) => <ThemeProvider>
       <ChatView {...baseProps} assistantChat assistantUpdates={updates}
         assistantHistory={earlier}
-        introduction={<AssistantWelcome name="玉祥" connected={connected} onConnect={() => {}} />} />
+        introduction={<AssistantWelcome name="玉祥" status={connected ? "微信已连接" : undefined} onConnect={() => {}} />} />
     </ThemeProvider>;
     const empty = render(view(false));
     expect(screen.getByRole("button", { name: "连接微信，离开电脑也能接着聊" })).toBeVisible();
@@ -635,7 +635,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
   it("Echo 只保留一层页头，绑定更新时不显示切换会话的入口", () => {
     const view = (connected: boolean) => <ThemeProvider>
       <ChatView {...baseProps} assistantChat title="玉祥"
-        introduction={<AssistantWelcome name="玉祥" connected={connected} onConnect={() => {}} />} />
+        introduction={<AssistantWelcome name="玉祥" status={connected ? "微信已连接" : undefined} onConnect={() => {}} />} />
     </ThemeProvider>;
     const { container, rerender } = render(view(false));
     const header = container.querySelector(".chatview__main > header");

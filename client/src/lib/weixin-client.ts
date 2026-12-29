@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 
 export interface WeixinStatus {
   connected: boolean;
+  bindingPresent?: boolean;
+  sessionExpired?: boolean;
+  connecting?: boolean;
   botId?: string;
   activeSession?: string;
   activeSessionTitle?: string;
