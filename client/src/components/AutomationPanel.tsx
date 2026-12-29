@@ -20,7 +20,6 @@ import {
   ArchiveIcon,
   AtmAddFromTemplateIcon,
   AtmBatchManageIcon,
-  AutomationEmptyAlarmIcon,
   AutomationEmptyRecordsIcon,
   CheckBoldIcon,
   CheckIcon,
@@ -72,6 +71,7 @@ import type {
 } from "@/lib/types";
 import {
   AUTOMATION_TEMPLATES,
+  FEATURED_COUNT,
   type AutomationTemplate,
 } from "./automation/template-config";
 import {
@@ -96,6 +96,7 @@ import {
   type TaskFilter,
 } from "./automation/task-presentation";
 import { Segmented } from "./automation/controls";
+import { flushProjectPersistence } from "@/stores/projects-store";
 import { AutomationTemplateGrid } from "./automation/AutomationTemplateGrid";
 import {
   AutomationEditPage,
@@ -316,6 +317,7 @@ export function AutomationPanel({
     new Set(),
   );
   const [archivedGroupOpen, setArchivedGroupOpen] = useState(true);
+  const [showAllTemplates, setShowAllTemplates] = useState(false);
   const [showTemplatePage, setShowTemplatePage] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(targetAutomationId);
   const [detailRecordId, setDetailRecordId] = useState(targetRecordId);
@@ -583,8 +585,8 @@ export function AutomationPanel({
       setConnectors(
         connectorResult.value.map((connector) => ({
           id: connector.name,
-          name: connector.name,
-          connected: connector.enabled,
+          name: connector.displayName || connector.name,
+          connected: connector.enabled && !connector.authRequired && !connector.setupRequired && connector.status !== "unavailable",
         })),
       );
     } else captureError("connectors", connectorResult.reason);
@@ -730,6 +732,7 @@ export function AutomationPanel({
       }
       if (!current.startOperation("saving", generation)) return;
       try {
+        if (draft.template?.source === "project") await flushProjectPersistence();
         const saved = await automationsSave(
           automationFromDraft(draft, editingAutomation ?? undefined),
         );
@@ -986,7 +989,7 @@ export function AutomationPanel({
   );
 
   const handleTest = useCallback(() => {
-    if (!editingAutomation || !draft || saving) return;
+    if (!draft || (!editingAutomation && !draft.template) || saving) return;
     requestActionWithPermissionCheck(() => {
       void persistDraft(editor.generation, true);
     });
@@ -1225,12 +1228,7 @@ export function AutomationPanel({
     [filteredRecords],
   );
 
-  const showDefaultTemplateGrid =
-    !!snapshot &&
-    scheduledAutomations.length === 0 &&
-    pausedAutomations.length === 0 &&
-    completedItems.length === 0 &&
-    archivedItems.length === 0;
+  const showDefaultTemplateGrid = snapshot?.automations.length === 0;
   const allTasksEmpty =
     scheduledAutomations.length === 0 && pausedAutomations.length === 0;
   const allRecordsEmpty =
@@ -1253,7 +1251,7 @@ export function AutomationPanel({
       <div className="automation-panel echo-agent-automation atm-editor-host">
         <div className="atm-editor-overlay">
           <div
-            className="atm-editor-dialog"
+            className={draft.template ? "atm-editor-dialog atm-editor-dialog--template" : "atm-editor-dialog"}
             role="dialog"
             aria-modal="true"
             aria-label={isCreating ? "新建定时任务" : "编辑定时任务"}
@@ -1345,7 +1343,7 @@ export function AutomationPanel({
               onSave={requestSaveWithPermissionCheck}
               onClose={requestEditorClose}
               onBack={() => useAutomationEditorStore.getState().suspend()}
-              onTest={isCreating ? undefined : handleTest}
+              onTest={isCreating && !draft.template ? undefined : handleTest}
               onDelete={isCreating ? undefined : handleDelete}
               onOpenConnectorSettings={() => {
                 useAutomationEditorStore.getState().suspend();
@@ -1768,20 +1766,17 @@ export function AutomationPanel({
         </div>
       ) : activeTab === "tasks" ? (
         allTasksEmpty && showDefaultTemplateGrid ? (
-          /* 截图 1：空态 hero + 模板网格 */
           <div className="atm-empty-state">
-            <div className="atm-empty-state-hero">
-              <div className="atm-empty-state-icon">
-                <AutomationEmptyAlarmIcon width={48} height={48} />
-              </div>
-              <div className="atm-empty-state-text">
-                创建一个定时任务
-              </div>
-            </div>
             <div className="atm-empty-state-templates">
-              <h3 className="project-section__title">自动化任务模板</h3>
+              <div className="atm-template-heading">
+                <h3 className="project-section__title">推荐模板</h3>
+                <InlineButton type="button" className="atm-text-button" aria-expanded={showAllTemplates}
+                  onClick={() => setShowAllTemplates(value => !value)}>
+                  {showAllTemplates ? "收起模板" : "更多模板"}
+                </InlineButton>
+              </div>
               <AutomationTemplateGrid
-                templates={AUTOMATION_TEMPLATES}
+                templates={showAllTemplates ? AUTOMATION_TEMPLATES : AUTOMATION_TEMPLATES.slice(0, FEATURED_COUNT)}
                 onSelectTemplate={handleCreate}
               />
             </div>

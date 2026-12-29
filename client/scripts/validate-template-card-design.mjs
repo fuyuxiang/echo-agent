@@ -34,8 +34,8 @@ try {
       },font);
       const errors=[];page.on("pageerror",error=>errors.push(error.message));
       await page.goto(`${origin}/__ui-review?surface=automation-templates&theme=${theme}`,{waitUntil:"networkidle"});
-      await page.getByRole("heading",{name:"自动化任务模板",exact:true}).waitFor();
-      assert.equal(await page.locator(".template-card").count(),12);
+      await page.getByRole("heading",{name:"推荐模板",exact:true}).waitFor();
+      assert.equal(await page.locator(".template-card").count(),6);
       for(const collapsed of [false,true]) {
         if(collapsed) await page.getByRole("button",{name:"收起侧边栏",exact:true}).click();
         const automation=await presentation(page);
@@ -63,11 +63,43 @@ try {
     const {createAutomationTemplates}=await import("/src/components/automation/template-config.ts");
     return createAutomationTemplates().map(({title,prompt})=>({title,prompt}));
   });
-  for(const template of templates) {
+  for(const [index,template] of templates.entries()) {
     await page.goto(`${origin}/__ui-review?surface=automation-templates`,{waitUntil:"networkidle"});
+    if(index>=6) await page.getByRole("button",{name:"更多模板",exact:true}).click();
     await page.locator(".template-card").filter({has:page.getByText(template.title,{exact:true})}).click();
+    await page.getByRole("button",{name:"查看示例",exact:true}).waitFor();
+    assert.equal(await page.locator(".atm-template-form details").count(),0);
+    assert.equal(await page.getByRole("textbox",{name:"任务要求",exact:true}).count(),0);
+    assert(await page.getByRole("button",{name:"创建任务",exact:true}).isDisabled());
+    if(index===6 || index===1 || index===9) await page.screenshot({path:join(output,index===6?"agenda-editor.png":"template-"+index+".png")});
+    if(index===6) {
+      await page.locator(".atm-custom-select-trigger").click();
+      await page.getByRole("option",{name:"周一至周五",exact:true}).click();
+      await page.locator(".atm-time-picker-trigger").click();
+      await page.locator(".atm-time-picker-column").first().getByText("11",{exact:true}).click();
+      await page.locator(".atm-time-picker-column").last().getByText("30",{exact:true}).click();
+      await page.getByRole("heading",{name:template.title,exact:true}).click();
+    }
+    await page.getByRole("button",{name:"查看示例",exact:true}).click();
+    await page.getByLabel("成果示例").waitFor();
+    await page.getByRole("button",{name:"返回设置",exact:true}).click();
+    await page.getByRole("button",{name:"任务设置",exact:true}).click();
+    assert.equal(await page.locator(".atm-editor-dialog--template details").count(),0);
+    if(index===6) await page.screenshot({path:join(output,"settings.png")});
     assert.equal(await page.getByRole("textbox",{name:"名称",exact:true}).inputValue(),template.title);
     assert.equal(await page.getByRole("textbox",{name:"任务要求",exact:true}).inputValue(),template.prompt);
+    await page.getByRole("button",{name:"完成",exact:true}).click();
+    await page.getByRole("button",{name:"创建任务",exact:true}).waitFor();
+    if(index===6) {
+      assert.equal(await page.locator(".atm-custom-select-trigger").innerText(),"周一至周五");
+      assert.equal(await page.locator(".atm-time-picker-value").innerText(),"11:30");
+      await page.setViewportSize({width:350,height:540});
+      assert(await page.locator(".atm-template-form").evaluate(form => {
+        const {top,left}=form.getBoundingClientRect();
+        return form.clientWidth>=300 && form.contains(document.elementFromPoint(left+28,top+28));
+      }));
+      await page.setViewportSize({width:1280,height:800});
+    }
   }
   writeFileSync(join(output,"presentation.json"),JSON.stringify(layouts,null,2));
   console.log(`Passed ${layouts.length} automation template layouts and ${templates.length} template editor prefills; evidence: ${output}`);

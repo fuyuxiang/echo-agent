@@ -1,11 +1,11 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { ProjectAutomationsDialog } from "../ProjectAutomationsDialog";
+import { fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { ProjectAutomationsDialog, useProjectAutomations } from "../ProjectAutomationsDialog";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 import { buildDraft } from "../automation/schedule-utils";
 import type { Automation } from "@/lib/types";
-const api = vi.hoisted(() => ({ save: vi.fn(), skills: vi.fn() }));
-vi.mock("@/lib/agent-client", () => ({ projectsSave: vi.fn().mockResolvedValue(undefined), automationsSave: api.save, skillsList: api.skills }));
+const api = vi.hoisted(() => ({ snapshot: vi.fn(), save: vi.fn(), skills: vi.fn() }));
+vi.mock("@/lib/agent-client", () => ({ projectsSave: vi.fn().mockResolvedValue(undefined), automationsSnapshot: api.snapshot, automationsSave: api.save, skillsList: api.skills }));
 const project: ProjectMeta = { id: "p", name: "项目", cwd: "/work", createdAt: "2026-11-17", tasks: [], conversations: [], assets: [], plans: [], members: [], experts: [], skills: [{ id: "/work/skills/analysis", name: "数据分析" }], connectors: [] };
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear(); useProjectsStore.setState({ projects: [structuredClone(project)] });
@@ -75,4 +75,18 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: "保存定时工作" }));
   await waitFor(() => expect(api.save).toHaveBeenCalledOnce());
   expect(api.save.mock.calls[0][0]).toMatchObject({ projectId: "p", prompt, schedule: expected, projectWeeklyReport: false });
+});
+
+it("周报模板切换项目后，历史成果仍只属于当次项目", async () => {
+  const rows = ["p", "other", undefined].map((projectId, index) => ({
+    automationId: "reused", id: String(index),
+    executionConfig: { templateId: "weekly-report", projectId },
+  }));
+  api.snapshot.mockResolvedValue({
+    automations: [{ id: "reused", template: { id: "weekly-report" }, projectId: "other" }],
+    records: rows,
+  });
+  const { result } = renderHook(() => useProjectAutomations(project));
+  await waitFor(() => expect(result.current.records).toEqual([rows[0]]));
+  expect(result.current.automations).toHaveLength(0);
 });

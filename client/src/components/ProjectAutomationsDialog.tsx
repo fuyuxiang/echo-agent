@@ -30,9 +30,12 @@ export function useProjectAutomations(project: ProjectMeta) {
       if (!value || !Array.isArray(value.automations) || !Array.isArray(value.records)) throw new Error("定时工作数据不可用");
       const latest = useProjectsStore.getState().projects.find(p => p.id === project.id);
       if (!latest) return;
-      const owned = value.automations.filter(a => a.projectId === project.id || latest.automationIds?.includes(a.id));
+      const owned = value.automations.filter(a => a.projectId === project.id || (!a.template && latest.automationIds?.includes(a.id)));
       const ids = new Set([...owned.map(a => a.id), ...(latest.automationIds ?? [])]);
-      const records = value.records.filter(r => ids.has(r.automationId));
+      // A weekly template can switch projects or switch back to a folder.
+      // Attribute each run to its original source, including after deletion.
+      const records = value.records.filter(r => r.executionConfig?.templateId
+        ? r.executionConfig.projectId === project.id : ids.has(r.automationId));
       setSnapshot({ automations: owned, records }); setError("");
       for (const record of records) {
         const live = useProjectsStore.getState().projects.find(p => p.id === project.id);
@@ -136,7 +139,7 @@ export function ProjectAutomationsDialog({ project, seed, data, models, defaultM
         </div><InlineButton className="pd-btn" disabled={busy} onClick={() => edit(a)}>编辑</InlineButton><InlineButton className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsSetStatus(a.id, a.status === "ACTIVE" ? "PAUSED" : "ACTIVE"); })}>{a.status === "ACTIVE" ? <Pause size={14} /> : <Play size={14} />}{a.status === "ACTIVE" ? "暂停" : "启用"}</InlineButton><InlineButton className="pd-btn" disabled={busy} onClick={() => void run(async () => { await automationsRun(a.id); })}>立即运行</InlineButton><InlineButton className="pd-btn pd-btn--ghost" aria-label={`删除定时工作 ${a.name}`} disabled={busy} onClick={() => requestConfirmation({ title: `删除「${a.name}」？`, description: "删除后不再自动运行，已有记录和文件保留。", confirmLabel: "删除", danger: true, action: () => run(() => automationsDelete(a.id)) })}><Trash2 size={14} /></InlineButton></article>)}
       <h4>最近执行</h4>{!data.records.length && <p className="project-workspace-hint">尚无执行记录。</p>}{data.records.slice(0, 10).map(r => <div className="project-automation-record" key={r.id}><span>{r.automationName}<small>{new Date(r.startedAt).toLocaleString()} · {({ queued: "排队中", running: "执行中", success: "本轮已结束", failed: "失败", stopped: "已停止", interrupted: "已中断" } as Record<string, string>)[r.status] ?? r.status}</small>{r.error && <small role="alert">{r.error}</small>}</span>{r.sessionId && onOpenSession && <InlineButton className="pd-btn" onClick={() => onOpenSession(r.sessionId!, r.cwd)}>打开任务</InlineButton>}</div>)}</> : <div className="project-settings-fields">
       <label className="project-settings-field">工作类型
-        <Select value={weeklyReport ? "report" : "custom"} onChange={event => {
+        <Select disabled={!!original?.template} value={weeklyReport ? "report" : "custom"} onChange={event => {
           setWeeklyReport(event.target.value === "report");
           if (event.target.value === "report" && ["MONTHLY", "DAILY", "WORKDAY"].includes(day)) setDay("FR");
         }}>

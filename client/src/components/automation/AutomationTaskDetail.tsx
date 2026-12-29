@@ -1,5 +1,6 @@
+import { AUTOMATION_TEMPLATES } from "./template-config";
 import { InlineButton } from "@/components/Button";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PageToolbar } from "../PageToolbar";
 import {
   ArrowLeft,
@@ -120,6 +121,7 @@ export function AutomationTaskDetail({
   useEffect(() => {
     setSelectedId(initialRecordId);
   }, [initialRecordId]);
+  const template = AUTOMATION_TEMPLATES.find(item => item.id === task?.template?.id);
   const name = task?.name ?? runs[0]?.automationName ?? "定时任务";
   return (
     <div className="atm-task-detail">
@@ -179,7 +181,7 @@ export function AutomationTaskDetail({
           </div>
           <p className="atm-task-detail__muted">
             {localTimeZoneLabel()} · 本机运行 ·{" "}
-            {task.projectWeeklyReport ? "项目周报" : <>
+            {task.projectWeeklyReport ? "项目周报" : template ? template.title : <>
               <span title={task.cwds[0]}>{workspaceName(task.cwds)}</span> ·{" "}
               {task.permissionMode === "fullAccess" ? "完全访问" : "默认权限"}
             </>}
@@ -210,7 +212,14 @@ export function AutomationTaskDetail({
             </summary>
             <p className="atm-task-config__prompt">{task.prompt}</p>
             <dl>
-              {!task.projectWeeklyReport && <><dt>工作目录</dt>
+              {template && task.template ? <>
+                <dt>交付成果</dt><dd>{template.title}</dd>
+                {template.input && <><dt>{template.input}</dt><dd>{task.template.input}</dd></>}
+                {task.template.source === "web" && <><dt>资料来源</dt><dd>联网检索</dd></>}
+                {task.cwds.map((dir, index) => <Fragment key={dir}>
+                  <dt>{template.folders[index]}</dt><dd>{dir}</dd>
+                </Fragment>)}
+              </> : !task.projectWeeklyReport && <><dt>工作目录</dt>
               <dd>{task.cwds.join(" · ") || "默认工作目录"}</dd></>}
               <dt>通知</dt>
               <dd>
@@ -341,6 +350,14 @@ export function AutomationTaskDetail({
               </p>
             ) : result?.text ? (
               <div className="atm-run-result__content">
+                {!runBusy(selected) && <InlineButton type="button" className="atm-text-button" onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(result.text);
+                    onToast?.("已复制本次运行结果");
+                  } catch {
+                    onToast?.("复制失败，请手动选择结果并复制");
+                  }
+                }}>复制成果</InlineButton>}
                 <Markdown config={markdownConfig} complete={!runBusy(selected)}>
                   {result.text}
                 </Markdown>

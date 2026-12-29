@@ -3,6 +3,7 @@
  * own prompt, schedule and creation action.
  */
 import type { AutomationTemplate } from "./template-config";
+import { describeSchedule } from "./schedule-utils";
 import { TemplateCard } from "../TemplateCard";
 
 export function AutomationTemplateGrid({
@@ -24,6 +25,7 @@ export function AutomationTemplateGrid({
             icon={<template.Icon size="lg" />}
             title={template.title}
             description={template.content}
+            metadata={<><span>{describeSchedule(template).replace("每个工作日", "周一至周五").replace("每周 周", "周")}</span><span>·</span><span>{template.sourceLabel}</span></>}
             onSelect={() => onSelectTemplate(template)}
           />
         ))}

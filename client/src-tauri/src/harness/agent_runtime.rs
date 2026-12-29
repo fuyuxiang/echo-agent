@@ -1060,6 +1060,8 @@ pub(crate) fn build_prompt_blocks(
 
 #[derive(Default)]
 pub(crate) struct AutomationPromptOptions {
+    pub(crate) document_report: bool,
+    pub(crate) lookup: Option<String>,
     pub(crate) checkpoint: bool,
     pub(crate) recovering: bool,
     pub(crate) project_report: bool,
@@ -1088,17 +1090,30 @@ pub(crate) async fn prompt_for_automation(
     }
     let mut blocks = if options.project_report {
         build_prompt_blocks(text, &[], Some("生成项目周报"))?
+    } else if options.document_report {
+        build_prompt_blocks(text, &[], Some("根据定时任务指定的资料生成办公成果"))?
     } else {
         build_session_prompt_blocks(session_id, text, &[], None)?
     };
     if let Some(acp::ContentBlock::Text(block)) = blocks.first_mut() {
         let meta = block.meta.get_or_insert_with(Default::default);
         meta.insert("desktopScheduledTurn".into(), serde_json::Value::Bool(true));
-        if options.checkpoint || options.recovering || options.project_report {
+        if let Some(scope) = options.lookup {
+            meta.insert(
+                "desktopAutomation".into(),
+                serde_json::json!(format!("lookup:{scope}")),
+            );
+        } else if options.checkpoint
+            || options.recovering
+            || options.project_report
+            || options.document_report
+        {
             meta.insert(
                 "desktopAutomation".into(),
                 serde_json::json!(if options.project_report {
                     "report"
+                } else if options.document_report {
+                    "documentReport"
                 } else if options.recovering {
                     "finish"
                 } else {

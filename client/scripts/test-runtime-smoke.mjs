@@ -43,6 +43,7 @@ for (const { name, selection, scenario, storage = '', loopbackHttp = false } of 
   { name: "harness::skills::runtime_tests::resident_skill_reload_smoke", selection: '[models]\ndefault = "review/mock"', scenario: "resident skill reload" },
   { name: "mcp::tests::global_toggle_applies_to_loaded_sessions_new_sessions_and_agent_pool", selection: '[models]\ndefault = "review/mock"', scenario: "durable MCP disable, restore and deletion across live sessions and agent pool" },
   { name: "providers::tests::unsaved_provider_probes_never_send_an_inherited_key_to_another_origin", selection: '[models]\ndefault = "review/mock"', scenario: "provider probes with distinct loopback origins" },
+  { name: "automations::templates::smoke::office_delivery", selection: '[models]\ndefault = "review/mock"', scenario: "scheduled documents and read-only mailbox delivery", loopbackHttp: true },
   { name: "harness::agent_runtime::tests::resident_runtime_enforces_model_policy_at_dispatch", selection: "", scenario: "live model policy for a resident default-model session", loopbackHttp: true },
 ]) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "echo-runtime-smoke-")));

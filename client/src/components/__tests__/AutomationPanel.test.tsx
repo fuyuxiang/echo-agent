@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AutomationPanel } from "../AutomationPanel";
+import { useProjectsStore } from "@/stores/projects-store";
 import { automationEditorDirty, useAutomationEditorStore } from "@/stores/automation-editor-store";
 import { AutomationPermissionConfirmDialog } from "../automation/AutomationPermissionConfirmDialog";
 import type { AutomationSnapshot, NotificationEntry } from "@/lib/types";
@@ -522,9 +523,9 @@ describe("AutomationPanel（截图 1/3 空态）", () => {
       .mockResolvedValueOnce(emptySnapshot);
     const { rerender } = render(<AutomationPanel refreshSignal={0} />);
     rerender(<AutomationPanel refreshSignal={1} />);
-    expect(await screen.findByText("创建一个定时任务")).toBeInTheDocument();
+    expect(await screen.findByText("推荐模板")).toBeInTheDocument();
     await act(async () => resolveInitial({ automations: [], records: [] }));
-    expect(screen.getByText("创建一个定时任务")).toBeInTheDocument();
+    expect(screen.getByText("推荐模板")).toBeInTheDocument();
   });
 
   it("首次加载被失败的后台刷新取代时显示可重试错误，不能一直加载", async () => {
@@ -536,7 +537,7 @@ describe("AutomationPanel（截图 1/3 空态）", () => {
     rerender(<AutomationPanel refreshSignal={1} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("后台刷新断线");
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByText("创建一个定时任务")).toBeInTheDocument();
+    expect(await screen.findByText("推荐模板")).toBeInTheDocument();
     await act(async () => resolveInitial(emptySnapshot));
   });
 
@@ -544,16 +545,21 @@ describe("AutomationPanel（截图 1/3 空态）", () => {
     render(<AutomationPanel />);
     expect(screen.getByText("定时任务")).toBeInTheDocument();
     expect(screen.getByText("运行记录")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByText("创建一个定时任务")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("推荐模板")).toBeInTheDocument());
   });
 
-  it("定时任务空态：hero 文案 + 添加按钮 + 12 个模板", async () => {
+  it("首页六张推荐卡片，可展开和收起其余六张", async () => {
     render(<AutomationPanel />);
-    await waitFor(() => expect(screen.getByText("创建一个定时任务")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("推荐模板")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "新建定时任务" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "自动化任务模板" })).toBeInTheDocument();
-    expect(screen.getByText("每日 AI 新闻推送")).toBeInTheDocument();
-    expect(screen.getByText("可爱萌宠手机壁纸")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "推荐模板" })).toBeInTheDocument();
+    expect(document.querySelectorAll(".template-card")).toHaveLength(6);
+    expect(screen.queryByText("报销缺件清单")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "更多模板" }));
+    expect(document.querySelectorAll(".template-card")).toHaveLength(12);
+    expect(screen.getByText("报销缺件清单")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "收起模板" }));
+    expect(document.querySelectorAll(".template-card")).toHaveLength(6);
   });
 
   it("运行记录空态：暂无运行记录", async () => {
@@ -573,7 +579,7 @@ describe("AutomationPanel（截图 1/3 空态）", () => {
     expect(screen.getByDisplayValue("不能丢失的定时任务")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "舍弃" }));
-    expect(await screen.findByText("创建一个定时任务")).toBeInTheDocument();
+    expect(await screen.findByText("推荐模板")).toBeInTheDocument();
   });
 
   it("自动化工具条下拉支持 Escape 关闭并把焦点还给触发按钮", async () => {
@@ -594,10 +600,10 @@ describe("AutomationPanel（截图 1/3 空态）", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("自动化数据加载失败：快照损坏");
-    expect(screen.queryByText("创建一个定时任务")).not.toBeInTheDocument();
+    expect(screen.queryByText("推荐模板")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByText("创建一个定时任务")).toBeInTheDocument();
+    expect(await screen.findByText("推荐模板")).toBeInTheDocument();
   });
 
   it("点击「新建定时任务」进入表单（截图 2 字段）", async () => {
@@ -838,14 +844,77 @@ describe("AutomationPanel（截图 1/3 空态）", () => {
     expect(onToast).toHaveBeenCalledWith("当前没有可用的默认模型，请在「设置 → 模型」检查连接。");
   });
 
-  it("点击模板卡片预填进入创建表单", async () => {
+  it("例会提纲要求两份独立资料，保存并立即运行使用原生任务 ID", async () => {
+    vi.mocked(providersList).mockResolvedValue({ providers: [], models: [{ id: "ready-model", label: "可用模型" }] } as never);
+    vi.mocked(agentAuthStatus).mockResolvedValue({ ready: true, providers: [], runtimeReady: true, synchronized: true, runtimeModels: ["ready-model"], defaultModelId: "ready-model" });
+    vi.mocked(automationsSave).mockImplementation(async task => ({ ...task, id: "agenda" }));
     render(<AutomationPanel />);
-    await waitFor(() => screen.getByText("每日 AI 新闻推送"));
-    fireEvent.click(screen.getByText("每日 AI 新闻推送"));
-    await waitFor(() => {
-      const nameInput = document.querySelector(".atm-modal-input") as HTMLInputElement;
-      expect(nameInput?.value).toBe("每日 AI 新闻推送");
-    });
+    fireEvent.click(await screen.findByRole("button", { name: "更多模板" }));
+    fireEvent.click(screen.getByText("例会提纲"));
+    expect(screen.queryByLabelText("成果示例")).not.toBeInTheDocument();
+    expect(screen.queryByText("任务要求")).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "查看示例" }));
+    expect(await screen.findByLabelText("成果示例")).toHaveTextContent("待决策");
+    fireEvent.click(screen.getByRole("button", { name: "返回设置" }));
+    const run = screen.getByRole("button", { name: "创建并运行" });
+    expect(run).toBeDisabled();
+    vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/minutes").mockResolvedValueOnce("/minutes").mockResolvedValueOnce("/progress");
+    fireEvent.click(screen.getByLabelText("上次会议纪要"));
+    await waitFor(() => expect(screen.getByLabelText("上次会议纪要")).toHaveTextContent("/minutes"));
+    fireEvent.click(screen.getByLabelText("最新项目进度"));
+    await waitFor(() => expect(screen.getByLabelText("最新项目进度")).toHaveTextContent("/minutes"));
+    expect(run).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("最新项目进度"));
+    await waitFor(() => expect(run).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "查看示例" }));
+    fireEvent.click(screen.getByRole("button", { name: "返回设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "任务设置" }));
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(screen.getByLabelText("上次会议纪要")).toHaveTextContent("/minutes");
+    expect(screen.getByLabelText("最新项目进度")).toHaveTextContent("/progress");
+    fireEvent.click(screen.getByRole("button", { name: "创建并运行" }));
+    await waitFor(() => expect(automationsRun).toHaveBeenCalledWith("agenda"));
+    expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({
+      template: { id: "meeting-agenda", source: "folders", input: "" },
+      cwds: ["/minutes", "/progress"], recoverAfterInterruption: false,
+    }));
+  });
+
+  it("切换周报来源时清除上一个范围，只绑定本机项目", async () => {
+    const before = useProjectsStore.getState().projects;
+    useProjectsStore.setState({ projects: [
+      { id: "local", name: "本机验收" }, { id: "shared", name: "共享项目", originShared: {} },
+    ] as typeof before });
+    try {
+      render(<AutomationPanel />);
+      fireEvent.click(await screen.findByRole("button", { name: "工作周报草稿" }));
+      vi.mocked(filesystemPickDirectory).mockResolvedValueOnce("/logs");
+      fireEvent.click(await screen.findByLabelText("工作日志"));
+      await waitFor(() => expect(screen.getByLabelText("工作日志")).toHaveTextContent("/logs"));
+      fireEvent.change(screen.getByLabelText("资料来源"), { target: { value: "project" } });
+      expect(screen.queryByRole("option", { name: "共享项目" })).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("周报所属项目"), { target: { value: "local" } });
+      expect(useAutomationEditorStore.getState().draft).toMatchObject({
+        template: { source: "project" }, projectId: "local", projectWeeklyReport: true, cwds: [],
+      });
+      fireEvent.change(screen.getByLabelText("资料来源"), { target: { value: "folders" } });
+      expect(useAutomationEditorStore.getState().draft).toMatchObject({
+        template: { source: "folders" }, projectId: undefined, projectWeeklyReport: false, cwds: [],
+      });
+      expect(screen.getByRole("button", { name: "创建任务" })).toBeDisabled();
+    } finally {
+      useProjectsStore.setState({ projects: before });
+    }
+  });
+
+  it("邮箱草稿不能使用未授权的连接器", async () => {
+    vi.mocked(mcpList).mockResolvedValue([{ name: "mail", enabled: true, authRequired: true }] as never);
+    render(<AutomationPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "更多模板" }));
+    fireEvent.click(screen.getByText("邮件回复草稿"));
+    expect(await screen.findByText(/请连接并选择工作邮箱/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "创建任务" })).toBeDisabled();
+    expect(screen.queryByRole("option", { name: "mail" })).not.toBeInTheDocument();
   });
 
   it("频率切换：按间隔显示 每 N 小时，单次显示日期选择", async () => {
@@ -1194,8 +1263,14 @@ describe("AutomationPanel（有任务/有记录）", () => {
     fireEvent.click(screen.getByRole("button", { name: "从模板添加" }));
     fireEvent.click(document.querySelector<HTMLButtonElement>(".template-card")!);
     expect(await screen.findByRole("dialog", { name: "新建定时任务" })).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "任务要求" })).not.toBeInTheDocument();
+    expect(document.querySelector(".atm-template-form details")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "任务设置" }));
     expect(screen.getByRole("textbox", { name: "名称" })).not.toHaveValue("");
     expect(screen.getByRole("textbox", { name: "任务要求" })).not.toHaveValue("");
+    fireEvent.change(screen.getByRole("textbox", { name: "名称" }), { target: { value: "今早优先事项" } });
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(screen.getByRole("heading", { name: "今早优先事项" })).toBeVisible();
     expect(automationsSave).not.toHaveBeenCalled();
     expect(automationsRun).not.toHaveBeenCalled();
   });

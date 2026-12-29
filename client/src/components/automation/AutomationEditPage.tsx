@@ -1,3 +1,5 @@
+import { AutomationTemplateForm } from "./AutomationTemplateForm";
+import { AUTOMATION_TEMPLATES } from "./template-config";
 import { InlineButton } from "@/components/Button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -168,12 +170,14 @@ function ModelChip({
   autoModelId,
   onChange,
   disabled,
+  compact,
 }: {
   models: ModelOption[];
   value?: string;
   autoModelId?: string;
   onChange: (id?: string) => void;
   disabled?: boolean;
+  compact?: boolean;
 }) {
   return (
     <div className="atm-model-field">
@@ -196,7 +200,7 @@ function ModelChip({
         menuAlign="start"
         menuZIndex={1400}
       />
-      {!value && <small>优先使用默认模型，长任务可选用同连接下更长上下文的模型</small>}
+      {!compact && !value && <small>优先使用默认模型，长任务可选用同连接下更长上下文的模型</small>}
     </div>
   );
 }
@@ -522,6 +526,9 @@ export function AutomationEditPage({
 }) {
   const needsModel = taskNeedsModelSelection(draft);
   const weeklyReport = draft.projectWeeklyReport === true;
+  const binding = draft.template;
+  const template = AUTOMATION_TEMPLATES.find(item => item.id === binding?.id);
+  const [settings, setSettings] = useState(false);
   const modelRecovery = modelSelectionRequired || needsModel;
   const [advancedOpen, setAdvancedOpen] = useState(false);
   useEffect(() => {
@@ -672,11 +679,21 @@ export function AutomationEditPage({
   const yearlyMaxDay = getYearlyMaxDay(yearlySelectedMonth || 1);
 
   const selectedCwd = draft.cwds[0] ?? "";
+  if (template && !settings) {
+    return <AutomationTemplateForm draft={draft} template={template} set={set}
+      connectors={connectors} saving={saving} editing={isEditMode} error={validationError}
+      onClose={onClose} onBack={onBack} onSettings={() => setSettings(true)}
+      onOpenConnectorSettings={onOpenConnectorSettings} onTest={onTest} onSave={onSave}
+      needsModel={needsModel} scheduleIncomplete={isRecurringSelectionEmpty} />;
+  }
 
   return (
     <div className="atm-detail-page">
       {/* ===== 头部：面包屑 + 操作(顶部拖拽条) ===== */}
-      <div className="atm-detail-header" data-tauri-drag-region>
+      {template ? <div className="atm-template-settings-heading">
+        <h2>任务设置</h2>
+        <InlineButton type="button" className="atm-text-button" onClick={() => setSettings(false)}>完成</InlineButton>
+      </div> : <div className="atm-detail-header" data-tauri-drag-region>
         <div className="atm-detail-header-left">
           <div className="atm-detail-breadcrumb">
             <span className="atm-detail-status-icon">
@@ -699,7 +716,7 @@ export function AutomationEditPage({
         <div className="atm-detail-header-right">
           <h2>{isEditMode ? "编辑定时任务" : "新建定时任务"}</h2>
         </div>
-      </div>
+      </div>}
 
       {/* ===== 表单主体 ===== */}
       <div className="atm-detail-content">
@@ -713,6 +730,7 @@ export function AutomationEditPage({
           {modelRecovery && <section className="atm-model-recovery" aria-label="重新选择任务模型">
             <div className="atm-modal-label">任务模型</div>
             <ModelChip models={models} value={draft.modelId} autoModelId={autoModelId}
+              compact={!!template}
               disabled={saving} onChange={(id) => set({modelId: id})} />
           </section>}
           {/* 名称 */}
@@ -893,11 +911,16 @@ export function AutomationEditPage({
             </div>
           )}
 
-          <p className="atm-form-help">
-            按{localTimeZoneLabel()}执行。电脑需保持开机且 EchoPilot 持续运行。
+          <p className="atm-form-help" title={localTimeZoneLabel()}>
+            {template ? "按本机时间执行，需保持 EchoPilot 运行。" :
+              <>按{localTimeZoneLabel()}执行。电脑需保持开机且 EchoPilot 持续运行。</>}
           </p>
           {runtimeNotice}
-          <details className="atm-form-help atm-schedule-help">
+          {binding?.source === "folders" && <p className="atm-form-help">
+            模型仅读取文件夹首层的 {template?.id === "business-metrics" ? "XLSX、CSV" : "DOCX、XLSX、CSV、文字 PDF、TXT、MD"}。
+          </p>}
+          {template?.id === "competitor-tracking" && <p className="atm-form-help">首次建立基线，后续更新所选目录中的对比快照。</p>}
+          {!template && <><details className="atm-form-help atm-schedule-help">
             <summary>运行和补跑说明</summary>
             <p>休眠、断网或完全退出会影响执行。周期任务恢复后最多合并补跑一次；一次性任务错过后可在任务详情中手动运行。</p>
           </details>
@@ -914,7 +937,7 @@ export function AutomationEditPage({
                   )
                 : "自动选择模型"}
             </span>
-            {!weeklyReport && <span>
+            {!weeklyReport && !binding && <span>
               {draft.permissionMode === "fullAccess" ? "完全访问" : "默认权限"}
             </span>}
           </div>
@@ -927,10 +950,10 @@ export function AutomationEditPage({
           >
             高级设置
             <ChevronDownIcon width={15} height={15} />
-          </InlineButton>
-          {advancedOpen && (
+          </InlineButton></>}
+          {(template || advancedOpen) && (
             <div id={`${nameId}-advanced`} className="atm-advanced-settings">
-              {!weeklyReport && <><div className="atm-option-row">
+              {!weeklyReport && !binding && <><div className="atm-option-row">
                 <div>
                   <strong>每次运行都开启新会话</strong>
                   <p>
@@ -981,13 +1004,14 @@ export function AutomationEditPage({
 
               <div className="atm-prompt-toolbar">
                 {!modelRecovery && <ModelChip
+                  compact={!!template}
                   models={models}
                   value={draft.modelId}
                   autoModelId={autoModelId}
                   disabled={saving}
                   onChange={(id) => set({ modelId: id })}
                 />}
-                {!weeklyReport && <><SkillChip
+                {!weeklyReport && !binding && <><SkillChip
                   skills={skills}
                   selected={draft.skills}
                   disabled={saving}
@@ -1022,7 +1046,7 @@ export function AutomationEditPage({
               </div>
 
               {/* 连接器 */}
-              {!weeklyReport && <><ConnectorSelector
+              {!weeklyReport && !binding && <><ConnectorSelector
                 options={connectors}
                 selectedIds={draft.connectorIds}
                 onChange={(connectorIds) => set({ connectorIds })}
@@ -1040,7 +1064,7 @@ export function AutomationEditPage({
                   <label className="atm-modal-label">
                     生效日期区间
                     <span className="atm-modal-hint atm-modal-hint-inline">
-                      （可选，留空则不限制生效日期。）
+                      {template ? "（可选）" : "（可选，留空则不限制生效日期。）"}
                     </span>
                   </label>
                   <ValidityRangePicker
@@ -1057,11 +1081,11 @@ export function AutomationEditPage({
               <div className="atm-option-row">
                 <div>
                   <strong>完成后通知我</strong>
-                  <p>
+                  {!template && <p>
                     每次执行单独记录结果。开启后按通知设置发送完成、失败或停止提醒。
-                  </p>
-                  <p>{notificationSummary}</p>
-                  {onOpenNotificationSettings && (
+                  </p>}
+                  {(!template || draft.pushToWeChat) && <p>{notificationSummary}</p>}
+                  {onOpenNotificationSettings && (!template || draft.pushToWeChat) && (
                     <InlineButton
                       type="button"
                       className="atm-text-button"
@@ -1086,7 +1110,7 @@ export function AutomationEditPage({
                 <Switch ariaLabel="跨供应商回退" checked={draft.crossProviderFallback ?? false}
                   disabled={saving} onChange={(crossProviderFallback) => set({ crossProviderFallback })} />
               </div>
-              {!weeklyReport && <div className="atm-option-row">
+              {!weeklyReport && !binding && <div className="atm-option-row">
                 <div>
                   <strong>中断后恢复汇总</strong>
                   <p>Agent 重启后可继续汇总已保存的前台命令结果。执行状态不明时需要人工核查。</p>
@@ -1101,7 +1125,7 @@ export function AutomationEditPage({
                     <p>先保存到本机。在运行详情确认后，才会向已启用的通知渠道发布。</p>
                   </div>
                   <Switch ariaLabel="发布前审批" checked={draft.reviewPublication ?? false}
-                    disabled={saving} onChange={(reviewPublication) => set({ reviewPublication })} />
+                    disabled={saving || !!binding} onChange={(reviewPublication) => set({ reviewPublication })} />
                 </div>
               )}
               {isEditMode && onDelete && (
@@ -1118,7 +1142,7 @@ export function AutomationEditPage({
           )}
         </div>
       </div>
-      <div className="atm-editor-footer">
+      {!template && <div className="atm-editor-footer">
         <p>{draft.status === "PAUSED" || needsModel
           ? "保存后保持暂停，可在任务详情中启用。"
           : "保存后按计划执行。"}“立即运行”会真实执行一次。</p>
@@ -1150,7 +1174,7 @@ export function AutomationEditPage({
             {saving ? "保存中…" : isEditMode ? "保存修改" : "创建任务"}
           </InlineButton>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

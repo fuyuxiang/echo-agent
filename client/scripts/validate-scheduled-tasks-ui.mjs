@@ -316,6 +316,7 @@ try {
   await templates.getByRole("button", { name: "从模板添加", exact: true }).click();
   await templates.locator(".template-card").first().click();
   await templates.getByRole("dialog", { name: "新建定时任务", exact: true }).waitFor();
+  await templates.getByRole("button", { name: "任务设置", exact: true }).click();
   assert(await templates.getByRole("textbox", { name: "名称", exact: true }).inputValue());
   assert(await templates.getByRole("textbox", { name: "任务要求", exact: true }).inputValue());
   assert.equal(await templates.evaluate(() => window.scheduledReview.calls.filter(call => ["automations_save", "automations_run"].includes(call.command)).length), 0, "template choice prepares a draft without saving or running");

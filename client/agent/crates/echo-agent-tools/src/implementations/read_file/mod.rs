@@ -13,6 +13,7 @@ pub use tool_result::ReadSnapshot as ToolResultSnapshot;
 pub(crate) use tool_result::verified_read_contents;
 
 pub use metadata::{FileMetadata, bytes_to_metadata};
+pub use office::{extract_docx_text, extract_xlsx_text};
 pub use pdf::{PDF_MAX_PAGES_PER_READ, parse_page_range};
 
 pub use image::{CompressImageError, compress_image_for_conversation, image_read_output};

@@ -10,7 +10,7 @@ import type {
   Automation,
   AutomationSchedule,
 } from "@/lib/types";
-import { ALL_DAYS, type AutomationTemplate, type WeekdayCode } from "./template-config";
+import { ALL_DAYS, templateError, type AutomationTemplate, type WeekdayCode } from "./template-config";
 
 export { ALL_DAYS };
 export type { WeekdayCode };
@@ -107,12 +107,14 @@ export function buildDraft(template?: AutomationTemplate, initialCwd = ""): Auto
     id: "",
     name: template?.title ?? "",
     prompt: template?.prompt ?? "",
-    cwds: initialCwd ? [initialCwd] : [],
+    template: template ? { id: template.id, source: template.sources[0], input: "" } : undefined,
+    projectWeeklyReport: template ? false : undefined,
+    cwds: !template && initialCwd ? [initialCwd] : [],
     status: "ACTIVE",
     modelId: undefined,
     modelIsThinking: false,
     crossProviderFallback: false,
-    recoverAfterInterruption: true,
+    recoverAfterInterruption: !template,
     skills: [],
     expertId: undefined,
     expertName: undefined,
@@ -121,12 +123,12 @@ export function buildDraft(template?: AutomationTemplate, initialCwd = ""): Auto
     connectorIds: [],
     permissionMode: "default",
     scheduleType: template?.scheduleType ?? "recurring",
-    schedule: template ? { ...template.schedule, byday: [...template.schedule.byday] } : defaultSchedule(),
-    scheduledDate: template?.scheduledDate ?? todayDateInput(),
-    scheduledTime: template?.scheduledTime ?? "09:00",
-    validFromDate: template?.validFromDate ?? "",
-    validUntilDate: template?.validUntilDate ?? "",
-    pushToWeChat: template?.pushToChannels ?? false,
+    schedule: template ? { ...template.schedule, byday: [...template.schedule.byday], bymonthday: [...template.schedule.bymonthday], bymonth: [...template.schedule.bymonth] } : defaultSchedule(),
+    scheduledDate: todayDateInput(),
+    scheduledTime: "09:00",
+    validFromDate: "",
+    validUntilDate: "",
+    pushToWeChat: false,
     reviewPublication: true,
     newSessionEachRun: true,
   };
@@ -134,6 +136,7 @@ export function buildDraft(template?: AutomationTemplate, initialCwd = ""): Auto
 
 export function draftFromAutomation(a: Automation): AutomationDraft {
   return {
+    template: a.template && { ...a.template },
     projectId: a.projectId,
     projectWeeklyReport: a.projectWeeklyReport,
     id: a.id,
@@ -253,6 +256,8 @@ export function scheduledAtIso(draft: Pick<AutomationDraft, "scheduledDate" | "s
 }
 
 export function validateDraft(draft: AutomationDraft, opts: ValidateOptions): string | null {
+  const sourceError = templateError(draft);
+  if (sourceError) return sourceError.message;
   if (draft.builtinExpertId ? draft.expertPath
       : (draft.expertId || draft.expertName || draft.expertPath) && (!draft.expertPath || !(draft.expertName || draft.expertId))) {
     return "专家引用缺少稳定定义路径，请重新选择专家后保存";

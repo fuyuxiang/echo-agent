@@ -85,7 +85,7 @@ fn attribute(reader: &Reader<&[u8]>, start: &BytesStart<'_>, name: &[u8]) -> Opt
     })
 }
 
-pub(crate) fn extract_docx_text(bytes: &[u8]) -> Result<String, String> {
+pub fn extract_docx_text(bytes: &[u8]) -> Result<String, String> {
     let mut zip = archive(bytes, "DOCX archive")?;
     let xml = read_entry(&mut zip, "word/document.xml")?
         .ok_or_else(|| "DOCX has no word/document.xml".to_string())?;
@@ -455,7 +455,7 @@ fn xlsx_sheets(zip: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Vec<(String, Strin
     Ok(sheets)
 }
 
-pub(crate) fn extract_xlsx_text(bytes: &[u8]) -> Result<String, String> {
+pub fn extract_xlsx_text(bytes: &[u8]) -> Result<String, String> {
     let mut zip = archive(bytes, "XLSX archive")?;
     let shared = shared_strings(&mut zip)?;
     let sheets = xlsx_sheets(&mut zip)?;

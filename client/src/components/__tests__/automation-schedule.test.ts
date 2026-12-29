@@ -11,7 +11,7 @@ import {
   sortWeekdays,
   validateDraft,
 } from "../automation/schedule-utils";
-import { AUTOMATION_TEMPLATES, createAutomationTemplates } from "../automation/template-config";
+import { AUTOMATION_TEMPLATES } from "../automation/template-config";
 import type { AutomationSchedule } from "@/lib/types";
 
 function schedule(patch: Partial<AutomationSchedule>): AutomationSchedule {
@@ -144,21 +144,34 @@ describe("schedule-utils", () => {
       expect(tpl.schedule.byhour).toBeGreaterThanOrEqual(0);
       expect(tpl.Icon).toBeTruthy();
     }
-    expect(AUTOMATION_TEMPLATES.map((t) => t.title)).toContain("每日 AI 新闻推送");
-    expect(AUTOMATION_TEMPLATES.map((t) => t.title)).toContain("可爱萌宠手机壁纸");
+    expect(new Set(AUTOMATION_TEMPLATES.map(t => t.id)).size).toBe(12);
   });
 
-  it("提醒模板按当前日期生成，不会随版本过期", () => {
-    const templates = createAutomationTemplates(new Date(2030, 0, 15, 12, 0));
-    const health = templates.find((item) => item.id === "health-checkup-appointment-reminder")!;
-    const meeting = templates.find((item) => item.id === "pre-meeting-preparation")!;
-    const interview = templates.find((item) => item.id === "interview-preparation-reminder")!;
-    const parent = templates.find((item) => item.id === "parent-contact-reminder")!;
-    expect(health.scheduledDate).toBe("2030-01-22");
-    expect(meeting.scheduledDate).toBe("2030-01-16");
-    expect(interview.validFromDate).toBe("2030-01-15");
-    expect(interview.validUntilDate).toBe("2030-02-14");
-    expect(parent.validUntilDate).toBeUndefined();
+  it.each(AUTOMATION_TEMPLATES)("$title 必须显式选资料，绑定和成果要求保存后可恢复", template => {
+    expect(template.columns?.length || template.sections?.length).toBeGreaterThan(0);
+    expect(template.example.length).toBeGreaterThan(2);
+    for (const source of template.sources) {
+      const draft = buildDraft(template, "/unrelated");
+      expect(draft.cwds).toEqual([]);
+      draft.template!.source = source;
+      expect(validateDraft(draft, { isCreating: true })).toBeTruthy();
+      if (source === "project") {
+        draft.projectId = "project";
+        draft.projectWeeklyReport = true;
+      } else if (source === "connector") {
+        draft.connectorIds = ["mail"];
+      } else {
+        draft.cwds = template.folders.map(role => "/" + role);
+      }
+      if (template.input) draft.template!.input = "本周数据";
+      expect(validateDraft(draft, { isCreating: true })).toBeNull();
+      const restored = draftFromAutomation(automationFromDraft(draft));
+      expect(restored).toMatchObject({
+        template: draft.template, cwds: draft.cwds, projectId: draft.projectId,
+        connectorIds: draft.connectorIds, recoverAfterInterruption: false,
+        newSessionEachRun: true, reviewPublication: true, pushToWeChat: false,
+      });
+    }
   });
 
   it("validateDraft: 拒绝倒置或已过期的生效区间", () => {
@@ -174,14 +187,14 @@ describe("schedule-utils", () => {
   });
 
   it("buildDraft(template) 预填名称/提示词/调度", () => {
-    const tpl = AUTOMATION_TEMPLATES.find((t) => t.id === "daily-ai-news")!;
+    const tpl = AUTOMATION_TEMPLATES.find((t) => t.id === "industry-brief")!;
     const draft = buildDraft(tpl);
-    expect(draft.name).toBe("每日 AI 新闻推送");
-    expect(draft.prompt).toContain("AI coding");
+    expect(draft.name).toBe("行业动态简报");
+    expect(draft.prompt).toContain("检索最新动态");
     expect(draft.schedule.byhour).toBe(9);
     expect(draft.permissionMode).toBe("default");
     expect(draft.scheduleType).toBe("recurring");
-    expect(draft.pushToWeChat).toBe(true);
+    expect(draft.pushToWeChat).toBe(false);
   });
 });
 

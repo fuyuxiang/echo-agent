@@ -1004,7 +1004,14 @@ export interface NotificationEntry {
   read: boolean;
 }
 
+export interface AutomationTemplateBinding {
+  id: string;
+  source: "folders" | "project" | "connector" | "web";
+  input: string;
+}
+
 export interface Automation {
+  template?: AutomationTemplateBinding;
   /** Local project context resolved again by the native scheduler on each run. */
   projectId?: string;
   projectWeeklyReport?: boolean;
@@ -1053,7 +1060,7 @@ export interface AutomationRunRecord {
   stopRequested?: boolean;
   needsAttention?: boolean;
   waitingReason?: string;
-  executionConfig?: { prompt: string; newSessionEachRun: boolean; permissionMode: AutomationPermissionMode; projectWeeklyReport?: boolean };
+  executionConfig?: { templateId?: string; projectId?: string; prompt: string; newSessionEachRun: boolean; permissionMode: AutomationPermissionMode; projectWeeklyReport?: boolean };
   completionPending?: boolean;
   cleanup?: { status: "running" | "failed" | "completed"; error?: string };
   notificationDelivery?: string;

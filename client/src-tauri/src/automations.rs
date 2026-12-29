@@ -23,6 +23,8 @@
 //! minute-precision schedules responsive while the persisted occurrence claim
 //! still guarantees that a due run is dispatched only once.
 
+mod templates;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read};
@@ -125,6 +127,8 @@ const ALL_DAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Automation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<templates::Binding>,
     /// Resolve the current local project instructions at each run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
@@ -220,6 +224,10 @@ fn default_schedule_type() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationExecutionSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub prompt: String,
     pub new_session_each_run: bool,
     pub permission_mode: String,
@@ -1022,6 +1030,11 @@ fn append_run_started(
         needs_attention: false,
         waiting_reason: None,
         execution_config: Some(AutomationExecutionSummary {
+            project_id: automation.project_id.clone(),
+            template_id: automation
+                .template
+                .as_ref()
+                .map(|template| template.id.clone()),
             prompt: automation.prompt.clone(),
             new_session_each_run: automation.new_session_each_run,
             permission_mode: automation.permission_mode.clone(),
@@ -1731,6 +1744,19 @@ fn persist_terminal_transition(
             .find(|record| record.id == fact.record_id)
             .cloned()
             .ok_or_else(|| "自动化完成记录不存在，保留待恢复事实".to_string())?;
+        if fact.ok
+            && !fact.interrupted
+            && !terminal.stop_requested
+            && terminal
+                .automation_snapshot
+                .as_ref()
+                .is_some_and(|a| a.template.is_some())
+        {
+            if let Err(error) = templates::verify_delivery(&terminal, fact) {
+                fact.ok = false;
+                fact.error = Some(error);
+            }
+        }
         let snapshot = terminal.automation_snapshot.take();
         finalize_from_fact(&mut terminal, fact);
         terminal.automation_snapshot = snapshot;
@@ -2986,6 +3012,11 @@ fn require_bound_automation_cwd(
     automation: &Automation,
     candidate: &Path,
 ) -> Result<PathBuf, String> {
+    if automation.template.is_some()
+        && normalize_authorized_cwds(filesystem, &automation.cwds)? != automation.cwds
+    {
+        return Err("模板资料目录已变化，请重新授权并保存".into());
+    }
     let canonical = filesystem.require_workspace(&candidate.to_string_lossy())?;
     // The explicitly selected workspace was canonicalized at save time.
     // Re-resolving both sides would follow a redirect on both sides.
@@ -3013,7 +3044,9 @@ fn validate_weekdays(days: &[String]) -> Result<(), String> {
 fn validate_automation_at(a: &Automation, now: DateTime<Local>) -> Result<(), String> {
     if a.status == "ACTIVE" {
         require_current_model_selection(a)?;
+        templates::require_search(a)?;
     }
+    templates::validate(a)?;
     selected_expert_identity(a)?;
     if a.name.trim().is_empty() {
         return Err("请填写自动化任务名称".into());
@@ -3289,6 +3322,7 @@ fn save_automation_in_store(
         // task's session. Workspace and authority changes start a fresh chain.
         let reset = automation.new_session_each_run != existing.new_session_each_run
             || automation.is_project_weekly_report() != existing.is_project_weekly_report()
+            || automation.template != existing.template
             || automation.project_id != existing.project_id
             || automation.cwds != existing.cwds
             || automation.permission_mode != existing.permission_mode
@@ -3616,6 +3650,8 @@ pub async fn automation_run_stop(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationRunResult {
+    #[serde(skip)]
+    completed_lookups: Vec<String>,
     text: String,
     truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3637,6 +3673,7 @@ struct AutomationRunProgress {
 }
 
 struct RunToolProgress {
+    name: String,
     title: String,
     status: String,
     order: usize,
@@ -3647,6 +3684,7 @@ struct RunToolProgress {
 fn result_from_reader(
     mut reader: impl BufRead,
     prompt_id: Option<&str>,
+    delivery_only: bool,
 ) -> Result<AutomationRunResult, String> {
     const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
     const MAX_RESULT_BYTES: usize = 128 * 1024;
@@ -3662,6 +3700,7 @@ fn result_from_reader(
     let mut output_full = false;
     if prompt_id.is_none() {
         return Ok(AutomationRunResult {
+            completed_lookups: vec![],
             text,
             truncated,
             progress: None,
@@ -3781,10 +3820,18 @@ fn result_from_reader(
                 let tool = tools
                     .entry(id.to_string())
                     .or_insert_with(|| RunToolProgress {
+                        name: String::new(),
                         title: "执行操作".into(),
                         status: "in_progress".into(),
                         order: processed_events,
                     });
+                if let Some(name) = update
+                    .pointer("/_meta/echo.agent~1tool/name")
+                    .or_else(|| update.pointer("/rawInput/tool_name"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    tool.name = name.chars().take(256).collect();
+                }
                 if let Some(title) = update
                     .get("title")
                     .and_then(serde_json::Value::as_str)
@@ -3815,6 +3862,9 @@ fn result_from_reader(
                     }
                 }
             }
+            // Keep progress in the activity panel. Only the answer produced
+            // after the final query belongs in a template's deliverable.
+            Some("tool_call") if delivery_only => text.clear(),
             Some("tool_call") if !output_full && !text.is_empty() && !text.ends_with("\n\n") => {
                 if text.len() + 2 <= MAX_RESULT_BYTES {
                     text.push_str("\n\n");
@@ -3841,6 +3891,11 @@ fn result_from_reader(
         .max_by_key(|tool| tool.order)
         .map(|tool| tool.title.clone());
     Ok(AutomationRunResult {
+        completed_lookups: tools
+            .into_values()
+            .filter(|t| t.status == "completed")
+            .map(|t| if t.name.is_empty() { t.title } else { t.name })
+            .collect(),
         text: text.trim().into(),
         truncated,
         progress: Some(progress),
@@ -3854,7 +3909,7 @@ fn result_from_reader(
 
 #[cfg(test)]
 fn result_from_updates(bytes: &[u8], prompt_id: Option<&str>) -> AutomationRunResult {
-    result_from_reader(std::io::Cursor::new(bytes), prompt_id).unwrap()
+    result_from_reader(std::io::Cursor::new(bytes), prompt_id, false).unwrap()
 }
 
 #[tauri::command]
@@ -3880,6 +3935,7 @@ fn read_run_result(id: &str) -> Result<AutomationRunResult, String> {
 fn read_record_result(record: &AutomationRunRecord) -> Result<AutomationRunResult, String> {
     let Some(session_id) = &record.session_id else {
         return Ok(AutomationRunResult {
+            completed_lookups: vec![],
             text: String::new(),
             truncated: false,
             progress: None,
@@ -3890,11 +3946,15 @@ fn read_record_result(record: &AutomationRunRecord) -> Result<AutomationRunResul
         session_id,
         record.cwd.as_deref(),
         record.prompt_id.as_deref(),
+        record
+            .execution_config
+            .as_ref()
+            .is_some_and(|config| config.template_id.is_some()),
     )
 }
 
 pub(crate) fn prompt_result_model(cwd: &Path, session_id: &str, prompt_id: &str) -> Option<String> {
-    read_prompt_result(session_id, cwd.to_str(), Some(prompt_id))
+    read_prompt_result(session_id, cwd.to_str(), Some(prompt_id), false)
         .ok()?
         .source_model
 }
@@ -3903,6 +3963,7 @@ fn read_prompt_result(
     session_id: &str,
     cwd: Option<&str>,
     prompt_id: Option<&str>,
+    delivery_only: bool,
 ) -> Result<AutomationRunResult, String> {
     let paths = echo_agent_runtime::session::persistence::session_history_paths(session_id, cwd)
         .map_err(|error| error.to_string())?;
@@ -3916,7 +3977,7 @@ fn read_prompt_result(
         .metadata()
         .map_err(|e| format!("读取运行结果失败：{e}"))?
         .len();
-    result_from_reader(BufReader::new(file.take(length)), prompt_id)
+    result_from_reader(BufReader::new(file.take(length)), prompt_id, delivery_only)
 }
 
 #[tauri::command]
@@ -3954,6 +4015,9 @@ pub fn automations_save(
     let now = now_local().to_rfc3339();
     let mut final_automation = automation;
     final_automation.id = id.clone();
+    if let Some(binding) = &mut final_automation.template {
+        binding.input = binding.input.trim().into();
+    }
     if final_automation.project_weekly_report.is_none() {
         final_automation.project_weekly_report = store
             .automations
@@ -4279,7 +4343,24 @@ async fn execute_automation_run(
             )
             .await
             .map_err(|_| "读取自动化项目、技能或连接器配置超时，请重试")??;
-            let prompt = automation_prompt(&automation, &context);
+            let mut prompt = automation_prompt(&automation, &context);
+            if automation.template.is_some() {
+                let task = automation.clone();
+                let handle = app.clone();
+                let run = record_id.clone();
+                let extra = tokio::task::spawn_blocking(move || {
+                    templates::require_search(&task)?;
+                    let row = read_records()?.records.into_iter()
+                        .find(|r| r.id == run).ok_or("找不到本次运行记录")?;
+                    let started = DateTime::parse_from_rfc3339(&row.started_at)
+                        .map_err(|_| "本次运行日期无效")?.with_timezone(&Local);
+                    templates::instructions(&task, started, &handle.state::<crate::shell_fs::FilesystemAccess>())
+                }).await.map_err(|e| format!("准备模板资料失败：{e}"))??;
+                if let Some(extra) = extra {
+                    prompt.push_str("\n\n");
+                    prompt.push_str(&extra);
+                }
+            }
             let model = crate::harness::commands::select_automation_execution_model(
                 &app,
                 &app.state::<HarnessState>(),
@@ -4868,15 +4949,37 @@ async fn run_automation_once(
         &session_id,
         &prompt_id,
         prompt,
-        crate::harness::agent_runtime::AutomationPromptOptions {
-            checkpoint: automation.recover_after_interruption,
-            recovering,
-            project_report: weekly_report,
-        },
+        prompt_options(automation, recovering),
     )
     .await
     .map_err(|error| error.to_string())?;
     Ok((session_id, completion))
+}
+
+fn prompt_options(
+    automation: &Automation,
+    recovering: bool,
+) -> crate::harness::agent_runtime::AutomationPromptOptions {
+    crate::harness::agent_runtime::AutomationPromptOptions {
+        checkpoint: automation.recover_after_interruption,
+        recovering,
+        project_report: automation.is_project_weekly_report(),
+        document_report: automation
+            .template
+            .as_ref()
+            .is_some_and(|b| b.source == "folders"),
+        lookup: automation
+            .template
+            .as_ref()
+            .and_then(|b| match b.source.as_str() {
+                "web" => Some("web".into()),
+                "connector" => automation
+                    .connector_ids
+                    .first()
+                    .map(|name| format!("mcp:{name}")),
+                _ => None,
+            }),
+    }
 }
 
 #[derive(Debug, Default)]
@@ -5092,7 +5195,8 @@ async fn resolve_execution_context(
     }
 
     if !automation.connector_ids.is_empty() {
-        let connectors = crate::mcp::mcp_list_with_tx(tx, None).await?;
+        let connectors =
+            crate::mcp::mcp_list_with_tx_cache(tx, None, automation.template.is_none()).await?;
         for selected in &automation.connector_ids {
             let connector = connectors
                 .iter()
@@ -5100,6 +5204,11 @@ async fn resolve_execution_context(
                 .ok_or_else(|| format!("所选连接器未配置：{selected}"))?;
             if !connector.enabled {
                 return Err(format!("所选连接器未启用：{selected}"));
+            }
+            if automation.template.is_some()
+                && (connector.auth_required || connector.setup_required)
+            {
+                return Err(format!("请重新授权并配置连接器：{selected}"));
             }
             context.connectors.push(connector.name.clone());
         }
@@ -7779,6 +7888,7 @@ mod tests {
 
     fn test_automation() -> Automation {
         Automation {
+            template: None,
             project_id: None,
             project_weekly_report: None,
             id: String::new(),
@@ -7863,7 +7973,7 @@ mod tests {
         let current = serde_json::json!({"params":{"_meta":{"promptId":"current","eventId":"e"},"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"本轮可用结果"}}}}).to_string();
         writeln!(file, "{current}\n{current}").unwrap();
         file.seek(SeekFrom::Start(0)).unwrap();
-        let result = result_from_reader(BufReader::new(file), Some("current")).unwrap();
+        let result = result_from_reader(BufReader::new(file), Some("current"), false).unwrap();
         assert_eq!(result.text, "本轮可用结果");
         assert!(result.truncated); // An oversized history row was omitted.
     }
