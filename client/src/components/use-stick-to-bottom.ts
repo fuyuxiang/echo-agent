@@ -14,6 +14,7 @@ import {
  * never from this distance.
  */
 export const STICK_TO_BOTTOM_THRESHOLD = 2;
+const JUMP_TO_LATEST_THRESHOLD = 120;
 
 export function isNearScrollBottom(
   element: HTMLElement,
@@ -41,6 +42,8 @@ interface StickToBottomRefs {
   following: boolean;
   /** The user scrolled the transcript to inspect earlier content. */
   readingHistory: boolean;
+  /** Small scrolls pause following without showing the jump button. */
+  showJumpToLatest: boolean;
   /** Preserve the reader's current viewport and cancel pending alignment. */
   pauseFollowing: () => void;
   /** Return to the latest content and resume automatic following. */
@@ -67,6 +70,7 @@ export function useStickToBottom({
   const [following, setFollowing] = useState(true);
   const readingHistoryRef = useRef(false);
   const [readingHistory, setReadingHistory] = useState(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const frameRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const lastScrollRangeRef = useRef(0);
@@ -95,6 +99,7 @@ export function useStickToBottom({
     } else viewport.scrollTop = position.top;
     lastScrollTopRef.current = viewport.scrollTop;
     lastScrollRangeRef.current = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+    setShowJumpToLatest(!isNearScrollBottom(viewport, JUMP_TO_LATEST_THRESHOLD));
   }, []);
   const streamingRef = useRef(streaming);
   streamingRef.current = streaming;
@@ -118,12 +123,13 @@ export function useStickToBottom({
     setFollowing(next);
   }, [updateReadingHistory]);
 
-  const pauseFollowing = useCallback(() => {
+  const pauseFollowing = useCallback((reason: "action" | "scroll" = "action") => {
     updateFollowing(false);
     const element = scrollRef.current;
     if (element) {
       lastScrollTopRef.current = element.scrollTop;
       lastScrollRangeRef.current = Math.max(0, element.scrollHeight - element.clientHeight);
+      setShowJumpToLatest(reason === "action" || !isNearScrollBottom(element, JUMP_TO_LATEST_THRESHOLD));
     }
     rememberPosition();
     cancelScheduledAlignment();
@@ -204,17 +210,19 @@ export function useStickToBottom({
       // following immediately, including for tiny scrollbar/trackpad moves.
       if (nextScrollTop < lastScrollTopRef.current - 0.5 && !clampedToBottom) {
         if (!isNearScrollBottom(scrollElement, threshold)) updateReadingHistory(true);
-        pauseFollowing();
+        pauseFollowing("scroll");
       } else if (nextScrollTop > lastScrollTopRef.current && isNearScrollBottom(scrollElement, threshold)) {
         // An unchanged position can be a late scroll event from a prior alignment.
         updateFollowing(true);
+      } else if (!followRef.current) {
+        setShowJumpToLatest(!isNearScrollBottom(scrollElement, JUMP_TO_LATEST_THRESHOLD));
       }
       lastScrollTopRef.current = nextScrollTop;
       lastScrollRangeRef.current = scrollRange;
       rememberPosition();
     };
     const handleWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0 && scrollElement.scrollTop > 0) pauseFollowing();
+      if (event.deltaY < 0 && scrollElement.scrollTop > 0) pauseFollowing("scroll");
     };
     const handleTouchStart = (event: TouchEvent) => {
       touchYRef.current = event.touches[0]?.clientY ?? null;
@@ -229,7 +237,7 @@ export function useStickToBottom({
         && nextY > previousY
         && scrollElement.scrollTop > 0
       ) {
-        pauseFollowing();
+        pauseFollowing("scroll");
       }
       touchYRef.current = nextY ?? null;
     };
@@ -312,6 +320,7 @@ export function useStickToBottom({
     contentRef,
     following,
     readingHistory,
+    showJumpToLatest: !following && showJumpToLatest,
     pauseFollowing,
     scrollToBottom,
   };

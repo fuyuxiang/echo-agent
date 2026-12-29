@@ -945,7 +945,7 @@ export function ChatView({
   const {
     scrollRef,
     contentRef,
-    following,
+    showJumpToLatest,
     pauseFollowing,
     scrollToBottom,
   } = useStickToBottom({
@@ -1929,7 +1929,7 @@ export function ChatView({
             onAddToChat={addReplyQuote}
             onAskInSideChat={askAboutAnswer}
             onToast={onToast} />}
-          {(!following || mainPage.hasLater) && (displayMessages.length > 0 || !!assistantUpdates?.length) && (
+          {(showJumpToLatest || mainPage.hasLater) && (displayMessages.length > 0 || !!assistantUpdates?.length) && (
             <InlineButton
               type="button"
               className="chatview__jump-latest"

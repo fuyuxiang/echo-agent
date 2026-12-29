@@ -968,6 +968,35 @@ describe("ChatView pause/yield/resume 闭环", () => {
     expect(viewport.scrollTop).toBe(1800);
   });
 
+  it("上滚离底部超过 120px 才显示回到最新消息，滚回阈值内即隐藏", () => {
+    const { container, rerender } = renderChat();
+    const viewport = container.querySelector<HTMLElement>(".chatview__scroll")!;
+    Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 400 });
+    const jump = () => screen.queryByRole("button", { name: "回到最新消息" });
+    viewport.scrollTop = 600;
+    fireEvent.wheel(viewport, { deltaY: -12 });
+    expect(jump()).toBeNull();
+    viewport.scrollTop = 480;
+    fireEvent.scroll(viewport);
+    expect(jump()).toBeNull();
+    viewport.scrollTop = 479;
+    fireEvent.scroll(viewport);
+    expect(jump()).toBeVisible();
+    viewport.scrollTop = 490;
+    fireEvent.scroll(viewport);
+    expect(jump()).toBeNull();
+
+    // 新内容增长时保留阅读位置，距离超过阈值后重新显示。
+    Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 1100 });
+    setStore({ messages: [...storeState.messages], streaming: true });
+    rerender(<ThemeProvider><ChatView {...baseProps} /></ThemeProvider>);
+    expect(viewport.scrollTop).toBe(490);
+    fireEvent.click(jump()!);
+    expect(viewport.scrollTop).toBe(700);
+    expect(jump()).toBeNull();
+  });
+
   it("在同一会话关闭面板会恢复历史阅读位置", () => {
     const { container } = renderChat();
     const viewport = container.querySelector<HTMLElement>(".chatview__scroll")!;
