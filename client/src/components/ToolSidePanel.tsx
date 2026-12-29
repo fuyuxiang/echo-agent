@@ -109,6 +109,11 @@ const NAV_SASH_WIDTH = 5;
 
 interface ToolSidePanelProps {
   open: boolean;
+  summary?: {
+    triggerRef: (node: HTMLDivElement | null) => void;
+    containerRef: (node: HTMLDivElement | null) => void;
+    onActiveFileChange: (path?: string) => void;
+  };
   sessionTitle?: string;
   onEditDocument?: (context: DocumentEditContext) => void;
   documentAgentDisabled?: boolean;
@@ -166,6 +171,7 @@ interface ToolSidePanelProps {
 
 export function ToolSidePanel({
   open,
+  summary,
   sessionTitle = "主会话",
   onEditDocument,
   documentAgentDisabled,
@@ -783,6 +789,9 @@ export function ToolSidePanel({
     ? browserState?.activeId != null ? `browser:${browserState.activeId}` : dormantSelection ? `saved-page:${savedPageKey(dormantSelection)}` : undefined
     : view === "sideChat" ? sideChatTabs.find(tab => tab.sideChatThreadId === sideChatThreadId)?.id : tabsApi.activeTabId;
   const activeContentTab = showingContent || changesView ? contentTabs.find(tab => tab.id === activeId) : undefined;
+  const activeFile = activeContentTab?.kind === "artifact" ? activeContentTab.subtitle : activeContentTab?.filePath;
+  const onActiveFileChange = summary?.onActiveFileChange;
+  useLayoutEffect(() => { onActiveFileChange?.(open ? activeFile : undefined); }, [onActiveFileChange, open, activeFile]);
   const previewOnly = !showToolDetail && view === "artifacts" && artifactPreviewOnly;
   const recoveringDocument = view === "artifacts" && selectedArtifactId
     && missingArtifactIds?.has(selectedArtifactId) && !dismissArtifactPreview(selectedArtifactId);
@@ -904,6 +913,7 @@ export function ToolSidePanel({
         <InlineButton type="button" className="tool-side-panel__icon-btn" aria-label="新标签页" title="新标签页" onClick={openNewTab}><Plus size={17} /></InlineButton>
         <div className="tool-side-panel__actions">
           {view === "terminal" && <div className="workspace-terminal__header-actions" ref={setTerminalToolbar} />}
+          {summary && open && fullView && <div className="tool-side-panel__summary-trigger" ref={summary.triggerRef} />}
           {fullView && onStopMainTask && <InlineButton type="button" className="tool-side-panel__icon-btn tool-side-panel__icon-btn--stop"
             disabled={stopMainTaskDisabled} onClick={onStopMainTask} aria-label="停止主任务" title="停止主任务并保留会话记录">
             <Square size={14} fill="currentColor" aria-hidden="true" />
@@ -921,6 +931,7 @@ export function ToolSidePanel({
       </header>
       {!showToolDetail && <ViewSelector view={view} onChange={handleViewChange} />}
       <div className="task-details__content">
+        {summary && open && fullView && <div className="session-artifacts-slot" ref={summary.containerRef} />}
         <div hidden={!listView || !split && !showList} className={split ? "task-details__list task-details__list--split" : "task-details__list"} style={split ? {width: renderedNavWidth} : undefined} ref={listRef} onScroll={e => {
           if (restoringListRef.current || !listView || !split && !showList) return;
           const value = selectionRef.current.value;

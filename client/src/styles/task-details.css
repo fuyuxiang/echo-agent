@@ -1,5 +1,5 @@
 .task-details__shell { display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; }
-.task-details__content { display:flex; flex:1; min-height:0; min-width:0; }
+.task-details__content { display:flex; flex:1; min-height:0; min-width:0; position:relative; }
 .task-details__list { flex:1; min-width:0; overflow:auto; padding:8px; }
 .task-details__list--split { flex:none; border-right:1px solid var(--echo-border-default); }
 .task-details__file-tree { min-height:0; }
@@ -52,6 +52,7 @@
   border-bottom-color:var(--echo-border-weak);
 }
 .task-details .tool-side-panel__actions { flex:none; gap:6px; margin-left:auto; }
+.tool-side-panel__summary-trigger:empty { display:none; }
 .task-details .tool-side-panel__exit { background:var(--echo-bg-hover); border-radius:var(--echo-radius-full); }
 .task-details .tool-side-panel__exit--expanded {
   flex:none;

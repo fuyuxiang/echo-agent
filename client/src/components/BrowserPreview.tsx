@@ -224,7 +224,7 @@ export function BrowserPreview({
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
     observer?.observe(element);
     const overlays = new MutationObserver(sync);
-    overlays.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-modal", "hidden", "open"] });
+    overlays.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-modal", "data-hide-browser-preview", "hidden", "open"] });
     window.addEventListener("resize", sync);
     window.addEventListener("scroll", sync, true);
     document.addEventListener("visibilitychange", sync);

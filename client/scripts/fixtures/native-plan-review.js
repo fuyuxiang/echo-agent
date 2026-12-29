@@ -96,7 +96,7 @@ window.__echoNativePlanReview = async ({ invoke, home, cwd, phase, expected, ret
     await waitFor(() => [...document.querySelectorAll('.msg--user')].some((item) => visible(item) && item.textContent?.includes(text)), 'Actual user message');
   };
   const panel = async () => {
-    const progress = () => document.querySelector('#session-task-progress[aria-label="任务进度"]');
+    const progress = () => document.querySelector('.session-task-progress[aria-label="任务进度"]');
     if (!visible(progress())) {
       const trigger = await waitFor(() => {
         const element = document.querySelector('.session-header button[aria-label="成果与进度"]');
@@ -104,7 +104,7 @@ window.__echoNativePlanReview = async ({ invoke, home, cwd, phase, expected, ret
       }, 'Results and progress menu');
       if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
       const entry = await waitFor(() => {
-        const element = document.querySelector('[role="menuitem"][aria-controls="session-task-progress"]');
+        const element = document.querySelector('.session-artifacts-menu button[aria-label="任务进度"][aria-controls]');
         return visible(element) && element;
       }, 'Task progress menu item');
       entry.click();

@@ -6,6 +6,7 @@ import { manualSendQuotaError } from "@/lib/usage-quota";
 import { rewritePreviewFile, type FilePreviewSelection } from "@/lib/file-preview-edit";
 import { openSessionWorkspaceFolder, useSessionWorkspace } from "@/lib/use-session-workspace";
 import { isManagedTaskWorkspace } from "@/lib/display-path";
+import { useElementSize } from "@/lib/use-element-size";
 import { SessionWorkspaceDirectory } from "./SessionWorkspace";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
@@ -788,7 +789,13 @@ export function ChatView({
   // ---- Phase 2/3: tool detail + artifacts side panel ----
   const panelOpen = workspaceView !== null;
   const chatRoot = useRef<HTMLDivElement>(null);
+  const chatMainRef = useRef<HTMLDivElement>(null);
+  const chatWidth = useElementSize(chatMainRef, "width");
   const [summaryContainer, setSummaryContainer] = useState<HTMLDivElement | null>(null);
+  const [workspaceSummaryContainer, setWorkspaceSummaryContainer] = useState<HTMLDivElement | null>(null);
+  const [workspaceSummaryTrigger, setWorkspaceSummaryTrigger] = useState<HTMLDivElement | null>(null);
+  const [activeWorkspaceFile, setActiveWorkspaceFile] = useState<string>();
+  const dismissTaskProgress = useCallback(() => setTaskView(null), []);
   const groupDrawer = useProjectDrawer(chatRoot);
   const panelMode: ToolSidePanelMode = panelOpen ? workspaceView as ToolSidePanelMode : "artifacts";
   const [activeTool, setActiveTool] = useState<ToolCallView | null>(null);
@@ -1779,16 +1786,21 @@ export function ChatView({
     </>;
   };
 
-  const summaryPopover = sessionId && summaryContainer && <SessionArtifactsMenu key={`summary:${sessionId}`} sessionId={sessionId}
+  // Leave room for the 808px reading column beside the summary.
+  const summaryDocked = !workspaceSummaryContainer && chatWidth !== null && chatWidth >= 1140;
+  const summaryPopover = sessionId && summaryContainer && <SessionArtifactsMenu key={`summary:${sessionId}`}
+    cwd={cwd} activeFile={activeWorkspaceFile}
     deliverables={summaryDeliverables} allArtifacts={artifacts} onOpenArtifact={artifact => handleSelectArtifact(artifact, false, true)}
     onOpenWorkspaceDirectory={workspace.cwd && workspace.available && !workspace.busy ? openWorkspaceDirectory : undefined}
-    onOpenTaskProgress={defaultTaskView ? () => openTaskProgress(defaultTaskView) : undefined}
+    onOpenTaskProgress={defaultTaskView ? () => setTaskView(defaultTaskView) : undefined}
     taskProgressHint={hasVisiblePlan ? hasExecutionProgress ? "计划 · 运行" : "计划" : hasExecutionProgress ? "运行" : undefined}
     planEntries={plan?.entries} planText={planApproval?.sessionId === sessionId ? planApproval?.planContent : undefined}
-    portalContainer={summaryContainer}
+    docked={summaryDocked}
+    portalContainer={workspaceSummaryContainer ?? summaryContainer}
+    workspaceTrigger={workspaceSummaryTrigger}
     progress={{
       open: Boolean(taskView),
-      onDismiss: () => setTaskView(null),
+      onDismiss: dismissTaskProgress,
       tabs: taskView && <ViewSelector view={taskView} showPlan={hasVisiblePlan} showExecution={hasExecutionProgress} onChange={view => {
         if (view === "plan" || view === "subagents") setTaskView(view);
       }} />,
@@ -1812,7 +1824,7 @@ export function ChatView({
   return (
     <>
     <div ref={chatRoot} className={"chatview" + (panelOpen && !projectGroup?.panel ? " chatview--with-panel" : "") + (assistantChat ? " assistant-chat" : "")}>
-      <div className="chatview__main" data-composer-pane>
+      <div className="chatview__main" data-composer-pane ref={chatMainRef}>
         {assistantChat ? <header className="main-topbar assistant-chat__header" data-tauri-drag-region>
           <div className="assistant-chat__identity">
             <SessionNavigation sidebarCollapsed={navigation?.sidebarCollapsed} onToggleSidebar={navigation?.onToggleSidebar} />
@@ -2092,6 +2104,11 @@ export function ChatView({
         disabled: inlineDocumentDisabled || rewritingDocument,
       }}>
       <ToolSidePanel key={workspaceOwner}
+        summary={sessionId ? {
+          triggerRef: setWorkspaceSummaryTrigger,
+          containerRef: setWorkspaceSummaryContainer,
+          onActiveFileChange: setActiveWorkspaceFile,
+        } : undefined}
         sessionTitle={title || (assistantChat ? "Echo" : "新任务")}
         documentAgentDisabled={documentAgentDisabled}
         approvalPending={awaitingDecision || awaitingQuestion || awaitingPlan}

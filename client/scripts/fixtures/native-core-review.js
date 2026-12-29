@@ -523,7 +523,7 @@ window.__echoNativeCoreReview = async function ({ home, nonce } = {}) {
         assert(child && child.subagentId !== e.sessionId && events.some((event) => event.phase === 'spawned' && event.subagentId === child.subagentId), 'No actual spawned/completed child with exact output');
         e.child = { sessionId: child.subagentId, marker: m.child };
         (await wait(() => document.querySelector('.session-header button[aria-label="成果与进度"]'), 'session results and progress')).click();
-        (await wait(() => button(document.querySelector('[role="menu"][aria-label="成果与进度"]'), '任务进度'), 'session task progress')).click();
+        (await wait(() => button(document.querySelector('.session-artifacts-menu[aria-label="成果与进度"]'), '任务进度'), 'session task progress')).click();
         (await wait(() => [...document.querySelectorAll('[role="tablist"][aria-label="任务视图"] [role="tab"]')]
           .find(item => visible(item) && item.textContent.trim() === '运行'), 'actual running workspace tab')).click();
         const panel = await wait(() => { const item = document.querySelector('.subagent-panel[aria-label="子代理运行时"]');

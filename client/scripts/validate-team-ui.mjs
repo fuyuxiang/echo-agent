@@ -25,12 +25,16 @@ try {
         phase: "spawned", description: "核验交付文件", status: "running" });
     });
     await openWorkspaceView(page, "成果");
+    const docked = page.getByRole("region", { name: "成果与进度", exact: true });
+    const overview = docked.or(page.getByRole("menu", { name: "成果与进度", exact: true }));
+    await overview.waitFor();
+    const isDocked = await docked.isVisible();
     const history = page.locator(".chatview__scroll");
     const composer = page.locator(".echo-composer__input");
     const historyBox = await history.boundingBox();
     const composerBox = await composer.boundingBox();
     await openWorkspaceView(page, "运行与协作");
-    const summary = page.getByRole("dialog", { name: "成果与进度", exact: true });
+    const summary = isDocked ? docked : page.getByRole("dialog", { name: "成果与进度", exact: true });
     const progress = summary.getByRole("region", { name: "任务进度", exact: true });
     const subagents = progress.getByRole("region", { name: "子代理运行时" });
     await subagents.waitFor();
@@ -42,10 +46,11 @@ try {
     assert.equal(await page.getByRole("region", { name: "团队状态" }).count(), 0);
     await page.screenshot({ path: join(output, `subagents-${width}-${theme}.png`) });
     await progress.getByRole("button", { name: "返回成果与进度" }).click();
-    await page.getByRole("menu", { name: "成果与进度", exact: true }).waitFor();
+    await overview.waitFor();
     assert.ok(await progress.isHidden());
     await openWorkspaceView(page, "运行与协作");
-    await page.keyboard.press("Escape");
+    if (isDocked) await progress.getByRole("button", { name: "收起任务进度", exact: true }).click();
+    else await page.keyboard.press("Escape");
     assert.ok(await summary.isHidden());
     assert.ok(await page.getByRole("button", { name: "成果与进度", exact: true })
       .evaluate(button => button === document.activeElement));
