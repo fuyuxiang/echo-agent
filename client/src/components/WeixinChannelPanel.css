@@ -13,8 +13,8 @@
 .weixin-channel__workspace-access { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; cursor: pointer; }
 .weixin-channel__workspace-access span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .weixin-channel__workspace small { flex-shrink: 0; color: var(--echo-text-medium); }
-.weixin-channel__workspace-default { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: var(--echo-text-medium); font-size: var(--echo-caption-size); cursor: pointer; }
-.weixin-channel__workspace-default:has(input:disabled) { opacity: .45; cursor: default; }
+.weixin-channel__destination { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 16px; font-weight: 600; }
+.weixin-channel__destination .echo-select { width: 100%; font-weight: 400; border-radius: var(--echo-radius-control); }
 .weixin-channel__workspace input { accent-color: var(--echo-brand); }
 .weixin-channel__shared { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--echo-border-default); }
 .weixin-channel__shared > div { min-width: 0; }
@@ -70,7 +70,7 @@
   color: var(--echo-search-secondary);
   font-size: var(--echo-resource-description-size);
 }
-.weixin-channel--permissions .weixin-channel__workspace { min-height: 48px; padding: 4px 2px; border: 0; }
+.weixin-channel--permissions .weixin-channel__workspace { min-height: 40px; padding: 2px; border: 0; }
 .weixin-channel--permissions .weixin-channel__workspace-access { min-height: 36px; gap: 10px; }
 .weixin-channel--permissions .weixin-channel__workspace-access input {
   flex: none;
@@ -80,12 +80,11 @@
   accent-color: var(--echo-search-text);
 }
 .weixin-channel--permissions .weixin-channel__workspace-access svg { flex: none; color: var(--echo-search-secondary); }
-.weixin-channel--permissions .weixin-channel__workspace :is(small, button) {
-  flex: none;
+.weixin-channel--permissions .weixin-channel__workspace small {
+  max-width: 55%;
   color: var(--echo-search-secondary);
   font-size: var(--echo-resource-description-size);
 }
-.weixin-channel--permissions .weixin-channel__workspace button,
 .weixin-channel--permissions .weixin-channel__revoke {
   min-height: var(--echo-size-control-sm);
   margin-inline-end: -2px;
@@ -94,15 +93,12 @@
   background: transparent;
   border-radius: var(--echo-radius-sm);
   cursor: pointer;
-}
-.weixin-channel--permissions .weixin-channel__workspace button:hover { background: var(--echo-search-hover); }
-.weixin-channel--permissions .weixin-channel__revoke:hover { background: var(--echo-button-danger-bg-soft-hover); }
-.weixin-channel--permissions .weixin-channel__shared { padding: 0; border: 0; }
-.weixin-channel--permissions .weixin-channel__shared strong { font-weight: 400; }
-.weixin-channel--permissions .weixin-channel__revoke {
   color: var(--echo-button-danger-fg);
   font-size: var(--echo-resource-description-size);
   font-weight: 400;
 }
+.weixin-channel--permissions .weixin-channel__revoke:hover { background: var(--echo-button-danger-bg-soft-hover); }
+.weixin-channel--permissions .weixin-channel__shared { padding: 0; border: 0; }
+.weixin-channel--permissions .weixin-channel__shared strong { font-weight: 400; }
 .weixin-channel__actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
 .weixin-channel__actions .echo-button { min-width: 60px; border-radius: var(--echo-radius-control); }

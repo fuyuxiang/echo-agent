@@ -950,6 +950,7 @@ Object.assign(window, {
           reviewWeixin = { ...reviewWeixin, sharedSessions: reviewWeixin.sharedSessions.filter(item => item.sessionId !== args.sessionId) };
           emitReviewEvent("assistant://binding-changed", null);
           return reviewWeixin;
+        case "weixin_task_workspaces": return ["/review/EchoAgent", "/review/设计系统"];
         case "agent_list_workspaces": return [{ cwd: "/review/EchoAgent", sessionCount: 3 }, { cwd: "/review/设计系统", sessionCount: 2 }];
         case "weixin_qr_start": return { qrUrl: "https://weixin.qq.com/x/review-qr" };
         case "weixin_qr_poll": return { status: "expired", connected: false };

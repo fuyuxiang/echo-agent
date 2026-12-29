@@ -5,7 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
@@ -204,6 +204,10 @@ fn assistant_process_id() -> Uuid {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OutboundText {
+    // Direct replies are bound to the request's access revision. Background
+    // updates and queues from older versions still require an explicit share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_revision: Option<String>,
     client_id: String,
     text: String,
     session_id: Option<String>,
@@ -246,7 +250,7 @@ struct InboundAttempt {
     description: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PromptAuthorization {
     bot_id: String,
     user_id: String,
@@ -275,6 +279,10 @@ impl PromptAuthorization {
         self.with_session(app, id, |_, _| Ok(()))
     }
 
+    pub(crate) fn check_task(&self, app: &AppHandle, id: &str) -> Result<(), String> {
+        self.with_task(app, id, |_, _| Ok(()))
+    }
+
     fn check_interaction(&self, app: &AppHandle, session_id: &str) -> Result<(), String> {
         let audience = self.assistant_audience();
         if crate::assistant::is_assistant_session(session_id)
@@ -282,7 +290,23 @@ impl PromptAuthorization {
         {
             return Err("此操作须在桌面对话中确认".into());
         }
-        self.check_session(app, session_id)
+        // Synchronize with enqueue before reading admission. A desktop task
+        // may send its own interactions only when explicitly shared.
+        self.with_task(app, session_id, |binding, cwd| {
+            if has_session_share(binding, session_id, cwd)
+                || app
+                    .state::<WeixinState>()
+                    .assistant_turns
+                    .lock()
+                    .unwrap()
+                    .get(session_id)
+                    .is_some_and(|turn| turn.is_active_for(self))
+            {
+                Ok(())
+            } else {
+                Err("请在桌面确认此操作".into())
+            }
+        })
     }
 
     fn require_current(&self, binding: &Binding) -> Result<(), String> {
@@ -311,14 +335,28 @@ impl PromptAuthorization {
         session_id: &str,
         run: impl FnOnce(&Binding, &Path) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.with_task(app, session_id, |binding, cwd| {
+            if !has_session_share(binding, session_id, cwd) {
+                return Err(
+                    "此任务未开启文件读取或后台通知，请在桌面 Echo 的微信设置中管理".into(),
+                );
+            }
+            run(binding, cwd)
+        })
+    }
+
+    fn with_task<T>(
+        &self,
+        app: &AppHandle,
+        session_id: &str,
+        run: impl FnOnce(&Binding, &Path) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.with_binding(|binding| {
-            let session = crate::sessions::list_all_sessions(false)?
-                .into_iter()
-                .find(|session| session.session_id == session_id)
-                .ok_or("会话不存在或已归档")?;
+            let session =
+                crate::sessions::find_session_summary(session_id)?.ok_or("会话不存在或已归档")?;
             let access = app.state::<crate::shell_fs::FilesystemAccess>();
-            let workspace = session_accessible_workspace(binding, &session, &access)
-                .ok_or("此会话未授权微信访问")?;
+            let workspace = task_session_workspace(binding, &session, &access)
+                .ok_or("当前任务不可用或本机无法访问其工作区")?;
             run(binding, &workspace)
         })
     }
@@ -332,7 +370,7 @@ impl PromptAuthorization {
     ) -> Result<T, String> {
         // Revocation and the synchronous ACP enqueue use the same lock. The
         // completion future does not keep the lock or delay access changes.
-        self.with_session(app, session_id, |_, current_workspace| {
+        self.with_task(app, session_id, |_, current_workspace| {
             if workspace != current_workspace {
                 return Err("会话工作区已变化，请重新选择任务".into());
             }
@@ -357,6 +395,7 @@ enum PendingKind {
     Permission {
         allow: Option<String>,
         deny: Option<String>,
+        target: Option<String>,
     },
     Question {
         questions: Vec<String>,
@@ -371,6 +410,26 @@ struct Pending {
     request_id: String,
     session_id: String,
     kind: PendingKind,
+}
+
+impl Pending {
+    async fn check_access(
+        &self,
+        app: &AppHandle,
+        auth: &PromptAuthorization,
+    ) -> Result<(), String> {
+        // Echo can request approval for a different task. Check both the
+        // conversation and the task whose title or file the preview reveals.
+        if let PendingKind::Permission {
+            target: Some(id), ..
+        } = &self.kind
+        {
+            crate::org::require_assistant_task_access(app, id).await?;
+            auth.check_task(app, id)?;
+        }
+        crate::org::require_assistant_task_access(app, &self.session_id).await?;
+        auth.check_interaction(app, &self.session_id)
+    }
 }
 
 #[derive(Default)]
@@ -389,6 +448,13 @@ struct ApprovalDelivery {
 }
 
 impl InteractionCodes {
+    fn lookup(&self, auth: &PromptAuthorization, code: &str) -> Option<&Pending> {
+        if self.audience.as_deref()? != auth.assistant_audience() {
+            return None;
+        }
+        self.active.get(code)
+    }
+
     fn register(&mut self, binding: &Binding, pending: Pending) -> String {
         let audience = PromptAuthorization::from_binding(binding).assistant_audience();
         if self.audience.as_deref() != Some(audience.as_str()) {
@@ -664,6 +730,12 @@ struct AssistantTurn {
     _completion: tokio::sync::oneshot::Sender<()>,
 }
 
+impl AssistantTurn {
+    fn is_active_for(&self, auth: &PromptAuthorization) -> bool {
+        self.admitted && &self.authorization == auth
+    }
+}
+
 pub(crate) fn scope_project_reply(
     app: &AppHandle,
     session_id: &str,
@@ -717,38 +789,6 @@ pub(crate) fn assistant_sessions(
     audience: &str,
 ) -> Result<Vec<SessionSummary>, String> {
     assistant_authorization(audience)?.with_binding(|binding| Ok(accessible_sessions(app, binding)))
-}
-
-pub(crate) fn assistant_archived_sessions(
-    app: &AppHandle,
-    audience: &str,
-) -> Result<Vec<SessionSummary>, String> {
-    let access = app.state::<crate::shell_fs::FilesystemAccess>();
-    assistant_authorization(audience)?.with_binding(|binding| {
-        Ok(crate::sessions::list_all_sessions(true)?
-            .into_iter()
-            .filter(|task| {
-                if task.archived != Some(true)
-                    || task.hidden
-                    || crate::assistant::is_workspace(Path::new(&task.cwd))
-                {
-                    return false;
-                }
-                access.require_workspace(&task.cwd).is_ok_and(|cwd| {
-                    binding.shared_sessions.contains(&task.session_id)
-                        || binding
-                            .allowed_workspaces
-                            .iter()
-                            .any(|allowed| allowed == &cwd.to_string_lossy())
-                })
-            })
-            .collect())
-    })
-}
-
-pub(crate) fn assistant_workspaces(audience: &str) -> Result<Vec<String>, String> {
-    assistant_authorization(audience)?
-        .with_binding(|binding| Ok(binding.allowed_workspaces.clone()))
 }
 
 struct WorkerGuard {
@@ -1093,6 +1133,7 @@ async fn send_workspace_file(
     relative: &str,
 ) -> Result<(), String> {
     use std::path::Component;
+    crate::org::require_assistant_task_access(app, session_id).await?;
     let root =
         authorization.with_session(app, session_id, |_, workspace| Ok(workspace.to_path_buf()))?;
     let relative = PathBuf::from(relative.trim());
@@ -1125,7 +1166,16 @@ async fn send_workspace_file(
         name: name.into(),
         sha256: None,
     };
-    queue_file(app, session_id, &delivery, authorization, false).await
+    queue_delivery(
+        app,
+        session_id,
+        &delivery,
+        authorization,
+        FileGrant::WorkspaceFile,
+        false,
+    )
+    .await
+    .map(|_| ())
 }
 
 async fn upload_file(
@@ -1242,6 +1292,8 @@ struct OutboundFile {
     access_revision: String,
     context_token: Option<String>,
     desktop_grant: bool,
+    #[serde(default)]
+    task_result: bool,
     awaiting_receipt: bool,
     #[serde(default)]
     receipt_since: i64,
@@ -1269,7 +1321,7 @@ pub(crate) async fn queue_desktop_file(
         session_id,
         file,
         &PromptAuthorization::from_binding(&binding),
-        true,
+        FileGrant::Desktop,
         split_original,
     )
     .await
@@ -1286,7 +1338,7 @@ pub(crate) async fn queue_authorized_file(
         session_id,
         file,
         &assistant_authorization(audience)?,
-        false,
+        FileGrant::TaskResult,
         true,
     )
     .await
@@ -1296,16 +1348,11 @@ const MAX_QUEUED_FILES: usize = 24;
 const MAX_LARGE_FILE: u64 = 200 * 1024 * 1024;
 static FILE_STAGING: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
-async fn queue_file(
-    app: &AppHandle,
-    session_id: &str,
-    file: &crate::assistant::DeliveryFile,
-    authorization: &PromptAuthorization,
-    desktop_grant: bool,
-) -> Result<(), String> {
-    queue_delivery(app, session_id, file, authorization, desktop_grant, false)
-        .await
-        .map(|_| ())
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileGrant {
+    Desktop,
+    TaskResult,
+    WorkspaceFile,
 }
 
 async fn queue_delivery(
@@ -1313,7 +1360,7 @@ async fn queue_delivery(
     session_id: &str,
     file: &crate::assistant::DeliveryFile,
     authorization: &PromptAuthorization,
-    desktop_grant: bool,
+    grant: FileGrant,
     split_original: bool,
 ) -> Result<usize, String> {
     let staging = FILE_STAGING.get_or_init(Default::default).lock().await;
@@ -1328,7 +1375,7 @@ async fn queue_delivery(
             &session_id,
             &file,
             &authorization,
-            desktop_grant,
+            grant,
             split_original,
         )
     })
@@ -1341,14 +1388,17 @@ fn stage_file_delivery(
     session_id: &str,
     file: &crate::assistant::DeliveryFile,
     authorization: &PromptAuthorization,
-    desktop_grant: bool,
+    grant: FileGrant,
     split_original: bool,
 ) -> Result<usize, String> {
     use sha2::{Digest, Sha256};
-    if !desktop_grant {
-        authorization.with_session(app, session_id, |_, root| {
-            crate::document_verification::workspace_path(root, &file.path).map(|_| ())
-        })?;
+    let check_path = |_: &Binding, root: &Path| {
+        crate::document_verification::workspace_path(root, &file.path).map(|_| ())
+    };
+    match grant {
+        FileGrant::Desktop => (),
+        FileGrant::TaskResult => authorization.with_task(app, session_id, check_path)?,
+        FileGrant::WorkspaceFile => authorization.with_session(app, session_id, check_path)?,
     }
     if file.name.is_empty()
         || file
@@ -1405,7 +1455,8 @@ fn stage_file_delivery(
                     sha256: sha256.clone(),
                     access_revision: binding.access_revision.clone(),
                     context_token: binding.context_token.clone(),
-                    desktop_grant,
+                    desktop_grant: grant == FileGrant::Desktop,
+                    task_result: grant == FileGrant::TaskResult,
                     awaiting_receipt: false,
                     receipt_since: 0,
                     confirmed: false,
@@ -1535,6 +1586,8 @@ async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), St
         }
         if file.desktop_grant {
             auth.with_binding(|_| Ok(()))
+        } else if file.task_result {
+            auth.check_task(app, &file.session_id)
         } else {
             auth.check_session(app, &file.session_id)
         }
@@ -1761,17 +1814,28 @@ fn token() -> Result<String, String> {
         .ok_or_else(|| "微信绑定凭据不存在，请重新扫码".into())
 }
 
+// Missing means an older binding used its first shared workspace. An
+// explicit empty value asks for a fresh task directory on every request.
 fn default_workspace(binding: &Binding) -> Option<&str> {
     binding
         .default_workspace
         .as_deref()
-        .filter(|cwd| {
-            binding
-                .allowed_workspaces
-                .iter()
-                .any(|allowed| allowed == cwd)
-        })
         .or_else(|| binding.allowed_workspaces.first().map(String::as_str))
+}
+
+fn preferred_workspace(
+    access: &crate::shell_fs::FilesystemAccess,
+    binding: &Binding,
+    requested: Option<&str>,
+) -> Result<String, String> {
+    // A missing old directory must not prevent revoking its optional share.
+    // The directory is always validated again when actually creating a task.
+    let previous = default_workspace(binding).unwrap_or_default();
+    let cwd = requested.unwrap_or(previous);
+    if cwd.is_empty() || cwd == previous {
+        return Ok(cwd.into());
+    }
+    crate::assistant::task_workspace(access, cwd).map(|path| path.to_string_lossy().into_owned())
 }
 
 fn connection_status(
@@ -2059,6 +2123,19 @@ pub(crate) async fn weixin_qr_poll(
     })
 }
 
+// The desktop picker ranks by task count. Keep command numbers stable
+// when a task is created in a less frequently used directory.
+fn numbered_workspaces(app: &AppHandle) -> Vec<String> {
+    let mut directories = crate::assistant::task_workspaces(app);
+    directories.sort();
+    directories
+}
+
+#[tauri::command]
+pub(crate) fn weixin_task_workspaces(app: AppHandle) -> Vec<String> {
+    crate::assistant::task_workspaces(&app)
+}
+
 #[tauri::command]
 pub(crate) async fn weixin_set_workspaces(
     app: AppHandle,
@@ -2070,31 +2147,21 @@ pub(crate) async fn weixin_set_workspaces(
         .lock()
         .await;
     if workspaces.len() > 24 {
-        return Err("最多允许 24 个远程工作区".into());
+        return Err("普通文件和后台通知最多可选 24 个工作区".into());
     }
     let access = app.state::<crate::shell_fs::FilesystemAccess>();
     let mut allowed = Vec::new();
     for cwd in workspaces {
-        let canonical = access
-            .require_workspace(&cwd)?
+        let canonical = crate::assistant::task_workspace(&access, &cwd)?
             .to_string_lossy()
             .into_owned();
         if !allowed.contains(&canonical) {
             allowed.push(canonical);
         }
     }
-    let preferred = default_workspace
-        .map(|cwd| {
-            access
-                .require_workspace(&cwd)
-                .map(|path| path.to_string_lossy().into_owned())
-        })
-        .transpose()?;
-    if preferred.as_ref().is_some_and(|cwd| !allowed.contains(cwd)) {
-        return Err("默认工作区必须已授权微信访问".into());
-    }
     let sessions = crate::sessions::list_all_sessions(false)?;
     mutate_binding(|binding| {
+        let preferred = preferred_workspace(&access, binding, default_workspace.as_deref())?;
         if binding
             .allowed_workspaces
             .iter()
@@ -2103,12 +2170,12 @@ pub(crate) async fn weixin_set_workspaces(
             adopt_echo_account(binding)?;
             rotate_access_revision(binding);
         }
+        binding.default_workspace = Some(preferred);
         binding.allowed_workspaces = allowed;
-        binding.default_workspace =
-            preferred.or_else(|| self::default_workspace(binding).map(str::to_string));
         if binding.active_session.as_ref().is_some_and(|id| {
             !sessions.iter().any(|session| {
-                &session.session_id == id && session_accessible(binding, session, &access)
+                &session.session_id == id
+                    && task_session_workspace(binding, session, &access).is_some()
             })
         }) {
             binding.active_session = None;
@@ -2193,10 +2260,22 @@ fn session_accessible(
     session: &SessionSummary,
     access: &crate::shell_fs::FilesystemAccess,
 ) -> bool {
-    session_accessible_workspace(binding, session, access).is_some()
+    task_session_workspace(binding, session, access)
+        .is_some_and(|cwd| has_session_share(binding, &session.session_id, &cwd))
 }
 
-fn session_accessible_workspace(
+// A desktop handoff or workspace opt-in additionally permits unsolicited
+// updates and /文件. It never determines whether the user can operate a task.
+fn has_session_share(binding: &Binding, session_id: &str, cwd: &Path) -> bool {
+    crate::assistant::is_workspace(cwd)
+        || binding
+            .allowed_workspaces
+            .iter()
+            .any(|root| Path::new(root) == cwd)
+        || binding.shared_sessions.iter().any(|id| id == session_id)
+}
+
+fn task_session_workspace(
     binding: &Binding,
     session: &SessionSummary,
     access: &crate::shell_fs::FilesystemAccess,
@@ -2211,15 +2290,7 @@ fn session_accessible_workspace(
             || crate::assistant::owns_previous_weixin_session(&session.session_id, &audience))
         .then_some(cwd);
     }
-    let allowed = binding
-        .allowed_workspaces
-        .iter()
-        .any(|root| root == &cwd.to_string_lossy())
-        || binding
-            .shared_sessions
-            .iter()
-            .any(|id| id == &session.session_id);
-    allowed.then_some(cwd)
+    (!session.assistant_conversation).then_some(cwd)
 }
 
 fn accessible_sessions(app: &AppHandle, binding: &Binding) -> Vec<SessionSummary> {
@@ -2234,7 +2305,7 @@ fn accessible_sessions(app: &AppHandle, binding: &Binding) -> Vec<SessionSummary
         .collect()
 }
 
-fn short_id(id: &str) -> &str {
+pub(crate) fn short_id(id: &str) -> &str {
     id.get(id.len().saturating_sub(8)..).unwrap_or(id)
 }
 
@@ -2339,7 +2410,7 @@ fn format_task_page(
             short_id(&session.session_id)
         ));
     }
-    let mut guidance = String::from("继续已授权任务，发送“切换 #编号”。");
+    let mut guidance = String::from("继续任务，发送“切换 #编号”。");
     if page > 1 {
         guidance.push_str(&format!("\n上一页：发送“任务{}”", page - 1));
     }
@@ -2348,6 +2419,29 @@ fn format_task_page(
     }
     sections.push(guidance);
     Ok(sections.join("\n\n"))
+}
+
+fn new_task_location(
+    args: &Value,
+    project_label: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    let project = match args.get("projectId") {
+        None | Some(Value::Null) => None,
+        Some(id) => Some(project_label(id.as_str()?)?),
+    };
+    let cwd = match args.get("cwd") {
+        None => "",
+        Some(path) => path.as_str()?,
+    };
+    if cwd.chars().count() > 240 || cwd.chars().any(char::is_control) {
+        return None;
+    }
+    match (project, cwd) {
+        (Some(label), "") => Some(format!("在{label}中新建任务")),
+        (Some(label), _) => Some(format!("在{label}的工作区《{cwd}》新建任务")),
+        (None, "") => None,
+        (None, _) => Some(format!("在工作区《{cwd}》新建任务")),
+    }
 }
 
 fn permission_effect(
@@ -2376,7 +2470,7 @@ fn permission_effect(
             return None;
         }
         let relative = authorization
-            .with_session(app, &permission.session_id, |_, root| {
+            .with_task(app, &permission.session_id, |_, root| {
                 let relative = path
                     .strip_prefix(dunce::simplified(root))
                     .map_err(|error| error.to_string())?;
@@ -2406,7 +2500,7 @@ fn permission_effect(
         )),
         "echoagent-office__assistant_file_action" => {
             let target = field("target")?;
-            authorization.check_session(app, target).ok()?;
+            authorization.check_task(app, target).ok()?;
             let file = crate::assistant::find_file(app, target, field("fileId")?).ok()?;
             let name = weixin_list_label(&file.name, 140);
             Some(format!("将《{name}》发回这个微信单聊"))
@@ -2418,14 +2512,12 @@ fn permission_effect(
                     return None;
                 }
                 let location = if kind == "new" {
-                    let cwd = field("cwd")?;
-                    if cwd.chars().count() > 240 || cwd.chars().any(char::is_control) {
-                        return None;
-                    }
-                    format!("在工作区《{cwd}》新建任务")
+                    new_task_location(args, |id| {
+                        crate::assistant::project_permission_label(&permission.session_id, id)
+                    })?
                 } else {
                     let target = field("target")?;
-                    authorization.check_session(app, target).ok()?;
+                    authorization.check_task(app, target).ok()?;
                     let title = crate::sessions::find_session_summary(target)
                         .ok()
                         .flatten()?
@@ -2444,11 +2536,9 @@ fn permission_effect(
 pub(crate) async fn weixin_handoff(app: AppHandle, session_id: String) -> Result<String, String> {
     let binding = load_binding()?.ok_or("请先在 Echo 对话中发送“绑定微信”")?;
     token()?;
-    let session = crate::sessions::list_all_sessions(true)?
-        .into_iter()
-        .find(|entry| {
-            entry.session_id == session_id && !entry.hidden && entry.archived != Some(true)
-        })
+    crate::org::require_assistant_task_access(&app, &session_id).await?;
+    let session = crate::sessions::find_session_summary(&session_id)?
+        .filter(|entry| !entry.hidden && entry.archived != Some(true))
         .ok_or("会话不存在")?;
     app.state::<crate::shell_fs::FilesystemAccess>()
         .require_workspace(&session.cwd)?;
@@ -2456,9 +2546,7 @@ pub(crate) async fn weixin_handoff(app: AppHandle, session_id: String) -> Result
         return Err("在微信发送“返回助理”即可打开助理".into());
     }
     let binding = mutate_binding(|current| {
-        if current.bot_id != binding.bot_id {
-            return Err("微信绑定已变化，请重试".into());
-        }
+        PromptAuthorization::from_binding(&binding).require_current(current)?;
         if !current.shared_sessions.contains(&session_id) {
             if current.shared_sessions.len() >= 128 {
                 return Err(
@@ -2720,7 +2808,7 @@ pub(crate) fn init(app: &AppHandle) {
                 }
                 let Ok(binding) =
                     turn.authorization
-                        .with_session(&app, &complete.session_id, |binding, _| Ok(binding.clone()))
+                        .with_task(&app, &complete.session_id, |binding, _| Ok(binding.clone()))
                 else {
                     let _ = finish_assistant_request(&turn.authorization, &complete.prompt_id);
                     return;
@@ -2743,7 +2831,7 @@ pub(crate) fn init(app: &AppHandle) {
                         &complete.session_id,
                         &file,
                         &turn.authorization,
-                        false,
+                        FileGrant::TaskResult,
                         true,
                     )
                     .await
@@ -2766,7 +2854,7 @@ pub(crate) fn init(app: &AppHandle) {
                     }
                 }
                 if let Err(error) = queue_scoped_text(
-                    &binding, &body, Some(&complete.session_id), None, turn.project_access,
+                    &binding, &body, Some(&complete.session_id), None, turn.project_access, Some(&binding.access_revision),
                 ) {
                     tracing::warn!(%error, "Weixin assistant reply was not queued");
                 }
@@ -2826,7 +2914,7 @@ pub(crate) fn init(app: &AppHandle) {
             body
         );
         tauri::async_runtime::spawn(async move {
-            if let Err(error) = send_text(&binding, &text, Some(&session.session_id)).await {
+            if let Err(error) = queue_scoped_text(&binding, &text, Some(&session.session_id), None, None, None) {
                 tracing::warn!(%error, "failed to deliver Weixin task result");
             }
         });
@@ -2874,6 +2962,19 @@ pub(crate) fn init(app: &AppHandle) {
                             .then(|| allow.map(|v| v.option_id.clone()))
                             .flatten(),
                         deny: deny.map(|v| v.option_id.clone()),
+                        target: permission
+                            .raw_input
+                            .as_ref()
+                            .filter(|_| {
+                                can_allow
+                                    && matches!(
+                                        permission.title.as_str(),
+                                        "echoagent-office__assistant_file_action"
+                                            | "echoagent-office__assistant_task_action"
+                                    )
+                            })
+                            .and_then(|raw| raw["tool_input"]["target"].as_str())
+                            .map(str::to_owned),
                     },
                 },
             );
@@ -3214,20 +3315,48 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
     let Some(message) = binding.outbox.front().cloned() else {
         return Ok(());
     };
+    let authorization = PromptAuthorization::from_binding(&binding);
     let project_authorized = match &message.project_access {
         Some(scope) => project_reply_access_current(app, &binding, scope).await,
         None => true,
     };
-    let still_authorized = if !project_authorized {
+    let still_authorized = if !project_authorized
+        || message
+            .reply_revision
+            .as_ref()
+            .is_some_and(|revision| revision != &binding.access_revision)
+    {
         false
     } else if let Some(id) = &message.session_id {
-        let sessions = crate::sessions::list_all_sessions(false)?;
-        let access = app.state::<crate::shell_fs::FilesystemAccess>();
-        sessions.iter().any(|session| {
-            &session.session_id == id && session_accessible(&binding, session, &access)
-        }) && crate::org::require_assistant_task_access(app, id)
-            .await
-            .is_ok()
+        let allowed = if let Some(code) = &message.request_code {
+            let pending = app
+                .state::<WeixinState>()
+                .pending
+                .lock()
+                .unwrap()
+                .lookup(&authorization, code)
+                .cloned();
+            match pending {
+                Some(pending)
+                    if message.request_id.as_ref() == Some(&pending.request_id)
+                        && id == &pending.session_id =>
+                {
+                    pending.check_access(app, &authorization).await.is_ok()
+                }
+                _ => false,
+            }
+        } else {
+            let session = if message.reply_revision.is_some() {
+                authorization.check_task(app, id)
+            } else {
+                authorization.check_session(app, id)
+            };
+            session.is_ok()
+                && crate::org::require_assistant_task_access(app, id)
+                    .await
+                    .is_ok()
+        };
+        allowed
             && (message
                 .project_access
                 .as_ref()
@@ -3235,26 +3364,14 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
                 || crate::assistant::check_weixin_delivery(
                     app,
                     id,
-                    &PromptAuthorization::from_binding(&binding).assistant_audience(),
+                    &authorization.assistant_audience(),
                 )
                 .await
                 .is_ok())
     } else {
-        true
+        message.request_code.is_none()
     };
-    let still_pending = message.request_code.as_ref().is_none_or(|code| {
-        app.state::<WeixinState>()
-            .pending
-            .lock()
-            .unwrap()
-            .active
-            .get(code)
-            .is_some_and(|pending| {
-                message.request_id.as_ref() == Some(&pending.request_id)
-                    && message.session_id.as_ref() == Some(&pending.session_id)
-            })
-    });
-    if !still_authorized || !still_pending {
+    if !still_authorized {
         mutate_binding(|current| {
             if current.bot_id == binding.bot_id
                 && current
@@ -3403,6 +3520,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 return Err("微信待发送消息过多，暂缓恢复".into());
             }
             current.outbox.push_back(OutboundText {
+                reply_revision: None,
                 client_id: Uuid::now_v7().to_string(),
                 text: format!(
                     "有 {interrupted} 条助理请求在重启时结果待核验，请先查看原任务和成果。"
@@ -3446,6 +3564,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 return Err("微信待发送消息过多，暂缓接收新指令".into());
             }
             current.outbox.push_back(OutboundText {
+                reply_revision: None,
                 client_id: Uuid::now_v7().to_string(),
                 text: format!(
                     "上次微信指令的执行结果未能确认：{}。请先发送“状态”或在桌面核对，再决定是否重发。",
@@ -3681,7 +3800,7 @@ fn quoted_session_target<'a>(
         let session = sessions
             .iter()
             .find(|session| session.session_id == *mapped)
-            .ok_or("引用消息所属任务已不可通过微信访问，请在桌面检查授权。")?;
+            .ok_or("引用消息所属任务已不可访问，请发送“任务”重新选择。")?;
         if marker.is_some_and(|marker| !short_id(mapped).eq_ignore_ascii_case(marker)) {
             return Err("引用消息包含冲突的任务编号，请先发送“任务”并重新选择。".into());
         }
@@ -3894,6 +4013,66 @@ async fn process_message(app: &AppHandle, start: &Binding, message: &Value) -> R
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum EchoRoute {
+    Project,
+    TaskQuery,
+}
+
+fn default_new_task_prompt(input: &str) -> Option<&str> {
+    input
+        .strip_prefix("新任务：")
+        .or_else(|| input.strip_prefix("新任务:"))
+        .or_else(|| input.strip_prefix("/new "))
+}
+
+fn echo_route(input: &str, reference: Option<&Value>, attachments: &[String]) -> Option<EchoRoute> {
+    if reference.is_some() {
+        return None;
+    }
+    if attachments.is_empty() {
+        if let Some(query) = crate::assistant::ReadQuery::parse(input) {
+            return Some(if query.is_project() {
+                EchoRoute::Project
+            } else {
+                EchoRoute::TaskQuery
+            });
+        }
+    }
+    // Route explicit project assignments to Echo. Keep ordinary instructions
+    // mentioning a project, quoted replies and numbered workspaces in place.
+    static ASSIGN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^(?:请|麻烦)?(?:帮我)?(?:给|为|向|在)\s*",
+            r"(?<target>(?:项目\s*)?[《“][^》”\r\n]{1,120}[》”](?:\s*项目)?|[\p{L}\p{N} _·.-]{0,120}?项目)",
+            r"\s*(?:里|下|中)?\s*(?<action>(?:发送?|发起|下发|派发?|分派|分配|指派|布置|安排|新建|创建|新增|添加|建)",
+            r"\s*(?:一个|一项|一条|个|条)?新?任务)?"
+        ))
+        .expect("valid project assignment pattern")
+    });
+    let new_task = default_new_task_prompt(input);
+    let request = ASSIGN.captures(new_task.unwrap_or(input).trim_start())?;
+    let target = &request["target"];
+    let named_project =
+        target != "项目" && (target.starts_with("项目") || target.ends_with("项目"));
+    (request.name("action").is_some() || (new_task.is_some() && named_project))
+        .then_some(EchoRoute::Project)
+}
+
+fn return_to_echo(
+    binding: &mut Binding,
+    authorization: &PromptAuthorization,
+) -> Result<(), String> {
+    if binding.active_session.is_some() {
+        *binding = mutate_binding(|current| {
+            authorization.require_current(current)?;
+            current.active_session = None;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 async fn route_message(
     app: &AppHandle,
     binding: &mut Binding,
@@ -3913,10 +4092,10 @@ async fn route_message(
             return resolve_interaction(app, binding, verb, &code, "").await;
         }
     }
-    if reference.is_none()
-        && attachments.is_empty()
-        && crate::assistant::ReadQuery::parse(input).is_some()
-    {
+    if let Some(route) = echo_route(input, reference, &attachments) {
+        if route == EchoRoute::Project {
+            return_to_echo(binding, authorization)?;
+        }
         return send_assistant_prompt(app, authorization, input, attachments).await;
     }
     // Keep hidden and unauthorized ids for ambiguity detection, but never
@@ -3926,7 +4105,7 @@ async fn route_message(
     let access = app.state::<crate::shell_fs::FilesystemAccess>();
     let sessions: Vec<_> = all_sessions
         .iter()
-        .filter(|session| session_accessible(binding, session, &access))
+        .filter(|session| task_session_workspace(binding, session, &access).is_some())
         .cloned()
         .collect();
     let quoted_target = reference
@@ -3945,7 +4124,7 @@ async fn route_message(
             let Some(id) = current else {
                 return send_text(binding, "当前会话里还没有可发送的文件。", None).await;
             };
-            authorization.check_session(app, &id)?;
+            authorization.check_task(app, &id)?;
             if let Some(question) =
                 crate::assistant::return_weixin_file(app, &id, &audience, &request).await?
             {
@@ -3955,11 +4134,7 @@ async fn route_message(
         }
     }
     if attachments.is_empty() && matches!(input, "返回助理" | "/assistant") {
-        *binding = mutate_binding(|current| {
-            authorization.require_current(current)?;
-            current.active_session = None;
-            Ok(())
-        })?;
+        return_to_echo(binding, authorization)?;
         return send_text(binding, "已返回 Echo。", None).await;
     }
     if attachments.is_empty() {
@@ -3978,7 +4153,24 @@ async fn route_message(
         }
     }
     if attachments.is_empty() && (input == "帮助" || input == "/help") {
-        return send_text(binding, "微信继续 · 常用指令\n\n• 返回助理：回到常驻助理\n• 任务 / 任务2：查看任务、翻页\n• 切换 #编号：进入已有任务\n• 状态 / 停止：查看或停止当前任务\n• 工作区：查看可用目录\n• 新任务：内容\n• /文件 相对路径：取回当前任务文件", None).await;
+        return send_text(
+            binding,
+            concat!(
+                "Echo · 微信常用指令\n\n",
+                "• 查看所有项目 / 项目列表 2：查看项目、翻页\n",
+                "• “给《新品》项目发任务，整理上线清单”\n",
+                "  新建的任务仅自己可见，发出后可继续和 Echo 聊天。\n",
+                "• 任务 / 任务2：查看任务、翻页\n",
+                "• 切换 #编号：进入已有任务\n",
+                "• 状态 / 停止：查看或停止当前任务\n",
+                "• 工作区：查看可用目录\n",
+                "• 新任务：内容（新建并进入独立任务）\n",
+                "• 返回助理：回到 Echo\n",
+                "• /文件 相对路径：取回文件（需桌面交接或开启工作区文件读取）",
+            ),
+            None,
+        )
+        .await;
     }
     if attachments.is_empty() {
         if let Some(page) = task_page_command(input)? {
@@ -4008,6 +4200,7 @@ async fn route_message(
                     sources: Vec::new(),
                     projects,
                 }),
+                Some(&binding.access_revision),
             );
         }
     }
@@ -4032,6 +4225,7 @@ async fn route_message(
         }
         crate::org::require_assistant_task_access(app, &matches[0].session_id).await?;
         *binding = mutate_binding(|current| {
+            authorization.require_current(current)?;
             current.active_session = Some(matches[0].session_id.clone());
             Ok(())
         })?;
@@ -4069,13 +4263,13 @@ async fn route_message(
         .await;
     }
     if attachments.is_empty() && (input == "工作区" || input == "/workspaces") {
-        let text = if binding.allowed_workspaces.is_empty() {
-            "尚未授权工作区，请在 Echo 的微信连接面板中勾选。".into()
+        let workspaces = numbered_workspaces(app);
+        let text = if workspaces.is_empty() {
+            "暂无可选工作区。发送“新任务：内容”会自动创建独立任务目录。".into()
         } else {
             format!(
                 "可用于新任务的工作区：\n{}",
-                binding
-                    .allowed_workspaces
+                workspaces
                     .iter()
                     .enumerate()
                     .map(|(index, cwd)| format!(
@@ -4105,7 +4299,7 @@ async fn route_message(
                 .lock()
                 .unwrap()
                 .get(&session)
-                .filter(|turn| turn.admitted)
+                .filter(|turn| turn.is_active_for(authorization))
                 .map(|turn| turn.prompt_id.clone())
                 .ok_or("没有正在运行的微信助理回合")?;
             crate::harness::commands::agent_cancel(
@@ -4125,6 +4319,8 @@ async fn route_message(
             .iter()
             .find(|s| Some(&s.session_id) == binding.active_session.as_ref())
             .ok_or("尚未选择任务")?;
+        crate::org::require_assistant_task_access(app, &current.session_id).await?;
+        authorization.check_task(app, &current.session_id)?;
         crate::harness::commands::agent_cancel(
             app.state::<HarnessState>(),
             current.session_id.clone(),
@@ -4182,10 +4378,7 @@ async fn route_message(
             return resolve_interaction(app, binding, verb, &code, rest).await;
         }
     }
-    let default_prompt = input
-        .strip_prefix("新任务：")
-        .or_else(|| input.strip_prefix("新任务:"))
-        .or_else(|| input.strip_prefix("/new "));
+    let default_prompt = default_new_task_prompt(input);
     let numbered_prompt = input
         .strip_prefix("新任务 ")
         .and_then(|rest| rest.split_once('：').or_else(|| rest.split_once(':')))
@@ -4210,17 +4403,26 @@ async fn route_message(
         if prompt.is_empty() {
             return Err("新任务内容不能为空".into());
         }
-        let cwd = match workspace_index {
-            Some(index) => binding.allowed_workspaces.get(index - 1).cloned(),
-            None => default_workspace(binding).map(str::to_string),
-        }
-        .ok_or("工作区编号无效，请发送“工作区”查看可用目录")?;
         ensure_runtime(app).await?;
-        authorization.with_binding(|current| {
-            if !current.allowed_workspaces.contains(&cwd) {
-                return Err("此工作区未授权微信访问".into());
+        let cwd = authorization.with_binding(|current| {
+            let selected = match workspace_index {
+                Some(index) => numbered_workspaces(app)
+                    .get(index - 1)
+                    .cloned()
+                    .ok_or("工作区编号无效，请发送“工作区”查看可用目录")?,
+                None => default_workspace(current).unwrap_or_default().to_owned(),
+            };
+            if selected.is_empty() {
+                return crate::harness::commands::agent_prepare_task_workspace(
+                    app.clone(),
+                    Uuid::now_v7().to_string(),
+                );
             }
-            Ok(())
+            crate::assistant::task_workspace(&access, &selected)
+                .map(|path| path.to_string_lossy().into_owned())
+                .map_err(|_| {
+                    "工作区不可用，请发送“工作区”查看可用目录或在桌面更改默认工作区".to_owned()
+                })
         })?;
         let session_id = crate::harness::commands::agent_new_session(
             app.clone(),
@@ -4262,6 +4464,8 @@ async fn route_message(
             Some(s.session_id.as_str()) == quoted_target.or(binding.active_session.as_deref())
         })
         .ok_or("尚未选择任务，请发送“任务”选择已有会话，或发送“新任务：...”")?;
+    crate::org::require_assistant_task_access(app, &current.session_id).await?;
+    authorization.check_task(app, &current.session_id)?;
     ensure_runtime(app).await?;
     if app
         .state::<HarnessState>()
@@ -4386,7 +4590,7 @@ pub(crate) fn submit_assistant_prompt(
     let session_id = session_id.to_owned();
     tauri::async_runtime::spawn(async move {
         let _turn_guard = gate.lock().await;
-        if admission.withdrawn() || authorization.check_session(&app, &session_id).is_err() {
+        if admission.withdrawn() || authorization.check_task(&app, &session_id).is_err() {
             let _ = finish_assistant_request(&authorization, &prompt_id);
             crate::assistant::finish_dispatched_action(
                 &session_id,
@@ -4475,7 +4679,7 @@ pub(crate) fn submit_assistant_prompt(
             let _ = finish_assistant_request(&authorization, &prompt_id);
             crate::assistant::mark_dispatch_uncertain(&prompt_id);
             if let Ok(binding) =
-                authorization.with_session(&app, &session_id, |binding, _| Ok(binding.clone()))
+                authorization.with_task(&app, &session_id, |binding, _| Ok(binding.clone()))
             {
                 let _ = send_text(
                     &binding,
@@ -4707,6 +4911,7 @@ fn enqueue_assistant_notice(
         queued = true;
         for text in texts {
             binding.outbox.push_back(OutboundText {
+                reply_revision: None,
                 client_id: Uuid::now_v7().to_string(),
                 text,
                 session_id: Some(target.into()),
@@ -4777,25 +4982,20 @@ async fn resolve_interaction(
     code: &str,
     rest: &str,
 ) -> Result<(), String> {
+    let authorization = PromptAuthorization::from_binding(binding);
     let pending = app
         .state::<WeixinState>()
         .pending
         .lock()
         .unwrap()
-        .active
-        .get(code)
+        .lookup(&authorization, code)
         .cloned()
         .ok_or("确认编号不存在或已过期")?;
     let request_id = pending.request_id.clone();
-    if PromptAuthorization::from_binding(binding)
-        .check_interaction(app, &pending.session_id)
-        .is_err()
-    {
-        return Err("此会话未授权微信访问".into());
-    }
+    pending.check_access(app, &authorization).await?;
     let permission = matches!(&pending.kind, PendingKind::Permission { .. });
     let resolved = match pending.kind {
-        PendingKind::Permission { allow, deny } => {
+        PendingKind::Permission { allow, deny, .. } => {
             let option = match verb {
                 "允许" => allow.ok_or("操作参数未能在微信完整展示，请在桌面审阅后批准")?,
                 "拒绝" => deny.ok_or("此操作不支持微信拒绝")?,
@@ -4947,7 +5147,14 @@ fn queue_text(
     session_id: Option<&str>,
     interaction: Option<(&str, &str)>,
 ) -> Result<(), String> {
-    queue_scoped_text(binding, text, session_id, interaction, None)
+    queue_scoped_text(
+        binding,
+        text,
+        session_id,
+        interaction,
+        None,
+        Some(&binding.access_revision),
+    )
 }
 
 fn queue_scoped_text(
@@ -4956,6 +5163,7 @@ fn queue_scoped_text(
     session_id: Option<&str>,
     interaction: Option<(&str, &str)>,
     project_access: Option<ProjectReplyAccess>,
+    reply_revision: Option<&str>,
 ) -> Result<(), String> {
     // The Echo conversation still needs its full routing ID in the outbox.
     let label_session_id = session_id
@@ -4965,9 +5173,7 @@ fn queue_scoped_text(
         return Ok(());
     }
     mutate_binding(|current| {
-        if current.bot_id != binding.bot_id || current.user_id != binding.user_id {
-            return Err("微信绑定已变化".into());
-        }
+        PromptAuthorization::from_binding(binding).require_current(current)?;
         if project_access
             .as_ref()
             .is_some_and(|scope| scope.revision != current.access_revision)
@@ -4985,6 +5191,7 @@ fn queue_scoped_text(
         }
         for text in segments {
             current.outbox.push_back(OutboundText {
+                reply_revision: reply_revision.map(str::to_owned),
                 client_id: Uuid::now_v7().to_string(),
                 text,
                 session_id: session_id.map(str::to_string),
@@ -5159,6 +5366,141 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn task_access_does_not_share_background_updates_or_arbitrary_files() {
+        let root = tempfile::tempdir().unwrap();
+        let access = crate::shell_fs::FilesystemAccess::default();
+        let mut binding = Binding::default();
+        let mut task: SessionSummary = serde_json::from_value(json!({
+            "sessionId": "task-a", "title": "任务", "cwd": root.path(), "permissionMode": "ask"
+        }))
+        .unwrap();
+        assert!(super::task_session_workspace(&binding, &task, &access).is_none());
+        let cwd = access.authorize_workspace(&task.cwd).unwrap();
+        assert_eq!(
+            super::task_session_workspace(&binding, &task, &access),
+            Some(cwd.clone())
+        );
+        binding.active_session = Some(task.session_id.clone());
+        assert!(!super::session_accessible(&binding, &task, &access));
+        binding.shared_sessions.push(task.session_id.clone());
+        assert!(super::session_accessible(&binding, &task, &access));
+        revoke_session_access(&mut binding, &task.session_id, false).unwrap();
+        assert!(!super::session_accessible(&binding, &task, &access));
+        assert!(super::task_session_workspace(&binding, &task, &access).is_some());
+        binding
+            .allowed_workspaces
+            .push(cwd.to_string_lossy().into_owned());
+        assert!(super::session_accessible(&binding, &task, &access));
+        task.hidden = true;
+        assert!(super::task_session_workspace(&binding, &task, &access).is_none());
+        task.hidden = false;
+        task.archived = Some(true);
+        assert!(super::task_session_workspace(&binding, &task, &access).is_none());
+        task.archived = Some(false);
+        task.assistant_conversation = true;
+        assert!(super::task_session_workspace(&binding, &task, &access).is_none());
+    }
+
+    #[test]
+    fn only_an_admitted_turn_for_the_current_binding_can_reply_without_sharing() {
+        let mut binding = Binding::default();
+        let auth = super::PromptAuthorization::from_binding(&binding);
+        let mut turn = super::AssistantTurn {
+            prompt_id: "prompt".into(),
+            authorization: auth.clone(),
+            admitted: false,
+            send_created_text: false,
+            files: vec![],
+            project_access: None,
+            _completion: tokio::sync::oneshot::channel().0,
+        };
+        assert!(!turn.is_active_for(&auth));
+        turn.admitted = true;
+        assert!(turn.is_active_for(&auth));
+        super::rotate_access_revision(&mut binding);
+        assert!(!turn.is_active_for(&super::PromptAuthorization::from_binding(&binding)));
+    }
+
+    #[test]
+    fn project_messages_return_to_echo_but_task_queries_keep_the_active_task() {
+        use super::{echo_route, EchoRoute};
+        for input in [
+            "查看所有项目",
+            "项目列表 2",
+            "看看《新品》项目的进展",
+            "给《新品》项目发任务：准备清单",
+            "请帮我给月报项目发个任务，核对数据",
+            "在《新品》项目里新建一个任务，整理文档并发给我",
+            "新任务：给项目《新品》派发任务：准备清单",
+            "新任务：给《新品》项目准备清单",
+            "新任务：在月报项目里核对数据",
+            "新任务: 给《新品》发一项新任务",
+            "给这个项目安排一个任务",
+        ] {
+            assert_eq!(
+                echo_route(input, None, &[]),
+                Some(EchoRoute::Project),
+                "{input}"
+            );
+            assert_eq!(echo_route(input, Some(&json!({})), &[]), None, "{input}");
+        }
+        assert_eq!(
+            echo_route("有哪些任务", None, &[]),
+            Some(EchoRoute::TaskQuery)
+        );
+        let attachments = ["file.pdf".to_string()];
+        assert_eq!(echo_route("查看所有项目", None, &attachments), None);
+        assert_eq!(
+            echo_route("给《新品》项目发任务：审阅附件", None, &attachments),
+            Some(EchoRoute::Project)
+        );
+        for input in [
+            "为项目生成日报",
+            "新任务：为项目生成日报",
+            "新任务：给《新品》写一篇评论",
+            "给《新品》项目写一份文档",
+            "切换 #12345678",
+            "新任务 2：给《新品》项目发任务：准备清单",
+            "任务2",
+            "不要给《新品》项目发任务",
+            "请解释如何给项目发任务",
+        ] {
+            assert_eq!(echo_route(input, None, &[]), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn new_task_approval_requires_a_known_project_or_a_workspace() {
+        let location = |args| {
+            super::new_task_location(&args, |id| {
+                (id == "p1").then(|| "个人项目《新品》".to_string())
+            })
+        };
+        assert_eq!(
+            location(json!({"projectId": "p1", "projectName": "伪造名称"})).as_deref(),
+            Some("在个人项目《新品》中新建任务")
+        );
+        assert_eq!(
+            location(json!({"projectId": "p1", "cwd": "/work"})).as_deref(),
+            Some("在个人项目《新品》的工作区《/work》新建任务")
+        );
+        assert_eq!(
+            location(json!({"cwd": "/work"})).as_deref(),
+            Some("在工作区《/work》新建任务")
+        );
+        for args in [
+            json!({}),
+            json!({"projectId": "missing", "cwd": "/work"}),
+            json!({"projectId": "p1", "cwd": null}),
+            json!({"projectId": "p1", "cwd": "/work\nother"}),
+            json!({"projectId": "p1", "cwd": "x".repeat(241)}),
+            json!({"projectId": 42, "cwd": "/work"}),
+        ] {
+            assert_eq!(location(args), None);
+        }
+    }
+
+    #[test]
     fn task_pages_accept_compact_and_spaced_commands() {
         assert_eq!(task_page_command("任务").unwrap(), Some(1));
         assert_eq!(task_page_command("任务2").unwrap(), Some(2));
@@ -5187,7 +5529,7 @@ mod tests {
         assert!(first.contains("• 【当前】修复 一个 任务\n  #00000000 · 日常"));
         assert_eq!(first.matches("• ").count(), 5);
         assert!(first.contains("下一页：发送“任务2”"));
-        assert!(first.contains("继续已授权任务，发送“切换 #编号”"));
+        assert!(first.contains("继续任务，发送“切换 #编号”"));
 
         let second = format_task_page(&sessions, None, 2).unwrap();
         assert_eq!(second.matches("• ").count(), 2);
@@ -5205,6 +5547,7 @@ mod tests {
             kind: super::PendingKind::Permission {
                 allow: Some("once".into()),
                 deny: Some("deny".into()),
+                target: None,
             },
         };
         assert_eq!(permission_reply("允许"), Some(("允许", None)));
@@ -5390,6 +5733,7 @@ mod tests {
             ..Binding::default()
         };
         binding.outbox.push_back(OutboundText {
+            reply_revision: Some("revision".into()),
             client_id: "stable-id".into(),
             text: "reply".into(),
             session_id: Some("session".into()),
@@ -5406,6 +5750,14 @@ mod tests {
         let restored: Binding =
             serde_json::from_slice(&serde_json::to_vec(&binding).unwrap()).unwrap();
         assert_eq!(restored.outbox[0].client_id, "stable-id");
+        assert_eq!(
+            restored.outbox[0].reply_revision.as_deref(),
+            Some("revision")
+        );
+        let mut old_queue = serde_json::to_value(&restored.outbox[0]).unwrap();
+        old_queue.as_object_mut().unwrap().remove("replyRevision");
+        let old: OutboundText = serde_json::from_value(old_queue).unwrap();
+        assert!(old.reply_revision.is_none());
         assert_eq!(restored.inflight[0].message_id, "inbound-id");
         assert_eq!(
             message_id(&json!({"client_id": "fallback"})).as_deref(),
@@ -5422,6 +5774,27 @@ mod tests {
     }
 
     #[test]
+    fn choosing_a_default_is_independent_of_file_sharing() {
+        let access = crate::shell_fs::FilesystemAccess::default();
+        let binding = Binding {
+            allowed_workspaces: vec!["/no-longer-present".into()],
+            ..Binding::default()
+        };
+        let choose = |path| super::preferred_workspace(&access, &binding, path);
+        assert_eq!(choose(None).unwrap(), "/no-longer-present");
+        assert_eq!(
+            choose(Some("/no-longer-present")).unwrap(),
+            "/no-longer-present"
+        );
+        assert_eq!(choose(Some("")).unwrap(), "");
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_str().unwrap();
+        assert!(choose(Some(path)).is_err());
+        let native = access.authorize_workspace(path).unwrap();
+        assert_eq!(choose(Some(path)).unwrap(), native.to_string_lossy());
+    }
+
+    #[test]
     fn default_workspace_migrates_and_delayed_reply_keeps_its_context() {
         let mut binding = Binding {
             allowed_workspaces: vec!["/repo/A".into(), "/repo/B".into()],
@@ -5431,7 +5804,13 @@ mod tests {
         assert_eq!(default_workspace(&binding), Some("/repo/A"));
         binding.default_workspace = Some("/repo/B".into());
         assert_eq!(default_workspace(&binding), Some("/repo/B"));
+        binding.allowed_workspaces.clear();
+        assert_eq!(default_workspace(&binding), Some("/repo/B"));
+        binding.allowed_workspaces.push("/repo/A".into());
+        binding.default_workspace = Some(String::new());
+        assert_eq!(default_workspace(&binding), Some(""));
         let queued = OutboundText {
+            reply_revision: None,
             client_id: "id".into(),
             text: "reply".into(),
             session_id: None,
@@ -5459,6 +5838,13 @@ mod tests {
         let first = codes.register(&b, make("a"));
         let second = codes.register(&b, make("b"));
         assert_ne!(first, second);
+        let auth = super::PromptAuthorization::from_binding(&b);
+        assert!(codes.lookup(&auth, &first).is_some());
+        let mut rebound = b.clone();
+        super::rotate_access_revision(&mut rebound);
+        assert!(codes
+            .lookup(&super::PromptAuthorization::from_binding(&rebound), &first)
+            .is_none());
         assert_eq!(first, codes.register(&b, make("a")));
         codes.close("a-12345678");
         assert_eq!(codes.active[&second].session_id, "b");
@@ -5562,6 +5948,7 @@ mod tests {
         });
         for id in ["client-1", "client-2"] {
             binding.outbox.push_back(OutboundText {
+                reply_revision: None,
                 client_id: id.into(),
                 text: "text".into(),
                 session_id: Some("session-1".into()),
@@ -5599,6 +5986,7 @@ mod tests {
             ..Binding::default()
         };
         binding.outbox.push_back(OutboundText {
+            reply_revision: None,
             client_id: "queued".into(),
             text: "reply".into(),
             session_id: Some("session".into()),
@@ -5630,6 +6018,7 @@ mod tests {
             ..Binding::default()
         };
         binding.outbox.push_back(OutboundText {
+            reply_revision: None,
             client_id: "queued".into(),
             text: "reply".into(),
             session_id: Some("session".into()),

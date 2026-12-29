@@ -2,7 +2,10 @@
 //! this module owns the channel scope, preferences and assistant operations.
 mod chat_history;
 mod legacy_chat;
+mod project_dispatch;
 mod project_query;
+
+pub(crate) use project_dispatch::project_permission_label;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -1230,6 +1233,25 @@ async fn list_tasks(app: &AppHandle, audience: &str) -> Result<Vec<SessionSummar
     authorized_project_tasks(app, tasks).await
 }
 
+pub(crate) fn task_workspace(access: &FilesystemAccess, cwd: &str) -> Result<PathBuf, String> {
+    let path = access.require_workspace(cwd)?;
+    if is_workspace(&path) {
+        return Err("请选择任务工作区".into());
+    }
+    Ok(path)
+}
+
+// The picker shows known workspaces. A user-supplied cwd needs the same native
+// grant, but does not need a prior session to appear in this list.
+pub(crate) fn task_workspaces(app: &AppHandle) -> Vec<String> {
+    let access = app.state::<FilesystemAccess>();
+    crate::sessions::list_workspaces()
+        .into_iter()
+        .filter_map(|entry| task_workspace(&access, &entry.cwd).ok())
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
+}
+
 fn list_local_tasks(
     app: &AppHandle,
     include_archived: bool,
@@ -1237,11 +1259,7 @@ fn list_local_tasks(
     let access = app.state::<FilesystemAccess>();
     Ok(crate::sessions::list_all_sessions(include_archived)?
         .into_iter()
-        .filter(|entry| {
-            !entry.hidden
-                && !is_workspace(Path::new(&entry.cwd))
-                && access.require_workspace(&entry.cwd).is_ok()
-        })
+        .filter(|entry| !entry.hidden && task_workspace(&access, &entry.cwd).is_ok())
         .collect())
 }
 
@@ -1304,21 +1322,38 @@ async fn catalog_task(app: &AppHandle, id: &str) -> Result<CatalogTask, String> 
         .ok_or_else(|| "找不到可查看的任务".into())
 }
 
+fn matches_task_state(task: &SessionSummary, archived: bool) -> bool {
+    !task.hidden && !task.assistant_conversation && (task.archived == Some(true)) == archived
+}
+
 async fn target_task(
     app: &AppHandle,
     scope: &Conversation,
     session_id: &str,
 ) -> Result<SessionSummary, String> {
+    checked_task(app, scope, session_id, false).await
+}
+
+async fn checked_task(
+    app: &AppHandle,
+    scope: &Conversation,
+    session_id: &str,
+    archived: bool,
+) -> Result<SessionSummary, String> {
     let task = crate::sessions::find_session_summary(session_id)?
-        .filter(|task| {
-            !task.hidden && task.archived != Some(true) && !is_workspace(Path::new(&task.cwd))
-        })
-        .ok_or("找不到目标任务")?;
-    if scope.audience == "local" {
-        app.state::<crate::shell_fs::FilesystemAccess>()
-            .require_workspace(&task.cwd)?;
-    } else {
-        crate::weixin::assistant_authorization(&scope.audience)?.check_session(app, session_id)?;
+        .filter(|task| matches_task_state(task, archived))
+        .ok_or(if archived {
+            "没有找到该归档任务，或任务不在授权范围内"
+        } else {
+            "找不到目标任务"
+        })?;
+    task_workspace(&app.state::<FilesystemAccess>(), &task.cwd)?;
+    if scope.audience != "local" {
+        let auth = crate::weixin::assistant_authorization(&scope.audience)?;
+        // Only restore can address an archived task. check_task requires an active one.
+        if !archived {
+            auth.check_task(app, session_id)?;
+        }
     }
     if crate::org::require_assistant_task_access(app, session_id).await? {
         remember_project_source(
@@ -1337,6 +1372,7 @@ async fn target_task(
 )]
 enum Action {
     New {
+        #[serde(default)]
         cwd: String,
         text: String,
         project_id: Option<String>,
@@ -1413,6 +1449,8 @@ struct Proposal {
     detail: String,
     created_at: i64,
     action: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<project_dispatch::Destination>,
     #[serde(default)]
     audience: Option<String>,
     #[serde(default)]
@@ -1463,6 +1501,57 @@ fn action_process_id() -> Uuid {
 fn created_task_exists(dispatch: &DispatchCheckpoint) -> Result<bool, String> {
     Ok(crate::sessions::find_session_summary(&dispatch.target)?
         .is_some_and(|task| !task.hidden && task.archived != Some(true)))
+}
+
+// The reservation callback runs before desktop metadata and Runtime creation.
+// A nil process marks a failed or timed-out call, not a known restart.
+fn unused_project_reservation(
+    process: Uuid,
+    id: &str,
+    metadata: &crate::meta::EchoAgentState,
+    history: std::io::Result<Vec<PathBuf>>,
+) -> bool {
+    !process.is_nil()
+        && process != action_process_id()
+        && Uuid::parse_str(id).is_ok()
+        && !metadata.prepared_session_creations.contains(id)
+        && !metadata.session_projects.contains_key(id)
+        && !metadata.session_workspaces.contains_key(id)
+        && !metadata.session_statuses.contains_key(id)
+        && !metadata
+            .archived_sessions
+            .iter()
+            .any(|archived| archived == id)
+        && history.is_ok_and(|paths| paths.is_empty())
+}
+
+fn retryable_project_creation(
+    app: &AppHandle,
+    proposal: &Proposal,
+    process: Uuid,
+    id: &str,
+) -> Result<bool, String> {
+    if !matches!((&proposal.action, &proposal.project),
+        (Action::New { project_id: Some(project_id), .. }, Some(project)) if project_id == &project.id)
+    {
+        return Ok(false);
+    }
+    let state = app.state::<HarnessState>();
+    state.require_session_creation_finished(id)?;
+    if state.session_workspace(id).is_ok()
+        || crate::sessions::persisted_session_exists(id)?
+        || crate::projects::session_project_id(id)?.is_some()
+        || crate::org::project_binding(id)?.is_some()
+    {
+        return Ok(false);
+    }
+    let path = crate::paths::echo_agent_home_dir().join("echoagent-state.json");
+    Ok(unused_project_reservation(
+        process,
+        id,
+        &crate::meta::read_state_from(&path, true)?,
+        echo_agent_runtime::session::persistence::session_history_paths(id, None),
+    ))
 }
 
 #[derive(Serialize)]
@@ -1533,6 +1622,7 @@ fn expired(action: &Proposal) -> bool {
 fn propose(
     scope: &Conversation,
     action: Action,
+    project: Option<project_dispatch::Destination>,
     title: String,
     detail: String,
 ) -> Result<Proposal, String> {
@@ -1542,6 +1632,7 @@ fn propose(
         store.actions.retain(|action| !expired(action));
         if let Some(previous) = store.actions.iter().find(|previous| {
             previous.session_id == session_id
+                && previous.project == project
                 && previous.title == title
                 && previous.detail == detail
                 && previous.audience.as_deref().unwrap_or("local") == scope.audience
@@ -1559,6 +1650,7 @@ fn propose(
             detail,
             created_at: chrono::Utc::now().timestamp(),
             action,
+            project,
             audience: Some(scope.audience.clone()),
             progress: ActionProgress::Pending,
             weixin_presented: false,
@@ -1665,11 +1757,15 @@ pub(crate) async fn resolve_action(
 
     let checkpoint = match &proposal.progress {
         ActionProgress::Ready { dispatch } => Some(dispatch),
-        ActionProgress::Creating { dispatch, .. } => {
-            if !created_task_exists(dispatch)? {
+        ActionProgress::Creating { process, dispatch } => {
+            if created_task_exists(dispatch)? {
+                Some(dispatch)
+            } else if retryable_project_creation(app, &proposal, *process, &dispatch.target)? {
+                action_progress(&proposal, ActionProgress::Approved)?;
+                None
+            } else {
                 return Err("任务创建结果待核验，请先查看桌面任务列表".into());
             }
-            Some(dispatch)
         }
         _ => None,
     };
@@ -1679,6 +1775,30 @@ pub(crate) async fn resolve_action(
             _ => return Err("助理操作的派发记录无效".into()),
         };
         target_task(app, &scope, &checkpoint.target).await?;
+        if let Some(project) = &proposal.project {
+            // Recover a process interruption between native session creation and project binding.
+            let prepared = project.prepare(app, &text).await?;
+            if crate::projects::session_project_id(&checkpoint.target)?.as_deref()
+                != Some(&prepared.local_id)
+            {
+                return Err("任务所属项目已变化，请核对原任务".into());
+            }
+            if app
+                .state::<HarnessState>()
+                .session_workspace(&checkpoint.target)
+                .is_err()
+            {
+                let task = target_task(app, &scope, &checkpoint.target).await?;
+                commands::agent_load_session(
+                    app.clone(),
+                    app.state(),
+                    checkpoint.target.clone(),
+                    task.cwd,
+                )
+                .await?;
+            }
+            prepared.register(app, &checkpoint.target, &text).await?;
+        }
         dispatch(app, &scope, &proposal, checkpoint.clone(), text).await
     } else {
         execute_action(app, &scope, &proposal).await
@@ -1846,29 +1966,20 @@ async fn execute_action(
             text,
             project_id,
         } => {
-            let access = app.state::<crate::shell_fs::FilesystemAccess>();
-            let cwd = access
-                .require_workspace(&cwd)?
-                .to_string_lossy()
-                .into_owned();
-            if is_workspace(Path::new(&cwd)) {
-                return Err("请选择任务工作区".into());
-            }
-            if remote.is_some()
-                && !crate::weixin::assistant_workspaces(&scope.audience)?.contains(&cwd)
-            {
-                return Err("该工作区未授权微信访问".into());
-            }
-            if let Some(project) = &project_id {
-                allowed_project(app, scope, project).await?;
-            }
-            let linked_to_project = project_id.is_some();
+            let prepared = match &proposal.project {
+                Some(project) => Some(project.prepare(app, &text).await?),
+                None if project_id.is_some() => return Err("请重新查询项目后提交任务".into()),
+                None => None,
+            };
+            let project_id = prepared.as_ref().map(|item| item.local_id.clone());
+            let cwd = project_dispatch::workspace(app, &cwd, prepared.as_ref())?;
+            check_catalog_audience(scope)?;
             let prompt = Uuid::now_v7().to_string();
             let id = commands::agent_new_session_with_reservation(
                 app.clone(),
                 state,
                 cwd,
-                None,
+                prepared.as_ref().and_then(|item| item.model.clone()),
                 Some("ask".into()),
                 None,
                 None,
@@ -1907,11 +2018,25 @@ async fn execute_action(
                     return Err(error);
                 }
             };
-            let _ = app.emit("assistant://task-updated", json!({"sessionId":id}));
-            if linked_to_project {
-                let _ = app.emit("projects://assistant-updated", ());
-            }
             let checkpoint = DispatchCheckpoint { target: id, prompt };
+            if let Some(project) = &prepared {
+                if let Err(error) = project.register(app, &checkpoint.target, &text).await {
+                    // A retry must finish binding this same session before sending any text.
+                    action_progress(
+                        proposal,
+                        ActionProgress::Creating {
+                            process: Uuid::nil(),
+                            dispatch: checkpoint,
+                        },
+                    )?;
+                    return Err(error);
+                }
+            }
+            let _ = app.emit(
+                "assistant://task-updated",
+                json!({"sessionId":checkpoint.target}),
+            );
+
             action_progress(
                 proposal,
                 ActionProgress::Ready {
@@ -2058,7 +2183,7 @@ async fn execute_action(
             Ok("已取消关注".into())
         }
         Action::WatchFile { target, path } => {
-            let task = target_task(app, scope, &target).await?;
+            let task = file_watch_task(app, scope, &target).await?;
             let (digest, text_excerpt) = file_watch_version(app, &task, &path)?;
             update(|store| {
                 if store.file_watches.iter().any(|watch| {
@@ -2161,13 +2286,13 @@ async fn execute_action(
         }
         Action::LinkProject { target, project_id } => {
             let task = target_task(app, scope, &target).await?;
-            let project = allowed_project(app, scope, &project_id).await?;
+            let project = allowed_project(scope, &project_id)?;
             crate::projects::attach_independent_session(&project_id, &task)?;
             let _ = app.emit("projects://assistant-updated", ());
             Ok(format!("任务已移入《{project}》"))
         }
         Action::Restore { target } => {
-            archived_task(app, scope, &target).await?;
+            checked_task(app, scope, &target, true).await?;
             let archived =
                 commands::agent_set_session_archived(app.clone(), target.clone(), false).await?;
             let _ = app.emit(
@@ -2264,7 +2389,7 @@ async fn dispatch(
         .then(|| crate::weixin::assistant_authorization(&scope.audience))
         .transpose()?;
     if let Some(auth) = &auth {
-        auth.check_session(app, target)?;
+        auth.check_task(app, target)?;
     }
     action_progress(
         proposal,
@@ -2320,6 +2445,18 @@ async fn dispatch(
             mark_dispatch_uncertain(&checkpoint.prompt);
         });
     }
+    if let Some(project) = &proposal.project {
+        let label = project.label();
+        let follow_up = if auth.is_some() {
+            "完成后会在微信回复，你可以继续和 Echo 对话。"
+        } else {
+            "可在项目中查看进展。"
+        };
+        return Ok(format!(
+            "已向{label}提交任务 #{}。{follow_up}",
+            crate::weixin::short_id(&target)
+        ));
+    }
     Ok(format!(
         "已受理任务 #{target} 的提交请求，请在原任务查看执行结果"
     ))
@@ -2346,7 +2483,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         schema(
             "assistant_tasks",
-            "Search authorized tasks by title or conversation content, inspect a task, or list tasks by status. Use status 'working' for currently running tasks and 'waiting' for pending interactions. Use real session IDs from here for actions.",
+            "Use projects=true to list current projects, including empty projects, their IDs, scope and canDispatch. Query again in the current turn before starting work in a named project. Otherwise search tasks by title or content, inspect a task, or filter by status (working or waiting). Use real session IDs for task operations.",
             json!({
                 "query": {"type":"string"}, "target": {"type":"string"}, "status": {"type":"string"},
                 "workspaces": {"type":"boolean"}, "watches": {"type":"boolean"}, "schedules":{"type":"boolean"}, "archived":{"type":"boolean"}, "memories":{"type":"boolean"}, "projects":{"type":"boolean"}
@@ -2355,7 +2492,7 @@ pub(crate) fn tools() -> Vec<Value> {
         ),
         schema(
             "assistant_task_action",
-            "Perform a user-requested task operation using the session permission mode. Report only the actual tool receipt; do not ask for a second confirmation.",
+            "Perform the requested task operation. For a new task in a project use kind=new, the exact projectId from assistant_tasks(projects=true) and the complete task text. Omit cwd to use the project's own workspace. This starts private work even in team projects. Never publish or assign to members. Clarify ambiguous names. Do not substitute an independent task. Report the actual tool receipt.",
             json!({
                 "kind":{"enum":["new","continue","stop","pause","rename","archive","pin","watch","unwatch","watchFile","unwatchFile","schedule","unschedule","restore","linkProject","remember","forget"]},
                 "target":{"type":"string"}, "cwd":{"type":"string"}, "text":{"type":"string"}, "title":{"type":"string"},
@@ -2444,8 +2581,15 @@ pub(crate) async fn call_tool(
                 target_task(app, &scope, target).await?;
                 *prompt_id = Some(live_prompt(target).ok_or("当前任务没有可确认的活动回合")?);
             }
-            let (title, detail) = action_details(app, &scope, &action).await?;
-            let proposal = propose(&scope, action, title, detail)?;
+            let project = match &action {
+                Action::New {
+                    project_id: Some(id),
+                    ..
+                } => Some(project_dispatch::selected(session_id, id)?),
+                _ => None,
+            };
+            let (title, detail) = action_details(app, &scope, &action, project.as_ref()).await?;
+            let proposal = propose(&scope, action, project, title, detail)?;
             // Runtime already gates use_tool/MCPTool through the ordinary
             // session permission policy before reaching this service. Keep the
             // durable checkpoint/deduplication, without a second UI approval.
@@ -2477,34 +2621,24 @@ async fn action_details(
     app: &AppHandle,
     scope: &Conversation,
     action: &Action,
+    project: Option<&project_dispatch::Destination>,
 ) -> Result<(String, String), String> {
     let (verb, target, detail) = match action {
-        Action::New {
-            cwd,
-            text,
-            project_id,
-        } => {
+        Action::New { cwd, text, .. } => {
             if text.trim().is_empty() || text.len() > 32_000 || cwd.len() > 4096 {
                 return Err("任务内容或工作区无效".into());
             }
-            let resolved = app
-                .state::<crate::shell_fs::FilesystemAccess>()
-                .require_workspace(cwd)?;
-            let cwd = resolved.to_string_lossy();
-            if is_workspace(&resolved)
-                || (scope.audience != "local"
-                    && !crate::weixin::assistant_workspaces(&scope.audience)?
-                        .iter()
-                        .any(|path| path == &cwd))
-            {
-                return Err("请选择此对话可访问的任务工作区".into());
-            }
-            let project = if let Some(id) = project_id {
-                format!("《{}》\n", allowed_project(app, scope, id).await?)
+            let location = if cwd.is_empty() && project.is_some() {
+                "使用项目默认工作区".into()
             } else {
-                String::new()
+                task_workspace(&app.state::<FilesystemAccess>(), cwd)?
+                    .to_string_lossy()
+                    .into_owned()
             };
-            return Ok(("新建任务".into(), format!("{project}{cwd}\n{text}")));
+            let label = project
+                .map(|p| format!("{}\n", p.label()))
+                .unwrap_or_default();
+            return Ok(("新建任务".into(), format!("{label}{location}\n{text}")));
         }
         Action::Continue { target, text } => ("继续任务", target, text.clone()),
         Action::Stop { target, .. } => ("停止任务", target, String::new()),
@@ -2535,7 +2669,7 @@ async fn action_details(
         }
         Action::Unwatch { target } => return Ok(("取消关注".into(), format!("任务编号 {target}"))),
         Action::WatchFile { target, path } => {
-            let task = target_task(app, scope, target).await?;
+            let task = file_watch_task(app, scope, target).await?;
             file_watch_path(app, &task, path)?;
             return Ok((
                 "关注文件变化".into(),
@@ -2569,7 +2703,7 @@ async fn action_details(
         }
         Action::LinkProject { target, project_id } => {
             let task = target_task(app, scope, target).await?;
-            let project = allowed_project(app, scope, project_id).await?;
+            let project = allowed_project(scope, project_id)?;
             return Ok((
                 "移入项目".into(),
                 format!(
@@ -2579,7 +2713,7 @@ async fn action_details(
             ));
         }
         Action::Restore { target } => {
-            let task = archived_task(app, scope, target).await?;
+            let task = checked_task(app, scope, target, true).await?;
             return Ok((
                 "恢复归档任务".into(),
                 format!("《{}》\n任务编号 {}", task.title, task.session_id),
@@ -2628,6 +2762,10 @@ enum ReadQueryKind {
 }
 
 impl ReadQuery {
+    pub(crate) fn is_project(&self) -> bool {
+        matches!(self.0, ReadQueryKind::Projects(_))
+    }
+
     pub(crate) fn parse(message: &str) -> Option<Self> {
         TaskListQuery::parse(message)
             .map(ReadQueryKind::Tasks)
@@ -2779,15 +2917,8 @@ async fn task_context(
     args: &Value,
 ) -> Result<Value, String> {
     if args.get("workspaces").and_then(Value::as_bool) == Some(true) {
-        let roots = if scope.audience == "local" {
-            crate::sessions::list_workspaces()
-                .into_iter()
-                .map(|workspace| workspace.cwd)
-                .collect()
-        } else {
-            crate::weixin::assistant_workspaces(&scope.audience)?
-        };
-        return Ok(json!({"workspaces": roots}));
+        check_catalog_audience(scope)?;
+        return Ok(json!({"workspaces": task_workspaces(app)}));
     }
     if args.get("watches").and_then(Value::as_bool) == Some(true) {
         let catalogue = catalog_tasks(app, false).await?;
@@ -2832,8 +2963,20 @@ async fn task_context(
         return Ok(json!({"memories": memory_values()?}));
     }
     if args.get("projects").and_then(Value::as_bool) == Some(true) {
-        let (projects, sources) = project_query::catalog_metadata(app).await?;
+        let session = scope.session_id.as_deref().ok_or("助理会话已失效")?;
+        let prompt = live_prompt(session).ok_or("当前回合已结束")?;
+        let (projects, targets) = project_query::catalog_metadata(app).await?;
+        let sources = targets
+            .iter()
+            .filter_map(|item| item.team.clone())
+            .collect();
         track_catalog_sources(app, scope, sources)?;
+        let mut running = RUNNING.get_or_init(Default::default).lock().unwrap();
+        let live = running
+            .get_mut(session)
+            .filter(|live| live.active.as_ref() == Some(&prompt))
+            .ok_or("当前回合已变化")?;
+        live.projects = targets;
         return Ok(projects);
     }
     let tasks = catalog_tasks(app, args["archived"] == true).await?;
@@ -3369,6 +3512,7 @@ struct LivePrompts {
     posted: std::collections::HashMap<String, Uuid>,
     file_creations: std::collections::HashMap<String, Vec<&'static str>>,
     weixin_audience: Option<String>,
+    projects: Vec<project_dispatch::Destination>,
     active: Option<String>,
     last_terminal: Option<&'static str>,
 }
@@ -3378,6 +3522,7 @@ impl LivePrompts {
         if self.posted.get(prompt) != Some(&token) {
             return false;
         }
+        self.projects.clear();
         self.active = Some(prompt.into());
         self.last_terminal = None;
         true
@@ -3387,6 +3532,7 @@ impl LivePrompts {
         self.posted.remove(prompt)?;
         self.file_creations.remove(prompt);
         if self.active.as_deref() == Some(prompt) {
+            self.projects.clear();
             self.active = None;
             self.last_terminal = Some(status);
         }
@@ -3878,6 +4024,19 @@ fn next_notices() -> Result<std::vec::IntoIter<Notice>, String> {
         return Ok(notice_batch(&mut snapshot));
     }
     update(|store| Ok(notice_batch(store)))
+}
+
+async fn file_watch_task(
+    app: &AppHandle,
+    scope: &Conversation,
+    target: &str,
+) -> Result<SessionSummary, String> {
+    let task = target_task(app, scope, target).await?;
+    // Watching an arbitrary path keeps reading the file after the turn ends.
+    if scope.audience != "local" {
+        crate::weixin::assistant_authorization(&scope.audience)?.check_session(app, target)?;
+    }
+    Ok(task)
 }
 
 fn file_watch_path(
@@ -4481,55 +4640,18 @@ fn memory_values() -> Result<std::collections::BTreeMap<String, String>, String>
         .collect())
 }
 
-async fn archived_tasks(app: &AppHandle, audience: &str) -> Result<Vec<SessionSummary>, String> {
-    let tasks = if audience == "local" {
-        let access = app.state::<crate::shell_fs::FilesystemAccess>();
-        crate::sessions::list_all_sessions(true)?
-            .into_iter()
-            .filter(|task| {
-                task.archived == Some(true)
-                    && !task.hidden
-                    && !is_workspace(Path::new(&task.cwd))
-                    && access.require_workspace(&task.cwd).is_ok()
-            })
-            .collect()
-    } else {
-        crate::weixin::assistant_archived_sessions(app, audience)?
-    };
-    authorized_project_tasks(app, tasks).await
-}
-
-async fn archived_task(
-    app: &AppHandle,
-    scope: &Conversation,
-    target: &str,
-) -> Result<SessionSummary, String> {
-    archived_tasks(app, &scope.audience)
-        .await?
-        .into_iter()
-        .find(|task| task.session_id == target)
-        .ok_or_else(|| "没有找到该归档任务，或任务不在授权范围内".into())
-}
-
-async fn allowed_project(
-    app: &AppHandle,
-    scope: &Conversation,
-    id: &str,
-) -> Result<String, String> {
-    if scope.audience != "local"
-        && !list_tasks(app, &scope.audience)
-            .await?
-            .iter()
-            .any(|task| task.project_id.as_deref() == Some(id))
-    {
-        return Err("没有可通过当前微信访问的目标项目任务".into());
-    }
+fn allowed_project(scope: &Conversation, id: &str) -> Result<String, String> {
+    check_catalog_audience(scope)?;
     let project = crate::projects::load_local_project(id)?.ok_or("目标项目不存在")?;
-    Ok(project
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("项目")
-        .to_owned())
+    local_project_target(&project).map(str::to_owned)
+}
+
+fn local_project_target(project: &Value) -> Result<&str, String> {
+    // Creating or attaching a local session does not establish an organization binding.
+    if !project["originShared"].is_null() {
+        return Err("请选择本地项目，团队项目请从项目页面创建任务".into());
+    }
+    Ok(project["name"].as_str().unwrap_or("项目"))
 }
 
 pub(crate) async fn check_conversation_access(
@@ -4661,6 +4783,41 @@ fn remember_project_source(session: &str, source: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn retry_only_unused_project_reservations_from_a_previous_process() {
+        let id = Uuid::now_v7().to_string();
+        let previous = Uuid::now_v7();
+        let mut state = crate::meta::EchoAgentState::default();
+        let unused = |process, metadata: &crate::meta::EchoAgentState| {
+            unused_project_reservation(process, &id, metadata, Ok(vec![]))
+        };
+        assert!(unused(previous, &state));
+        assert!(!unused(action_process_id(), &state));
+        assert!(!unused(Uuid::nil(), &state));
+        assert!(!unused_project_reservation(
+            previous,
+            &id,
+            &state,
+            Ok(vec![PathBuf::from("partial")])
+        ));
+        assert!(!unused_project_reservation(
+            previous,
+            &id,
+            &state,
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        ));
+        state.prepared_session_creations.insert(id.clone());
+        assert!(!unused(previous, &state));
+        state.prepared_session_creations.clear();
+        state.session_projects.insert(id.clone(), "project".into());
+        assert!(!unused(previous, &state));
+        state.session_projects.clear();
+        state
+            .session_workspaces
+            .insert(id.clone(), "/workspace".into());
+        assert!(!unused(previous, &state));
+    }
+
+    #[test]
     fn explicit_creation_is_scoped_to_the_formats_in_the_active_request() {
         use super::{requested_creation_formats, LivePrompts};
         use uuid::Uuid;
@@ -4771,6 +4928,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn task_actions_require_the_requested_archive_state_and_a_visible_task() {
+        let mut task: SessionSummary = serde_json::from_value(json!({
+            "sessionId":"task", "title":"任务", "cwd":"/work", "permissionMode":"ask"
+        }))
+        .unwrap();
+        assert!(matches_task_state(&task, false));
+        assert!(!matches_task_state(&task, true));
+        task.archived = Some(true);
+        assert!(!matches_task_state(&task, false));
+        assert!(matches_task_state(&task, true));
+        task.hidden = true;
+        assert!(!matches_task_state(&task, true));
+        task.archived = Some(false);
+        assert!(!matches_task_state(&task, false));
+        task.hidden = false;
+        task.assistant_conversation = true;
+        assert!(!matches_task_state(&task, false));
+    }
+
+    #[test]
+    fn task_workspace_supports_granted_directories_without_a_session() {
+        let access = FilesystemAccess::default();
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().to_string_lossy();
+        assert!(task_workspace(&access, &cwd).is_err());
+        let granted = access.authorize_workspace(&cwd).unwrap();
+        assert_eq!(task_workspace(&access, &cwd).unwrap(), granted);
+    }
+
+    #[test]
+    fn empty_local_projects_accept_a_first_task_but_team_mirrors_are_not_local_targets() {
+        let empty = json!({"id":"empty", "name":"新项目", "tasks":[], "conversations":[]});
+        assert_eq!(local_project_target(&empty).unwrap(), "新项目");
+        let mirror = json!({
+            "id":"mirror", "name":"旧团队项目",
+            "originShared":{"account":"other", "projectId":"remote"}
+        });
+        assert!(local_project_target(&mirror).is_err());
+    }
 
     #[test]
     fn verified_binding_adopts_account_state_once_and_keeps_unrelated_records_separate() {
@@ -4970,6 +5168,7 @@ mod tests {
 
         recover_pending_workspace(&entry, &access).unwrap();
         assert_eq!(access.require_workspace(&entry.cwd).unwrap(), cwd);
+        assert!(task_workspace(&access, &entry.cwd).is_err());
         let existing_file = cwd.join("keep.txt");
         std::fs::write(&existing_file, "keep").unwrap();
         recover_pending_workspace(&entry, &access).unwrap();

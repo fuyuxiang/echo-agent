@@ -22,7 +22,7 @@ const titles = {
   bind: "绑定微信",
   rebind: "重新绑定微信",
   activation: "微信已绑定",
-  permissions: "管理微信授权",
+  permissions: "微信设置",
 };
 export type AssistantWeixinMode = keyof typeof titles;
 
@@ -45,7 +45,7 @@ export function AssistantWeixinDialog({ mode, onClose, onConnected }: {
           <div className="assistant-weixin-activation">
             <MessageCircle size={28} aria-hidden="true" />
             <strong>在微信给 ClawBot 发一条消息</strong>
-            <p>发送“你好”即可。收到消息后，Echo 会自动更新连接状态。</p>
+            <p>试试问「我现在有哪些项目？」收到消息后，Echo 会自动更新连接状态。</p>
           </div>
           <div className="assistant-weixin-wait">
             <span role="status"><i className="assistant-weixin-dot" />等待首条微信消息</span>

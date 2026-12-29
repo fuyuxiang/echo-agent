@@ -3041,6 +3041,63 @@ pub(crate) async fn authorize_project_binding(
     authorize_project_binding_inner(&state.inner, binding).await
 }
 
+// Echo's private sessions only read project facts. Never attach a team work item.
+async fn assistant_project_context(
+    inner: &Arc<OrgInner>,
+    expected: &ProjectSessionBinding,
+    generation: Option<u64>,
+) -> Result<AccountContext, String> {
+    if expected.task_id.is_some() {
+        return Err("助手的私人会话不能绑定团队工作项".into());
+    }
+    let context = match generation {
+        Some(generation) => project_operation_context(inner, generation).await?,
+        None => active_account_context(inner).await?,
+    };
+    if context.account_id != expected.account_id {
+        return Err("该项目属于其他组织账号，请切回原账号".into());
+    }
+    let reader = AssistantProjectReader {
+        inner: inner.clone(),
+        context,
+    };
+    let project = reader.snapshot(&expected.project_id).await?;
+    require_project_execution_role(&project)?;
+    if !project["scopeId"].is_string() {
+        return Err("项目知识范围缺失".into());
+    }
+    Ok(reader.context)
+}
+
+pub(crate) async fn authorize_assistant_project(
+    app: &AppHandle,
+    expected: &ProjectSessionBinding,
+) -> Result<u64, String> {
+    let state = app.state::<OrgState>();
+    Ok(assistant_project_context(&state.inner, expected, None)
+        .await?
+        .generation)
+}
+
+pub(crate) async fn bind_assistant_project(
+    app: &AppHandle,
+    session_id: &str,
+    expected: &ProjectSessionBinding,
+    generation: u64,
+) -> Result<(), String> {
+    let state = app.state::<OrgState>();
+    let inner = &state.inner;
+    let context = assistant_project_context(inner, expected, Some(generation)).await?;
+    let session = inner.session.lock().await;
+    require_account_context_locked(inner, &session, &context)?;
+    app.state::<crate::harness::state::HarnessState>()
+        .session_workspace(session_id)?;
+    if project_binding(session_id)?.is_some_and(|old| old != *expected) {
+        return Err("已有项目会话不能重新绑定其他项目或工作项".into());
+    }
+    save_project_binding(session_id, expected)
+}
+
 pub(crate) async fn backup_account(state: &OrgState) -> Option<String> {
     active_account_context(&state.inner)
         .await
@@ -8749,6 +8806,54 @@ mod tests {
             send_project_run(&inner, &pending).await.unwrap_err(),
             PROJECT_DELETED_MESSAGE
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn echo_private_project_rechecks_membership_without_accepting_work_items() {
+        use axum::{routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let inner = test_org_inner(&format!("http://{}", listener.local_addr().unwrap()));
+        let context = active_account_context(&inner).await.unwrap();
+        let mut binding = project_run_fixture(context.account_id.clone());
+        let id = binding.project_id.clone();
+        let reads = Arc::new(AtomicU64::new(0));
+        let count = reads.clone();
+        let router = Router::new().route(
+            &format!("/api/v1/projects/{id}"),
+            get(move || {
+                let role = match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => "collaborator",
+                    _ => "viewer",
+                };
+                let data = json!({"id":id,"scopeId":"scope","role":role,"tasks":[]});
+                async move { Json(json!({"code":0,"data":data})) }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        assert!(assistant_project_context(&inner, &binding, None)
+            .await
+            .is_err());
+        binding.task_id = None;
+        binding.account_id = "another account".into();
+        assert!(assistant_project_context(&inner, &binding, None)
+            .await
+            .is_err());
+        binding.account_id = context.account_id.clone();
+        let authorized = assistant_project_context(&inner, &binding, None)
+            .await
+            .unwrap();
+        assert_eq!(authorized, context);
+        let generation = Some(authorized.generation);
+        assert!(assistant_project_context(&inner, &binding, generation)
+            .await
+            .unwrap_err()
+            .contains("只允许查看"));
+        inner.account_generation.fetch_add(1, Ordering::SeqCst);
+        assert!(assistant_project_context(&inner, &binding, generation)
+            .await
+            .is_err());
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
         server.abort();
     }
 

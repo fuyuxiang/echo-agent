@@ -1,6 +1,7 @@
 import { Button as MaiaButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Button, InlineButton } from "./Button";
+import { Button } from "./Button";
+import { Select } from "./Select";
 import { basenameOf } from "@/lib/drop-utils";
 import { Folder, RefreshCw } from "lucide-react";
 import { SettingsDisclosure } from "./SettingsDisclosure";
@@ -12,8 +13,6 @@ import {
   weixinDisconnect, weixinQrCancel, weixinQrPoll, weixinQrStart, weixinRevokeSession, weixinSetWorkspaces, weixinStatus,
   type WeixinStatus,
 } from "@/lib/weixin-client";
-
-interface Workspace { cwd: string; sessionCount?: number }
 
 const STATUS: Record<string, string> = {
   wait: "等待扫码…", scaned: "已扫码，请在微信确认", confirmed: "绑定成功",
@@ -31,7 +30,7 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected, onClos
   const permissionsOnly = initialMode === "permissions";
   const [replacing, setReplacing] = useState(initialMode === "rebind");
   const [status, setStatus] = useState<WeixinStatus | null>(null);
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [workspaces, setWorkspaces] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [defaultWorkspace, setDefaultWorkspace] = useState("");
   const [statusError, setStatusError] = useState("");
@@ -63,7 +62,7 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected, onClos
       setStatusError("");
     }).catch((cause) => { if (active && current === generation.current) setStatusError(String(cause)); });
     if (!pairingOnly) {
-      void invoke<Workspace[]>("agent_list_workspaces")
+      void invoke<string[]>("weixin_task_workspaces")
         .then((spaces) => { if (active) { setWorkspaces(spaces); setWorkspacesError(""); setWorkspacesLoading(false); } })
         .catch((cause) => { if (active) { setWorkspacesError(String(cause)); setWorkspacesLoading(false); } });
     }
@@ -106,15 +105,13 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected, onClos
 
   const refreshWorkspaces = () => {
     setWorkspacesLoading(true);
-    void invoke<Workspace[]>("agent_list_workspaces")
+    void invoke<string[]>("weixin_task_workspaces")
       .then((spaces) => { setWorkspaces(spaces); setWorkspacesError(""); setWorkspacesLoading(false); })
       .catch((cause) => { setWorkspacesError(String(cause)); setWorkspacesLoading(false); });
   };
 
   const toggleWorkspace = (cwd: string, checked: boolean) => {
-    const next = checked ? [...selected, cwd] : selected.filter((item) => item !== cwd);
-    setSelected(next);
-    if (!next.includes(defaultWorkspace)) setDefaultWorkspace(next[0] ?? "");
+    setSelected(checked ? [...selected, cwd] : selected.filter((item) => item !== cwd));
   };
 
   useEffect(() => {
@@ -219,7 +216,7 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected, onClos
     const current = ++generation.current;
     setBusy(true); setError("");
     try {
-      const next = await weixinSetWorkspaces(selected, defaultWorkspace || undefined);
+      const next = await weixinSetWorkspaces(selected, defaultWorkspace);
       if (current !== generation.current) return;
       setStatus(next);
       setSelected(next.allowedWorkspaces);
@@ -251,7 +248,7 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected, onClos
     if (!permissionsOnly) return void revokeSession(session.sessionId);
     requestConfirmation({
       title: "撤销交接？",
-      description: `将立即撤销「${session.title}」的单独交接授权。${status?.allowedWorkspaces.includes(session.cwd) ? "所属工作区已授权，微信仍可通过工作区访问此任务。" : ""}`,
+      description: `撤销后，微信将不再通过交接接收「${session.title}」的完成通知，仍可查看和操作该任务。`,
       confirmLabel: "撤销交接",
       danger: true,
       action: () => revokeSession(session.sessionId),
@@ -296,10 +293,11 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected, onClos
 
     {error && <div className="panel-inline-error" role="alert">{error}<MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => setError("")}>关闭</MaiaButton></div>}
     {!status && <div className={pairingOnly || permissionsOnly ? undefined : "weixin-channel__card"} role="status">{statusError ? <>绑定状态读取失败：{statusError}<div className="weixin-channel__recovery"><MaiaButton variant="secondary" type="button" className="settings-btn" onClick={refreshStatus}>重试</MaiaButton>{!pairingOnly && !permissionsOnly && <MaiaButton variant="destructive" type="button" className="settings-btn settings-btn--danger weixin-channel__secondary" onClick={disconnect}>清除本机绑定</MaiaButton>}</div></> : "正在读取绑定状态…"}</div>}
-    {permissionsOnly && status && !status.connected && <p role="alert">请先绑定微信，再管理授权。</p>}
+    {permissionsOnly && status && !status.connected && <p role="alert">请先绑定微信，再修改设置。</p>}
     {!permissionsOnly && status && needsPairing && <section className={pairingOnly ? "weixin-channel__pairing" : "weixin-channel__card"}>
       {!pairingOnly && <h3>{replacing ? "重新绑定微信" : "绑定微信"}</h3>}
       <p>使用微信扫一扫，在手机上确认绑定。</p>
+      <p>绑定后，微信与桌面 Echo 共用当前账号的项目和任务权限，无需逐个授权。</p>
       {qrImage && <img className="weixin-channel__qr" src={qrImage} alt="微信绑定二维码" />}
       {qrUrl && <p aria-live="polite" className={pairingOnly && qrStatus === "wait" ? "sr-only" : undefined}>{STATUS[qrStatus] ?? qrStatus}</p>}
       {qrStatus === "need_verifycode" && <div className="weixin-channel__code"><Input className="form-control" aria-label="微信配对码" inputMode="numeric" value={verifyCode} onChange={(event) => setVerifyCode(event.target.value)} placeholder="微信显示的配对码" disabled={checkingCode} /><MaiaButton variant="default" type="button" className="settings-btn settings-btn--primary" onClick={submitCode} disabled={checkingCode}>{checkingCode ? "正在验证…" : "提交配对码"}</MaiaButton></div>}
@@ -320,39 +318,42 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected, onClos
         <MaiaButton variant="secondary" type="button" className="settings-btn" onClick={() => setReplacing(true)}>重新绑定</MaiaButton>
         {initialMode === "disconnect" && <MaiaButton variant="destructive" type="button" className="settings-btn settings-btn--danger" onClick={disconnect}>解除绑定</MaiaButton>}
       </section>}
-      <section className="weixin-channel__card"><h3>授权工作区</h3>
-        <p>微信可以访问所选工作区内的任务，新任务在默认工作区创建。</p>
+      <section className="weixin-channel__card">
+        <p>微信中的项目、任务和任务成果沿用桌面 Echo 当前账号的权限，无需逐个授权。可以直接说「给《春季上新》项目发个任务，整理上线清单」。</p>
+        <label className="weixin-channel__destination">
+          新任务默认工作区
+          <Select aria-label="新任务默认工作区" value={defaultWorkspace} disabled={busy || workspacesLoading || !!workspacesError}
+            onChange={event => setDefaultWorkspace(event.target.value)}>
+            <option value="">每次自动创建独立任务目录</option>
+            {defaultWorkspace && !workspaces.includes(defaultWorkspace) &&
+              <option value={defaultWorkspace} disabled>{defaultWorkspace}（当前不可用）</option>}
+            {workspaces.map(cwd => <option key={cwd} value={cwd}>{cwd}</option>)}
+          </Select>
+        </label>
         {workspacesLoading && <p role="status">正在读取工作区…</p>}
         {workspacesError && <p role="alert">工作区列表读取失败：{workspacesError} <MaiaButton variant="secondary" type="button" className="settings-btn weixin-channel__secondary" onClick={refreshWorkspaces}>重试</MaiaButton></p>}
-        {!workspacesLoading && !workspacesError && workspaces.length === 0 && <p>暂无已有工作区。先在桌面创建任务。</p>}
-        {!workspacesLoading && !workspacesError && selected.filter((cwd) => !workspaces.some((space) => space.cwd === cwd)).map((cwd) => <div className="weixin-channel__workspace" key={cwd}>
-          <label className="weixin-channel__workspace-access"><input type="checkbox" checked disabled={busy} onChange={() => toggleWorkspace(cwd, false)} /><span data-tip-overflow={cwd}>{cwd}</span></label>
-          <small>当前列表中不可用，可取消授权</small>
-        </div>)}
-        {!workspacesLoading && !workspacesError && workspaces.map((space) => <div className="weixin-channel__workspace" key={space.cwd}>
-          <label className="weixin-channel__workspace-access" title={space.cwd}>
-            <input type="checkbox" aria-label={space.cwd} disabled={busy} checked={selected.includes(space.cwd)} onChange={(event) => toggleWorkspace(space.cwd, event.target.checked)} />
-            {permissionsOnly && <Folder size={16} aria-hidden="true" />}
-            <span data-tip-overflow={space.cwd}>{permissionsOnly ? basenameOf(space.cwd) || space.cwd : space.cwd}</span>
-          </label>
-          {permissionsOnly ? defaultWorkspace === space.cwd ? <small>默认工作区</small> :
-            <InlineButton type="button" disabled={busy} aria-label={`设为默认工作区 ${space.cwd}`} onClick={() => {
-              if (!selected.includes(space.cwd)) toggleWorkspace(space.cwd, true);
-              setDefaultWorkspace(space.cwd);
-            }}>设为默认</InlineButton>
-          : <>
-            <small>{selected.includes(space.cwd) && `微信编号 ${selected.indexOf(space.cwd) + 1} · `}{space.sessionCount ?? 0} 个任务</small>
-            <label className="weixin-channel__workspace-default"><input type="radio" name="weixin-default-workspace" checked={defaultWorkspace === space.cwd && selected.includes(space.cwd)} disabled={!selected.includes(space.cwd)} onChange={() => setDefaultWorkspace(space.cwd)} aria-label={`设为默认工作区 ${space.cwd}`} />默认</label>
-          </>}
-        </div>)}
-        {!permissionsOnly && <MaiaButton variant="default" type="button" className="settings-btn settings-btn--primary" onClick={() => void saveWorkspaces()} disabled={saveDisabled}>保存访问范围</MaiaButton>}
       </section>
+      {!workspacesLoading && !workspacesError && <section className="weixin-channel__card"><h3>普通文件和后台通知（可选）</h3>
+        <p>勾选后，可用「/文件 相对路径」取回普通文件、持续关注文件变化，并接收后台任务的审批和提问通知。</p>
+        {workspaces.length === 0 && selected.length === 0 && <p>暂无可选工作区。</p>}
+        {selected.filter(cwd => !workspaces.includes(cwd)).map(cwd => <div className="weixin-channel__workspace" key={cwd}>
+          <label className="weixin-channel__workspace-access"><input type="checkbox" checked disabled={busy} onChange={() => toggleWorkspace(cwd, false)} /><span data-tip-overflow={cwd}>{cwd}</span></label>
+          <small>当前目录不可用，可取消勾选</small>
+        </div>)}
+        {workspaces.map(cwd => <div className="weixin-channel__workspace" key={cwd}>
+          <label className="weixin-channel__workspace-access" title={cwd}>
+            <input type="checkbox" aria-label={cwd} disabled={busy} checked={selected.includes(cwd)} onChange={(event) => toggleWorkspace(cwd, event.target.checked)} />
+            {permissionsOnly && <Folder size={16} aria-hidden="true" />}
+            <span data-tip-overflow={cwd}>{permissionsOnly ? basenameOf(cwd) || cwd : cwd}</span>
+          </label>
+        </div>)}
+        {!permissionsOnly && <MaiaButton variant="default" type="button" className="settings-btn settings-btn--primary" onClick={() => void saveWorkspaces()} disabled={saveDisabled}>保存微信设置</MaiaButton>}
+      </section>}
       {status.sharedSessions.length > 0 && <section className="weixin-channel__card"><h3>单独交接的任务</h3>
-        {!permissionsOnly && <p>撤销交接后，仍可通过已授权的工作区访问该任务。</p>}
+        <p>交接后可取回普通文件、接收任务通知。撤销后仍可操作任务。</p>
         {status.sharedSessions.map((session) => <div className="weixin-channel__shared" key={session.sessionId}>
           <div><strong data-tip-overflow={session.title}>{session.title}</strong>{!permissionsOnly && <>
             <small>#{session.sessionId.slice(-8)}{session.cwd && ` · ${session.cwd}`}</small>
-            {status.allowedWorkspaces.includes(session.cwd) && <small>所属工作区已授权，撤销交接后仍可访问</small>}
           </>}</div>
           <MaiaButton variant={permissionsOnly ? "ghost" : "secondary"} type="button" className={permissionsOnly ? "weixin-channel__revoke" : "settings-btn"} onClick={() => revoke(session)} disabled={busy} aria-label={`撤销 ${session.title} 的单独交接授权`}>撤销交接</MaiaButton>
         </div>)}
@@ -363,8 +364,9 @@ export function WeixinChannelPanel({ initialMode = "manage", onConnected, onClos
         <p className="settings-hint">当前会话编号：{status.activeSession ?? "尚未选择"}</p>
       </SettingsDisclosure>
       <details className="weixin-channel__card weixin-channel__guide"><summary>微信指令与使用说明</summary>
+        <p>问「我现在有哪些项目？」可以查看项目列表。按项目名交办后，结果会回到微信单聊，团队项目也只启动你自己的任务。</p>
         <div className="weixin-channel__commands"><span>任务 / 任务2</span><span>每页 5 条；也支持“任务 2”</span><span>切换 #编号</span><span>进入已有会话</span><span>工作区</span><span>查看新任务可用目录</span><span>新任务：内容</span><span>在默认工作区新建任务</span><span>新任务 2：内容</span><span>在指定工作区新建任务</span><span>状态 / 停止</span><span>查看或停止当前任务</span></div>
-        <p>发送「/文件 相对路径」可取回当前工作区内不超过 20 MB 的文件。</p>
+        <p>勾选工作区后，发送「/文件 相对路径」可取回该工作区内不超过 20 MB 的普通文件。</p>
         <p>发送文字、语音转写、图片或文档可继续当前会话。任务沿用桌面权限，待确认的请求会带编号。</p>
       </details>
       {initialMode !== "disconnect" && <MaiaButton variant="destructive" type="button" className="settings-btn settings-btn--danger weixin-channel__disconnect" onClick={disconnect}>解除绑定</MaiaButton>}

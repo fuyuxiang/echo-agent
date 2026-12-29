@@ -473,6 +473,7 @@ it.each([false, true])("扫码确认时已有首条消息=%s，在原 Echo 会�
   fireEvent.click(await screen.findByRole("button", { name: "连接微信，离开电脑也能接着聊" }));
   const dialog = await screen.findByRole("dialog", { name: "绑定微信" });
   expect(await within(dialog).findByRole("img", { name: "微信绑定二维码" })).toBeVisible();
+  expect(within(dialog).getByText(/绑定后.*桌面 Echo.*项目和任务权限/)).toBeVisible();
   paired = true;
   await act(async () => { confirmPairing({ connected: true, status: "confirmed" }); });
   if (!ready) {
@@ -484,10 +485,10 @@ it.each([false, true])("扫码确认时已有首条消息=%s，在原 Echo 会�
   }
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Echo 欢迎消息" })).getByText("微信已连接")).toBeVisible();
-  expect(screen.queryByText(/授权工作区|连接详情|微信指令与使用说明/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/普通文件和后台通知|连接详情|微信指令与使用说明/)).not.toBeInTheDocument();
   expect(useSessionsStore.getState().currentSessionId).toBe(session.sessionId);
   expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "weixin_status").length).toBeGreaterThan(1);
-  expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "agent_list_workspaces")).toBe(false);
+  expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "agent_list_workspaces" || command === "weixin_task_workspaces")).toBe(false);
 
   fireEvent.click(screen.getByRole("button", { name: "发送微信连接指令" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();

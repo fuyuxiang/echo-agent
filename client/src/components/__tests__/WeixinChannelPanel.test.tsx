@@ -91,7 +91,7 @@ describe("WeixinChannelPanel", () => {
     backend.status.mockReturnValueOnce(pending);
     act(callback);
     fireEvent.click(screen.getByRole("checkbox", { name: /\/repo\/B/ }));
-    const save = screen.getByRole("button", { name: "保存访问范围" });
+    const save = screen.getByRole("button", { name: "保存微信设置" });
     fireEvent.click(save);
     await waitFor(() => expect(backend.setWorkspaces).toHaveBeenCalledOnce());
     await waitFor(() => expect(save).toBeDisabled());
@@ -106,7 +106,7 @@ describe("WeixinChannelPanel", () => {
     backend.disconnect.mockResolvedValue(undefined);
     render(<WeixinChannelPanel />);
     fireEvent.click(await screen.findByRole("checkbox", { name: /\/repo\/B/ }));
-    fireEvent.click(screen.getByRole("button", { name: "保存访问范围" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存微信设置" }));
     fireEvent.click(screen.getByRole("button", { name: "解除绑定" }));
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "解除绑定" }));
@@ -139,7 +139,7 @@ describe("WeixinChannelPanel", () => {
     backend.disconnect.mockRejectedValueOnce(new Error("解绑失败"));
     render(<WeixinChannelPanel />);
     fireEvent.click(await screen.findByRole("checkbox", { name: /\/repo\/B/ }));
-    const save = screen.getByRole("button", { name: "保存访问范围" });
+    const save = screen.getByRole("button", { name: "保存微信设置" });
     fireEvent.click(save);
     fireEvent.click(screen.getByRole("button", { name: "解除绑定" }));
     const dialog = await screen.findByRole("alertdialog");
@@ -152,10 +152,7 @@ describe("WeixinChannelPanel", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    backend.invoke.mockResolvedValue([
-      { cwd: "/repo/A", sessionCount: 2 },
-      { cwd: "/repo/B", sessionCount: 1 },
-    ]);
+    backend.invoke.mockResolvedValue(["/repo/A", "/repo/B"]);
     backend.status.mockResolvedValue(connectedStatus);
     backend.setWorkspaces.mockImplementation(async (workspaces: string[], defaultWorkspace: string) => ({
       ...connectedStatus,
@@ -185,7 +182,8 @@ describe("WeixinChannelPanel", () => {
     expect(screen.getByText(/首次绑定后，请在微信给 ClawBot 发一条消息/)).toBeVisible();
     expect(onConnected).not.toHaveBeenCalled();
     expect(backend.invoke).not.toHaveBeenCalled();
-    expect(screen.queryByRole("heading", { name: "授权工作区" })).toBeNull();
+    expect(screen.getByText(/绑定后.*桌面 Echo.*项目和任务权限.*无需逐个授权/)).toBeVisible();
+    expect(screen.queryByRole("combobox", { name: "新任务默认工作区" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "刷新二维码" }));
     await waitFor(() => expect(onConnected).toHaveBeenCalledOnce());
     expect(backend.qrStart).toHaveBeenCalledTimes(2);
@@ -199,28 +197,53 @@ describe("WeixinChannelPanel", () => {
     expect(onConnected).not.toHaveBeenCalled();
   });
 
-  it("独立授权页只展示授权内容，保存失败保留选择，重试成功才关闭", async () => {
+  it("微信设置说明桌面权限，调整新任务默认位置不额外授权，保存失败保留选择", async () => {
     const onClose = vi.fn();
     backend.setWorkspaces.mockRejectedValueOnce("保存未完成");
     render(<WeixinChannelPanel initialMode="permissions" onClose={onClose} />);
-    expect(await screen.findByRole("heading", { name: "授权工作区" })).toBeVisible();
+    const workspace = await screen.findByRole("combobox", { name: "新任务默认工作区" });
+    expect(workspace).toHaveValue("/repo/A");
+    expect(screen.getByText(/项目、任务和任务成果.*桌面 Echo.*当前账号.*无需逐个授权/)).toBeVisible();
+    expect(screen.getByText(/给《春季上新》项目发个任务，整理上线清单/)).toBeVisible();
+    expect(screen.getByText(/\/文件 相对路径.*审批.*提问/)).toBeVisible();
     expect(screen.queryByText(/已连接|解除绑定|重新绑定|连接详情|微信指令/)).toBeNull();
     const save = screen.getByRole("button", { name: "保存" });
     expect(save).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "设为默认工作区 /repo/B" }));
-    expect(screen.getByRole("checkbox", { name: "/repo/B" })).toBeChecked();
+    fireEvent.change(workspace, { target: { value: "/repo/B" } });
+    expect(screen.getByRole("checkbox", { name: "/repo/B" })).not.toBeChecked();
     fireEvent.click(save);
     expect(await screen.findByText(/保存未完成/)).toBeVisible();
+    expect(workspace).toHaveValue("/repo/B");
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(save);
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(backend.setWorkspaces).toHaveBeenLastCalledWith(["/repo/A", "/repo/B"], "/repo/B");
+    expect(backend.setWorkspaces).toHaveBeenLastCalledWith(["/repo/A"], "/repo/B");
   });
 
-  it("独立授权页撤销交接需要确认，取消编辑不会写入工作区", async () => {
+  it("未指定工作区时不默认勾选，开启额外权限后仍自动创建独立任务目录", async () => {
+    backend.status.mockResolvedValueOnce({ ...connectedStatus, allowedWorkspaces: [], defaultWorkspace: "" });
+    render(<WeixinChannelPanel initialMode="permissions" />);
+    const workspace = await screen.findByRole("combobox", { name: "新任务默认工作区" });
+    expect(workspace).toHaveDisplayValue("每次自动创建独立任务目录");
+    for (const box of screen.getAllByRole("checkbox")) expect(box).not.toBeChecked();
+    fireEvent.click(screen.getByRole("checkbox", { name: "/repo/A" }));
+    expect(workspace).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(backend.setWorkspaces).toHaveBeenCalledWith(["/repo/A"], ""));
+  });
+
+  it("取消勾选工作区后仍保留既有的新任务默认位置", async () => {
+    render(<WeixinChannelPanel initialMode="permissions" />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "/repo/A" }));
+    expect(screen.getByRole("combobox", { name: "新任务默认工作区" })).toHaveValue("/repo/A");
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(backend.setWorkspaces).toHaveBeenCalledWith([], "/repo/A"));
+  });
+
+  it("微信设置撤销交接需要确认，取消编辑不会写入工作区", async () => {
     const onClose = vi.fn();
     backend.status.mockResolvedValueOnce({
-      ...connectedStatus, sharedSessions: [{ sessionId: "session-one", cwd: "/repo/A", title: "单独任务" }],
+      ...connectedStatus, sharedSessions: [{ sessionId: "session-one", cwd: "/repo/B", title: "单独任务" }],
     });
     backend.revokeSession.mockResolvedValueOnce(connectedStatus);
     render(<WeixinChannelPanel initialMode="permissions" onClose={onClose} />);
@@ -228,7 +251,7 @@ describe("WeixinChannelPanel", () => {
     const revoke = screen.getByRole("button", { name: /撤销 单独任务/ });
     fireEvent.click(revoke);
     const dialog = await screen.findByRole("alertdialog");
-    expect(within(dialog).getByText(/仍可.*访问/)).toBeVisible();
+    expect(within(dialog).getByText(/完成通知.*仍可.*操作/)).toBeVisible();
     expect(backend.revokeSession).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "撤销交接" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -241,7 +264,7 @@ describe("WeixinChannelPanel", () => {
     expect(backend.setWorkspaces).not.toHaveBeenCalled();
   });
 
-  it("独立授权页发现绑定已失效时不切换到扫码页", async () => {
+  it("微信设置发现绑定已失效时不切换到扫码页", async () => {
     backend.status.mockResolvedValueOnce({ ...connectedStatus, connected: false, online: false });
     render(<WeixinChannelPanel initialMode="permissions" onClose={vi.fn()} />);
     expect(await screen.findByRole("alert")).toHaveTextContent(/请先绑定微信/);
@@ -253,24 +276,24 @@ describe("WeixinChannelPanel", () => {
   it("在消息通道中加载微信状态并保存工作区授权", async () => {
     render(<WeixinChannelPanel />);
 
-    expect(await screen.findByRole("heading", { name: "授权工作区" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "普通文件和后台通知（可选）" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "已连接" })).toBeInTheDocument();
     expect(backend.status).toHaveBeenCalledOnce();
-    expect(backend.invoke).toHaveBeenCalledWith("agent_list_workspaces");
+    expect(backend.invoke).toHaveBeenCalledWith("weixin_task_workspaces");
     expect(screen.getByRole("checkbox", { name: /\/repo\/A/ })).toBeChecked();
     fireEvent.click(screen.getByRole("checkbox", { name: /\/repo\/B/ }));
-    fireEvent.click(screen.getByRole("button", { name: "保存访问范围" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存微信设置" }));
 
     await waitFor(() => expect(backend.setWorkspaces).toHaveBeenCalledWith(["/repo/A", "/repo/B"], "/repo/A"));
-    expect(screen.getByRole("button", { name: "保存访问范围" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "保存微信设置" })).toBeDisabled();
   });
 
-  it("可单独调整默认工作区，且不改变授权范围", async () => {
+  it("默认工作区可恢复为自动创建，保留额外授权", async () => {
     render(<WeixinChannelPanel />);
-    fireEvent.click(await screen.findByRole("checkbox", { name: /\/repo\/B/ }));
-    fireEvent.click(screen.getByRole("radio", { name: "设为默认工作区 /repo/B" }));
-    fireEvent.click(screen.getByRole("button", { name: "保存访问范围" }));
-    await waitFor(() => expect(backend.setWorkspaces).toHaveBeenCalledWith(["/repo/A", "/repo/B"], "/repo/B"));
+    fireEvent.change(await screen.findByRole("combobox", { name: "新任务默认工作区" }), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存微信设置" }));
+    await waitFor(() => expect(backend.setWorkspaces).toHaveBeenCalledWith(["/repo/A"], ""));
+    expect(screen.getByRole("combobox", { name: "新任务默认工作区" })).toHaveValue("");
   });
 
   it("工作区读取失败时仍展示绑定状态并允许重试", async () => {
@@ -292,8 +315,9 @@ describe("WeixinChannelPanel", () => {
     const stale = await screen.findByRole("checkbox", { name: "/repo/old" });
     expect(stale).toBeChecked();
     fireEvent.click(stale);
-    fireEvent.click(screen.getByRole("button", { name: "保存访问范围" }));
-    await waitFor(() => expect(backend.setWorkspaces).toHaveBeenCalledWith([], undefined));
+    fireEvent.click(screen.getByRole("button", { name: "保存微信设置" }));
+    expect(screen.getByRole("combobox", { name: "新任务默认工作区" })).toHaveValue("/repo/old");
+    await waitFor(() => expect(backend.setWorkspaces).toHaveBeenCalledWith([], "/repo/old"));
   });
 
   it("绑定状态读取失败时可重试而不丢失工作区数据", async () => {

@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import {
   ArrowRight, ChevronDown, ChevronRight, CircleAlert, CircleCheck, MessageCircle,
-  Pencil, QrCode, RefreshCw, ShieldCheck, Unlink, X,
+  Pencil, QrCode, RefreshCw, Settings, Unlink, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AssistantPreferences } from "@/lib/assistant-client";
@@ -75,7 +75,7 @@ function WeixinAction({ phase, session, open, refresh, disconnect, dismiss }: {
         <MessageCircle size={16} />查看激活步骤
       </ActionMenuItem>}
       {phase === "online" && <ActionMenuItem onClick={() => { close(true); open("permissions"); }}>
-        <ShieldCheck size={16} />管理微信授权<ChevronRight size={15} />
+        <Settings size={16} />微信设置<ChevronRight size={15} />
       </ActionMenuItem>}
       <ActionMenuItem onClick={() => { close(true); open("rebind"); }}>
         <QrCode size={16} />重新绑定微信

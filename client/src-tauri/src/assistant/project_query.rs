@@ -19,6 +19,7 @@ use crate::{
 pub(super) struct ProjectQuery {
     target: Option<String>,
     view: ProjectView,
+    page: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,14 +35,16 @@ impl ProjectQuery {
     pub(super) fn parse(message: &str) -> Option<Self> {
         static LIST: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(concat!(
-                r"^(?:请)?(?:帮我)?(?:看一下|看看|查一下|查查|查询一下|查询|列出|告诉我)?",
-                r"(?:现在|当前|目前)?(?:(?:还有|有)?哪些项目|项目列表|项目清单)$"
+                r"^(?:请)?(?:帮我)?(?:看一下|看看|查看|查一下|查查|查询一下|查询|列出|告诉我)?\s*",
+                r"(?:现在|当前|目前)?(?:(?:我(?:现在|当前|目前)?)?(?:还有|有)?哪些项目|",
+                r"(?:我的)?(?:所有|全部)的?项目(?:列表|清单|有哪些)?|",
+                r"(?:我的)?项目(?:(?:列表|清单)(?:\s*(?<page>[1-9][0-9]{0,8}))?|有哪些)|我的项目)$"
             ))
             .expect("valid project list question pattern")
         });
         static DETAIL: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(concat!(
-                r"^(?:请)?(?:(?:帮我)?(?:看一下|看看|查一下|查查|查询一下|查询|列出|告诉我)\s*)?",
+                r"^(?:请)?(?:(?:帮我)?(?:看一下|看看|查看|查一下|查查|查询一下|查询|列出|告诉我)\s*)?",
                 r"(?:(?:所有|全部|各|当前|哪些)?项目|项目《(?<named>[^《》\r\n]{1,120})》|《(?<quoted>[^《》\r\n]{1,120})》(?:项目)?)",
                 r"的?(?:有(?:哪些|什么)?)?(?<view>(?:(?:进度|进展)[、和])?待办(?:事项)?(?:[、和](?:阻塞(?:情况)?))?|进度|进展|阻塞(?:情况)?)",
                 r"(?:怎么样|如何|有哪些|有什么|吗)?$"
@@ -49,7 +52,7 @@ impl ProjectQuery {
         });
         static NAMED: LazyLock<regex::Regex> = LazyLock::new(|| {
             regex::Regex::new(concat!(
-                r"^(?:请)?(?:帮我)?(?:看一下|看看|查一下|查查|查询一下|查询|列出|告诉我)\s*",
+                r"^(?:请)?(?:帮我)?(?:看一下|看看|查看|查一下|查查|查询一下|查询|列出|告诉我)\s*",
                 r"(?<plain>[\p{L}\p{N} _·-]{1,120}?)项目的?(?:有(?:哪些|什么)?)?",
                 r"(?<view>(?:(?:进度|进展)[、和])?待办(?:事项)?(?:[、和](?:阻塞(?:情况)?))?|进度|进展|阻塞(?:情况)?)(?:怎么样|如何|有哪些|有什么|吗)?$"
             )).expect("valid named project question pattern")
@@ -58,10 +61,11 @@ impl ProjectQuery {
             .trim()
             .trim_end_matches(['？', '?', '。', '！', '!'])
             .trim_end();
-        if LIST.is_match(message) {
+        if let Some(list) = LIST.captures(message) {
             return Some(Self {
                 target: None,
                 view: ProjectView::Overview,
+                page: list.name("page").map_or("1", |p| p.as_str()).parse().ok()?,
             });
         }
         let captures = DETAIL
@@ -78,7 +82,11 @@ impl ProjectQuery {
             "阻塞" | "阻塞情况" => ProjectView::Blockers,
             _ => ProjectView::Summary,
         };
-        Some(Self { target, view })
+        Some(Self {
+            target,
+            view,
+            page: 1,
+        })
     }
 
     fn matches(&self, project: &Value) -> bool {
@@ -101,7 +109,7 @@ impl ProjectQuery {
         let (projects, incomplete) = self.catalog(app).await?;
         let (reply, displayed) = self.format(&projects, incomplete);
         if scope.audience != "local" {
-            let team_sources = projects[..displayed]
+            let team_sources = projects[displayed]
                 .iter()
                 .filter_map(|project| project.team_source.clone())
                 .collect();
@@ -118,8 +126,8 @@ impl ProjectQuery {
     }
 
     async fn catalog(&self, app: &AppHandle) -> Result<(Vec<ProjectOverview>, bool), String> {
-        let sessions = list_local_tasks(app, true)?;
-        let sessions: HashMap<_, _> = sessions
+        let local_tasks = list_local_tasks(app, true)?;
+        let sessions: HashMap<_, _> = local_tasks
             .iter()
             .map(|task| (task.session_id.as_str(), task))
             .collect();
@@ -168,12 +176,27 @@ impl ProjectQuery {
                     .filter_map(|project| personal_project(&project, &sessions, None))
                     .collect();
                 incomplete = true;
+            } else {
+                // The server only lists shared work items. Include this account's
+                // private sessions without also counting those work items locally.
+                for task in local_tasks.iter().filter(|task| {
+                    task.project_account.as_deref() == Some(reader.account_id())
+                        && super::matches_task_state(task, false)
+                }) {
+                    if let Ok(Some(binding)) = crate::org::project_binding(&task.session_id) {
+                        include_private_task(&mut projects, &binding, task);
+                    }
+                }
             }
         }
         Ok((projects, incomplete))
     }
 
-    fn format(&self, projects: &[ProjectOverview], incomplete: bool) -> (String, usize) {
+    fn format(
+        &self,
+        projects: &[ProjectOverview],
+        incomplete: bool,
+    ) -> (String, std::ops::Range<usize>) {
         use std::fmt::Write;
 
         let mut reply = String::new();
@@ -182,11 +205,17 @@ impl ProjectQuery {
         }
         if projects.is_empty() {
             reply.push_str("当前没有符合条件、可查看的项目。");
-            return (reply, 0);
+            return (reply, 0..0);
         }
         let _ = write!(reply, "可查看的项目共 {} 个。", projects.len());
+        let header_len = reply.len();
+        let mut page = 1;
+        let mut start = 0;
         for (index, project) in projects.iter().enumerate() {
             let mut section = format!("\n\n**{}**（{}）", label(&project.name), project.scope);
+            if project.team_source.is_some() && !project.writable {
+                section.push_str(" · 只读");
+            }
             let accepted = project.count(WorkState::Accepted);
             let active = project.count(WorkState::Running);
             let remaining = project
@@ -227,33 +256,54 @@ impl ProjectQuery {
                 }
             }
             if reply.len() + section.len() > weixin::MAX_REPLY_BYTES - 128 {
-                let _ = write!(reply, "\n\n本次显示前 {index} 个项目。");
-                return (reply, index);
+                if self.view != ProjectView::Overview {
+                    let _ = write!(reply, "\n\n本次显示前 {index} 个项目。");
+                    return (reply, 0..index);
+                }
+                if page == self.page {
+                    let _ = write!(reply, "\n\n下一页请发送“项目列表 {}”。", page + 1);
+                    return (reply, start..index);
+                }
+                page += 1;
+                start = index;
+                reply.truncate(header_len);
             }
             reply.push_str(&section);
         }
-        (reply, projects.len())
+        if page < self.page {
+            reply.truncate(header_len);
+            let _ = write!(reply, "\n页码超出范围，最后一页请发送“项目列表 {page}”。");
+            return (reply, 0..0);
+        }
+        (reply, start..projects.len())
     }
 }
 
 pub(super) async fn catalog_metadata(
     app: &AppHandle,
-) -> Result<(Value, Vec<ProjectSessionBinding>), String> {
+) -> Result<(Value, Vec<super::project_dispatch::Destination>), String> {
     let query = ProjectQuery {
         target: None,
         view: ProjectView::Overview,
+        page: 1,
     };
     let (projects, incomplete) = query.catalog(app).await?;
-    let sources = projects
+    let targets = projects
         .iter()
-        .filter_map(|project| project.team_source.clone())
-        .collect();
-    let projects: Vec<_> = projects.into_iter().map(|project| {
-        serde_json::json!({"id":project.id, "name":project.name, "scope":project.scope})
-    }).collect();
+        .filter_map(ProjectOverview::destination)
+        .collect::<Vec<_>>();
+    let metadata = targets
+        .iter()
+        .map(|target| {
+            serde_json::json!({
+                "id": target.id, "name": target.name, "canDispatch": target.writable,
+                "scope": if target.team.is_some() { "团队项目" } else { "个人项目" }
+            })
+        })
+        .collect::<Vec<_>>();
     Ok((
-        serde_json::json!({"projects":projects, "incomplete":incomplete}),
-        sources,
+        serde_json::json!({"projects":metadata,"incomplete":incomplete}),
+        targets,
     ))
 }
 
@@ -264,9 +314,22 @@ struct ProjectOverview {
     team_id: Option<String>,
     tasks: Vec<ProjectWorkItem>,
     team_source: Option<ProjectSessionBinding>,
+    writable: bool,
 }
 
 impl ProjectOverview {
+    fn destination(&self) -> Option<super::project_dispatch::Destination> {
+        let id = self.id.clone()?;
+        Some(super::project_dispatch::Destination {
+            id,
+            name: self.name.clone(),
+            team: self.team_source.clone(),
+            // Never silently fall back to a local task when the current
+            // account's published project could not be verified.
+            writable: self.writable && (self.team_id.is_none() || self.team_source.is_some()),
+        })
+    }
+
     fn count(&self, state: WorkState) -> usize {
         self.tasks.iter().filter(|task| task.state == state).count()
     }
@@ -405,6 +468,7 @@ fn personal_project(
         tasks,
         team_id: team_id.map(str::to_owned),
         team_source: None,
+        writable: true,
     })
 }
 
@@ -467,12 +531,31 @@ fn team_project(project: &Value, account_id: &str) -> Option<ProjectOverview> {
         scope: "团队项目",
         tasks,
         team_id: Some(project_id.clone()),
+        writable: matches!(project["role"].as_str(), Some("admin" | "collaborator")),
         team_source: Some(ProjectSessionBinding {
             account_id: account_id.into(),
             project_id,
             task_id: None,
         }),
     })
+}
+
+fn include_private_task(
+    projects: &mut [ProjectOverview],
+    binding: &ProjectSessionBinding,
+    session: &SessionSummary,
+) {
+    if let Some(project) = projects
+        .iter_mut()
+        .find(|project| project.writable && project.team_source.as_ref() == Some(binding))
+    {
+        project.tasks.push(ProjectWorkItem {
+            title: session.title.clone(),
+            state: personal_state(&Value::Null, true, Some(session)),
+            detail: Some("仅自己可见".into()),
+            team_task_id: None,
+        });
+    }
 }
 
 fn merge_team_project(projects: &mut Vec<ProjectOverview>, team: ProjectOverview) {
@@ -493,6 +576,8 @@ fn merge_team_project(projects: &mut Vec<ProjectOverview>, team: ProjectOverview
                 .is_none_or(|id| !shared_tasks.contains(id))
         });
         local.tasks.extend(team.tasks);
+        local.name = team.name;
+        local.writable = team.writable;
         local.team_source = team.team_source;
         local.scope = team.scope;
     } else {
@@ -504,6 +589,75 @@ fn merge_team_project(projects: &mut Vec<ProjectOverview>, team: ProjectOverview
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn project_lists_accept_common_questions_but_not_instructions() {
+        for question in [
+            "查看所有项目",
+            "请帮我列出全部项目。",
+            "我现在有哪些项目？",
+            "我的项目",
+            "看看我的所有项目",
+            "项目有哪些",
+            "我有哪些项目",
+        ] {
+            assert_eq!(
+                ProjectQuery::parse(question),
+                Some(ProjectQuery {
+                    target: None,
+                    view: ProjectView::Overview,
+                    page: 1,
+                }),
+                "{question}"
+            );
+        }
+        let detail = ProjectQuery::parse("查看《新品》项目的进展").unwrap();
+        assert_eq!(detail.target.as_deref(), Some("新品"));
+        assert_eq!(detail.view, ProjectView::Progress);
+        for instruction in [
+            "查看所有项目，然后给《新品》发任务",
+            "列出所有项目的文件",
+            "给《新品》项目发任务：查看所有项目",
+            "为项目生成文档",
+        ] {
+            assert!(ProjectQuery::parse(instruction).is_none(), "{instruction}");
+        }
+    }
+
+    #[test]
+    fn overview_pages_return_only_the_displayed_projects_for_delivery_checks() {
+        let projects: Vec<_> = (0..400)
+            .map(|i| {
+                let id = format!("项目{i}");
+                team_project(&json!({"id": id, "name": id, "tasks": []}), "team").unwrap()
+            })
+            .collect();
+        let mut start = 0;
+        let mut page = 1;
+        while start < projects.len() {
+            let query = ProjectQuery::parse(&format!("项目列表 {page}")).unwrap();
+            let (reply, shown) = query.format(&projects, false);
+            assert!(reply.len() <= weixin::MAX_REPLY_BYTES);
+            assert_eq!(shown.start, start);
+            assert!(!shown.is_empty());
+            for (index, project) in projects.iter().enumerate() {
+                let id = &project.team_source.as_ref().unwrap().project_id;
+                assert_eq!(reply.contains(&format!("**{id}**")), shown.contains(&index));
+            }
+            start = shown.end;
+            page += 1;
+            assert_eq!(
+                reply.contains(&format!("项目列表 {page}")),
+                start < projects.len()
+            );
+        }
+        assert!(page > 2);
+        let beyond = ProjectQuery::parse(&format!("项目列表 {page}")).unwrap();
+        let (reply, shown) = beyond.format(&projects, false);
+        assert!(shown.is_empty());
+        assert!(reply.contains("页码超出范围"));
+        assert!(!reply.contains("**项目"));
+    }
 
     #[test]
     fn original_project_question_lists_visible_projects_with_real_work_status() {
@@ -528,7 +682,7 @@ mod tests {
         )
         .unwrap()];
         assert_eq!(query.format(&projects, false), (
-            "可查看的项目共 1 个。\n\n**月报整理**（个人项目）\n已验收 1/3 项 · 进行中 0 项 · 待办 1 项 · 阻塞或等待处理 1 项".into(), 1,
+            "可查看的项目共 1 个。\n\n**月报整理**（个人项目）\n已验收 1/3 项 · 进行中 0 项 · 待办 1 项 · 阻塞或等待处理 1 项".into(), 0..1,
         ));
         let detail = ProjectQuery::parse("帮我看看《月报整理》项目的进度、待办和阻塞").unwrap();
         assert_eq!(detail.target.as_deref(), Some("月报整理"));
@@ -559,8 +713,8 @@ mod tests {
             None,
         )
         .unwrap();
-        let (reply, count) = query.format(&[project], false);
-        assert_eq!(count, 1);
+        let (reply, shown) = query.format(&[project], false);
+        assert_eq!(shown, 0..1);
         assert!(reply.contains("**123**（个人项目）"));
         assert!(reply.contains("已验收 0/0 项"));
     }
@@ -608,6 +762,56 @@ mod tests {
             .unwrap()
             .format(&[project], false);
         assert!(reply.contains("发布说明（有阻塞） · 等待版本号"));
+    }
+
+    #[test]
+    fn a_published_local_project_uses_the_verified_team_binding_for_private_work() {
+        let local =
+            json!({"id":"proj_1","name":"旧名","cwd":"/test","sharedProjects":{"a":"remote"}});
+        let mut projects = vec![personal_project(&local, &HashMap::new(), Some("a")).unwrap()];
+        assert!(!projects[0].destination().unwrap().writable);
+        let mut snapshot = json!({"id":"remote","name":"周报","tasks":[],"role":"viewer"});
+        merge_team_project(&mut projects, team_project(&snapshot, "a").unwrap());
+        assert!(!projects[0].destination().unwrap().writable);
+        snapshot["role"] = json!("collaborator");
+        merge_team_project(&mut projects, team_project(&snapshot, "a").unwrap());
+        let dest = projects[0].destination().unwrap();
+        assert_eq!(dest.id, "proj_1");
+        assert_eq!(dest.name, "周报");
+        assert!(dest.writable);
+        let team = dest.team.unwrap();
+        assert_eq!(team.account_id, "a");
+        assert_eq!(team.project_id, "remote");
+        assert!(team.task_id.is_none());
+    }
+
+    #[test]
+    fn project_progress_includes_only_my_private_sessions_in_the_verified_project() {
+        let session = serde_json::from_value(json!({
+            "sessionId":"s", "title":"我的清单", "cwd":"/work", "permissionMode":"ask", "status":"working"
+        })).unwrap();
+        let snapshot = json!({"id":"p","name":"上新","tasks":[],"role":"collaborator"});
+        let mut projects = [team_project(&snapshot, "a").unwrap()];
+        let mut binding = projects[0].team_source.clone().unwrap();
+        include_private_task(&mut projects, &binding, &session);
+        binding.task_id = Some("shared".into());
+        include_private_task(&mut projects, &binding, &session);
+        binding.task_id = None;
+        binding.account_id = "b".into();
+        include_private_task(&mut projects, &binding, &session);
+        let query = ProjectQuery::parse("看看《上新》的进展").unwrap();
+        let (reply, _) = query.format(&projects, false);
+        assert!(reply.contains("进行中 1 项"));
+        assert!(!reply.contains("只读"));
+        let mut viewer = [team_project(
+            &json!({"role":"viewer","id":"p","name":"上新","tasks":[]}),
+            "b",
+        )
+        .unwrap()];
+        include_private_task(&mut viewer, &binding, &session);
+        let (reply, _) = query.format(&viewer, false);
+        assert!(reply.contains("团队项目） · 只读"));
+        assert!(reply.contains("进行中 0 项"));
     }
 
     #[test]

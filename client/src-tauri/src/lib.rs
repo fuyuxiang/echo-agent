@@ -1006,6 +1006,7 @@ pub fn run() {
             desktop_tray::desktop_tray_pending_action,
             desktop_tray::desktop_tray_ack_action,
             weixin::weixin_status,
+            weixin::weixin_task_workspaces,
             weixin::weixin_qr_start,
             weixin::weixin_qr_poll,
             weixin::weixin_qr_cancel,

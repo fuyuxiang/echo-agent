@@ -681,11 +681,21 @@ pub(crate) fn add_unlisted_conversations(
                         .is_ok_and(|paths| paths.len() == 1)
                     })
             {
-                additions.push(serde_json::json!({
+                let mut row = json!({
                     "sessionId": session,
                     "title": "未命名会话",
                     "createdAt": created_at,
-                }));
+                });
+                match crate::org::project_binding(session) {
+                    Ok(Some(binding))
+                        if maps_team_project(project, &binding.account_id, &binding.project_id) =>
+                    {
+                        row["originShared"] = team_origin(&binding);
+                    }
+                    Ok(None) if project["originShared"].is_null() => {}
+                    _ => continue,
+                }
+                additions.push(row);
             }
         }
         if !additions.is_empty() {
@@ -844,6 +854,21 @@ fn resolve_execution_memory(project: &Value, selection: &Value, account: Option<
     json!({ "confirmedDecisions": decisions, "changedOrUnavailable": omitted })
 }
 
+fn maps_team_project(project: &Value, account: &str, project_id: &str) -> bool {
+    let origin = &project["originShared"];
+    project["sharedProjects"][account] == project_id
+        && project["deletedSharedProjects"][account] != project_id
+        && (origin.is_null() || (origin["account"] == account && origin["projectId"] == project_id))
+}
+
+fn team_origin(binding: &crate::org::ProjectSessionBinding) -> Value {
+    let mut origin = json!({"account":binding.account_id, "projectId":binding.project_id});
+    if let Some(task_id) = &binding.task_id {
+        origin["taskId"] = json!(task_id);
+    }
+    origin
+}
+
 /// A local project may have been shared to more than one account, or the
 /// shortcut may have been replaced since the session began. Only instructions
 /// from the active mapping belong in this request, never the local catalog.
@@ -852,12 +877,7 @@ fn team_local_instructions<'a>(
     account: &str,
     project_id: &str,
 ) -> Option<&'a str> {
-    let origin = &project["originShared"];
-    if project["sharedProjects"][account] != project_id
-        || project["deletedSharedProjects"][account] == project_id
-        || (!origin.is_null()
-            && (origin["account"] != account || origin["projectId"] != project_id))
-    {
+    if !maps_team_project(project, account, project_id) {
         return None;
     }
     project["instructions"]
@@ -1281,6 +1301,19 @@ pub fn projects_save(
         }
     }
     merge_unseen_assistant_conversations(&previous, &mut projects, detached_session_id.as_deref());
+    // A team shortcut can be created while an older renderer snapshot is
+    // already queued. Only an explicit removal can drop an unseen shortcut.
+    for project in &previous {
+        if project["assistantLinkPendingSync"] == true
+            && !project["originShared"].is_null()
+            && !removals.iter().any(|id| project["id"] == *id)
+            && !projects
+                .iter()
+                .any(|incoming| incoming["id"] == project["id"])
+        {
+            projects.push(project.clone());
+        }
+    }
     let next = project_memberships(&projects);
     let retired: HashSet<String> = project_memberships(&previous)
         .into_iter()
@@ -1300,6 +1333,38 @@ pub fn projects_save(
     Ok(())
 }
 
+// A renderer reading between reservation and registration can have already
+// turned the temporary conversation into a task. Correct both copies.
+fn is_unlisted_row(row: &Value, created: &str) -> bool {
+    row["title"] == "未命名会话" && row["createdAt"] == created
+}
+
+fn replace_unlisted_row(project: &mut Value, registered: &Value) {
+    let created = project["createdAt"].as_str().unwrap_or_default().to_owned();
+    for field in ["conversations", "tasks"] {
+        let Some(rows) = project.get_mut(field).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for row in rows {
+            if row["sessionId"] == registered["sessionId"]
+                && is_unlisted_row(row, &created)
+                && (row["originShared"].is_null()
+                    || row["originShared"] == registered["originShared"])
+                && (field == "conversations" || row["source"] == "conversation")
+            {
+                row["title"] = registered["title"].clone();
+                row["createdAt"] = registered["createdAt"].clone();
+                if !registered["originShared"].is_null() {
+                    row["originShared"] = registered["originShared"].clone();
+                }
+                if field == "conversations" {
+                    row["assistantLinkPendingSync"] = Value::Bool(true);
+                }
+            }
+        }
+    }
+}
+
 /// Keep a newly linked task while the renderer is saving a snapshot taken
 /// before that link. A snapshot containing the row acknowledges the update.
 fn merge_unseen_assistant_conversations(
@@ -1309,30 +1374,39 @@ fn merge_unseen_assistant_conversations(
 ) {
     let memberships = project_memberships(projects);
     let mut unseen = HashMap::<&str, Vec<Value>>::new();
+    let mut listed = HashMap::<&str, Vec<&Value>>::new();
     for project in previous {
         let (Some(owner), Some(rows)) =
             (project["id"].as_str(), project["conversations"].as_array())
         else {
             continue;
         };
-        unseen.entry(owner).or_default().extend(
-            rows.iter()
-                .filter(|row| {
-                    row["sessionId"].as_str().is_some_and(|session| {
-                        row["assistantLinkPendingSync"].as_bool() == Some(true)
-                            && Some(session) != detached
-                            && !memberships.contains_key(session)
-                    })
-                })
-                .cloned(),
-        );
+        for row in rows {
+            let Some(session) = row["sessionId"].as_str() else {
+                continue;
+            };
+            if row["assistantLinkPendingSync"] != true || Some(session) == detached {
+                continue;
+            }
+            if memberships.contains_key(session) {
+                listed.entry(owner).or_default().push(row);
+            } else {
+                unseen.entry(owner).or_default().push(row.clone());
+            }
+        }
     }
     for project in projects {
+        if let Some(object) = project.as_object_mut() {
+            object.remove("assistantLinkPendingSync");
+        }
         let incoming = project["id"]
             .as_str()
             .and_then(|id| unseen.remove(id))
             .unwrap_or_default();
-        if let Some(rows) = project["conversations"].as_array_mut() {
+        if let Some(rows) = project
+            .get_mut("conversations")
+            .and_then(Value::as_array_mut)
+        {
             for row in rows.iter_mut() {
                 if let Some(object) = row.as_object_mut() {
                     object.remove("assistantLinkPendingSync");
@@ -1341,6 +1415,11 @@ fn merge_unseen_assistant_conversations(
             rows.splice(0..0, incoming);
         } else if !incoming.is_empty() {
             project["conversations"] = Value::Array(incoming);
+        }
+        if let Some(rows) = project["id"].as_str().and_then(|id| listed.remove(id)) {
+            for row in rows {
+                replace_unlisted_row(project, row);
+            }
         }
     }
 }
@@ -1623,6 +1702,115 @@ fn remove_project_directory(data_home: &Path, project_id: &str) -> Result<(), St
         .map_err(|error| format!("删除项目资产副本失败：{error}"))
 }
 
+/// Called only after the caller has checked the current team execution role.
+pub(crate) fn assistant_project_shortcut(
+    binding: &crate::org::ProjectSessionBinding,
+    name: &str,
+) -> Result<Value, String> {
+    let account = binding.account_id.as_str();
+    let shared = binding.project_id.as_str();
+    if account.is_empty() || shared.is_empty() || binding.task_id.is_some() {
+        return Err("团队项目身份无效".into());
+    }
+    let _guard = access().lock().map_err(|_| "项目存储锁已损坏")?;
+    let path = store_path();
+    let mut projects = read_from(&path)?;
+    let mut matches = projects
+        .iter()
+        .filter(|row| maps_team_project(row, account, shared));
+    if let Some(project) = matches.next() {
+        if matches.next().is_some() {
+            return Err("团队项目关联了多个本地项目，请先核对项目归属".into());
+        }
+        return Ok(project.clone());
+    }
+    if projects
+        .iter()
+        .any(|row| row["deletedSharedProjects"][account] == shared)
+    {
+        return Err("团队项目已移除，请刷新项目列表".into());
+    }
+    let project = json!({
+        "id": format!("proj_{}", uuid::Uuid::now_v7()),
+        "name": name, "createdAt": chrono::Utc::now().to_rfc3339(),
+        "sharedProjects": {(account): shared}, "originShared": team_origin(binding),
+        "conversations": [], "assistantLinkPendingSync": true
+    });
+    projects.insert(0, project.clone());
+    write_to(&path, &projects)?;
+    Ok(project)
+}
+
+/// The session's project reservation is durable before its first prompt. A
+/// retry must never move a session or change which account owns its history.
+pub(crate) fn register_assistant_conversation(
+    local_id: &str,
+    session_id: &str,
+    text: &str,
+    team: Option<&crate::org::ProjectSessionBinding>,
+) -> Result<(), String> {
+    let _guard = access().lock().map_err(|_| "项目存储锁已损坏")?;
+    let path = store_path();
+    let mut projects = read_from(&path)?;
+    let metadata = crate::meta::read_state();
+    if metadata
+        .session_projects
+        .get(session_id)
+        .map(String::as_str)
+        != Some(local_id)
+        || project_memberships(&projects)
+            .get(session_id)
+            .is_some_and(|owner| *owner != Some(local_id))
+        || crate::org::project_binding(session_id)?.as_ref() != team
+    {
+        return Err("任务所属项目或组织账号已变化".into());
+    }
+    let project = projects
+        .iter_mut()
+        .find(|p| p["id"] == local_id)
+        .ok_or("目标项目不存在")?;
+    let origin = match team {
+        Some(binding)
+            if binding.task_id.is_none()
+                && maps_team_project(project, &binding.account_id, &binding.project_id) =>
+        {
+            team_origin(binding)
+        }
+        None if project["originShared"].is_null() => Value::Null,
+        _ => return Err("团队项目关联已变化，请重新选择项目".into()),
+    };
+    let mut row = json!({
+        "sessionId": session_id, "createdAt": chrono::Utc::now().to_rfc3339(),
+        "title": crate::session_title::fallback_title_from_user_text(text).unwrap_or_else(|| "新会话".into()),
+        "assistantLinkPendingSync": true
+    });
+    if !origin.is_null() {
+        row["originShared"] = origin;
+    }
+    if let Some(existing) = session_conversation(project, session_id) {
+        let placeholder =
+            is_unlisted_row(existing, project["createdAt"].as_str().unwrap_or_default());
+        if existing["originShared"] != row["originShared"]
+            && !(placeholder && existing["originShared"].is_null())
+        {
+            return Err("已有会话的组织归属不一致".into());
+        }
+        if !placeholder {
+            return Ok(());
+        }
+        replace_unlisted_row(project, &row);
+    } else {
+        if project["conversations"].is_null() {
+            project["conversations"] = json!([]);
+        }
+        project["conversations"]
+            .as_array_mut()
+            .ok_or("项目会话记录无效")?
+            .insert(0, row);
+    }
+    write_to(&path, &projects)
+}
+
 /// Atomically link an independent task without replacing the renderer's whole
 /// project catalogue or touching the task's bound filesystem workspace.
 pub(crate) fn attach_independent_session(
@@ -1684,6 +1872,103 @@ mod tests {
         write_to(&path, &[]).unwrap();
         assert_eq!(super::read_catalog_file(&path).unwrap(), Some(Vec::new()));
         assert!(read_from(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn assistant_project_conversations_keep_their_reservation_and_account() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "projects::tests::isolated_assistant_project_conversations",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("ECHO_ASSISTANT_PROJECT_TEST", "1")
+            .env("ECHO_AGENT_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn isolated_assistant_project_conversations() {
+        if std::env::var("ECHO_ASSISTANT_PROJECT_TEST").as_deref() != Ok("1") {
+            return;
+        }
+        use super::{
+            assistant_project_shortcut as shortcut, register_assistant_conversation as register,
+        };
+        let binding = crate::org::ProjectSessionBinding {
+            account_id: "account".into(),
+            project_id: "team".into(),
+            task_id: None,
+        };
+        let home = crate::paths::echo_agent_home_dir();
+        let original =
+            json!({"id":"local", "name":"本机项目", "sharedProjects":{"account":"team"}});
+        super::projects_save(vec![original.clone()], None, None).unwrap();
+        assert_eq!(shortcut(&binding, "团队").unwrap(), original);
+
+        let other = crate::org::ProjectSessionBinding {
+            account_id: "other".into(),
+            ..binding.clone()
+        };
+        let mirror = shortcut(&other, "另一账号").unwrap();
+        let id = mirror["id"].as_str().unwrap();
+        assert_ne!(id, "local");
+        assert_eq!(
+            mirror["originShared"],
+            json!({"account":"other", "projectId":"team"})
+        );
+        assert_eq!(shortcut(&other, "另一账号").unwrap(), mirror);
+        super::projects_save(vec![original.clone()], None, None).unwrap();
+        let session = uuid::Uuid::now_v7().to_string();
+        crate::meta::bind_session_scope(&session, &home, Some(id)).unwrap();
+        assert!(register(id, &session, "任务", None).is_err());
+        assert!(register(id, &session, "任务", Some(&other)).is_err());
+        crate::org::save_project_binding(&session, &other).unwrap();
+        assert!(register("local", &session, "任务", Some(&other)).is_err());
+        assert!(register(id, &session, "任务", Some(&binding)).is_err());
+        register(id, &session, "检查库存\n只读", Some(&other)).unwrap();
+        register(id, &session, "不要改名", Some(&other)).unwrap();
+        let mut stale = mirror.clone();
+        stale["conversations"] = json!([]);
+        super::projects_save(vec![original.clone(), stale], None, None).unwrap();
+        let saved = super::load_local_project(id).unwrap().unwrap();
+        let conversations = saved["conversations"].as_array().unwrap();
+        assert_eq!(conversations.len(), 1);
+        assert_eq!(conversations[0]["title"], "检查库存");
+        assert_eq!(conversations[0]["originShared"], mirror["originShared"]);
+        assert!(conversations[0]["createdAt"].is_string());
+        // A renderer may already have normalized the reservation placeholder.
+        let mut stale = mirror.clone();
+        let placeholder = json!({"sessionId":session,"createdAt":mirror["createdAt"],"title":"未命名会话","source":"conversation"});
+        stale["conversations"] = json!([placeholder]);
+        stale["tasks"] = json!([placeholder]);
+        super::projects_save(vec![original.clone(), stale], None, None).unwrap();
+        let repaired = super::load_local_project(id).unwrap().unwrap();
+        for key in ["conversations", "tasks"] {
+            assert_eq!(repaired[key][0]["title"], "检查库存");
+            assert_eq!(repaired[key][0]["originShared"], mirror["originShared"]);
+        }
+
+        let personal = uuid::Uuid::now_v7().to_string();
+        crate::meta::bind_session_scope(&personal, &home, Some("local")).unwrap();
+        register("local", &personal, "个人任务", None).unwrap();
+        let local = super::load_local_project("local").unwrap().unwrap();
+        assert!(local["conversations"][0]["originShared"].is_null());
+        assert_eq!(local["conversations"][0]["title"], "个人任务");
+        super::projects_save(vec![local], None, Some(vec![id.into()])).unwrap();
+        assert!(super::load_local_project(id).unwrap().is_none());
+        let removed =
+            json!({"id":"removed", "name":"失效关联", "deletedSharedProjects":{"other":"team"}});
+        super::projects_save(vec![removed], None, None).unwrap();
+        assert!(shortcut(&other, "团队").is_err());
     }
 
     #[test]
