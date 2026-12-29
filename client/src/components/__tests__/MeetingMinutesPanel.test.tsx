@@ -54,6 +54,19 @@ import { meetingDrafts } from "@/lib/meeting-drafts";
 const idleRecorder = { meeting: null, active: false, paused: false, level: 0, error: null, source: null };
 const target = { modelId: "review/chat", recipient: "https://review.example", revision: "revision-1" };
 
+function meetings() {
+  return within(screen.getByRole("region", { name: "会议记录" }));
+}
+
+async function openMeeting(title: string) {
+  fireEvent.click(await meetings().findByText(title, { exact: true }));
+  await screen.findByRole("heading", { name: title });
+}
+
+function returnToMeetings() {
+  fireEvent.click(screen.getByRole("button", { name: "返回会议列表" }));
+}
+
 function renameMeeting(title: string) {
   fireEvent.click(screen.getByRole("button", { name: "重命名录音" }));
   fireEvent.change(screen.getByRole("textbox", { name: "录音名称" }), { target: { value: title } });
@@ -78,11 +91,38 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     mocks.meetingJobActive.mockResolvedValue(false);
     vi.spyOn(window, "confirm").mockReturnValue(true);
   });
-  it("shows recording setup without an audio import action", async () => {
+  it("offers recording in the toolbar and shows a quiet empty history", async () => {
     render(<MeetingMinutesPanel />);
-    await screen.findByText(/录音结束后自动生成会议纪要/);
-    expect(screen.queryByRole("combobox")).toBeNull();
+    const header = screen.getByRole("heading", { name: "会议纪要", level: 1 }).closest("header")!;
+    await waitFor(() => expect(within(header).getByRole("button", { name: "开始录音" })).toBeEnabled());
+    expect(within(header).getByRole("button", { name: "录音来源：麦克风" })).toBeVisible();
+    expect(await meetings().findByText("暂无会议纪要")).toBeVisible();
+    expect(meetings().queryByRole("searchbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "导入音频" })).toBeNull();
+  });
+
+  it("describes the audio captured by each source without a standing permission notice", async () => {
+    const detail = "首次使用需允许系统音频录制";
+    mocks.captureSupport.mockResolvedValue({ systemAudio: true, detail });
+    render(<MeetingMinutesPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "录音来源：麦克风" }));
+    const menu = within(await screen.findByRole("menu", { name: "录音来源" }));
+    expect(menu.getByText("仅录制麦克风采集的声音")).toBeVisible();
+    expect(menu.getByText("仅录制电脑播放的声音")).toBeVisible();
+    expect(menu.getByText("将两路声音合并为一条音轨")).toBeVisible();
+    expect(menu.queryByText(detail)).not.toBeInTheDocument();
+  });
+
+  it("explains why the computer audio sources are disabled when unsupported", async () => {
+    const detail = "系统声音采集需要 macOS 14.6 或更高版本";
+    mocks.captureSupport.mockResolvedValue({ systemAudio: false, detail });
+    render(<MeetingMinutesPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "录音来源：麦克风" }));
+    const menu = within(await screen.findByRole("menu", { name: "录音来源" }));
+    expect(await menu.findByText(detail)).toBeVisible();
+    const disabledSources = menu.getAllByRole("menuitemradio", { name: /电脑声音/ });
+    expect(disabledSources).toHaveLength(2);
+    for (const source of disabledSources) expect(source).toHaveAttribute("aria-disabled", "true");
   });
 
   it("only shows an empty library after the list request succeeds", async () => {
@@ -114,37 +154,32 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     mocks.meetingList.mockResolvedValue([imported]);
     mocks.meetingProcess.mockResolvedValueOnce({ ...imported, status: "transcribed" });
     render(<MeetingMinutesPanel />);
-    expect(await screen.findByText("音频已导入，可在本机转写。")).toBeVisible();
+    await openMeeting(imported.title);
+    expect(screen.getByText("音频已导入，可在本机转写。")).toBeVisible();
     expect(screen.queryByRole("button", { name: "导入音频" })).toBeNull();
     expect(mocks.meetingProcess).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "开始本地转写" }));
     await waitFor(() => expect(mocks.meetingProcess).toHaveBeenCalledExactlyOnceWith("imported"));
   });
-  it("keeps the recording list and search in the state chosen by the user", async () => {
+  it("opens in history, groups recordings and preserves search and row focus after viewing a detail", async () => {
+    const today = { id: "today", title: "项目评审", createdAt: Date.now(), durationSeconds: 60, status: "completed", minutes: "# 结论", transcript: [], chunks: [] };
+    const old = { ...today, id: "old", title: "产品复盘", createdAt: 0 };
+    mocks.meetingList.mockResolvedValue([old, today]);
     render(<MeetingMinutesPanel />);
-    await screen.findByText(/录音结束后自动生成会议纪要/);
-    const library = screen.getByRole("complementary", { name: "纪要列表" });
-    const list = within(library);
-    const toggle = list.getByRole("button", { name: "收起纪要列表" });
-    const search = list.getByRole("textbox", { name: "搜索会议名称" });
-    const heading = screen.getByRole("heading", { level: 1, name: "会议纪要" });
-    const create = within(heading.closest("header")!).getByRole("button", { name: "新建纪要" });
-    expect(list.getByRole("heading", { name: "纪要列表(0)" })).toBeVisible();
-    fireEvent.change(search, { target: { value: "评审" } });
-
-    fireEvent.click(create);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(toggle);
-    fireEvent.click(create);
-    expect(list.getByRole("button", { name: "展开纪要列表" })).toBe(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(toggle).toHaveAttribute("aria-controls");
-    expect(list.queryByRole("textbox", { name: "搜索会议名称" })).not.toBeInTheDocument();
-
-    fireEvent.click(toggle);
-    expect(list.getByRole("heading", { name: "纪要列表(0)" })).toBeVisible();
-    expect(list.getByRole("textbox", { name: "搜索会议名称" })).toBe(search);
-    expect(search).toHaveValue("评审");
+    expect(await meetings().findByRole("heading", { name: "今天" })).toBeVisible();
+    expect(meetings().getByRole("heading", { name: "更早" })).toBeVisible();
+    expect(screen.queryByRole("region", { name: "会议详情" })).not.toBeInTheDocument();
+    const search = meetings().getByRole("searchbox", { name: "搜索会议名称" });
+    fireEvent.change(search, { target: { value: " 评审 " } });
+    expect(meetings().queryByRole("button", { name: /产品复盘/ })).not.toBeInTheDocument();
+    const row = meetings().getByRole("button", { name: /项目评审/ });
+    await openMeeting(today.title);
+    expect(screen.getByRole("tab", { name: "会议纪要" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("region", { name: "会议记录" })).not.toBeInTheDocument();
+    returnToMeetings();
+    expect(meetings().getByRole("searchbox", { name: "搜索会议名称" })).toBe(search);
+    expect(row).toHaveFocus();
+    expect(search).toHaveValue(" 评审 ");
   });
   it("can record without any configured model", async () => {
     mocks.meetingMinutesTarget.mockRejectedValue(new Error("默认模型不可用"));
@@ -159,7 +194,7 @@ describe("MeetingMinutesPanel recording first workflow", () => {
   it("binds automatic minutes by default once the user confirms the recipient", async () => {
     mocks.recorderStart.mockResolvedValue({ id: "automatic", title: "自动纪要", transcript: [], chunks: [], status: "recording", recordedSamples: 0 });
     render(<MeetingMinutesPanel />);
-    await screen.findByText(/录音结束后自动生成会议纪要/);
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始录音" })).toBeEnabled());
     expect(screen.queryByRole("checkbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
     expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining(`${target.modelId}（${target.recipient}）`));
@@ -212,8 +247,9 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     const record = { id: "record-1", title: "测试会议", status: "recording", transcript: [], chunks: [], recordedSamples: 0 };
     mocks.recorderStart.mockResolvedValue(record);
     render(<MeetingMinutesPanel />);
-    const both = await screen.findByRole("button", { name: /两者都录/ });
-    await waitFor(() => expect(both).toBeEnabled()); fireEvent.click(both);
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始录音" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "录音来源：麦克风" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /麦克风和电脑声音/ }));
     fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
     await waitFor(() => expect(mocks.recorderStart).toHaveBeenCalledWith(expect.any(String), "both"));
   });
@@ -221,14 +257,15 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     const record = { id: "failed-binding", title: "需要恢复的会议", createdAt: 0, status: "failed", modelId: "legacy/MiniMax", providerId: "legacy", transcript: [], chunks: [], recordedSamples: 16000, durationSeconds: 1 };
     mocks.meetingList.mockResolvedValue([record]); mocks.meetingProcess.mockResolvedValue(record);
     render(<MeetingMinutesPanel />);
-    fireEvent.click(await screen.findByRole("button", { name: "重试未完成部分" }));
+    await openMeeting(record.title);
+    fireEvent.click(screen.getByRole("button", { name: "重试未完成部分" }));
     await waitFor(() => expect(mocks.meetingProcess).toHaveBeenCalledWith(record.id));
   });
   it("regenerates minutes without using the deleted legacy connection", async () => {
     const record = { id: "deleted-binding", title: "连接已删除", createdAt: 0, status: "completed", modelId: "deleted/MiniMax", providerId: "deleted", minutes: "# 原纪要", transcript: [{ id: 0, start: 0, end: 1, text: "已有转写", speaker: "说话人1" }], chunks: [], recordedSamples: 16000, durationSeconds: 1 };
     mocks.meetingList.mockResolvedValue([record]); mocks.meetingRegenerateMinutes.mockResolvedValue(record);
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: record.title });
+    await openMeeting(record.title);
     fireEvent.click(screen.getByRole("button", { name: "重新生成纪要" }));
     await waitFor(() => expect(mocks.meetingRegenerateMinutes).toHaveBeenCalledWith(record.id, target));
     expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining(target.recipient));
@@ -237,7 +274,7 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     const record = { id: "text-only", title: "已有原文", createdAt: 0, status: "transcribed", transcript: [{ id: 0, start: 0, end: 1, text: "已有转写", speaker: "说话人1" }], chunks: [], recordedSamples: 16000, durationSeconds: 1 };
     mocks.meetingList.mockResolvedValue([record]); mocks.meetingRegenerateMinutes.mockResolvedValue(record);
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: record.title });
+    await openMeeting(record.title);
     fireEvent.click(screen.getByRole("tab", { name: "会议纪要" }));
     fireEvent.click(screen.getByRole("button", { name: "生成会议纪要" }));
     await waitFor(() => expect(mocks.meetingRegenerateMinutes).toHaveBeenCalledWith(record.id, target));
@@ -246,7 +283,8 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     const record = { id: "exit-recovery", title: "退出后恢复", createdAt: 0, status: "transcribed", transcript: [{ id:0,start:0,end:4,speaker:"S1",text:"仅识别了前半段" }], live: { processedSamples:64000 }, chunks: [], recordedSamples:128000, durationSeconds:8 };
     mocks.meetingList.mockResolvedValue([record]);mocks.meetingProcess.mockResolvedValue(record);
     render(<MeetingMinutesPanel/>);
-    fireEvent.click(await screen.findByRole("button",{name:"继续本地转写"}));
+    await openMeeting(record.title);
+    fireEvent.click(screen.getByRole("button", { name: "继续本地转写" }));
     await waitFor(()=>expect(mocks.meetingProcess).toHaveBeenCalledWith(record.id));
     expect(mocks.meetingRegenerateMinutes).not.toHaveBeenCalled();
   });
@@ -255,7 +293,7 @@ describe("MeetingMinutesPanel recording first workflow", () => {
     mocks.meetingList.mockResolvedValue([record]);
     vi.mocked(window.confirm).mockReturnValue(false);
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: record.title });
+    await openMeeting(record.title);
     fireEvent.click(screen.getByRole("tab", { name: "会议纪要" }));
     fireEvent.click(screen.getByRole("button", { name: "生成会议纪要" }));
     await waitFor(() => expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining(target.recipient)));
@@ -273,7 +311,7 @@ describe("meeting content preservation", () => {
   });
   it("edits the title inline, rejects an empty name, and cancels without saving", async () => {
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
     expect(screen.queryByRole("button", { name: "更多录音操作" })).toBeNull();
     const trigger = screen.getByRole("button", { name: "重命名录音" });
     expect(trigger).toHaveAttribute("title", "点击重命名");
@@ -303,7 +341,7 @@ describe("meeting content preservation", () => {
       .mockResolvedValueOnce(renamed);
     mocks.meetingList.mockResolvedValueOnce([historic]).mockResolvedValue([renamed]);
     render(<MeetingMinutesPanel onToast={toast} />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
     fireEvent.click(screen.getByRole("button", { name: "重命名录音" }));
     const input = screen.getByRole("textbox", { name: "录音名称" });
     fireEvent.change(input, { target: { value: `  ${renamed.title}  ` } });
@@ -328,7 +366,7 @@ describe("meeting content preservation", () => {
     vi.mocked(window.confirm).mockReturnValueOnce(false).mockReturnValueOnce(true);
     mocks.meetingDelete.mockRejectedValueOnce(new Error("回收站不可用"));
     render(<MeetingMinutesPanel onToast={toast} />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
     fireEvent.click(screen.getByRole("button", { name: "删除录音" }));
     expect(mocks.meetingDelete).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "删除录音" }));
@@ -346,7 +384,7 @@ describe("meeting content preservation", () => {
     let finishDelete!: () => void;
     mocks.meetingDelete.mockImplementationOnce(() => new Promise<void>(resolve => { finishDelete = resolve; }));
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
 
     fireEvent.click(screen.getByRole("button", { name: "删除录音" }));
     expect(mocks.clearDeletedMeeting).not.toHaveBeenCalled();
@@ -354,7 +392,6 @@ describe("meeting content preservation", () => {
 
     expect(mocks.clearDeletedMeeting).toHaveBeenCalledWith(historic.id);
     await act(async () => finishRefresh());
-    expect(screen.getByRole("heading", { name: "纪要列表(0)" })).toBeVisible();
     expect(screen.getByText("暂无会议纪要")).toBeVisible();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -369,7 +406,7 @@ describe("meeting content preservation", () => {
     }));
     render(<MeetingMinutesPanel />);
     act(() => mocks.listener?.(stale));
-    expect(screen.getByRole("heading", { name: historic.title })).toBeVisible();
+    expect(meetings().getByText(historic.title)).toBeVisible();
     await act(async () => finishList());
 
     expect(mocks.meetingGet).not.toHaveBeenCalled();
@@ -377,7 +414,7 @@ describe("meeting content preservation", () => {
     expect(screen.queryByRole("heading", { name: historic.title })).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     if (hasRemaining) {
-      expect(screen.getByRole("heading", { name: remaining.title })).toBeVisible();
+      expect(meetings().getByText(remaining.title)).toBeVisible();
     } else {
       expect(screen.getByText("暂无会议纪要")).toBeVisible();
       expect(screen.getByRole("button", { name: "开始录音" })).toBeEnabled();
@@ -413,7 +450,7 @@ describe("meeting content preservation", () => {
     mocks.meetingList.mockResolvedValue([record]);
     mocks.meetingJobActive.mockResolvedValue(true);
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
     expect(screen.getByRole("button", { name: "重命名录音" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "删除录音" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "重新生成纪要" })).toBeDisabled();
@@ -424,7 +461,7 @@ describe("meeting content preservation", () => {
     mocks.meetingList.mockResolvedValue([record]);
     mocks.meetingRestoreMinutes.mockResolvedValue({ ...record, minutes: record.previousMinutes });
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
     fireEvent.click(screen.getByRole("tab", { name: "会议纪要" }));
     fireEvent.click(screen.getByRole("button", { name: "恢复上次纪要" }));
     await screen.findByRole("heading", { name: "可恢复的纪要" });
@@ -435,7 +472,8 @@ describe("meeting content preservation", () => {
       captureIssues: [{ source: "microphone", startSample: 64_000, endSample: 70_400, occurrences: 1 }] };
     mocks.meetingList.mockResolvedValue([record]);
     render(<MeetingMinutesPanel />);
-    fireEvent.click(await screen.findByText(/查看片段/));
+    await openMeeting(record.title);
+    fireEvent.click(screen.getByText(/查看片段/));
     fireEvent.click(screen.getByRole("button", { name: /回听 麦克风/ }));
     expect(screen.getByRole("tab", { name: "转写原文" })).toHaveAttribute("aria-selected", "true");
     expect(mocks.player).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -445,7 +483,7 @@ describe("meeting content preservation", () => {
   });
   it("retains historical selection and unsaved transcription during recorder updates", async () => {
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: "历史会议" });
+    await openMeeting("历史会议");
     fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
     if (!screen.queryByRole("textbox", { name: "第 1 段转写" })) {
       const edit = screen.getByRole("button", { name: "校对原文" });
@@ -473,17 +511,18 @@ describe("meeting content preservation", () => {
       finish = () => resolve(action === "删除录音" ? undefined : updated);
     }));
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: original.title });
+    await openMeeting(original.title);
     if (action === "重命名") renameMeeting(updated.title);
     else fireEvent.click(screen.getByRole("button", { name: action }));
     expect(mutation).toHaveBeenCalledWith(original.id, ...(action === "重命名" ? [{ title: updated.title }] : []));
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(other.title) }));
-    await screen.findByRole("heading", { name: other.title });
+    returnToMeetings();
+    await openMeeting(other.title);
     await act(async () => finish());
     expect(screen.getByRole("heading", { name: other.title })).toBeVisible();
     expect(screen.getByRole("heading", { name: "另一场纪要" })).toBeVisible();
-    if (action === "删除录音") expect(screen.queryByRole("button", { name: new RegExp(original.title) })).toBeNull();
-    if (action === "重命名") expect(screen.getByRole("button", { name: new RegExp(updated.title) })).toBeVisible();
+    returnToMeetings();
+    if (action === "删除录音") expect(meetings().queryByText(original.title)).toBeNull();
+    if (action === "重命名") expect(meetings().getByText(updated.title)).toBeVisible();
   });
 
   it.each([true, false])("连续重命名后保留最新列表和详情（旧列表先返回=%s）", async (olderFirst) => {
@@ -495,8 +534,8 @@ describe("meeting content preservation", () => {
       .mockImplementationOnce(() => new Promise(resolve => { publishOlder = () => resolve([older]); }))
       .mockImplementationOnce(() => new Promise(resolve => { publishLatest = () => resolve([latest]); }));
     mocks.meetingUpdate.mockResolvedValueOnce(older).mockResolvedValueOnce(latest);
-    await act(async () => { render(<MeetingMinutesPanel />); });
-    expect(screen.getByRole("heading", { name: historic.title })).toBeVisible();
+    render(<MeetingMinutesPanel />);
+    await openMeeting(historic.title);
     renameMeeting(older.title);
     await act(async () => {});
     expect(publishOlder).toBeTypeOf("function");
@@ -508,14 +547,14 @@ describe("meeting content preservation", () => {
       [historic.id, { title: latest.title }],
     ]);
     await act(async () => (olderFirst ? publishOlder() : publishLatest()));
-    expect(screen.getByRole("button", { name: new RegExp(latest.title) })).toBeVisible();
     expect(screen.getByRole("heading", { name: latest.title })).toBeVisible();
     await act(async () => (olderFirst ? publishLatest() : publishOlder()));
-    expect(screen.getByRole("button", { name: new RegExp(latest.title) })).toBeVisible();
     expect(screen.getByRole("heading", { name: latest.title })).toBeVisible();
+    returnToMeetings();
+    expect(meetings().getByText(latest.title)).toBeVisible();
   });
 
-  it("相继删除两场会议且回执乱序时，打开列表中剩余的会议", async () => {
+  it("相继删除两场会议且回执乱序时，留在包含剩余记录的列表", async () => {
     const second = { ...historic, id: "second", title: "第二场会议" };
     const remaining = { ...historic, id: "remaining", title: "剩余的会议" };
     let finishFirstDelete!: () => void;
@@ -528,13 +567,13 @@ describe("meeting content preservation", () => {
       .mockImplementationOnce(() => new Promise(resolve => { finishOlderList = () => resolve([remaining]); }))
       .mockResolvedValueOnce([remaining]);
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
     const deleteSelected = () => {
       fireEvent.click(screen.getByRole("button", { name: "删除录音" }));
     };
     deleteSelected();
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(second.title) }));
-    expect(screen.getByRole("heading", { name: second.title })).toBeVisible();
+    returnToMeetings();
+    await openMeeting(second.title);
     deleteSelected();
     expect(mocks.meetingDelete).toHaveBeenNthCalledWith(1, historic.id);
     expect(mocks.meetingDelete).toHaveBeenNthCalledWith(2, second.id);
@@ -543,8 +582,9 @@ describe("meeting content preservation", () => {
     expect(finishOlderList).toBeTypeOf("function");
     await act(async () => finishFirstDelete());
     await act(async () => finishOlderList());
-    expect(screen.getByRole("heading", { name: remaining.title })).toBeVisible();
-    expect(screen.getByRole("button", { name: new RegExp(remaining.title) })).toHaveAttribute("aria-current", "true");
+    expect(meetings().getByText(remaining.title)).toBeVisible();
+    expect(meetings().queryByText(second.title)).not.toBeInTheDocument();
+    expect(meetings().queryByText(historic.title)).not.toBeInTheDocument();
   });
 
   it("旧会议校对保存后不会关闭新打开的校对编辑器", async () => {
@@ -562,20 +602,21 @@ describe("meeting content preservation", () => {
     });
 
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
     fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
     fireEvent.click(screen.getByRole("button", { name: "校对原文" }));
     fireEvent.change(screen.getByRole("textbox", { name: "第 1 段转写" }), { target: { value: saved.transcript[0].text } });
     fireEvent.click(screen.getByRole("button", { name: "保存校对" }));
     await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(2));
 
-    fireEvent.click(screen.getByRole("button", { name: "新建纪要" }));
-    await screen.findByText(/录音结束后自动生成会议纪要/);
+    returnToMeetings();
+    await waitFor(() => expect(screen.getByRole("button", { name: "开始录音" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "开始录音" }));
     await waitFor(() => expect(mocks.meetingList).toHaveBeenCalledTimes(3));
     await screen.findByRole("heading", { name: recording.title });
-    expect(screen.getByRole("button", { name: "收起纪要列表" })).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(other.title) }));
+    returnToMeetings();
+    expect(screen.getByRole("button", { name: "返回正在录音" })).toBeEnabled();
+    await openMeeting(other.title);
     fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
     const edit = screen.getByRole("button", { name: "校对原文" });
     expect(edit).toBeEnabled();
@@ -595,7 +636,7 @@ describe("meeting content preservation", () => {
     ] };
     mocks.meetingList.mockResolvedValue([record]);
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: record.title });
+    await openMeeting(record.title);
     fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
     fireEvent.click(screen.getByRole("button", { name: "校对原文" }));
     const first = screen.getByRole("textbox", { name: "第 1 段说话人" });
@@ -624,6 +665,7 @@ describe("meeting content preservation", () => {
     const view = render(<MeetingMinutesPanel />);
     try {
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      fireEvent.click(meetings().getByText(processing.title, { exact: true }));
       for (let index = 0; index < 20; index += 1) {
         await act(async () => {
           mocks.listener?.({ meeting: { ...historic, id: "other-active", status: "recording" }, active: true, paused: false, level: index / 20, error: null, source: "microphone" });
@@ -638,12 +680,12 @@ describe("meeting content preservation", () => {
   });
   it("preserves a minutes draft after leaving and returning to the page", async () => {
     const view = render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: "历史会议" });
+    await openMeeting("历史会议");
     fireEvent.click(screen.getByRole("button", { name: "编辑纪要" }));
     fireEvent.change(screen.getByRole("textbox", { name: "编辑会议纪要" }), { target: { value: "跨页面草稿" } });
     view.unmount();
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: "历史会议" });
+    await openMeeting("历史会议");
     fireEvent.click(screen.getByRole("button", { name: "编辑纪要" }));
     expect(screen.getByRole("textbox", { name: "编辑会议纪要" })).toHaveValue("跨页面草稿");
   });
@@ -651,7 +693,7 @@ describe("meeting content preservation", () => {
     const edited = { ...historic, minutes: "# 已校对纪要" };
     mocks.meetingUpdate.mockResolvedValue(edited);
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: "历史会议" });
+    await openMeeting("历史会议");
     fireEvent.click(screen.getByRole("button", { name: "编辑纪要" }));
     fireEvent.change(screen.getByRole("textbox", { name: "编辑会议纪要" }), { target: { value: edited.minutes } });
     mocks.meetingList.mockResolvedValue([edited]);
@@ -674,7 +716,7 @@ describe("meeting content preservation", () => {
     });
     mocks.meetingUpdate.mockResolvedValue({ ...completed, minutes: undefined });
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: partial.title });
+    await openMeeting(partial.title);
     fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
     if (!screen.queryByRole("textbox", { name: "第 1 段转写" })) {
       const edit = screen.getByRole("button", { name: "校对原文" });
@@ -708,7 +750,7 @@ describe("meeting content preservation", () => {
       { index: 1, start: 1, end: 2, status: "failed", error: "连接中断" },
     ] }]);
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
     await waitFor(() => expect(screen.getByRole("button", { name: "重试未完成部分" })).toBeEnabled());
   });
 
@@ -720,7 +762,7 @@ describe("meeting content preservation", () => {
       mocks.meetingList.mockResolvedValue([regenerated]); return regenerated;
     });
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: original.title });
+    await openMeeting(original.title);
     fireEvent.click(screen.getByRole("button", { name: "编辑纪要" }));
     fireEvent.change(screen.getByRole("textbox", { name: "编辑会议纪要" }), { target: { value: "旧版人工纪要" } });
     fireEvent.click(screen.getByRole("button", { name: /^(保存并导出|导出)$/ }));
@@ -745,7 +787,7 @@ describe("meeting content preservation", () => {
       throw new Error("会议内容已更新，请刷新后合并校对再保存");
     });
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: original.title });
+    await openMeeting(original.title);
     fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
     if (!screen.queryByRole("textbox", { name: "第 1 段转写" })) {
       const edit = screen.getByRole("button", { name: "校对原文" });
@@ -767,7 +809,7 @@ describe("meeting content preservation", () => {
     let failSave!: (error: Error) => void;
     mocks.meetingUpdate.mockReturnValueOnce(new Promise((_, reject) => { failSave = reject; }));
     render(<MeetingMinutesPanel />);
-    await screen.findByRole("heading", { name: historic.title });
+    await openMeeting(historic.title);
     fireEvent.click(screen.getByRole("tab", { name: "转写原文" }));
     if (!screen.queryByRole("textbox", { name: "第 1 段转写" })) {
       const edit = screen.getByRole("button", { name: "校对原文" });

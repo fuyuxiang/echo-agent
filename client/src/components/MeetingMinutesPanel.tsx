@@ -1,11 +1,14 @@
 import { Input } from "@/components/ui/input";
 import { InlineButton } from "@/components/Button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { Button as MaiaButton } from "@/components/ui/button";
 import { meetingSendWeixin } from "@/lib/assistant-client";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  AudioLines,
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
   CircleStop,
   Copy,
   Download,
@@ -16,9 +19,7 @@ import {
   MonitorPlay,
   Pause,
   Play,
-  Sparkles,
   Trash2,
-  PanelLeft,
   Check,
   X,
   RotateCcw,
@@ -101,6 +102,48 @@ const SOURCE_LABELS: Record<RecordingSource, string> = {
   both: "麦克风 + 系统声音",
 };
 
+const RECORDING_SOURCES = [
+  { id: "microphone", label: "麦克风", detail: "仅录制麦克风采集的声音", icon: Mic },
+  { id: "system", label: "电脑声音", detail: "仅录制电脑播放的声音", icon: MonitorPlay },
+  { id: "both", label: "麦克风和电脑声音", detail: "将两路声音合并为一条音轨", icon: Headphones },
+] as const;
+
+const MEETING_TIME = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" });
+const MEETING_WEEKDAY = new Intl.DateTimeFormat("zh-CN", { weekday: "short" });
+const MEETING_DATE = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric" });
+const MEETING_FULL_DATE = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", day: "numeric" });
+
+function groupMeetings(records: MeetingRecord[], query: string) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const monday = new Date(today);
+  monday.setDate(today.getDate() - (today.getDay() + 6) % 7);
+  const tomorrow = new Date(today);
+  tomorrow.setDate(today.getDate() + 1);
+  const groups = [
+    { title: "今天", rows: [] as { record: MeetingRecord; date: string }[] },
+    { title: "本周", rows: [] as { record: MeetingRecord; date: string }[] },
+    { title: "更早", rows: [] as { record: MeetingRecord; date: string }[] },
+  ];
+  const search = query.trim().toLocaleLowerCase();
+  for (const record of records.filter(record => record.title.toLocaleLowerCase().includes(search)).sort((a, b) => b.createdAt - a.createdAt)) {
+    const date = new Date(record.createdAt);
+    if (!Number.isFinite(date.getTime())) {
+      groups[2].rows.push({ record, date: "" });
+      continue;
+    }
+    const time = MEETING_TIME.format(date);
+    if (date >= today && date < tomorrow) {
+      groups[0].rows.push({ record, date: time });
+    } else if (date >= monday && date < today) {
+      groups[1].rows.push({ record, date: `${MEETING_WEEKDAY.format(date)} ${time}` });
+    } else {
+      const formatter = date.getFullYear() === today.getFullYear() ? MEETING_DATE : MEETING_FULL_DATE;
+      groups[2].rows.push({ record, date: `${formatter.format(date)} ${time}` });
+    }
+  }
+  return groups.filter(group => group.rows.length);
+}
 
 function errorText(error: unknown): string {
   return String(error).replace(/^Error:\s*/, "");
@@ -185,21 +228,26 @@ export function MeetingMinutesPanel({
 }: MeetingMinutesPanelProps) {
   const tabPrefix = useId().replace(/:/g, "");
   const [selected, setSelected] = useState<MeetingRecord | null>(null);
-  const [showCreate, setShowCreate] = useState(false);
+  const selectedId = selected?.id ?? null;
+  const inLibrary = selectedId === null;
   const [records, setRecords] = useState<MeetingRecord[]>([]);
   const listRefreshRef = useRef(0);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
-  selectedIdRef.current = selectedId;
+  const activeRecordingIdRef = useRef<string | null>(null);
+  const startButton = useRef<HTMLButtonElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const openedRow = useRef<HTMLButtonElement | null>(null);
+  const navigationFocus = useRef<"list" | "detail" | null>(null);
   const [transcriptConflict, setTranscriptConflict] = useState<MeetingDraftConflict | undefined>();
   const [minutesConflict, setMinutesConflict] = useState<MeetingDraftConflict | undefined>();
   const [hasMinutesDraft, setHasMinutesDraft] = useState(false);
   const [hasTranscriptDraft, setHasTranscriptDraft] = useState(false);
   const [editingMinutes, setEditingMinutes] = useState(false);
   const [draftMinutes, setDraftMinutes] = useState("");
-  const [title, setTitle] = useState(defaultMeetingTitle);
   const [tab, setTab] = useState<DetailTab>("minutes");
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyByRecord, setBusyByRecord] = useState<Record<string, string>>({});
+  const busy = selectedId ? busyByRecord[selectedId] ?? null : null;
+  const [startingRecording, setStartingRecording] = useState(false);
   const [listLoading, setListLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [, setDraftRevision] = useState(0);
@@ -211,7 +259,6 @@ export function MeetingMinutesPanel({
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [minutesTarget, setMinutesTarget] = useState<MeetingMinutesTarget | null>();
   const [targetCheck, setTargetCheck] = useState(0);
-  const [libraryOpen, setLibraryOpen] = useState(true);
   const [listQuery, setListQuery] = useState("");
   const [query, setQuery] = useState("");
   const [editingTranscript, setEditingTranscript] = useState(false);
@@ -252,7 +299,7 @@ export function MeetingMinutesPanel({
       if (!cancelled) setMinutesTarget(null);
     });
     return () => { cancelled = true; };
-  }, [showCreate, targetCheck]);
+  }, [inLibrary, targetCheck]);
 
   const refreshJobState = useCallback(async (record: MeetingRecord) => {
     if (!NATIVE_JOB_STATUSES.includes(record.status)) {
@@ -278,7 +325,7 @@ export function MeetingMinutesPanel({
     tabTouched.current = false;
   }, []);
 
-  const refreshList = useCallback(async (preferId?: string | null, expectedSelectedId?: string | null) => {
+  const refreshList = useCallback(async (preferId?: string, expectedSelectedId?: string) => {
     const request = ++listRefreshRef.current;
     const recorderAtRequest = meetingRecorder.current();
     setListLoading(true);
@@ -286,29 +333,22 @@ export function MeetingMinutesPanel({
     try {
       const next = await meetingList();
       if (request !== listRefreshRef.current) return;
-      setRecords(next);
-
       const cachedId = recorderAtRequest.meeting?.id;
       if (!recorderAtRequest.active && cachedId && cachedId !== preferId && !next.some(item => item.id === cachedId)) {
         meetingRecorder.clearDeletedMeeting(cachedId);
       }
-
-      const currentId = selectedIdRef.current;
-      const ownsSelection = expectedSelectedId === undefined || currentId === expectedSelectedId;
-      if (currentId && !ownsSelection) return;
-      const requested = ownsSelection ? preferId : null;
-      const target = requested === null ? next[0]?.id : requested ?? currentId;
-      const listedRecord = next.find(item => item.id === target);
       const { active, meeting } = meetingRecorder.current();
-      const liveRecord = requested === undefined && active && meeting?.id === currentId ? meeting : null;
-      // Passive refreshes select from the list or the active recording.
-      const record = listedRecord ?? (requested ? await meetingGet(requested) : liveRecord ?? next[0]);
+      setRecords(active && meeting && !next.some(item => item.id === meeting.id) ? [meeting, ...next] : next);
+      const currentId = selectedIdRef.current;
+      if (!currentId || expectedSelectedId !== undefined && currentId !== expectedSelectedId) return;
+      const target = preferId ?? currentId;
+      const liveRecord = active && meeting?.id === target ? meeting : null;
+      const record = liveRecord ?? next.find(item => item.id === target) ?? (preferId ? await meetingGet(preferId) : null);
       if (request !== listRefreshRef.current || selectedIdRef.current !== currentId) return;
 
       const recordId = record?.id ?? null;
       if (recordId !== currentId) resetRecordInteraction();
       selectedIdRef.current = recordId;
-      setSelectedId(recordId);
       if (record) {
         if (recordId !== currentId) setTab(record.minutes ? "minutes" : "transcript");
         applyRecord(record);
@@ -332,22 +372,26 @@ export function MeetingMinutesPanel({
 
   useEffect(() => meetingRecorder.subscribe((snapshot) => {
     setRecorder(snapshot);
-    if (snapshot.meeting) {
+    const record = snapshot.meeting;
+    const activeId = snapshot.active ? record?.id ?? null : null;
+    const recordingStarted = activeId !== null && activeRecordingIdRef.current !== activeId;
+    activeRecordingIdRef.current = activeId;
+    if (record) {
       // Level and PCM progress belong to the recorder; browsing or editing
       // another meeting must retain its selection and unsaved draft.
-      if (!selectedIdRef.current || selectedIdRef.current === snapshot.meeting.id) {
-        selectedIdRef.current = snapshot.meeting.id;
-        setSelectedId(snapshot.meeting.id);
-        applyRecord(snapshot.meeting);
-        if (!snapshot.active && snapshot.meeting.minutes && !tabTouched.current) setTab("minutes");
+      if (recordingStarted && !selectedIdRef.current) {
+        resetRecordInteraction();
+        selectedIdRef.current = record.id;
+        setTab("transcript");
       }
-      void refreshJobState(snapshot.meeting);
-      setRecords((current) => {
-        const without = current.filter((item) => item.id !== snapshot.meeting!.id);
-        return [snapshot.meeting!, ...without];
-      });
+      if (selectedIdRef.current === record.id) {
+        applyRecord(record);
+        if (!snapshot.active && record.minutes && !tabTouched.current) setTab("minutes");
+      }
+      void refreshJobState(record);
+      setRecords(current => [record, ...current.filter(item => item.id !== record.id)]);
     }
-  }), [applyRecord, refreshJobState]);
+  }), [applyRecord, refreshJobState, resetRecordInteraction]);
 
   useEffect(() => {
     const processing = selected && (NATIVE_JOB_STATUSES.includes(selected.status) || recorder.processingIds?.includes(selected.id));
@@ -366,82 +410,117 @@ export function MeetingMinutesPanel({
     return () => window.clearInterval(timer);
   }, [activeJobs[selectedId ?? ""], applyRecord, busy, refreshJobState, selected?.id, selected?.status, selectedId, recorder.processingIds, editingMinutes, editingTranscript]);
 
-  const chooseRecord = async (record: MeetingRecord) => {
-    setShowCreate(false);
+  const chooseRecord = (record: MeetingRecord, row?: HTMLButtonElement) => {
+    if (row) openedRow.current = row;
+    navigationFocus.current = "detail";
     resetRecordInteraction();
     selectedIdRef.current = record.id;
-    setSelectedId(record.id);
     applyRecord(record);
     void refreshJobState(record);
     setTab(record.minutes ? "minutes" : "transcript");
   };
+
+  const returnToLibrary = () => {
+    navigationFocus.current = "list";
+    selectedIdRef.current = null;
+    setSelected(null);
+    resetRecordInteraction();
+  };
+
+  useEffect(() => {
+    if (navigationFocus.current === "detail" && selectedId) {
+      backButton.current?.focus();
+    } else if (navigationFocus.current === "list" && !selectedId) {
+      const row = openedRow.current;
+      (row?.isConnected ? row : startButton.current)?.focus();
+      openedRow.current = null;
+    } else {
+      return;
+    }
+    navigationFocus.current = null;
+  }, [selectedId]);
 
   const applyUpdatedRecord = (record: MeetingRecord) => {
     setRecords(current => current.map(item => item.id === record.id ? record : item));
     if (selectedIdRef.current === record.id) applyRecord(record);
   };
 
+  const setRecordBusy = (recordId: string, action: string | null) => {
+    setBusyByRecord(current => {
+      if (action) return { ...current, [recordId]: action };
+      const next = { ...current };
+      delete next[recordId];
+      return next;
+    });
+  };
+
   const retryTranscription = async () => {
-    setBusy("retry-transcription");
+    if (!selectedId) return;
+    setRecordBusy(selectedId, "retry-transcription");
     try {
       await meetingRecorder.retryTranscription();
     } catch (error) {
       onToast?.(`重试转写失败：${errorText(error)}`);
     } finally {
-      setBusy(null);
+      setRecordBusy(selectedId, null);
     }
   };
 
   const startRecording = async () => {
-    if (minutesTarget === undefined) return;
+    if (minutesTarget === undefined || startingRecording || recorder.active) return;
     if (minutesTarget && !window.confirm(
       `录音结束后，将把会议标题和转写原文发送给 ${minutesTarget.modelId}（${minutesTarget.recipient}）生成纪要。\n开始录音？`,
     )) return;
-    setBusy("start");
+    setStartingRecording(true);
+    navigationFocus.current = "detail";
     setCaptureError(null);
     try {
+      const title = defaultMeetingTitle();
       const record = minutesTarget
         ? await meetingRecorder.start(title, recordingSource, minutesTarget)
         : await meetingRecorder.start(title, recordingSource);
-      await refreshList(record.id);
-      setTab("transcript"); setShowCreate(false); setFollowPlayback(true); tabTouched.current = false;
+      if (selectedIdRef.current !== record.id) chooseRecord(record);
+      setTab("transcript"); setFollowPlayback(true); tabTouched.current = false;
+      await refreshList(record.id, record.id);
       try { localStorage.setItem("echo.meeting.recording-source", recordingSource); } catch { /* recording remains usable in private storage */ }
     } catch (error) {
-      await refreshList(null);
+      navigationFocus.current = null;
+      await refreshList();
       setCaptureError(errorText(error));
       onToast?.(`开始录音失败：${errorText(error)}`);
     } finally {
-      setBusy(null);
+      setStartingRecording(false);
     }
   };
 
   const stopRecording = async () => {
-    setBusy("stop");
+    if (!selectedId) return;
+    setRecordBusy(selectedId, "stop");
     try {
       const record = await meetingRecorder.stop();
-      await refreshList(record.id);
-      setTitle(defaultMeetingTitle());
+      await refreshList(record.id, record.id);
     } catch (error) {
-      if (!meetingRecorder.current().meeting) await refreshList(null);
+      if (!meetingRecorder.current().meeting) await refreshList();
       onToast?.(`结束录音失败：${errorText(error)}`);
     } finally {
-      setBusy(null);
+      setRecordBusy(selectedId, null);
     }
   };
 
   const togglePause = async () => {
-    setBusy("pause");
+    if (!selectedId) return;
+    setRecordBusy(selectedId, "pause");
     try {
       await meetingRecorder.setPaused(!recorder.paused);
     } catch (error) {
       onToast?.(`切换录音状态失败：${errorText(error)}`);
     } finally {
-      setBusy(null);
+      setRecordBusy(selectedId, null);
     }
   };
 
   const processMeeting = async (record: MeetingRecord) => {
-    setBusy(`process:${record.id}`);
+    setRecordBusy(record.id, `process:${record.id}`);
     setActiveJobs((current) => ({ ...current, [record.id]: undefined }));
     setSelected({ ...record, status: "transcribing", error: undefined });
     setTab("transcript");
@@ -453,7 +532,7 @@ export function MeetingMinutesPanel({
       await refreshList(record.id, record.id);
       onToast?.(`处理失败：${errorText(error)}`);
     } finally {
-      setBusy(null);
+      setRecordBusy(record.id, null);
     }
   };
 
@@ -463,7 +542,7 @@ export function MeetingMinutesPanel({
       onToast?.("请先保存转写校对，再生成会议纪要");
       return;
     }
-    setBusy("regenerate");
+    setRecordBusy(selected.id, "regenerate");
     try {
       const target = await meetingMinutesTarget();
       setMinutesTarget(target);
@@ -477,7 +556,7 @@ export function MeetingMinutesPanel({
       await refreshList(selected.id, selected.id);
       onToast?.(`重新生成失败：${errorText(error)}`);
     } finally {
-      setBusy(null);
+      setRecordBusy(selected.id, null);
     }
   };
 
@@ -485,7 +564,7 @@ export function MeetingMinutesPanel({
     if (!selected || transcriptConflict || busy || activeJobs[selected.id] !== false) return;
     const submitted = draftTranscript;
     const renames = meetingDrafts.transcript(selected).speakerRenames;
-    setBusy("save-transcript");
+    setRecordBusy(selected.id, "save-transcript");
     try {
       const record = await meetingUpdate(selected.id, { transcript: submitted,
         expectedContent: { transcript: selected.transcript, minutes: selected.minutes ?? null, ...(renames?.length && { speakerRenames: renames }) } });
@@ -498,7 +577,7 @@ export function MeetingMinutesPanel({
       await refreshList(selected.id, selected.id);
       onToast?.(`保存转写失败：${errorText(error)}`);
     } finally {
-      setBusy(null);
+      setRecordBusy(selected.id, null);
     }
   };
 
@@ -513,7 +592,7 @@ export function MeetingMinutesPanel({
   const saveMinutes = async () => {
     if (!selected || minutesConflict || hasTranscriptDraft || busy || activeJobs[selected.id] !== false) return;
     const submitted = draftMinutes;
-    setBusy("save-minutes");
+    setRecordBusy(selected.id, "save-minutes");
     try {
       const record = await meetingUpdate(selected.id, { minutes: submitted,
         expectedContent: { transcript: selected.transcript, minutes: selected.minutes ?? null } });
@@ -525,7 +604,7 @@ export function MeetingMinutesPanel({
       await refreshList(selected.id, selected.id);
       onToast?.(`保存纪要失败：${errorText(error)}`);
     } finally {
-      setBusy(null);
+      setRecordBusy(selected.id, null);
     }
   };
 
@@ -559,13 +638,8 @@ export function MeetingMinutesPanel({
       meetingRecorder.clearDeletedMeeting(selected.id);
       meetingDrafts.remove(selected.id);
       setRecords(current => current.filter(record => record.id !== selected.id));
-      if (selectedIdRef.current === selected.id) {
-        selectedIdRef.current = null;
-        setSelectedId(null);
-        setSelected(null);
-        resetRecordInteraction();
-      }
-      await refreshList(undefined, null);
+      if (selectedIdRef.current === selected.id) returnToLibrary();
+      await refreshList();
     } catch (error) {
       onToast?.(`删除失败：${errorText(error)}`);
     }
@@ -574,7 +648,7 @@ export function MeetingMinutesPanel({
   const recordingThis = recorder.active && recorder.meeting?.id === selected?.id;
   const { scrollRef: liveScrollRef, contentRef: liveContentRef, following: followingLive, scrollToBottom } = useStickToBottom({
     contentVersion: recordingThis ? selected?.transcript : undefined,
-    sessionId: recordingThis && !showCreate ? selectedId : null,
+    sessionId: recordingThis ? selectedId : null,
     streaming: recordingThis,
   });
   const captureIssues = selected?.captureIssues ?? [];
@@ -620,120 +694,114 @@ export function MeetingMinutesPanel({
     changeRef.current(current => current.map(item => originalSpeakers.get(item.id) === from ? { ...item, speaker: to } : item), [from, to]);
   }, [originalSpeakers]);
   const registerRow = useCallback((id: number, node: HTMLDivElement | null) => { if (node) rowRefs.current.set(id, node); else rowRefs.current.delete(id); }, []);
-  const beginCreate = () => { setShowCreate(true); setMenu(null); setCaptureError(null); };
   const switchTab = (next: DetailTab) => { setTab(next); setMenu(null); tabTouched.current = true; };
   const exportedDraft = tab === "minutes" ? hasMinutesDraft : hasTranscriptDraft;
-  const libraryToggleLabel = libraryOpen ? "收起纪要列表" : "展开纪要列表";
-  const libraryId = `${tabPrefix}-library`;
   const listReady = !listLoading && !loadError;
-  const visibleRecords = records.filter(record => record.title.toLocaleLowerCase().includes(listQuery.toLocaleLowerCase()));
+  const groups = useMemo(() => groupMeetings(records, listQuery), [listQuery, records]);
+  const source = RECORDING_SOURCES.find(item => item.id === recordingSource) ?? RECORDING_SOURCES[0];
+  const recordingState = recorder.pendingSave ? "等待保存" : recorder.paused ? "已暂停" : "录音中";
+  const transcriptionState = recorder.transcription?.state === "unavailable" ? "转写等待恢复"
+    : recorder.transcription?.state === "recognizing" ? "正在识别短句" : "实时转写";
+  const label = SIDEBAR_MENU_ITEMS.meetings.label;
+  const listErrorNotice = loadError && <div className="meeting-workbench__notice" role="alert">纪要列表读取失败：{loadError}<InlineButton type="button" onClick={() => void refreshList()}>重试</InlineButton></div>;
+  const draftRecoveryNotice = meetingDrafts.persistenceError() && <div className="meeting-workbench__notice meeting-error-text" role="alert">
+    {meetingDrafts.persistenceError()}
+    <InlineButton type="button" onClick={() => {
+      try { meetingDrafts.ensureDurable();  }
+      catch (error) { onToast?.(String(error).replace(/^Error:\s*/, "")); }
+      if (selected) applyRecord(selected);
+      setDraftRevision(value => value + 1);
+    }}>重试保存草稿</InlineButton>
+    {meetingDrafts.recoveryBytes() !== null && <details>
+      <summary>恢复原始草稿数据</summary>
+      <p>可复制原始数据自行恢复；重新开始前会保留本地恢复副本。</p>
+      <Textarea embedded readOnly aria-label="原始会议草稿数据" value={meetingDrafts.recoveryBytes() ?? ""} />
+      <InlineButton type="button" onClick={() => {
+        if (!window.confirm("重新开始会议草稿？请先确认原始数据已保留。本机会保留恢复副本。")) return;
+        try { meetingDrafts.resetUnreadable(); if (selected) applyRecord(selected); setDraftRevision(value => value + 1); }
+        catch (error) { onToast?.(`无法重新开始：${String(error)}`); }
+      }}>保留恢复副本并重新开始</InlineButton>
+    </details>}
+  </div>;
 
-  return <section className="meeting-workbench" aria-label={SIDEBAR_MENU_ITEMS.meetings.label}>
-    <ManagementToolbar title={SIDEBAR_MENU_ITEMS.meetings.label}>
-      <div className="meeting-workbench__actions">
-        {recorder.active && !recordingThis && <InlineButton type="button" onClick={() => recorder.meeting && void chooseRecord(recorder.meeting)}>返回正在录音</InlineButton>}
-        <ManagementAction add onClick={beginCreate} disabled={recorder.active || busy === "start"}>新建纪要</ManagementAction>
-      </div>
+  return <section className="meeting-workbench" aria-label={label}>
+    <ManagementToolbar title={inLibrary ? label : undefined} className="meeting-workbench__toolbar">
+      {!inLibrary && <InlineButton ref={backButton} type="button" className="meeting-workbench__back" aria-label="返回会议列表" onClick={returnToLibrary}><ArrowLeft size={16} aria-hidden="true" />{label}</InlineButton>}
+      {recordingThis ? <div className="meeting-workbench__actions meeting-recording-controls" aria-label="录音控制" role="group">
+        <span className={`meeting-live-status${recordingState === "录音中" ? " is-recording" : ""}`} role="status">{recordingState}</span>
+        <strong>{formatMeetingDuration(recorder.meeting?.durationSeconds ?? 0)}</strong>
+        {!recorder.pendingSave && <InlineButton type="button" disabled={busy !== null || Boolean(recorder.error) && recorder.source !== "microphone"} onClick={() => void togglePause()}>
+          {recorder.paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}{recorder.paused ? "继续录音" : "暂停录音"}
+        </InlineButton>}
+        <InlineButton type="button" className="meeting-stop" disabled={busy !== null} onClick={() => void stopRecording()}>
+          {busy === "stop" ? <Loader2 size={15} className="meeting-spin" aria-hidden="true" /> : <CircleStop size={15} aria-hidden="true" />}{recorder.pendingSave ? "重试保存" : "结束录音"}
+        </InlineButton>
+      </div> : recorder.active ? <div className="meeting-workbench__actions">
+        <InlineButton type="button" ref={inLibrary ? startButton : undefined} onClick={() => recorder.meeting && chooseRecord(recorder.meeting)}>返回正在录音</InlineButton>
+      </div> : inLibrary && <div className="meeting-workbench__actions">
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger type="button" render={<InlineButton />} className="meeting-source-trigger" aria-label={`录音来源：${source.label}`} disabled={startingRecording}>
+            <source.icon size={16} aria-hidden="true" /><span>{source.label}</span><ChevronDown size={14} aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="meeting-source-menu" aria-label="录音来源" align="end" sideOffset={6}>
+            <DropdownMenuRadioGroup value={recordingSource} onValueChange={value => {
+              const next = RECORDING_SOURCES.find(item => item.id === value);
+              if (next) { setRecordingSource(next.id); setCaptureError(null); }
+            }}>
+              {RECORDING_SOURCES.map(item => <DropdownMenuRadioItem key={item.id} value={item.id} disabled={item.id !== "microphone" && !captureSupport?.systemAudio}>
+                <item.icon size={16} aria-hidden="true" /><span className="meeting-source-menu__option"><strong>{item.label}</strong><small>{item.detail}</small></span>
+              </DropdownMenuRadioItem>)}
+            </DropdownMenuRadioGroup>
+            {captureSupport?.systemAudio === false && captureSupport.detail && <p>{captureSupport.detail}</p>}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <ManagementAction ref={startButton} loading={startingRecording} disabled={minutesTarget === undefined || recordingSource !== "microphone" && !captureSupport?.systemAudio} onClick={() => void startRecording()}>
+          <Mic size={16} aria-hidden="true" />开始录音
+        </ManagementAction>
+      </div>}
     </ManagementToolbar>
     <div className="meeting-workbench__body">
-      <aside className={`meeting-library${libraryOpen ? "" : " meeting-library--collapsed"}`} aria-label="纪要列表">
-        <div className="meeting-library__header">
-          <InlineButton
-            type="button"
-            className="meeting-icon-button meeting-library__toggle"
-            aria-label={libraryToggleLabel}
-            title={libraryToggleLabel}
-            aria-expanded={libraryOpen}
-            aria-controls={libraryId}
-            onClick={() => setLibraryOpen(open => !open)}
-          >
-            <PanelLeft size={18} aria-hidden="true" />
-          </InlineButton>
-          {libraryOpen && <h2 className="meeting-library__heading">纪要列表{records.length > 0 || listReady ? `(${records.length})` : ""}</h2>}
-        </div>
-        <div className="meeting-library__contents" id={libraryId} aria-hidden={!libraryOpen || undefined}>
-          <label className="meeting-search"><Search size={15} /><Input embedded aria-label="搜索会议名称" placeholder="搜索会议名称" value={listQuery} onChange={event => setListQuery(event.target.value)} /></label>
-          <div className="meeting-library__items">
-            {visibleRecords.map(record => <InlineButton type="button" key={record.id} className={`meeting-library__item${selected?.id === record.id && !showCreate ? " is-selected" : ""}`} aria-current={selected?.id === record.id && !showCreate ? "true" : undefined} onClick={() => void chooseRecord(record)}>
-              <strong>{record.title}</strong><span>{formatMeetingDuration(record.durationSeconds)} · {recorder.processingIds?.includes(record.id) ? "处理中" : meetingStatusLabel(record)}</span><small>{new Date(record.createdAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</small>
-            </InlineButton>)}
-            {listLoading && <p className="meeting-muted" role="status">正在读取会议纪要…</p>}
-            {listReady && !records.length && <div className="meeting-library__empty">
-              <div className="meeting-library__empty-icon" aria-hidden="true"><AudioLines size={18} /></div>
-              <strong>暂无会议纪要</strong>
-              <p className="meeting-muted">新建纪要后，可在这里查看转写原文和纪要。</p>
-            </div>}
-            {listReady && records.length > 0 && !visibleRecords.length && <p className="meeting-muted">没有找到匹配的会议</p>}
+      <section className="meeting-library" aria-label="会议记录" hidden={!inLibrary}>
+        {inLibrary && listErrorNotice}
+        {inLibrary && draftRecoveryNotice}
+        {captureError && <div className="meeting-workbench__notice meeting-error-text" role="alert">录音未开始：{captureError}</div>}
+        {minutesTarget === null && !recorder.active && <div className="meeting-library__minutes">
+          <p className="meeting-muted">当前可录音并在本机转写。配置可用模型后，可在详情页生成纪要。</p>
+          <div>
+            <InlineButton type="button" onClick={() => setTargetCheck(value => value + 1)}>重新检查纪要模型</InlineButton>
+            {onOpenModelSettings && <InlineButton type="button" onClick={onOpenModelSettings}>模型设置</InlineButton>}
           </div>
-        </div>
-      </aside>
-      <section className="meeting-workbench__detail" aria-label="会议详情">
-        {loadError && <div className="meeting-workbench__notice" role="alert">纪要列表读取失败：{loadError}<InlineButton type="button" onClick={() => void refreshList()}>重试</InlineButton></div>}
-        {meetingDrafts.persistenceError() && <div className="meeting-error" role="alert">
-          {meetingDrafts.persistenceError()}
-          <InlineButton type="button" onClick={() => {
-            try { meetingDrafts.ensureDurable();  }
-            catch (error) { onToast?.(String(error).replace(/^Error:\s*/, "")); }
-            if (selected) applyRecord(selected);
-            setDraftRevision(value => value + 1);
-          }}>重试保存草稿</InlineButton>
-          {meetingDrafts.recoveryBytes() !== null && <details>
-            <summary>恢复原始草稿数据</summary>
-            <p>可复制原始数据自行恢复；重新开始前会保留本地恢复副本。</p>
-            <Textarea embedded readOnly aria-label="原始会议草稿数据" value={meetingDrafts.recoveryBytes() ?? ""} />
-            <InlineButton type="button" onClick={() => {
-              if (!window.confirm("重新开始会议草稿？请先确认原始数据已保留。本机会保留恢复副本。")) return;
-              try { meetingDrafts.resetUnreadable(); if (selected) applyRecord(selected); setDraftRevision(value => value + 1); }
-              catch (error) { onToast?.(`无法重新开始：${String(error)}`); }
-            }}>保留恢复副本并重新开始</InlineButton>
-          </details>}
         </div>}
-        {(showCreate || !selected) && !recorder.active ? <div className="meeting-start">
-          <div className="meeting-start__form">
-            <header className="meeting-start__header">
-              <h2>新建纪要</h2>
-              <p className="meeting-muted">{minutesTarget ? "录音结束后自动生成会议纪要，并保留转写原文。" : "录下会议讨论或个人口述，结束后可查看转写原文。"}</p>
-            </header>
-            <div className="meeting-start__sources" role="group" aria-label="录音来源">
-              <h3>录音来源</h3>
-              <div className="meeting-start__choices">
-                {([
-                  { id: "microphone" as const, label: "麦克风", detail: "面对面会议、个人口述", Icon: Mic },
-                  { id: "system" as const, label: "电脑声音", detail: "电脑播放的声音", Icon: MonitorPlay },
-                  { id: "both" as const, label: "两者都录", detail: "线上会议，记录双方", Icon: Headphones },
-                ]).map(({ id, label, detail, Icon }) => <InlineButton
-                  type="button"
-                  key={id}
-                  className="meeting-start__source"
-                  aria-pressed={recordingSource === id}
-                  disabled={busy === "start" || id !== "microphone" && !captureSupport?.systemAudio}
-                  onClick={() => { setRecordingSource(id); setCaptureError(null); }}
-                >
-                  <Icon size={18} aria-hidden="true" />
-                  <span><strong>{label}</strong><small>{detail}</small></span>
-                </InlineButton>)}
-              </div>
-              <p className="meeting-muted">{recordingSource === "both" ? "建议佩戴耳机，避免声音重复收录。" : recordingSource === "system" ? "录制当前默认播放设备的声音。" : "使用当前默认麦克风。"}{captureSupport?.detail && ` ${captureSupport.detail}。`}</p>
-            </div>
-            {!minutesTarget && <div className="meeting-start__minutes">
-              {minutesTarget === undefined ? <p className="meeting-muted" role="status">正在检查可用的纪要模型。</p> : <div>
-                <p className="meeting-muted">当前可录音并在本机转写。配置可用模型后，可在详情页生成纪要。</p>
-                <div className="meeting-start__minutes-actions">
-                  <InlineButton type="button" onClick={() => setTargetCheck(value => value + 1)}>重新检查纪要模型</InlineButton>
-                  {onOpenModelSettings && <InlineButton type="button" onClick={onOpenModelSettings}>模型设置</InlineButton>}
-                </div>
-              </div>}
-            </div>}
-            {captureError && <p className="meeting-error-text" role="alert">录音未开始：{captureError}</p>}
-            <div className="meeting-start__actions">
-              <MaiaButton variant="default" type="button" className="meeting-primary" disabled={minutesTarget === undefined || busy === "start" || recordingSource !== "microphone" && !captureSupport?.systemAudio} onClick={() => void startRecording()}>
-                {busy === "start" ? <Loader2 size={16} className="meeting-spin" /> : <Mic size={16} />}开始录音
-              </MaiaButton>
-              {selected && <InlineButton type="button" disabled={busy === "start"} onClick={() => setShowCreate(false)}>返回录音</InlineButton>}
-            </div>
-          </div>
-        </div> : selected && <>
+        {records.length > 0 && <div className="meeting-library__header">
+          <h2 className="meeting-library__heading">最近会议</h2>
+          <label className="meeting-search"><Search size={15} aria-hidden="true" /><Input embedded type="search" aria-label="搜索会议名称" placeholder="搜索会议" value={listQuery} onChange={event => setListQuery(event.target.value)} /></label>
+        </div>}
+        {groups.map(group => <div className="meeting-library__group" key={group.title}>
+          <h3>{group.title}</h3>
+          <ul>{group.rows.map(({ record, date }) => {
+            const status = recorder.meeting?.id === record.id && recorder.pendingSave ? "等待保存"
+              : recorder.processingIds?.includes(record.id) && !NATIVE_JOB_STATUSES.includes(record.status) ? "处理中"
+              : record.error || !["completed", "transcribed"].includes(record.status) || needsLocalTranscription(record) ? meetingStatusLabel(record) : null;
+            return <li key={record.id}>
+              <InlineButton type="button" className="meeting-library__item" onClick={event => chooseRecord(record, event.currentTarget)}>
+                <FileText size={16} aria-hidden="true" /><span className="meeting-library__item-label"><strong>{record.title}</strong>{date && <small>{date}</small>}</span>
+                <span className="meeting-library__item-meta"><span className={status ? "meeting-library__status" : undefined}>{status ?? formatMeetingDuration(record.durationSeconds)}</span></span>
+                <ChevronRight size={15} aria-hidden="true" />
+              </InlineButton>
+            </li>;
+          })}</ul>
+        </div>)}
+        {listLoading && !records.length && <p className="meeting-muted" role="status">正在读取会议纪要…</p>}
+        {listReady && !records.length && <div className="meeting-library__empty">
+          <h2>暂无会议纪要</h2>
+          <p className="meeting-muted">录音结束后，纪要和转写原文会出现在这里。</p>
+        </div>}
+        {listReady && records.length > 0 && !groups.length && <p className="meeting-muted" role="status">没有找到匹配的会议</p>}
+      </section>
+      {selected && <section className="meeting-workbench__detail" aria-label="会议详情">
           <div className="meeting-workbench__detail-body">
+          {listErrorNotice}
+          {draftRecoveryNotice}
           <header className="meeting-workbench__record-header">
             <div className="meeting-workbench__record-info">
               <MeetingRecordTitle key={selected.id} title={selected.title} readOnly={readOnly} onRename={async title => {
@@ -743,9 +811,16 @@ export function MeetingMinutesPanel({
                   void refreshList(record.id, record.id);
                 } catch (error) { onToast?.(errorText(error)); throw error; }
               }} />
-              <p className="meeting-muted meeting-workbench__record-meta"><span>{new Date(selected.createdAt).toLocaleString("zh-CN")} · {recordingThis ? SOURCE_LABELS[recorder.source ?? "microphone"] : formatMeetingDuration(selected.durationSeconds)}</span>{!recordingThis && <span className={`meeting-status${["failed", "partial"].includes(selected.status) ? " meeting-status--error" : selected.minutes ? " meeting-status--success" : ""}`}>{meetingStatusLabel(selected)}</span>}</p>
+              <p className="meeting-muted meeting-workbench__record-meta">{recordingThis ? <>
+                <span>{SOURCE_LABELS[recorder.source ?? "microphone"]} · {transcriptionState}</span>
+                <meter aria-label="输入电平" min="0" max="1" value={recorder.level} />
+                <span>{recorder.pendingSave ? "等待保存" : recorder.error ? "保存需要处理" : recorder.meeting?.recordedSamples ? "音频持续保存在本机" : "正在收音"}</span>
+              </> : <>
+                <span>{new Date(selected.createdAt).toLocaleString("zh-CN")} · {formatMeetingDuration(selected.durationSeconds)}</span>
+                <span className={`meeting-status${["failed", "partial"].includes(selected.status) ? " meeting-status--error" : ""}`}>{meetingStatusLabel(selected)}</span>
+              </>}</p>
             </div>
-            {recordingThis ? <span className="meeting-live-status" role="status">{recorder.pendingSave ? "等待保存" : recorder.paused ? "已暂停" : "录音中"} · {recorder.transcription?.state === "unavailable" ? "转写等待恢复" : recorder.transcription?.state === "recognizing" ? "正在识别短句" : "实时转写"}</span> : <div className="meeting-workbench__record-actions">
+            {!recordingThis && <div className="meeting-workbench__record-actions">
               <InlineButton type="button" onClick={() => void (tab === "minutes" ? copyMinutes() : copyShareText((editingTranscript ? draftTranscript : selected.transcript).map(segment => `${segment.speaker}: ${segment.text}`).join("\n")).then(ok => onToast?.(ok ? "原文已复制" : "复制失败，请重试")))} disabled={tab === "minutes" && !selected.minutes}><Copy size={18} />复制</InlineButton>
               <InlineButton type="button" aria-expanded={menu === "export"} onClick={() => setMenu(value => value === "export" ? null : "export")}><Download size={18} />{exportedDraft ? "保存并导出" : "导出"}</InlineButton>
               <InlineButton type="button" className="meeting-delete" aria-label="删除录音" disabled={readOnly} onClick={() => void removeMeeting()}><Trash2 size={18} />删除</InlineButton>
@@ -859,7 +934,7 @@ export function MeetingMinutesPanel({
 
 
           <div className="meeting-tab-region">
-          <div className="meeting-tab-content" id={`${tabPrefix}-content`} role={recordingThis ? "log" : "tabpanel"} aria-labelledby={recordingThis ? undefined : `${tabPrefix}-${tab}`} aria-live={recordingThis ? "polite" : undefined} aria-relevant="additions text"
+          <div className="meeting-tab-content" id={`${tabPrefix}-content`} role={recordingThis ? "log" : "tabpanel"} aria-label={recordingThis ? "实时转写" : undefined} aria-labelledby={recordingThis ? undefined : `${tabPrefix}-${tab}`} aria-live={recordingThis ? "polite" : undefined} aria-relevant="additions text"
             ref={recordingThis ? liveScrollRef : undefined}
             onWheel={recordingThis ? undefined : () => setFollowPlayback(false)}
             onTouchMove={recordingThis ? undefined : () => setFollowPlayback(false)}
@@ -868,11 +943,11 @@ export function MeetingMinutesPanel({
               {editingMinutes ? <div className="meeting-minutes__editor"><Textarea embedded aria-label="编辑会议纪要" rows={18} value={draftMinutes} disabled={readOnly || !!minutesConflict} onChange={event => { setDraftMinutes(event.target.value); meetingDrafts.editMinutes(selected, event.target.value); setHasMinutesDraft(meetingDrafts.hasMinutes(selected.id)); }} />
                 <p className="meeting-muted" role="status">{meetingDrafts.persistenceError() ? "草稿尚未保存，请重试保存。" : "草稿自动保存在此设备，保存后更新正式纪要。"}</p><div className="meeting-edit-actions"><MaiaButton variant="default" type="button" className="meeting-primary" disabled={readOnly || !!minutesConflict || !draftMinutes.trim()} onClick={() => void saveMinutes()}>保存纪要</MaiaButton><InlineButton type="button" onClick={() => setEditingMinutes(false)}>返回阅读（保留草稿）</InlineButton></div>
               </div> : <><Markdown complete markdownTheme="loose" config={{ onLinkClick: ({ href }) => { const match = /^#meeting-time-(\d+)$/.exec(href); if (match) { seekTo(Number(match[1]), false); return false; } } }}>{minutesMarkup}</Markdown>{hasMinutesDraft && <p className="meeting-muted">有尚未应用的纪要草稿。<InlineButton type="button" onClick={() => setEditingMinutes(true)}>继续编辑</InlineButton></p>}</>}
-            </div> : <div className="meeting-workbench__empty"><Sparkles size={28} /><h3>{processingThis ? "正在处理录音" : "尚未生成会议纪要"}</h3><p>{processingThis ? "原文和录音已保留，可以切换到转写原文查看。" : !canGenerateMinutes ? "有转写原文后即可生成会议纪要。" : minutesTarget ? `使用 ${minutesTarget.modelId}（${minutesTarget.recipient}）整理摘要、结论与待办。` : "会议纪要使用设置中的默认模型。生成前可确认接收方。"}</p>{!processingThis && canGenerateMinutes && <MaiaButton variant="default" type="button" className="meeting-primary" disabled={readOnly || hasTranscriptDraft} onClick={() => void regenerate()}>生成会议纪要</MaiaButton>}</div> : <div className="meeting-transcript" ref={recordingThis ? liveContentRef : undefined}>
+            </div> : <div className="meeting-workbench__empty"><h3>{processingThis ? "正在处理录音" : "尚未生成会议纪要"}</h3><p>{processingThis ? "原文和录音已保留，可以切换到转写原文查看。" : !canGenerateMinutes ? "有转写原文后即可生成会议纪要。" : minutesTarget ? `使用 ${minutesTarget.modelId}（${minutesTarget.recipient}）整理摘要、结论与待办。` : "会议纪要使用设置中的默认模型。生成前可确认接收方。"}</p>{!processingThis && canGenerateMinutes && <MaiaButton variant="default" type="button" className="meeting-primary" disabled={readOnly || hasTranscriptDraft} onClick={() => void regenerate()}>生成会议纪要</MaiaButton>}</div> : <div className="meeting-transcript" ref={recordingThis ? liveContentRef : undefined}>
               {editingTranscript && <div className="meeting-edit-actions"><span className="meeting-muted" role="status">{meetingDrafts.persistenceError() ? "草稿尚未保存" : "校对草稿已保存在此设备"}</span><MaiaButton variant="default" type="button" className="meeting-primary" disabled={readOnly || !!transcriptConflict} onClick={() => void saveTranscript()}>保存校对</MaiaButton><InlineButton type="button" onClick={() => setEditingTranscript(false)}>返回阅读（保留草稿）</InlineButton></div>}
               {!editingTranscript && hasTranscriptDraft && <p className="meeting-muted">有尚未应用的原文校对草稿。<InlineButton type="button" disabled={readOnly} onClick={() => setEditingTranscript(true)}>继续校对</InlineButton></p>}
               {transcriptRows.map((segment, index) => <MeetingTranscriptPassage key={segment.id} segment={segment} originalSpeaker={editingTranscript ? originalSpeakers.get(segment.id) : undefined} index={index} active={activeSegment === segment.id && !recordingThis} editing={editingTranscript} disabled={readOnly || !!transcriptConflict} recording={recorder.active} register={registerRow} onSeek={seekTo} onText={changeText} onSpeaker={changeSpeaker} onRenameSpeaker={renameSpeaker} />)}
-              {!transcriptRows.length && <div className="meeting-workbench__empty"><FileText size={28} /><h3>{query ? "没有匹配的原文" : recordingThis ? "正在聆听" : "尚无转写内容"}</h3><p>{recordingThis ? "开始说话后，文字会按短句出现在这里。" : "音频仍保存在本机，可以回听或重试转写。"}</p></div>}
+              {!transcriptRows.length && <div className="meeting-workbench__empty"><h3>{query ? "没有匹配的原文" : recordingThis ? "正在聆听" : "尚无转写内容"}</h3><p>{recordingThis ? "开始说话后，文字会按短句出现在这里。" : "音频仍保存在本机，可以回听或重试转写。"}</p></div>}
               {recordingThis && !recorder.paused && <p className="meeting-transcript__pending" role="status">{recorder.transcription?.state === "recognizing" ? "正在识别最近一段语音…" : "等待下一段语音，文字按短句更新"}</p>}
             </div>}
           </div>
@@ -884,13 +959,8 @@ export function MeetingMinutesPanel({
           </div>
           </div>
           {!recordingThis && !followPlayback && playPosition >= 0 && tab === "transcript" && <InlineButton type="button" className="meeting-follow" onClick={() => setFollowPlayback(true)}><ArrowDown size={14} />跟随播放</InlineButton>}
-          {recordingThis && <footer className="meeting-recording-controls" aria-label="录音控制">
-            <div><strong>{formatMeetingDuration(recorder.meeting?.durationSeconds ?? 0)}</strong><meter aria-label="输入电平" min="0" max="1" value={recorder.level} /><span className="meeting-muted">{recorder.pendingSave ? "等待保存" : recorder.error ? "保存需要处理" : recorder.meeting?.recordedSamples ? "音频持续保存在本机" : "正在收音"}</span></div>
-            <div>{!recorder.pendingSave && <InlineButton type="button" disabled={busy !== null || Boolean(recorder.error) && recorder.source !== "microphone"} onClick={() => void togglePause()}>{recorder.paused ? <Play size={15} /> : <Pause size={15} />}{recorder.paused ? "继续录音" : "暂停录音"}</InlineButton>}<MaiaButton variant="default" type="button" className="meeting-primary" disabled={busy !== null} onClick={() => void stopRecording()}>{busy === "stop" ? <Loader2 size={15} className="meeting-spin" /> : <CircleStop size={15} />}{recorder.pendingSave ? "重试保存" : "结束录音"}</MaiaButton></div>
-          </footer>}
           {!recorder.active && selected.recordedSamples > 0 && <MeetingAudioPlayer key={selected.id} control={playerControl} record={selected} request={seekRequest} onPosition={setPlayPosition} onToast={onToast} />}
-        </>}
-      </section>
+      </section>}
     </div>
   </section>;
 }

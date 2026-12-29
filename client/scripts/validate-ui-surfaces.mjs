@@ -163,16 +163,14 @@ page.setDefaultNavigationTimeout(60000);
         continue;
       }
       if (surface === "meeting") {
-        await page.getByRole("button", { name: /两者都录/ }).waitFor();
-        await page.getByRole("button", { name: /两者都录/ }).click();
-        assert.equal(await page.getByRole("button", { name: /两者都录/ }).getAttribute("aria-pressed"), "true");
+        await page.getByRole("button", { name: "录音来源：麦克风" }).click();
+        const menu = page.getByRole("menu", { name: "录音来源" });
+        const popup = await menu.boundingBox();
+        assert(popup && popup.x >= 0 && popup.x + popup.width <= width, "meeting: source menu clips");
+        assert.equal(await menu.getByRole("menuitemradio").count(), 3);
+        await menu.getByRole("menuitemradio", { name: /麦克风和电脑声音/ }).click();
+        await page.getByRole("button", { name: "录音来源：麦克风和电脑声音" }).waitFor();
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "meeting: horizontal page overflow");
-        const cards = await page.locator(".meeting-start__source").evaluateAll(elements => elements.map(element => {
-          const box = element.getBoundingClientRect();
-          return { left: box.left, right: box.right, width: box.width };
-        }));
-        assert.equal(cards.length, 3);
-        assert.ok(cards.every(card => card.left >= 0 && card.right <= width && card.width >= 120), "meeting: source choices clip");
         await page.screenshot({ path: join(output, `${surface}-${width}-${theme}.png`) });
         layouts += 1;
         continue;

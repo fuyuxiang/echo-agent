@@ -9,7 +9,7 @@ const pages = [
   ["management-schedules", {}, [[".management-toolbar__title", 18], [".atm-task-card__title", 14],
     [".atm-task-card__prompt", 13], [".atm-task-card__details", 12]]],
   ["management-knowledge", {}, [[".management-toolbar__title", 18]]],
-  ["management-meetings", {}, [[".management-toolbar__title", 18], [".meeting-library__heading", 16]]],
+  ["management-meetings", {}, [[".management-toolbar__title", 18], [".meeting-library__empty h2", 16]]],
   ["organization-shell", { orgState: "many" }, [[".management-toolbar__title", 18], [".org-memory__nav button", 14]]],
   ["capabilities", { label: "技能" }, [[".resource-row__title", 14], [".resource-row__description", 13], [".resource-row__meta", 12]]],
   ["capabilities", { label: "插件" }, [[".resource-row__title", 14], [".resource-row__description", 13], [".resource-row__meta", 12]]],

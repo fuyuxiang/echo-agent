@@ -71,20 +71,21 @@ const headerActions = {
 };
 
 const creationActions = {
-  "management-meetings": "新建纪要",
+  "management-meetings": "开始录音",
   "management-knowledge": "添加本地文件夹",
   "management-schedules": "新建定时任务",
   "management-experts": "创建专家",
 };
 
 async function checkPrimaryAction(action, theme, font, add) {
-  const { background, color, ...geometry } = await action.evaluate(button => {
+  const { background, color, fullRadius, ...geometry } = await action.evaluate(button => {
     const css = getComputedStyle(button);
     return {
       background: css.backgroundColor,
       color: css.color,
       height: button.getBoundingClientRect().height,
       radius: css.borderRadius,
+      fullRadius: css.getPropertyValue("--echo-radius-full").trim(),
       weight: css.fontWeight,
       padding: css.paddingInline,
       icons: [...button.querySelectorAll("svg")].map(icon => icon.getAttribute("aria-hidden")),
@@ -94,7 +95,7 @@ async function checkPrimaryAction(action, theme, font, add) {
   assertPrimaryAction({ background, color }, { theme, label, management: true });
   assert.deepEqual(geometry, {
     height: Math.max(36, font * 2.25),
-    radius: "8px",
+    radius: fullRadius,
     weight: "550",
     padding: "12px",
     icons: add ? ["true"] : [],
