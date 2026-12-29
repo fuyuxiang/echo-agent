@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
   skillsList: vi.fn(),
   skillsToggle: vi.fn(),
+  skillsRemove: vi.fn(),
+  skillsUninstallPackage: vi.fn(),
   internalReload: vi.fn(),
   orgSetSkillPreference: vi.fn(),
   listenOrgSkillsChanged: vi.fn(),
@@ -14,10 +16,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/agent-client", () => ({
   skillsList: mocks.skillsList,
-  skillsRemove: vi.fn(),
+  skillsPreview: vi.fn(async () => "技能文档正文"),
+  skillsRemove: mocks.skillsRemove,
   skillsToggle: mocks.skillsToggle,
   internalReload: mocks.internalReload,
-  skillsUninstallPackage: vi.fn(),
+  skillsUninstallPackage: mocks.skillsUninstallPackage,
 }));
 vi.mock("@/lib/org-client", () => ({
   orgSetSkillPreference: mocks.orgSetSkillPreference,
@@ -101,15 +104,48 @@ describe("专家技能页的组织 Skill 集成", () => {
     expect(screen.getAllByText("v1.2.0")).toHaveLength(2);
   });
 
-  it("组织强制 Skill 不可停用，可选 Skill 通过服务器偏好同步", async () => {
+  it("组织强制技能在卡片和详情均不可停用、卸载或上传", async () => {
     render(<SkillsTab pills={<span>页签</span>} />);
-    await screen.findByText("安全规范");
+    const open = await screen.findByRole("button", { name: "查看技能 安全规范 详情" });
+    expect(screen.getByRole("checkbox", { name: "组织强制启用安全规范" })).toBeDisabled();
+    fireEvent.click(open);
+    const detail = screen.getByRole("dialog", { name: "技能详情：安全规范" });
+    expect(within(detail).getByText("组织强制启用")).toBeVisible();
+    expect(within(detail).queryByRole("button", { name: /安装|卸载|上传|移除/ })).toBeNull();
+    expect(within(detail).queryByRole("checkbox")).toBeNull();
+    fireEvent.click(within(detail).getByRole("button", { name: "完成" }));
+    expect(mocks.orgSetSkillPreference).not.toHaveBeenCalled();
+    expect(mocks.skillsToggle).not.toHaveBeenCalled();
+  });
 
-    expect(screen.getByRole("checkbox", { name: "卸载安全规范" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("checkbox", { name: "卸载组织周报" }));
+  it("可选组织技能在详情确认卸载，取消保留详情，确认后使用服务器偏好", async () => {
+    render(<SkillsTab pills={null} />);
+    const open = await screen.findByRole("button", { name: "查看技能 组织周报 详情" });
+    expect(screen.queryByRole("checkbox", { name: /组织周报/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /更多操作|卸载/ })).toBeNull();
+    fireEvent.click(open);
+    const detail = screen.getByRole("dialog", { name: "技能详情：组织周报" });
+    expect(within(detail).queryByRole("button", { name: /上传|移除/ })).toBeNull();
+    fireEvent.click(within(detail).getByRole("button", { name: "卸载技能" }));
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "取消" }));
+    expect(mocks.orgSetSkillPreference).not.toHaveBeenCalled();
+    const restored = await screen.findByRole("dialog", { name: "技能详情：组织周报" });
+    fireEvent.click(within(restored).getByRole("button", { name: "卸载技能" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "卸载" }));
+    await waitFor(() => expect(mocks.orgSetSkillPreference).toHaveBeenCalledExactlyOnceWith("skill-weekly", false));
+    expect(mocks.skillsToggle).not.toHaveBeenCalled();
+    expect(mocks.skillsUninstallPackage).not.toHaveBeenCalled();
+  });
 
-    await waitFor(() => expect(mocks.orgSetSkillPreference)
-      .toHaveBeenCalledWith("skill-weekly", false));
+  it("可选组织技能在详情安装时也走服务器偏好", async () => {
+    mocks.skillsList.mockResolvedValueOnce([{ ...organizationSkill(false), enabled: false }]);
+    render(<SkillsTab pills={null} />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看技能 组织周报 详情" }));
+    const detail = screen.getByRole("dialog", { name: "技能详情：组织周报" });
+    fireEvent.click(within(detail).getByRole("button", { name: "安装" }));
+    await waitFor(() => expect(mocks.orgSetSkillPreference).toHaveBeenCalledExactlyOnceWith("skill-weekly", true));
+    expect(mocks.skillsToggle).not.toHaveBeenCalled();
   });
 
   it("组织技能变化后的新扫描不会被旧扫描迟到结果覆盖", async () => {
@@ -126,10 +162,14 @@ describe("专家技能页的组织 Skill 集成", () => {
     expect(screen.getByText("还没有已安装的技能")).toBeInTheDocument();
   });
 
-  it("本地 Skill 可直接选择组织范围并打包上传", async () => {
+  it("本地技能从详情选择组织范围并打包上传", async () => {
     render(<SkillsTab pills={<span>页签</span>} />);
-    fireEvent.click(await screen.findByRole("button", { name: "技能 本地分析更多操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "上传本地分析到组织" }));
+    const open = await screen.findByRole("button", { name: "查看技能 本地分析 详情" });
+    expect(screen.queryByRole("button", { name: /更多操作|上传到组织/ })).toBeNull();
+    fireEvent.click(open);
+    const detail = screen.getByRole("dialog", { name: "技能详情：本地分析" });
+    expect(within(detail).queryByRole("button", { name: /卸载|移除/ })).toBeNull();
+    fireEvent.click(within(detail).getByRole("button", { name: "上传到组织" }));
 
     expect(await screen.findByRole("heading", { name: "上传到组织" })).toBeInTheDocument();
     expect(screen.getByRole("combobox")).toHaveValue("team-1");
@@ -143,6 +183,35 @@ describe("专家技能页的组织 Skill 集成", () => {
     ));
   });
 
+  it.each([
+    { managed: true, action: "卸载技能", confirm: "卸载" },
+    { managed: false, action: "从配置中移除", confirm: "移除" },
+  ])("本机技能在详情执行「$action」时只调用对应接口", async ({ managed, action, confirm }) => {
+    const path = "/tmp/skills/analysis/SKILL.md";
+    const configuredPath = "/tmp/skills";
+    mocks.skillsList.mockResolvedValueOnce([{
+      name: "analysis", scope: "user", enabled: true, managed, path, configuredPath,
+    }]);
+    render(<SkillsTab pills={null} cwd="/workspace" />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看技能 analysis 详情" }));
+    const detail = screen.getByRole("dialog", { name: "技能详情：analysis" });
+    expect(within(detail).getByRole("button", { name: "上传到组织" })).toBeEnabled();
+    fireEvent.click(within(detail).getByRole("button", { name: action }));
+    const confirmation = await screen.findByRole("alertdialog");
+    expect(mocks.skillsUninstallPackage).not.toHaveBeenCalled();
+    expect(mocks.skillsRemove).not.toHaveBeenCalled();
+    if (!managed) expect(confirmation).toHaveTextContent("原文件保留");
+    fireEvent.click(within(confirmation).getByRole("button", { name: confirm }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    if (managed) {
+      expect(mocks.skillsUninstallPackage).toHaveBeenCalledExactlyOnceWith(path);
+      expect(mocks.skillsRemove).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.skillsRemove).toHaveBeenCalledExactlyOnceWith(configuredPath, "/workspace");
+      expect(mocks.skillsUninstallPackage).not.toHaveBeenCalled();
+    }
+  });
+
   it("切换组织账号后，丢弃旧技能上传的成功回执", async () => {
     let finish!: () => void;
     mocks.orgSubmitSkill.mockImplementationOnce(() => new Promise(resolve => {
@@ -152,8 +221,8 @@ describe("专家技能页的组织 Skill 集成", () => {
     const onToast = vi.fn();
     const view = render(<SkillsTab pills={null} onToast={onToast} />);
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "技能 本地分析更多操作" }));
-      fireEvent.click(screen.getByRole("menuitem", { name: "上传本地分析到组织" }));
+      fireEvent.click(await screen.findByRole("button", { name: "查看技能 本地分析 详情" }));
+      fireEvent.click(screen.getByRole("button", { name: "上传到组织" }));
       expect(await screen.findByRole("combobox")).toHaveValue("team-1");
       const submit = screen.getByRole("button", { name: "提交分享" });
       expect(submit).toBeEnabled();

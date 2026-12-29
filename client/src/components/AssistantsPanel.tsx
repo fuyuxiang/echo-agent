@@ -1,11 +1,11 @@
 import { Button as MaiaButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { ResourceList, ResourceMenu, ResourceRow } from "./ResourceList";
+import { ResourceList, ResourceRow } from "./ResourceList";
 import { ExpertAvatar, EXPERT_AVATAR_PRESETS } from "./experts-panel/experts/ExpertAvatar";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowRight, ChevronDown, Copy, MessageCircle } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, CircleMinus, Copy, MessageCircle, RefreshCw, X } from "lucide-react";
 import {
   AssistantIcon,
   RefreshCwIcon,
@@ -13,7 +13,6 @@ import {
   DeleteIcon,
   EditToolIcon,
   XCloseIcon,
-  PuzzlePieceIcon,
 } from "@/foundation/components/Icon/icons";
 import {
   agentsDelete,
@@ -32,7 +31,7 @@ import { ExpertCapabilitiesEditor } from "./experts-panel/experts/ExpertCapabili
 import type { ExpertSettings } from "@/lib/expert-definition";
 import { configureExpertDefinition, mergeExpertDefinition } from "@/lib/expert-definition";
 import { CapabilityEmptyState, CapabilityError, CapabilityPage } from "./experts-panel/shared/CapabilityPage";
-import { builtinExpert, builtinExpertAvatar, builtinSkill, builtinSkillIcon, capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabilities";
+import { builtinExpert, builtinExpertAvatar, builtinSkill, capabilityGroups, type CapabilityGroup } from "@/lib/builtin-capabilities";
 import { CatalogNavigation, type CatalogGroupFilter } from "./experts-panel/shared/CatalogNavigation";
 import { LinkedSkillDetailsDialog } from "./experts-panel/skills/SkillDetailsDialog";
 import { InlineButton, Button, IconButton } from "./Button";
@@ -42,11 +41,6 @@ const expertGroup = (agent: AgentEntry): CapabilityGroup => builtinExpert(agent.
 const canUseExpert = (agent: AgentEntry) => !agent.builtinStatus || agent.builtinStatus === "installed";
 const expertKey = (agent: AgentEntry) => agent.identity || (agent.builtinId ? `builtin:${agent.builtinId}` : `file:${agent.path}`);
 const isDesktopExpert = (agent: AgentEntry) => Boolean(agent.builtinId || agent.desktopBuiltin || agent.builtinStatus);
-const expertStatusLabels: Record<NonNullable<AgentEntry["builtinStatus"]>, string> = {
-  notInstalled: "未安装",
-  installed: "已安装",
-  unavailable: "不可用",
-};
 
 const MODEL_TAGS: { key: string; label: string; desc: string }[] = [
   { key: "default", label: "默认", desc: "通用对话模型，平衡速度与质量" },
@@ -80,7 +74,6 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   const [installing, setInstalling] = useState<string | null>(null);
   const [installErrors, setInstallErrors] = useState(() => new Map<string, string>());
   const profileError = profile ? installErrors.get(profile.key) : undefined;
-  const retryProfile = profileAgent?.builtinStatus === "installed" && profileError !== undefined;
   const [showBuiltin, setShowBuiltin] = useState<boolean | null>(null);
   const [group, setGroup] = useState<CatalogGroupFilter>("all");
   const { requestConfirmation, dialog } = useAppDialog();
@@ -220,7 +213,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
   const uninstallExpert = (agent: AgentEntry, returnFocus?: HTMLButtonElement) => {
     requestConfirmation({
       title: `卸载专家“${agent.name}”？`,
-      description: "可从内置目录重装，已安装的关联技能仍可使用。",
+      description: "关联技能会保留，你可以在专家目录重新安装。",
       confirmLabel: "卸载",
       danger: true,
       returnFocus,
@@ -230,6 +223,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
           clearInstallError(expertKey(agent));
         }
         finally { await reload(); }
+        setProfile(null);
       },
     });
   };
@@ -311,31 +305,22 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
                     </span>
                   </InlineButton>
                   <div className="resource-row__actions">
-                    {(agent.builtinStatus === "notInstalled" || retry) && <Button size="compact"
-                      aria-label={retry ? `重试刷新 ${agent.name} 的技能` : `安装专家 ${agent.name}`}
-                      title={!retry && agent.skills?.length ? "同时安装关联的内置技能" : undefined}
-                      disabled={installing !== null} loading={installing === key} onClick={() => void installExpert(agent, retry)}>
-                      {retry ? "重试刷新" : "安装"}
-                    </Button>}
-                    {agent.builtinStatus &&
-                      <span className="resource-switch-status">{expertStatusLabels[agent.builtinStatus]}</span>}
-                    {canUseExpert(agent) && <IconButton className="capability-expert-chat" label={`与${agent.name}对话`} title="开始对话" onClick={() => onUseAssistant?.(agent)}>
-                      <MessageCircle size={20} aria-hidden="true" />
-                    </IconButton>}
-                    {agent.builtinStatus !== "notInstalled" && <ResourceMenu label={`专家 ${agent.name}`} actions={bundled ? [
-                      ...(canUseExpert(agent) ? [{ label: `复制专家 ${agent.name}`, text: "创建副本", onSelect: () => openFromHireExpert(agent) }] : []),
-                      ...(agent.builtinStatus === "installed" && agent.skills?.length ? [{
-                        label: `刷新 ${agent.name} 的技能`, text: "刷新技能", disabled: installing !== null,
-                        onSelect: () => void installExpert(agent, true),
-                      }] : []),
-                      ...(agent.builtinStatus ? [{ label: `卸载专家 ${agent.name}`, text: "卸载", danger: true, onSelect: () => uninstallExpert(agent) }] : []),
-                    ] : [
-                      { label: `编辑专家 ${agent.name}`, text: "编辑专家", onSelect: () => openEdit(agent) },
-                      { label: `删除专家 ${agent.name}`, text: "删除专家", danger: true, onSelect: () => handleDelete(agent) },
-                    ]} />}
+                    {agent.builtinStatus === "notInstalled" ? (
+                      <Button size="compact" aria-label={`安装专家 ${agent.name}`}
+                        title={agent.skills?.length ? "同时安装关联的内置技能" : undefined}
+                        disabled={installing !== null} loading={installing === key} onClick={() => void installExpert(agent)}>
+                        安装
+                      </Button>
+                    ) : canUseExpert(agent) ? (
+                      <Button size="compact" className="capability-expert-chat"
+                        aria-label={`与${agent.name}对话`} title="开始对话" onClick={() => onUseAssistant?.(agent)}>
+                        <MessageCircle size={15} strokeWidth={1.8} aria-hidden="true" />对话
+                      </Button>
+                    ) : <span className="resource-switch-status">不可用</span>}
                   </div>
-                  {!profile && installError &&
-                    <p className="capability-skill-error" role="alert">{retry ? "刷新技能失败" : "安装专家失败"}：{installError}</p>}
+                  {!profile && installError && <p className="capability-skill-error" role="alert">
+                    {retry ? "刷新技能失败，请打开详情重试" : "安装专家失败"}：{installError}
+                  </p>}
                 </ResourceRow>;
               })}
             </ResourceList>
@@ -354,8 +339,9 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
           installing={installing === profile.key}
           installBusy={installing !== null}
           installError={profileError}
-          onInstall={profileAgent.builtinStatus === "notInstalled" || retryProfile ? () => void installExpert(profileAgent, retryProfile) : undefined}
-          retryInstall={retryProfile}
+          onInstall={profileAgent.builtinStatus === "notInstalled" ? () => void installExpert(profileAgent) : undefined}
+          onRefreshSkills={profileAgent.builtinStatus === "installed" && (profileAgent.skills?.length || profileError)
+            ? () => void installExpert(profileAgent, true) : undefined}
           onChat={onUseAssistant && canUseExpert(profileAgent) ? (quickPrompt => {
             if (quickPrompt) onUseAssistant(profileAgent, quickPrompt);
             else onUseAssistant(profileAgent);
@@ -390,7 +376,7 @@ export function AssistantsPanel({ cwd, onUseAssistant, onToast, embedded = false
 
 function ExpertDetailsDialog({
   agent, cwd, invoker, fallbackFocus, onClose, onChat, onEdit, onDelete, onInstall, onUninstall,
-  installing, installBusy, installError, retryInstall,
+  installing, installBusy, installError, onRefreshSkills,
 }: {
   agent: AgentEntry;
   cwd?: string;
@@ -405,7 +391,7 @@ function ExpertDetailsDialog({
   installing: boolean;
   installBusy: boolean;
   installError?: string;
-  retryInstall: boolean;
+  onRefreshSkills?: () => void;
 }) {
   const bundled = agent.scope === "bundled";
   const desktopExpert = isDesktopExpert(agent);
@@ -414,7 +400,7 @@ function ExpertDetailsDialog({
   const headingId = useId();
   const dialogRef = useModalFocus<HTMLElement>(true, onClose, invoker, fallbackFocus);
   const description = guide?.overview ?? agent.description;
-  const linkedSkills = Array.from(new Set(agent.skills)).filter(name => !builtinSkill(name.replace(/^bundled:/, ""))?.internal);
+  const linkedSkills = Array.from(new Set(agent.skills));
 
   useLayoutEffect(() => {
     // The portal sits outside the app root, so the directory and its toolbar stay mounted behind it.
@@ -425,23 +411,6 @@ function ExpertDetailsDialog({
     return () => { background.toggleAttribute("inert", wasInert); };
   }, [invoker]);
 
-  const skills = linkedSkills.length > 0 && (
-    <section className="capability-expert-section capability-expert-linked">
-      <h3>关联技能</h3>
-      {onInstall && !retryInstall && <p>安装专家时会一并安装关联的内置技能。</p>}
-      <ul className="capability-expert-skills">
-        {linkedSkills.map(name => {
-          const icon = builtinSkillIcon(name);
-          return <li key={name}><InlineButton type="button" aria-haspopup="dialog"
-            onClick={event => { event.currentTarget.focus(); setSkillReference(name); }}>
-            {icon ? <img src={icon} alt="" width={32} height={32} /> : <PuzzlePieceIcon size="sm" aria-hidden="true" />}
-            <span>{builtinSkill(name)?.title ?? name}</span><ChevronRightIcon size={12} aria-hidden="true" />
-          </InlineButton></li>;
-        })}
-      </ul>
-    </section>
-  );
-
   return createPortal(
     <>
       <div className="modal-overlay capability-expert-overlay" onClick={event => {
@@ -451,65 +420,86 @@ function ExpertDetailsDialog({
         <section ref={dialogRef} className="capability-expert-dialog"
           role="dialog" aria-modal="true" aria-labelledby={headingId} tabIndex={-1}>
           <header className="capability-expert-hero">
-            <ExpertAvatar index={agent.avatar} name={agent.name} size={64} image={desktopExpert ? builtinExpertAvatar(agent.name) : undefined} />
+            <ExpertAvatar index={agent.avatar} name={agent.name} size={56} image={desktopExpert ? builtinExpertAvatar(agent.name) : undefined} />
             <div className="capability-expert-identity">
               <h2 id={headingId}>{agent.name}</h2>
               <div className="capability-detail-tags">
-                {agent.builtinStatus && <span className="resource-tag">{expertStatusLabels[agent.builtinStatus]}</span>}
-                {guide && <span className="resource-tag">{capabilityGroups[guide.group]}</span>}
-                {agent.modelTags?.map(tag => <span className="resource-tag" key={tag}>{MODEL_TAGS.find(item => item.key === tag)?.label ?? tag}</span>)}
+                {[
+                  bundled ? "内置专家" : agent.scope === "project" ? "项目专家" : "个人专家",
+                  guide && capabilityGroups[guide.group],
+                  ...(agent.modelTags ?? []).map(tag => MODEL_TAGS.find(item => item.key === tag)?.label ?? tag),
+                  agent.builtinStatus === "unavailable" && "不可用",
+                ].filter(Boolean).join(" · ")}
               </div>
-              {description && <p>{description}</p>}
             </div>
             <IconButton className="capability-expert-close" label="关闭专家详情" title="关闭专家详情"
               data-modal-initial-focus onClick={onClose}>
-              <XCloseIcon size="md" aria-hidden="true" />
+              <X size={18} strokeWidth={1.8} aria-hidden="true" />
             </IconButton>
+            {description && <p>{description}</p>}
           </header>
 
           <div className="capability-expert-body">
-            {guide ? <div className="capability-expert-columns">
-              <section className="capability-expert-section capability-expert-suggestions">
+            {guide && <section className="capability-expert-section capability-expert-suggestions">
+              <div className="capability-expert-suggestion-heading">
                 <h3>试试这样问我</h3>
-                <ul className="capability-expert-examples">
-                  {guide.examples.map(example => <li key={example}>
-                    {onChat ? <InlineButton type="button" onClick={() => onChat(example)}>
-                      <span>{example}</span><ArrowRight size={16} aria-hidden="true" />
-                    </InlineButton> : <span>{example}</span>}
-                  </li>)}
-                </ul>
-              </section>
-              <div className="capability-expert-aside">
-                <section className="capability-expert-section">
-                  <h3>擅长领域</h3>
-                  <ul className="capability-detail-tags">
-                    {guide.specialties.map(specialty => <li className="resource-tag" key={specialty}>{specialty}</li>)}
-                  </ul>
-                </section>
-                {skills}
+                <span>{guide.specialties.join(" · ")}</span>
               </div>
-            </div> : skills}
+              <ul className="capability-expert-examples">
+                {guide.examples.map(example => <li key={example}>
+                  {onChat ? <InlineButton type="button" onClick={() => onChat(example)}>
+                    <span>{example}</span><ArrowRight size={15} strokeWidth={1.8} aria-hidden="true" />
+                  </InlineButton> : <span>{example}</span>}
+                </li>)}
+              </ul>
+            </section>}
+            {(linkedSkills.length > 0 || onRefreshSkills) && (
+              <section className={`capability-expert-section capability-expert-linked${linkedSkills.length > 3 ? " capability-expert-linked--many" : ""}`}>
+                <h3>关联技能</h3>
+                {linkedSkills.length > 0 && <ul className="capability-expert-skills">
+                  {linkedSkills.map(name => {
+                    const skill = builtinSkill(name.replace(/^bundled:/, ""));
+                    return <li key={name}>
+                      {skill?.internal ? <span>{skill.title}</span> : (
+                        <InlineButton type="button" aria-haspopup="dialog"
+                          onClick={event => { event.currentTarget.focus(); setSkillReference(name); }}>
+                          <span>{skill?.title ?? name}</span><ChevronRight size={15} strokeWidth={1.8} aria-hidden="true" />
+                        </InlineButton>
+                      )}
+                    </li>;
+                  })}
+                </ul>}
+                {onRefreshSkills && <InlineButton type="button" className="capability-expert-refresh"
+                  disabled={installBusy} aria-busy={installing} onClick={onRefreshSkills}>
+                  <RefreshCw size={14} strokeWidth={1.8} aria-hidden="true" />
+                  {installing ? "刷新中…" : installError ? "重试刷新技能" : "刷新技能"}
+                </InlineButton>}
+                {onInstall && <p>安装专家时会一并安装关联的内置技能。</p>}
+              </section>
+            )}
+            {installError && <p className="capability-skill-error" role="alert">{onRefreshSkills ? "刷新技能失败" : "安装专家失败"}：{installError}</p>}
             <details className="capability-expert-instructions">
-              <summary>专家指令<ChevronDown size={14} aria-hidden="true" /></summary>
+              <summary>专家指令<ChevronDown size={16} strokeWidth={1.8} aria-hidden="true" /></summary>
               <pre>{extractBody(agent.raw) || "未设置专家指令"}</pre>
             </details>
-            {installError && <p className="capability-skill-error" role="alert">{retryInstall ? "刷新技能失败" : "安装专家失败"}：{installError}</p>}
           </div>
 
           <footer className="capability-expert-footer">
             {onDelete && <Button variant="danger" className="echo-button--ghost colleague-profile-btn--danger"
               onClick={event => onDelete(event.currentTarget)}>
-              <DeleteIcon size="md" aria-hidden="true" />删除
+              <DeleteIcon size="md" aria-hidden="true" />删除专家
             </Button>}
             {onUninstall && <Button variant="danger" className="echo-button--ghost colleague-profile-btn--danger"
-              onClick={event => onUninstall(event.currentTarget)}>卸载</Button>}
+              disabled={installBusy} onClick={event => onUninstall(event.currentTarget)}>
+              <CircleMinus size={16} strokeWidth={1.8} aria-hidden="true" />卸载专家
+            </Button>}
             <div className="capability-expert-footer-actions">
               {onEdit && <Button onClick={onEdit}>
-                {bundled ? <Copy size={18} aria-hidden="true" /> : <EditToolIcon size="md" aria-hidden="true" />}
+                {bundled ? <Copy size={16} strokeWidth={1.8} aria-hidden="true" /> : <EditToolIcon size="md" aria-hidden="true" />}
                 {bundled ? "创建副本" : "编辑"}
               </Button>}
               {onInstall && <Button variant="primary" disabled={installBusy} loading={installing} onClick={onInstall}>
-                {retryInstall ? "重试刷新技能" : "安装"}
+                安装
               </Button>}
               {onChat && <Button variant="primary" onClick={() => onChat()}>开始对话</Button>}
             </div>

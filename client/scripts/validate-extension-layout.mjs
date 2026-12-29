@@ -127,8 +127,10 @@ export async function validateExtensionLayouts(page, base, output) {
   }
 
   await open(pages[1], 'populated');
-  await page.locator('.sk-inst-row input[type=checkbox]').first().uncheck();
-  assert.equal(await page.locator('.sk-inst-row input[type=checkbox]').first().isChecked(), false);
+  const skillSwitch = page.locator('.sk-inst-row').getByRole('checkbox').first();
+  await skillSwitch.uncheck();
+  assert.equal(await skillSwitch.isChecked(), false);
+  assert.equal(await page.getByRole('dialog').count(), 0, 'toggling a skill leaves its detail dialog closed');
   await page.getByRole('button', { name: '添加技能', exact: true }).click();
   await page.getByRole('dialog').waitFor();
   await page.keyboard.press('Escape');

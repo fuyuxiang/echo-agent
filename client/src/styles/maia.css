@@ -101,12 +101,12 @@
 .settings-font-control [data-slot="slider"] { margin: 2px; padding-inline: 8px; }
 .settings-font-control [data-slot="slider-track"] { height: 6px; background: var(--echo-border-control); }
 .settings-font-control [data-slot="slider-thumb"]:focus-within { outline: 2px solid var(--echo-focus-ring); outline-offset: 3px; }
-.capability-skill-actions [data-slot="switch"].sk-toggle { height: 24px; }
-.capability-skill-actions [data-slot="switch"][data-checked] {
+:is(.capability-skill-actions, .capability-skill-setting) [data-slot="switch"].sk-toggle { height: 24px; }
+:is(.capability-skill-actions, .capability-skill-setting) [data-slot="switch"][data-checked] {
   border-color: transparent;
   background-color: var(--echo-status-success);
 }
-.capability-skill-actions [data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
+:is(.capability-skill-actions, .capability-skill-setting) [data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
   background-color: var(--echo-surface-raised);
 }
 [data-slot="switch"].echo-switch { width: 36px; height: 20px; }

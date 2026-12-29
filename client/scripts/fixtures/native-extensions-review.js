@@ -166,9 +166,9 @@ window.__echoNativeExtensionsReview = async scope => {
         return installed;
       });
       await stage('skill-and-plugin-live-toggle', async () => {
-        (await control('input[aria-label="停用native-review-skill"]', 'Managed skill toggle')).click();
+        (await control('[role="checkbox"][aria-label="停用native-review-skill"]', 'Managed skill toggle')).click();
         await wait(async () => managed(await skills())?.enabled === false, 'Native skill disabled');
-        (await control('input[aria-label="启用native-review-skill"]', 'Managed skill enable')).click();
+        (await control('[role="checkbox"][aria-label="启用native-review-skill"]', 'Managed skill enable')).click();
         await wait(async () => managed(await skills())?.enabled, 'Native skill reenabled');
         await nav('插件'); await control('[aria-label="禁用插件 native-review-plugin"]', 'Actual configured plugin');
         assert(ownPlugin(await pluginList())?.skillCount === 1, 'Plugin did not contribute actual skill');
@@ -203,8 +203,9 @@ window.__echoNativeExtensionsReview = async scope => {
     });
     if (scope.phase === 'restart') await stage('extensions-remove-ui-and-source-preservation', async () => {
       await nav('技能');
-      (await control('button[aria-label="技能 native-review-skill更多操作"]', 'Actual skill menu')).click();
-      (await wait(() => document.querySelector('[role="menuitem"][aria-label="移除技能 native-review-skill"]') ?? button(document, '移除技能'), 'Remove owned managed skill')).click();
+      set(await control('.capability-search input', 'Search installed skills'), 'native-review-skill');
+      (await control('button[aria-label="查看技能 native-review-skill 详情"]', 'Managed skill details')).click();
+      await click(() => document.querySelector('[role="dialog"][aria-label="技能详情：native-review-skill"]'), '卸载技能');
       await click(() => document.querySelector('[role="alertdialog"]'), '卸载');
       await wait(async () => !managed(await skills()), 'Managed skill physically uninstalled and runtime removed');
       await nav('插件');

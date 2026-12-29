@@ -15,6 +15,10 @@ let browser;
 try {
   browser = await (await reviewChromium()).launch({ headless: true, executablePath: process.env.CHROME_BIN });
   const page = await browser.newPage();
+  // Repeated fixture reloads can stall on cached Vite modules. Keep persisted view preferences intact.
+  const network = await page.context().newCDPSession(page);
+  await network.send("Network.enable");
+  await network.send("Network.setCacheDisabled", { cacheDisabled: true });
   page.setDefaultNavigationTimeout(60000);
   page.on("pageerror", error => errors.push(error.message));
   // Only clipped descriptions need an expander; it must work with a keyboard
@@ -138,28 +142,38 @@ try {
       if (label === "定时任务") assert.equal(await page.getByRole("listitem", { name: "定时任务 每周交付报告", exact: true }).locator(".atm-task-card__next").count(), 0, "paused tasks have no next execution promise");
     }
   }
-  // Expert and automation templates share the production TemplateCard.
+  // The expert directory uses profile cards. Only automation uses TemplateCard.
   const templates = [];
   for (const surface of ["management-experts", "automation-templates"]) {
+    const experts = surface === "management-experts";
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto(`${base}?surface=${surface}&collapsed=1`);
-    await page.locator(".resource-template").first().waitFor();
-    const styles = await page.locator(".resource-template").first().evaluate(card => {
-      const s = getComputedStyle(card);
-      return { padding: s.padding, radius: s.borderRadius, shadow: s.boxShadow, title: getComputedStyle(card.querySelector(".resource-template__title")).fontSize, icon: card.querySelector(".resource-icon").getBoundingClientRect().width };
-    });
-    templates.push({ surface, ...styles });
+    await page.goto(`${base}?surface=${surface}&collapsed=1${experts ? "&extensionState=populated" : ""}`);
+    const cards = page.locator(experts ? ".capability-expert-results > .resource-row" : ".resource-template");
+    await cards.first().waitFor();
+    if (experts) {
+      assert.equal(await cards.count(), 3);
+      assert.equal(await cards.locator('[aria-haspopup="menu"]').count(), 0);
+      assert.equal(await cards.getByRole("button", { name: /编辑|删除|创建副本|卸载/ }).count(), 0);
+    } else {
+      const styles = await cards.evaluateAll(items => items.map(card => {
+        const s = getComputedStyle(card);
+        return { padding: s.padding, radius: s.borderRadius, shadow: s.boxShadow, title: getComputedStyle(card.querySelector(".resource-template__title")).fontSize, icon: card.querySelector(".resource-icon").getBoundingClientRect().width };
+      }));
+      for (const style of styles.slice(1)) assert.deepEqual(style, styles[0], "Automation templates share a presentation");
+      templates.push({ surface, ...styles[0] });
+    }
     await page.screenshot({ path: join(output, `templates-${surface}.png`) });
     for (const width of [390, 768]) {
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(() => { document.documentElement.style.fontSize = "22px"; });
-      assert(await page.locator(".resource-template").evaluateAll(cards => cards.every(card => card.scrollWidth <= card.clientWidth + 1)), `${surface}/${width}: template overflow with large text`);
+      assert(await cards.evaluateAll(items => items.every(card => card.scrollWidth <= card.clientWidth + 1)), `${surface}/${width}: card overflow with large text`);
     }
-  }
-  for (const template of templates.slice(1)) {
-    const { surface, ...style } = template;
-    const { surface: firstSurface, ...reference } = templates[0];
-    assert.deepEqual(style, reference, `${surface} and ${firstSurface} share template presentation`);
+    if (experts) {
+      await cards.first().getByRole("button", { name: /查看专家.*详情/ }).click();
+      const detail = page.getByRole("dialog");
+      await detail.getByRole("button", { name: "编辑", exact: true }).waitFor();
+      await detail.getByRole("button", { name: "删除专家", exact: true }).waitFor();
+    }
   }
   assert.deepEqual(errors, []);
   writeFileSync(join(output, "layouts.json"), JSON.stringify({ extensionLayouts, connectorViews, resources: evidence, templates }, null, 2));

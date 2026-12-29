@@ -44,7 +44,8 @@ async function assertCatalogFilters(page, personalLabel, removedLabel, entries) 
 }
 
 async function assertSkillCardLabels(list) {
-  const labels = list.getByText(/^(查看详情|已启用|未启用|已停用|未安装)$/);
+  assert.equal(await list.getByRole("button", { name: /更多操作|上传到组织|卸载技能|从配置中移除/ }).count(), 0);
+  const labels = list.getByText(/^(查看详情|已启用|未启用|已停用|已安装|未安装)$/);
   const visibleLabels = await labels.evaluateAll(nodes => nodes.filter(node => {
     const { width, height } = node.getBoundingClientRect();
     return width > 1 && height > 1 && getComputedStyle(node).visibility === "visible";
@@ -165,17 +166,26 @@ async function checkSkillCardInteraction(page, list) {
 }
 
 async function verifySkillUpload(page, theme) {
-  const more = name => page.getByRole("button", { name: `技能 ${name}更多操作`, exact: true });
-  assert.equal(await more("团队文档模板").count(), 0, "organization-managed skills do not show upload actions");
-  await more("项目术语检查").click();
-  await page.getByRole("menuitem", { name: "上传项目术语检查到组织" }).waitFor();
-  assert.equal(await page.getByRole("dialog", { name: /^技能详情/ }).count(), 0, "more does not open the skill card");
+  const open = async name => {
+    await page.getByRole("button", { name: `查看技能 ${name} 详情`, exact: true }).click();
+    const detail = page.getByRole("dialog", { name: `技能详情：${name}`, exact: true });
+    await detail.waitFor();
+    return detail;
+  };
+  const team = await open("团队文档模板");
+  assert.equal(await team.getByRole("button", { name: "上传到组织" }).count(), 0);
+  await team.getByRole("button", { name: "完成", exact: true }).click();
+  const project = await open("项目术语检查");
+  await project.getByRole("button", { name: "上传到组织" }).waitFor();
   await page.keyboard.press("Escape");
+  await project.waitFor({ state: "hidden" });
 
   await page.evaluate(signedIn => { window.reviewSkillUpload.signedIn = signedIn; }, theme === "light");
-  await more("本机文档撰写").click();
-  await page.screenshot({ path: join(output, `1280-${theme}-skill-upload-menu.png`) });
-  await page.getByRole("menuitem", { name: "上传本机文档撰写到组织" }).click();
+  const local = await open("本机文档撰写");
+  await local.getByRole("button", { name: "卸载技能" }).waitFor();
+  await page.screenshot({ path: join(output, `1280-${theme}-skill-upload-detail.png`) });
+  await local.getByRole("button", { name: "上传到组织" }).click();
+  await local.waitFor({ state: "hidden" });
   const dialog = page.getByRole("dialog", { name: "上传技能「本机文档撰写」" });
   const submit = dialog.getByRole("button", { name: "提交分享" });
   await dialog.getByText("/review/personal-writing", { exact: true }).waitFor();
@@ -244,7 +254,6 @@ try {
     assert.equal(await experts.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length), width < 700 ? 1 : 2);
     const chatName = "与汇报 PPT 制作对话";
     const chatAction = experts.getByRole("button", { name: chatName, exact: true });
-    const expertMore = experts.getByRole("button", { name: "专家 汇报 PPT 制作更多操作", exact: true });
     const installPresentation = experts.getByRole("button", { name: "安装专家 汇报 PPT 制作", exact: true });
     assert.equal(await chatAction.count(), 0);
     const expertCollections = await assertCatalogFilters(page, /^我的专家/, /^内置专家/, index.experts);
@@ -257,30 +266,21 @@ try {
     await page.getByRole("list", { name: "我的专家", exact: true }).getByRole("button", { name: chatName }).waitFor();
     await expertCollections.domains.getByRole("button", { name: "全部领域", exact: true }).click();
     assert.equal(await chatAction.getAttribute("title"), "开始对话");
-    assert.equal((await chatAction.innerText()).trim(), "");
-    assert.equal((await expertMore.innerText()).trim(), "");
+    assert.equal((await chatAction.innerText()).trim(), "对话");
+    assert.equal(await experts.getByRole("button", { name: /更多操作|创建副本|卸载专家|刷新技能/ }).count(), 0);
+    assert.equal(await experts.getByText(/^(已安装|未安装)$/).count(), 0);
     const expertCard = experts.getByRole("listitem").filter({ has: page.getByRole("button", { name: chatName, exact: true }) });
-    const [expertBounds, chatBounds, moreBounds] = await Promise.all([
-      expertCard.boundingBox(), chatAction.boundingBox(), expertMore.boundingBox(),
-    ]);
-    assert(expertBounds && chatBounds && moreBounds);
-    const chatCenterY = chatBounds.y + chatBounds.height / 2;
-    assert(Math.abs(chatCenterY - moreBounds.y - moreBounds.height / 2) < 2,
-      "expert action icons share one row");
-    assert(chatCenterY < expertBounds.y + expertBounds.height / 2 - 2,
-      "expert action icons align near the top of the card");
-    assert(chatBounds.x >= expertBounds.x + expertBounds.width / 2 && moreBounds.x >= chatBounds.x + chatBounds.width - 1,
-      "chat and more form separate controls at the upper right");
+    const [expertBounds, chatBounds] = await Promise.all([expertCard.boundingBox(), chatAction.boundingBox()]);
+    assert(expertBounds && chatBounds);
+    assert.equal(await expertCard.getByRole("button").count(), 2, "only details and chat are exposed");
+    assert(Math.abs(chatBounds.y + chatBounds.height / 2 - expertBounds.y - expertBounds.height / 2) < 2,
+      "chat is centered vertically on the card");
     if (width === 1280) {
-      assert(Math.abs(chatBounds.y - expertBounds.y - 18) <= 1, "expert tools share the desktop card's top inset");
-      assert(Math.abs(moreBounds.x - chatBounds.x - chatBounds.width - 8) <= 1, "expert icon spacing matches the desktop design");
+      assert(Math.abs(expertBounds.x + expertBounds.width - chatBounds.x - chatBounds.width - 18) <= 1);
+      assert.equal(chatBounds.height, 32);
+      assert(Math.abs(chatBounds.width - 68) <= 1);
     }
-    await expertMore.click();
-    const expertMenuItem = page.getByRole("menuitem", { name: "复制专家 汇报 PPT 制作", exact: true });
-    await expertMenuItem.waitFor();
-    assert.equal(await page.evaluate(() => window.reviewExpertUses), 0, "more does not start a conversation");
-    await page.keyboard.press("Escape");
-    await expertMenuItem.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => window.reviewExpertUses), 0, "install does not start a conversation");
     await chatAction.click();
     assert.equal(await page.evaluate(() => window.reviewExpertUses), 1, "chat starts a conversation directly");
     assert.equal(await page.getByRole("heading", { name: "汇报 PPT 制作", exact: true }).count(), 0,
@@ -356,8 +356,12 @@ try {
     await page.waitForFunction(element => element === document.activeElement, invokingCard);
     assert(await catalogList.evaluate(element => element.isConnected && !element.closest("[inert]")));
     await page.keyboard.press("Enter");
-    await presentation.getByRole("heading", { name: "擅长领域" }).waitFor();
+    await presentation.getByText(index.experts["汇报 PPT 制作"].specialties.join(" · "), { exact: true }).waitFor();
+    await presentation.getByRole("button", { name: "刷新技能", exact: true }).click();
+    await presentation.getByRole("button", { name: "刷新技能", exact: true }).waitFor();
+    await presentation.getByRole("button", { name: "创建副本", exact: true }).waitFor();
     await presentation.getByRole("heading", { name: "试试这样问我" }).waitFor();
+    await page.mouse.move(0, 0);
     await page.screenshot({ path: join(output, `${width}-${theme}-expert-detail.png`) });
     assert.equal(await presentation.getByRole("button", { name: "PPT 制作", exact: true }).count(), 0);
     const example = presentation.getByRole("button", { name: /把这份季度复盘整理成 12 页汇报提纲/ });
@@ -373,7 +377,7 @@ try {
     const insights = page.getByRole("dialog", { name: "表格分析与指标复核", exact: true });
     await insights.getByRole("heading", { name: "关联技能" }).waitFor();
     await insights.getByRole("button", { name: "表格分析", exact: true }).waitFor();
-    assert.equal(await insights.getByRole("button", { name: "删除", exact: true }).count(), 0);
+    assert.equal(await insights.getByRole("button", { name: "删除专家", exact: true }).count(), 0);
     const insightsActions = insights.locator(".capability-expert-footer");
     assert.equal(await insightsActions.getByRole("button", { name: "开始对话", exact: true }).count(), 0);
     await insightsActions.getByRole("button", { name: "安装", exact: true }).click();
@@ -416,10 +420,18 @@ try {
     assert.equal(await expertFilters.personal.getAttribute("aria-pressed"), "false");
     await expertFilters.personal.click();
     const myPresentation = page.getByRole("list", { name: "我的专家", exact: true });
-    await myPresentation.getByRole("button", { name: "专家 汇报 PPT 制作更多操作", exact: true }).click();
-    await page.getByRole("menuitem", { name: "卸载专家 汇报 PPT 制作", exact: true }).click();
-    await page.getByRole("alertdialog", { name: "卸载专家“汇报 PPT 制作”？", exact: true })
-      .getByRole("button", { name: "卸载", exact: true }).click();
+    await myPresentation.getByRole("button", { name: "查看专家 汇报 PPT 制作 详情", exact: true }).click();
+    const removeExpert = presentation.getByRole("button", { name: "卸载专家", exact: true });
+    await removeExpert.click();
+    const confirmExpert = page.getByRole("alertdialog", { name: "卸载专家“汇报 PPT 制作”？", exact: true });
+    await confirmExpert.waitFor();
+    await page.screenshot({ path: join(output, `${width}-${theme}-uninstall-expert.png`) });
+    await confirmExpert.getByRole("button", { name: "取消", exact: true }).click();
+    await confirmExpert.waitFor({ state: "hidden" });
+    assert(await removeExpert.evaluate(button => document.activeElement === button));
+    await removeExpert.click();
+    await confirmExpert.getByRole("button", { name: "卸载", exact: true }).click();
+    await presentation.waitFor({ state: "hidden" });
     await myPresentation.getByRole("button", { name: chatName, exact: true }).waitFor({ state: "detached" });
     const expertSearch = page.getByRole("textbox", { name: "搜索专家", exact: true });
     await expertSearch.fill("汇报 PPT 制作");
@@ -450,7 +462,7 @@ try {
     await editor.waitFor({ state: "hidden" });
     assert(await analystCard.evaluate(button => button === document.activeElement), "canceling edit returns to the catalog card");
     await analystCard.click();
-    const deleteAnalyst = analystActions.getByRole("button", { name: "删除", exact: true });
+    const deleteAnalyst = analystActions.getByRole("button", { name: "删除专家", exact: true });
     const deletion = page.getByRole("alertdialog", { name: "删除专家“业务分析师”？", exact: true });
     await deleteAnalyst.click();
     await deletion.getByRole("button", { name: "取消", exact: true }).click();
@@ -473,8 +485,19 @@ try {
     const transcriptionInstall = skills.getByRole("button", { name: "安装技能 录音转写", exact: true });
     await transcriptionInstall.waitFor();
     await assertSkillCardLabels(skills);
+    await skills.getByRole("checkbox", { name: "停用表格分析", exact: true }).uncheck();
+    await skills.getByRole("checkbox", { name: "启用表格分析", exact: true }).check();
+    assert.equal(await page.getByRole("dialog").count(), 0, "catalog switches leave details closed");
     await page.waitForFunction(() => Array.from(document.querySelectorAll(".capability-catalog-skill-icon img")).some(img => img.naturalWidth > 0));
+    await page.mouse.move(0, 0);
     await page.screenshot({ path: join(output, `${width}-${theme}-builtin-skills.png`) });
+    await skills.getByRole("button", { name: "查看技能 表格分析 详情", exact: true }).click();
+    const tableAnalysis = page.getByRole("dialog", { name: "技能详情：表格分析", exact: true });
+    await tableAnalysis.getByRole("button", { name: "卸载技能", exact: true }).waitFor();
+    await tableAnalysis.getByText("正在读取技能说明…").waitFor({ state: "hidden" });
+    await page.screenshot({ path: join(output, `${width}-${theme}-builtin-skill-detail.png`) });
+    await tableAnalysis.getByRole("button", { name: "完成", exact: true }).click();
+    await tableAnalysis.waitFor({ state: "hidden" });
     assert.equal(await skills.getByRole("button", { name: "查看技能 PPT 制作 详情" }).count(), 0);
     await page.getByRole("button", { name: "查看技能 录音转写 详情" }).click();
     const transcription = page.getByRole("dialog", { name: "技能详情：录音转写" });
@@ -517,11 +540,18 @@ try {
     const personalTotal = Number((await skillFilters.personal.innerText()).match(/\d+/)?.[0]);
     await checkPersonalSkillPreview(page, personalSkills, skillSearch, personalTotal, width, theme);
     const installedTranscription = personalSkills.getByRole("button", { name: "查看技能 录音转写 详情", exact: true });
-    await installedTranscription.waitFor();
-    await personalSkills.getByRole("button", { name: "技能 录音转写更多操作", exact: true }).click();
-    await page.getByRole("menuitem", { name: "卸载技能 录音转写", exact: true }).click();
-    await page.getByRole("alertdialog", { name: "卸载技能“录音转写”？", exact: true })
-      .getByRole("button", { name: "卸载", exact: true }).click();
+    await installedTranscription.click();
+    const removeSkill = transcription.getByRole("button", { name: "卸载技能", exact: true });
+    const confirmSkill = page.getByRole("alertdialog", { name: "卸载技能“录音转写”？", exact: true });
+    await removeSkill.click();
+    await confirmSkill.waitFor();
+    await page.screenshot({ path: join(output, `${width}-${theme}-uninstall-skill.png`) });
+    await confirmSkill.getByRole("button", { name: "取消", exact: true }).click();
+    await confirmSkill.waitFor({ state: "hidden" });
+    assert(await removeSkill.evaluate(button => document.activeElement === button));
+    await removeSkill.click();
+    await confirmSkill.getByRole("button", { name: "卸载", exact: true }).click();
+    await transcription.waitFor({ state: "hidden" });
     await installedTranscription.waitFor({ state: "detached" });
     await assertSkillCardLabels(personalSkills);
     await checkSkillCardInteraction(page, personalSkills);

@@ -1,9 +1,9 @@
 import { Button as MaiaButton } from "@/components/ui/button";
-import { ResourceList, ResourceMenu, ResourceRow } from "../../ResourceList";
+import { ResourceList, ResourceRow } from "../../ResourceList";
 import { InlineButton, Button } from "../../Button";
 import { ManagementAction } from "../../PageToolbar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Plus } from "lucide-react";
+import { LockKeyhole, Plus } from "lucide-react";
 import { RefreshCwIcon, PuzzlePieceIcon } from "@/foundation/components/Icon/icons";
 import {
   skillsList, skillsRemove, skillsUninstallPackage, internalReload, setBuiltinInstalled,
@@ -12,7 +12,6 @@ import type { SkillInfo } from "@/lib/types";
 import { ImportSkillModal } from "./ImportSkillModal";
 import { UploadSkillModal } from "./UploadSkillModal";
 import { listenOrgSkillsChanged } from "@/lib/org-client";
-import { useAppDialog } from "../../AppDialog";
 import { SkillCapabilityStatus } from "./SkillCapabilityStatus";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { CapabilityEmptyState, CapabilityError, CapabilityPage } from "../shared/CapabilityPage";
@@ -39,25 +38,20 @@ function RuntimeSkillRow({
   onOpen,
   onToggle,
   onInstall,
-  catalogView,
-  onRemove,
-  onUpload,
 }: {
   skill: SkillInfo;
   onOpen: () => void;
   onToggle: (skill: SkillInfo, enabled: boolean) => Promise<void>;
   onInstall: (skill: SkillInfo) => Promise<void>;
-  catalogView: boolean;
-  onRemove?: (skill: SkillInfo) => void;
-  onUpload?: (skill: SkillInfo) => void;
 }) {
   const [updating, setUpdating] = useState(false);
   const name = skill.displayName || skill.name;
   const icon = skill.desktopBuiltin ? builtinSkillIcon(skill.name) : undefined;
   const organizationManaged = isOrganizationSkill(skill);
   const mandatory = organizationManaged && skill.orgMandatory === true;
-  const removablePath = skill.managed ? skill.path : skill.configuredPath;
   const builtinStatus = skill.builtinStatus;
+  // Optional organization skills are installed or uninstalled, never toggled in place.
+  const showSwitch = builtinStatus !== "unavailable" && (!organizationManaged || mandatory);
   return (
     <ResourceRow className={`sk-inst-row${organizationManaged ? " sk-inst-row--organization" : ""}`}>
       <div className="sk-card-head resource-row__main">
@@ -70,7 +64,8 @@ function RuntimeSkillRow({
             {name}
           </InlineButton>
           <p className="resource-description__text resource-row__description sk-card-desc">
-            {skill.description || "（无描述）"}
+            {builtinStatus === "unavailable" ? <span className="capability-skill-unavailable">当前工作区不可用</span>
+              : skill.description || "（无描述）"}
           </p>
           <div className="sk-inst-meta resource-row__meta">
             <span>{icon ? capabilityGroups[skillGroup(skill)] : skillSourceLabel(skill)}</span>
@@ -83,30 +78,22 @@ function RuntimeSkillRow({
           </div>
         </div>
       </div>
-      <div className="resource-row__actions capability-skill-actions">
+      {(builtinStatus === "notInstalled" || showSwitch) && <div className="resource-row__actions capability-skill-actions">
         {builtinStatus === "notInstalled" ?
           <Button size="compact" aria-label={`安装技能 ${name}`} loading={updating} onClick={async () => {
             setUpdating(true);
             try { await onInstall(skill); }
             finally { setUpdating(false); }
           }}>安装</Button>
-        : <>
-          {builtinStatus && (catalogView || builtinStatus === "unavailable")
-            ? <span className="resource-switch-status">{builtinStatus === "unavailable" ? "当前工作区不可用" : "已安装"}</span>
-            : <div className="capability-skill-toggle">
-              <SkillToggle skill={skill} busy={updating} showStatus={false} onChange={async enabled => {
-                setUpdating(true);
-                try { await onToggle(skill, enabled); }
-                finally { setUpdating(false); }
-              }} />
-            </div>}
-          <ResourceMenu label={`技能 ${name}`} actions={[
-            ...(onRemove && builtinStatus ? [{ label: `卸载技能 ${name}`, text: "卸载", danger: true, onSelect: () => onRemove(skill) }] : []),
-            ...(onUpload && skill.path && !organizationManaged && !skill.desktopBuiltin ? [{ label: `上传${name}到组织`, text: "上传到组织", onSelect: () => onUpload(skill) }] : []),
-            ...(onRemove && removablePath && !organizationManaged ? [{ label: `移除技能 ${name}`, text: "移除技能", danger: true, onSelect: () => onRemove(skill) }] : []),
-          ]} />
-        </>}
-      </div>
+        : <div className="capability-skill-toggle">
+            <SkillToggle skill={skill} busy={updating} onChange={async enabled => {
+              setUpdating(true);
+              try { await onToggle(skill, enabled); }
+              finally { setUpdating(false); }
+            }} />
+            {mandatory && <LockKeyhole size={15} aria-hidden="true" />}
+          </div>}
+      </div>}
     </ResourceRow>
   );
 }
@@ -127,12 +114,12 @@ export function SkillsTab({ pills, onToast, onOpenMeetingMinutes, cwd }: Props) 
   const [showBuiltin, setShowBuiltin] = useState<boolean | null>(null);
   const [group, setGroup] = useState<CatalogGroupFilter>("all");
   const [extraSkillRows, setExtraSkillRows] = useState(0);
+  const addSkillButton = useRef<HTMLButtonElement>(null);
   const listContainer = useRef<HTMLDivElement>(null);
   const nextSkillFocus = useRef<number | null>(null);
   const reloadGeneration = useRef(0);
   const currentCwd = useRef(cwd);
   currentCwd.current = cwd;
-  const { requestConfirmation, dialog } = useAppDialog();
 
   const reloadSkills = useCallback(async (silent = false) => {
     if (currentCwd.current !== cwd) return;
@@ -278,45 +265,16 @@ export function SkillsTab({ pills, onToast, onOpenMeetingMinutes, cwd }: Props) 
     }
   }, [reloadSkills]);
 
-  const handleRemove = useCallback((skill: SkillInfo) => {
+  const handleRemove = async (skill: SkillInfo) => {
     if (skill.builtinStatus) {
-      requestConfirmation({
-        title: `卸载技能“${skill.displayName || skill.name}”？`,
-        description: "卸载后可在内置目录重新安装。",
-        confirmLabel: "卸载",
-        danger: true,
-        action: async () => {
-          try { await setBuiltinInstalled("skill", skill.name, false); }
-          finally { await reloadSkills(true); }
-        },
-      });
+      try { await setBuiltinInstalled("skill", skill.name, false); }
+      finally { await reloadSkills(true); }
       return;
     }
-    const removablePath = skill.managed ? skill.path : skill.configuredPath;
-    if (!removablePath) {
-      onToast?.("该技能由项目、内置包或插件管理，请在对应来源中修改");
-      return;
-    }
-    const action = skill.managed ? "卸载" : "从配置中移除";
-    const shared = !skill.managed
-      ? skills.filter((candidate) => candidate.configuredPath === removablePath).length
-      : 1;
-    requestConfirmation({
-      title: `${action}技能“${skill.displayName || skill.name}”？`,
-      description: shared > 1
-        ? `此路径的 ${shared} 个技能将全部停用，原文件保留。`
-        : skill.managed
-          ? "本机技能包将卸载，可重新安装。"
-          : "仅移除配置，原文件保留。",
-      confirmLabel: skill.managed ? "卸载" : "移除",
-      danger: true,
-      action: async () => {
-        if (skill.managed) await skillsUninstallPackage(removablePath);
-        else await skillsRemove(removablePath, cwd);
-        await reloadSkills();
-      },
-    });
-  }, [skills, onToast, reloadSkills, requestConfirmation, cwd]);
+    if (skill.managed && skill.path) await skillsUninstallPackage(skill.path);
+    else if (skill.configuredPath) await skillsRemove(skill.configuredPath, cwd);
+    await reloadSkills();
+  };
 
   return (
     <div className="capability-tab">
@@ -328,7 +286,7 @@ export function SkillsTab({ pills, onToast, onOpenMeetingMinutes, cwd }: Props) 
             disabled={loading} aria-label="刷新技能" title="重新扫描全局和当前工作区技能">
             <RefreshCwIcon size="sm" /><span>刷新</span>
           </MaiaButton>
-          <ManagementAction add onClick={() => setImportOpen(true)}>添加技能</ManagementAction>
+          <ManagementAction ref={addSkillButton} add onClick={() => setImportOpen(true)}>添加技能</ManagementAction>
         </>}
         summary={loading && skills.length === 0 ? "正在读取技能…" : error && skills.length === 0 ? "技能列表未加载" : undefined}>
 
@@ -361,12 +319,11 @@ export function SkillsTab({ pills, onToast, onOpenMeetingMinutes, cwd }: Props) 
               aria-label={query ? "技能搜索结果" : showingBuiltin ? "内置技能目录" : "已安装技能"}>
               {visible.slice(0, shownCount).map((skill) => (
                 <RuntimeSkillRow key={skillCatalogKey(skill)} skill={skill} onOpen={() => setDetailKey(skillCatalogKey(skill))}
-                  catalogView={showingBuiltin || Boolean(query)}
                   onInstall={async item => {
                     try { await installSkill(item); }
                     catch (error) { setToggleError(String(error).replace(/^Error:\s*/, "")); }
                   }}
-                  onToggle={handleToggle} onRemove={handleRemove} onUpload={setUploadSkill} />
+                  onToggle={handleToggle} />
               ))}
               {remainingCount > 0 && <div role="listitem" className="sk-show-more">
                 <InlineButton type="button" onClick={() => {
@@ -390,11 +347,14 @@ export function SkillsTab({ pills, onToast, onOpenMeetingMinutes, cwd }: Props) 
         <UploadSkillModal skill={uploadSkill} onClose={() => setUploadSkill(null)} onToast={onToast} />
       )}
       {detail && <SkillDetailsDialog key={detailKey} title={detail.displayName || detail.name} skill={detail} cwd={cwd}
-        onClose={() => setDetailKey(null)}
+        onClose={() => setDetailKey(current => current === detailKey ? null : current)}
+        fallbackFocus={() => listContainer.current?.querySelector<HTMLButtonElement>(".capability-skill-open") ?? addSkillButton.current}
         onOpenMeetingMinutes={onOpenMeetingMinutes}
         onInstall={installSkill}
+        onUpload={setUploadSkill}
+        onRemove={handleRemove}
+        sharedPathCount={detail.configuredPath ? skills.filter(item => item.configuredPath === detail.configuredPath).length : 0}
         onToggle={toggleSkill} />}
-      {dialog}
     </div>
   );
 }

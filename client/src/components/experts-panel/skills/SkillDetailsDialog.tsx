@@ -1,4 +1,5 @@
 import { Switch } from "@/components/ui/switch";
+import { CircleMinus, CloudUpload, LockKeyhole } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -9,6 +10,7 @@ import { SIDEBAR_MENU_ITEMS } from "@/lib/sidebar-menu";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import type { SkillInfo } from "@/lib/types";
 import { OrganizationDetailDialog } from "../../organization/OrganizationDetailDialog";
+import { useAppDialog } from "../../AppDialog";
 import { Button } from "../../Button";
 import { ResourceIcon } from "../../ResourceList";
 import { CapabilityError } from "../shared/CapabilityPage";
@@ -16,23 +18,19 @@ import { SkillCapabilityStatus } from "./SkillCapabilityStatus";
 import { SkillArtwork } from "./SkillArtwork";
 import { isOrganizationSkill, skillSourceLabel, updateSkillPreference } from "./skill-actions";
 
-export function SkillToggle({ skill, onChange, busy = false, showStatus = true }: {
+export function SkillToggle({ skill, onChange, busy = false }: {
   skill: SkillInfo;
-  onChange?: (enabled: boolean) => void;
+  onChange: (enabled: boolean) => void;
   busy?: boolean;
-  /** Cards omit visible status text and retain the update announcement. */
-  showStatus?: boolean;
 }) {
-  const organization = isOrganizationSkill(skill);
-  const mandatory = organization && skill.orgMandatory === true;
-  const action = organization ? skill.enabled ? "卸载" : "安装" : skill.enabled ? "停用" : "启用";
-  const status = mandatory ? "组织强制" : organization ? skill.enabled ? "已安装" : "未安装" : skill.enabled ? "已启用" : "已停用";
+  const mandatory = isOrganizationSkill(skill) && skill.orgMandatory;
+  const action = mandatory ? "组织强制启用" : skill.enabled ? "停用" : "启用";
   return <>
-    {onChange && <Switch className={`sk-toggle${mandatory ? " sk-toggle--locked" : ""}`}
-      title={mandatory ? "组织强制 Skill 不能卸载" : organization ? status : `${status} · 此设置适用于所有专家与任务`} role="checkbox" aria-label={`${action}${skill.displayName || skill.name}`} checked={skill.enabled}
-        disabled={mandatory || busy} onCheckedChange={checked => onChange(checked)} />}
-    {(showStatus || busy) && <span className={showStatus ? "resource-switch-status" : "sr-only"}
-      role={busy ? "status" : undefined}>{busy ? "更新中…" : status}</span>}
+    <Switch className={`sk-toggle${mandatory ? " sk-toggle--locked" : ""}`}
+      title={mandatory ? "由组织统一管理，无法停用或卸载" : `${action}技能 · 此设置适用于所有专家与任务`}
+      role="checkbox" aria-label={`${action}${skill.displayName || skill.name}`} checked={skill.enabled}
+      disabled={mandatory || busy} onCheckedChange={onChange} />
+    {busy && <span className="sr-only" role="status">更新中…</span>}
   </>;
 }
 
@@ -42,7 +40,8 @@ function previewBody(raw: string, title: string): string | null {
   return (duplicateTitle ? body.slice(title.length + 2).trimStart() : body) || null;
 }
 
-export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogError, onRetryCatalog, onClose, onToggle, onInstall, onOpenMeetingMinutes }: {
+export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogError, onRetryCatalog, onClose, fallbackFocus,
+  onToggle, onInstall, onOpenMeetingMinutes, onRemove, onUpload, sharedPathCount = 0 }: {
   title: string;
   skill?: SkillInfo;
   cwd?: string;
@@ -50,30 +49,37 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
   catalogError?: string;
   onRetryCatalog?: () => void;
   onClose: () => void;
+  fallbackFocus?: () => HTMLElement | null;
   onToggle?: (skill: SkillInfo, enabled: boolean) => Promise<void>;
   onInstall?: (skill: SkillInfo) => Promise<void>;
   onOpenMeetingMinutes?: () => void;
+  onRemove?: (skill: SkillInfo) => Promise<void>;
+  onUpload?: (skill: SkillInfo) => void;
+  sharedPathCount?: number;
 }) {
+  const { requestConfirmation, dialog } = useAppDialog();
   const [preview, setPreview] = useState<{ body?: string | null; error?: string }>({});
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const [toggleError, setToggleError] = useState("");
   const path = skill?.path;
-  const unavailable = skill?.builtinStatus === "notInstalled" || skill?.builtinStatus === "unavailable";
-  const name = unavailable ? skill.name : skill?.qualifiedName ?? skill?.name;
+  const missing = skill?.builtinStatus === "notInstalled";
+  const unavailable = skill?.builtinStatus === "unavailable";
+  const catalogOnly = missing || unavailable;
+  const name = catalogOnly ? skill.name : skill?.qualifiedName ?? skill?.name;
 
   useEffect(() => {
     if (!name) return;
     let live = true;
     setPreview({});
     if (!path) { setPreview({ body: null }); return; }
-    void skillsPreview(name, cwd, unavailable).then(raw => {
+    void skillsPreview(name, cwd, catalogOnly).then(raw => {
       if (live) setPreview({ body: previewBody(raw, title) });
     }).catch(error => {
       if (live) setPreview({ error: String(error).replace(/^Error:\s*/, "") });
     });
     return () => { live = false; };
-  }, [cwd, name, path, retry, title, unavailable]);
+  }, [cwd, name, path, retry, title, catalogOnly]);
 
   const update = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -88,27 +94,75 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
     }
   };
   const packaged = skill?.desktopBuiltin ? builtinSkill(skill.name) : undefined;
-  return <OrganizationDetailDialog label={`技能详情：${title}`} title={title} closeLabel="关闭技能详情"
+  const organization = skill && isOrganizationSkill(skill);
+  const mandatory = organization && skill.orgMandatory;
+  const removablePath = skill?.managed ? skill.path : skill?.configuredPath;
+  const fromConfig = !organization && !skill?.builtinStatus && !skill?.managed;
+  const remove = organization
+    ? !mandatory && skill.enabled && onToggle && (() => onToggle(skill, false))
+    : skill && !missing && (skill.builtinStatus || removablePath) && onRemove && (() => onRemove(skill));
+
+  const confirmRemoval = (invoker: HTMLButtonElement) => {
+    if (!skill || !remove) return;
+    let description = "仅移除配置，原文件保留。";
+    if (organization) description = "只卸载你使用的技能，不影响组织中的其他成员。";
+    else if (skill.builtinStatus) description = "所有专家和任务都将无法再使用这项技能。你可以随时在技能目录重新安装。";
+    else if (skill.managed) description = "本机技能包将被卸载，需要时可重新安装。";
+    else if (sharedPathCount > 1) description = `此路径的 ${sharedPathCount} 个技能将全部停用，原文件保留。`;
+    requestConfirmation({
+      title: `${fromConfig ? "从配置中移除" : "卸载"}技能“${title}”？`, description,
+      confirmLabel: fromConfig ? "移除" : "卸载", danger: true, returnFocus: invoker,
+      action: async () => {
+        await remove();
+        onClose();
+      },
+    });
+  };
+  const source = skill && [skillSourceLabel(skill), packaged ? capabilityGroups[packaged.group]
+    : organization ? "组织托管" : skill.managed ? "本机技能包" : null].filter(Boolean).join(" · ");
+  const install = organization
+    ? !mandatory && !skill.enabled && onToggle && (() => onToggle(skill, true))
+    : missing && onInstall && (() => onInstall(skill));
+  let primary = <Button variant="primary" disabled={busy} onClick={onClose}>完成</Button>;
+  if (install) {
+    primary = <Button variant="primary" loading={busy} onClick={() => void update(install)}>安装</Button>;
+  } else if (skill?.path && !catalogOnly && !organization && !skill.desktopBuiltin && onUpload) {
+    primary = <Button variant="primary" disabled={busy} onClick={() => { onClose(); onUpload(skill); }}>
+      <CloudUpload size={16} />上传到组织
+    </Button>;
+  } else if (!catalogOnly && packaged && skill?.name === "echo-audio-transcription" && onOpenMeetingMinutes) {
+    primary = <Button variant="primary" disabled={busy} onClick={() => { onClose(); onOpenMeetingMinutes(); }}>
+      打开{SIDEBAR_MENU_ITEMS.meetings.label}
+    </Button>;
+  }
+
+  return <><OrganizationDetailDialog label={`技能详情：${title}`} title={title} closeLabel="关闭技能详情"
     icon={skill ? <SkillArtwork skill={skill} /> : <ResourceIcon><PuzzlePieceIcon size={20} /></ResourceIcon>}
-    panelClassName="capability-skill-dialog" summary={skill?.description}
-    titleAction={skill && (unavailable
-      ? skill.builtinStatus === "notInstalled" && onInstall
-        ? <Button size="compact" loading={busy} onClick={() => void update(() => onInstall(skill))}>安装</Button>
-        : <span className="resource-switch-status">{skill.builtinStatus === "notInstalled" ? "未安装" : "当前工作区不可用"}</span>
-      : <div className="capability-skill-toggle"><SkillToggle skill={skill} busy={busy}
-        onChange={onToggle ? enabled => void update(() => onToggle(skill, enabled)) : undefined} /></div>)}
-    footer={!unavailable && packaged && skill?.name === "echo-audio-transcription" && onOpenMeetingMinutes &&
-      <Button variant="primary" onClick={() => { onClose(); onOpenMeetingMinutes(); }}>打开{SIDEBAR_MENU_ITEMS.meetings.label}</Button>}
-    onClose={onClose}>
+    panelClassName="capability-skill-dialog" subtitle={source} summary={skill?.description}
+    footer={<>
+      {remove && <Button variant="danger" className="echo-button--ghost" disabled={busy}
+        onClick={event => confirmRemoval(event.currentTarget)}>
+        <CircleMinus size={16} />{fromConfig ? "从配置中移除" : "卸载技能"}
+      </Button>}
+      {primary}
+    </>}
+    onClose={onClose} fallbackFocus={fallbackFocus}>
     {catalogLoading && !skill && <p role="status">正在查找技能…</p>}
     {catalogError && onRetryCatalog && <CapabilityError onRetry={onRetryCatalog}>{catalogError}</CapabilityError>}
     {toggleError && <p className="capability-skill-error" role="alert">更新技能状态失败：{toggleError}</p>}
     {skill && <>
-      <div className="capability-detail-tags">
-        <span className="resource-tag">{skillSourceLabel(skill)}</span>
-        {packaged && <span className="resource-tag">{capabilityGroups[packaged.group]}</span>}
-        {!unavailable && onToggle && !isOrganizationSkill(skill) && <span className="resource-tag">全局技能设置</span>}
-      </div>
+      {!missing && (mandatory || unavailable || (!organization && onToggle)) &&
+        <div className="capability-skill-setting">
+          {mandatory ? <>
+            <div><strong>组织强制启用</strong>由组织统一管理，无法在本机停用或卸载。</div>
+            <LockKeyhole size={15} aria-hidden="true" />
+          </> : unavailable ? <div><strong className="capability-skill-unavailable">当前工作区不可用</strong>
+            {remove ? "可以查看技能说明或卸载该技能。" : "可以查看技能说明。"}</div>
+          : onToggle && <>
+            <div><strong>启用技能</strong>此设置对所有专家和任务生效。</div>
+            <SkillToggle skill={skill} busy={busy} onChange={enabled => void update(() => onToggle(skill, enabled))} />
+          </>}
+        </div>}
       <div className="capability-skill-document">
         {skill.whenToUse && skill.whenToUse !== skill.description && <section>
           <h4>适用场景</h4><p>{skill.whenToUse}</p>
@@ -129,7 +183,7 @@ export function SkillDetailsDialog({ title, skill, cwd, catalogLoading, catalogE
       </div>
       {skill.capability?.declared && <SkillCapabilityStatus report={skill.capability} />}
     </>}
-  </OrganizationDetailDialog>;
+  </OrganizationDetailDialog>{dialog}</>;
 }
 
 export function LinkedSkillDetailsDialog({ reference, cwd, onClose }: {

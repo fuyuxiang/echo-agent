@@ -9,7 +9,7 @@ import { useSessionStore } from "@/stores/session-store";
 import type { AgentEntry } from "@/lib/types";
 
 const api = vi.hoisted(() => ({
-  agentsList: vi.fn(), skillsList: vi.fn(), internalReload: vi.fn(), pluginsList: vi.fn(), pluginsAction: vi.fn(),
+  agentsList: vi.fn(), skillsList: vi.fn(), skillsToggle: vi.fn(), internalReload: vi.fn(), pluginsList: vi.fn(), pluginsAction: vi.fn(),
   mcpList: vi.fn(), mcpToggle: vi.fn(), mcpConfigPath: vi.fn(), mcpConfigRead: vi.fn(), mcpConfigSave: vi.fn(),
   onMcpStatusEvent: vi.fn(),
   listenOrgSkillsChanged: vi.fn(),
@@ -94,6 +94,9 @@ describe("统一扩展管理的真实页面交互", () => {
     fireEvent.click(await screen.findByRole("button", { name: "我的专家（1）" }));
     const list = screen.getByRole("list", { name: "我的专家" });
     expect(within(list).getByRole("button", { name: "查看专家 测试专家 详情" })).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "与测试专家对话" })).toHaveTextContent("对话");
+    expect(within(list).queryByText("已安装")).toBeNull();
+    expect(within(list).queryByRole("button", { name: /更多操作|创建副本|卸载/ })).toBeNull();
     expect(screen.queryByText("推荐模板")).not.toBeInTheDocument();
     expect(screen.queryByText("从已有专家创建")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "创建专家" }));
@@ -106,6 +109,7 @@ describe("统一扩展管理的真实页面交互", () => {
   it("同名专家分别可用，安装状态和领域筛选按稳定身份处理", async () => {
     const presentation: AgentEntry = {
       ...softwareExpert, name: "汇报 PPT 制作", builtinId: "presentation-production", identity: "builtin:presentation-production", path: "/catalog/slides.md",
+      builtinStatus: "unavailable",
     };
     const project: AgentEntry = {
       ...softwareExpert, scope: "project", builtinId: undefined, identity: "local:project-software", description: "项目专家说明",
@@ -120,12 +124,16 @@ describe("统一扩展管理的真实页面交互", () => {
 
     const detailsName = "查看专家 软件开发专家 详情";
     const list = await screen.findByRole("list", { name: "内置专家目录" });
+    expect(within(list).getByRole("button", { name: "安装专家 软件开发专家" })).toHaveTextContent("安装");
+    expect(within(list).queryByText("未安装")).toBeNull();
+    expect(within(list).getByText("不可用")).toBeVisible();
     const opener = within(list).getByRole("button", { name: detailsName });
     fireEvent.click(opener);
     const details = screen.getByRole("dialog", { name: softwareExpert.name });
-    expect(within(details).getByText("未安装")).toBeVisible();
+    expect(within(details).queryByRole("button", { name: /开始对话|创建副本|卸载专家/ })).toBeNull();
     fireEvent.click(within(details).getByRole("button", { name: "安装" }));
-    expect(await within(details).findByText("已安装")).toBeVisible();
+    expect(await within(details).findByRole("button", { name: "卸载专家" })).toBeVisible();
+    expect(within(details).queryByRole("button", { name: "安装" })).toBeNull();
     expect(api.setBuiltinInstalled).toHaveBeenCalledWith("expert", softwareExpert.name, true);
     fireEvent.click(within(details).getByRole("button", { name: "开始对话" }));
     expect(onUse).toHaveBeenCalledWith(expect.objectContaining({ name: softwareExpert.name, builtinStatus: "installed" }));
@@ -153,11 +161,11 @@ describe("统一扩展管理的真实页面交互", () => {
     fireEvent.click(openExpert);
     let dialog = screen.getByRole("dialog", { name: softwareExpert.name });
     fireEvent.click(within(dialog).getByRole("button", { name: "安装" }));
-    expect(await within(dialog).findByText("已安装")).toBeVisible();
+    expect(await within(dialog).findByRole("button", { name: "卸载专家" })).toBeVisible();
     expect(within(dialog).getByRole("alert")).toHaveTextContent("现有会话刷新失败");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭专家详情" }));
-    expect(screen.getByRole("button", { name: `重试刷新 ${softwareExpert.name} 的技能` })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /重试刷新/ })).toBeNull();
     fireEvent.click(openExpert);
     dialog = screen.getByRole("dialog", { name: softwareExpert.name });
     expect(within(dialog).getByRole("alert")).toHaveTextContent("现有会话刷新失败");
@@ -166,7 +174,7 @@ describe("统一扩展管理的真实页面交互", () => {
     await waitFor(() => expect(api.internalReload).toHaveBeenCalledWith("skills"));
     expect(api.setBuiltinInstalled).toHaveBeenCalledExactlyOnceWith("expert", softwareExpert.name, true);
     await waitFor(() => expect(within(dialog).queryByRole("alert")).toBeNull());
-    expect(within(dialog).getByText("已安装")).toBeVisible();
+    expect(within(dialog).getByRole("button", { name: "卸载专家" })).toBeVisible();
     expect(within(dialog).queryByRole("button", { name: "重试刷新技能" })).toBeNull();
   });
 
@@ -182,14 +190,20 @@ describe("统一扩展管理的真实页面交互", () => {
     render(<AssistantsPanel />);
 
     fireEvent.click(await screen.findByRole("button", { name: `安装专家 ${softwareExpert.name}` }));
-    const retry = await screen.findByRole("button", { name: `重试刷新 ${softwareExpert.name} 的技能` });
-    await waitFor(() => expect(retry).toBeEnabled());
+    expect(await screen.findByText(/现有会话刷新失败/)).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: `安装专家 ${other.name}` })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: `安装专家 ${other.name}` }));
     expect(await screen.findByText(/组织策略不允许安装技能/)).toBeVisible();
-    await waitFor(() => expect(screen.getByRole("button", { name: `重试刷新 ${softwareExpert.name} 的技能` })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: `重试刷新 ${softwareExpert.name} 的技能` }));
+    fireEvent.click(screen.getByRole("button", { name: `查看专家 ${softwareExpert.name} 详情` }));
+    const detail = screen.getByRole("dialog", { name: softwareExpert.name });
+    const retry = within(detail).getByRole("button", { name: "重试刷新技能" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
 
-    await waitFor(() => expect(screen.queryByText(/现有会话刷新失败/)).toBeNull());
+    await waitFor(() => expect(within(detail).queryByRole("alert")).toBeNull());
+    fireEvent.click(within(detail).getByRole("button", { name: "关闭专家详情" }));
+    expect(screen.queryByText(/现有会话刷新失败/)).toBeNull();
     expect(screen.getByText(/组织策略不允许安装技能/)).toBeVisible();
     expect(api.internalReload).toHaveBeenCalledExactlyOnceWith("skills");
     expect(api.setBuiltinInstalled).toHaveBeenCalledTimes(2);
@@ -202,32 +216,66 @@ describe("统一扩展管理的真实页面交互", () => {
     api.setBuiltinInstalled.mockRejectedValueOnce(new Error("现有会话刷新失败"));
     const { unmount } = render(<AssistantsPanel />);
     fireEvent.click(await screen.findByRole("button", { name: `安装专家 ${expertWithSkills.name}` }));
-    expect(await screen.findByRole("button", { name: `重试刷新 ${expertWithSkills.name} 的技能` })).toBeInTheDocument();
+    expect(await screen.findByText(/现有会话刷新失败/)).toBeVisible();
     unmount();
 
     render(<AssistantsPanel />);
-    fireEvent.click(await screen.findByRole("button", { name: `专家 ${expertWithSkills.name}更多操作` }));
-    fireEvent.click(screen.getByRole("menuitem", { name: `刷新 ${expertWithSkills.name} 的技能` }));
+    fireEvent.click(await screen.findByRole("button", { name: `查看专家 ${expertWithSkills.name} 详情` }));
+    const detail = screen.getByRole("dialog", { name: expertWithSkills.name });
+    fireEvent.click(within(detail).getByRole("button", { name: "刷新技能" }));
     await waitFor(() => expect(api.internalReload).toHaveBeenCalledExactlyOnceWith("skills"));
     expect(api.setBuiltinInstalled).toHaveBeenCalledExactlyOnceWith("expert", expertWithSkills.name, true);
   });
 
-  it("专家卡片可对话，通过更多菜单编辑，删除仍需确认", async () => {
+  it("内置专家仅在详情提供创建副本和卸载，确认卸载后才更新目录", async () => {
+    api.agentsList.mockResolvedValueOnce([{ ...softwareExpert, builtinStatus: "installed" }])
+      .mockResolvedValue([softwareExpert]);
+    render(<AssistantsPanel />);
+    const open = await screen.findByRole("button", { name: `查看专家 ${softwareExpert.name} 详情` });
+    expect(screen.queryByRole("button", { name: /更多操作|创建副本|卸载专家|刷新技能/ })).toBeNull();
+    fireEvent.click(open);
+    const detail = screen.getByRole("dialog", { name: softwareExpert.name });
+    expect(within(detail).queryByRole("button", { name: /编辑|删除专家|刷新技能/ })).toBeNull();
+    fireEvent.click(within(detail).getByRole("button", { name: "创建副本" }));
+    const editor = await screen.findByRole("dialog", { name: "创建专家" });
+    expect(within(editor).getByRole("textbox", { name: "专家名称" })).toHaveValue(`${softwareExpert.name}（副本）`);
+    expect(within(editor).getByRole("textbox", { name: "专家指令" })).toHaveValue(softwareExpert.raw);
+    fireEvent.click(within(editor).getByRole("button", { name: "取消" }));
+    expect(api.agentsSave).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    fireEvent.click(screen.getByRole("button", { name: "卸载专家" }));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(confirm).toHaveTextContent("关联技能");
+    expect(api.setBuiltinInstalled).not.toHaveBeenCalled();
+    fireEvent.click(within(confirm).getByRole("button", { name: "卸载" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(api.setBuiltinInstalled).toHaveBeenCalledExactlyOnceWith("expert", softwareExpert.name, false);
+    expect(screen.getByRole("button", { name: `安装专家 ${softwareExpert.name}` })).toBeVisible();
+  });
+
+  it("自建专家可直接对话，通过详情编辑，取消删除后回到详情", async () => {
     const onUse = vi.fn();
     render(<AssistantsPanel onUseAssistant={onUse} />);
     fireEvent.click(await screen.findByRole("button", { name: "与测试专家对话" }));
     expect(onUse).toHaveBeenCalledWith(expert);
     expect(screen.queryByText("空闲")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "专家 测试专家更多操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "编辑专家 测试专家" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: /更多操作|编辑|删除专家/ })).toBeNull();
+    const open = screen.getByRole("button", { name: "查看专家 测试专家 详情" });
+    fireEvent.click(open);
+    const details = screen.getByRole("dialog", { name: expert.name });
+    expect(within(details).queryByRole("button", { name: /创建副本|卸载专家/ })).toBeNull();
+    fireEvent.click(within(details).getByRole("button", { name: "编辑" }));
     const editor = await screen.findByRole("dialog", { name: "编辑 测试专家" });
     expect(within(editor).getByRole("textbox", { name: "专家名称" })).toHaveValue(expert.name);
     fireEvent.click(within(editor).getByRole("button", { name: "取消" }));
-    fireEvent.click(screen.getByRole("button", { name: "专家 测试专家更多操作" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "删除专家 测试专家" }));
+    fireEvent.click(open);
+    fireEvent.click(screen.getByRole("button", { name: "删除专家" }));
     const confirmation = await screen.findByRole("alertdialog");
     expect(api.agentsDelete).not.toHaveBeenCalled();
     fireEvent.click(within(confirmation).getByRole("button", { name: "取消" }));
+    const returned = await screen.findByRole("dialog", { name: expert.name });
+    fireEvent.click(within(returned).getByRole("button", { name: "关闭专家详情" }));
     expect(screen.getByRole("button", { name: "查看专家 测试专家 详情" })).toBeInTheDocument();
     expect(api.agentsDelete).not.toHaveBeenCalled();
   });
@@ -258,6 +306,54 @@ describe("统一扩展管理的真实页面交互", () => {
     expect(name).not.toHaveAttribute("title");
     expect(name).not.toHaveAttribute("data-tip");
     expect(screen.getByText("评审需求")).toBeInTheDocument();
+  });
+
+  it("技能目录可直接安装和启停，切换到我的技能后从详情卸载", async () => {
+    const installed = { ...skill, name: "echo-table-analysis", displayName: "表格分析", scope: "bundled",
+      desktopBuiltin: true, qualifiedName: "bundled:echo-table-analysis", builtinStatus: "installed" };
+    const available = { ...installed, enabled: false, builtinStatus: "notInstalled" };
+    api.skillsList.mockResolvedValueOnce([available]).mockResolvedValueOnce([installed])
+      .mockResolvedValueOnce([{ ...installed, enabled: false }]).mockResolvedValue([available]);
+    render(<SkillsTab pills={null} cwd="/workspace" />);
+    const list = await screen.findByRole("list", { name: "内置技能目录" });
+    expect(within(list).queryByText("未安装")).toBeNull();
+    fireEvent.click(within(list).getByRole("button", { name: "安装技能 表格分析" }));
+    const toggle = await within(list).findByRole("checkbox", { name: "停用表格分析" });
+    expect(api.setBuiltinInstalled).toHaveBeenCalledExactlyOnceWith("skill", installed.name, true);
+    expect(within(list).queryByText("已安装")).toBeNull();
+    expect(within(list).queryByRole("button", { name: /更多操作|上传到组织|卸载/ })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    expect(await within(list).findByRole("checkbox", { name: "启用表格分析" })).not.toBeChecked();
+    expect(api.skillsToggle).toHaveBeenCalledExactlyOnceWith(installed.qualifiedName, false, "/workspace");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "我的技能（1）" }));
+    const personal = screen.getByRole("list", { name: "已安装技能" });
+    expect(within(personal).queryByRole("button", { name: /更多操作|上传到组织|卸载/ })).toBeNull();
+    fireEvent.click(within(personal).getByRole("button", { name: "查看技能 表格分析 详情" }));
+    const detail = screen.getByRole("dialog", { name: "技能详情：表格分析" });
+    expect(within(detail).getByRole("checkbox", { name: "启用表格分析" })).not.toBeChecked();
+    expect(within(detail).queryByRole("button", { name: "上传到组织" })).toBeNull();
+    fireEvent.click(within(detail).getByRole("button", { name: "卸载技能" }));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(api.setBuiltinInstalled).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(confirm).getByRole("button", { name: "卸载" }));
+    expect(await screen.findByText("还没有已安装的技能")).toBeVisible();
+    expect(api.setBuiltinInstalled).toHaveBeenLastCalledWith("skill", installed.name, false);
+  });
+
+  it("当前工作区不可用的内置技能只能在详情卸载", async () => {
+    api.skillsList.mockResolvedValue([{ ...skill, scope: "bundled", desktopBuiltin: true, builtinStatus: "unavailable" }]);
+    render(<SkillsTab pills={null} />);
+    const list = await screen.findByRole("list", { name: "内置技能目录" });
+    expect(within(list).getByText("当前工作区不可用")).toBeVisible();
+    expect(within(list).queryByRole("checkbox")).toBeNull();
+    expect(within(list).queryByRole("button", { name: /安装|卸载|更多操作/ })).toBeNull();
+    fireEvent.click(within(list).getByRole("button", { name: "查看技能 测试技能 详情" }));
+    const detail = screen.getByRole("dialog", { name: "技能详情：测试技能" });
+    expect(within(detail).queryByRole("checkbox")).toBeNull();
+    expect(within(detail).getByRole("button", { name: "卸载技能" })).toBeEnabled();
   });
 
   it("连接器页面支持无会话启停，继续调用原持久化接口", async () => {
