@@ -13,10 +13,28 @@ function rule(css: string, selector: string): string {
 }
 
 describe("current project workspace theme", () => {
-  it("uses brand emphasis for expanded project panels and status colors for tasks", () => {
-    const expanded = rule(hub, ".project-hub .project-details-trigger[aria-expanded=true],.project-hub .project-details-trigger:hover");
-    expect(expanded).toContain("color:var(--project-brand)");
-    expect(expanded).toContain("background:var(--echo-brand-soft)");
+  it("uses neutral hover and selected states for material filters and project panels", () => {
+    for (const [css, selector, state] of [
+      [workspace, ".project-state-filters button", '[aria-pressed="true"]'],
+      [hub, ".project-hub .project-detail-members .project-details-trigger", "[aria-expanded=true]"],
+      [hub, ".session-header__project-group", "[aria-expanded=true]"],
+    ]) {
+      expect(rule(css, selector + ":hover")).toContain("background:var(--echo-search-hover)");
+      const selected = rule(css, selector + state);
+      expect(selected).toContain("background:var(--echo-search-selected)");
+      expect(selected).toContain("color:var(--echo-search-text)");
+    }
+  });
+
+  it("keeps the group panel and resize handle neutral", () => {
+    expect(rule(hub, ".project-group-panel.project-side-panel")).toContain("background:var(--echo-search-surface)");
+    expect(rule(hub, ".project-group-resize")).toContain("color:var(--echo-search-secondary)");
+    expect(rule(hub, ".project-group-resize:is(:hover,:focus-visible,[data-resizing]) > svg"))
+      .toContain("background:var(--echo-search-selected)");
+  });
+
+  it("preserves status colors for unread messages and task reviews", () => {
+    expect(rule(hub, ".project-group-unread")).toContain("color:var(--project-brand)");
     const review = rule(workspace, '.project-status[data-state="review"]');
     expect(review).toContain("color:var(--echo-status-warning)");
     expect(review).toContain("background:var(--echo-status-warning-soft)");

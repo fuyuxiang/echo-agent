@@ -3,6 +3,7 @@ import { CalendarClock, ArrowDown, Image as ImageIcon, Users, ArrowUp, ArrowUpRi
 import { isProjectPlanningRequest, mentionRecipients, moveMentions, projectAtToken } from "@/lib/project-mentions";
 import { chatFileAccept, removeChatFiles, stageChatFiles, useChatFiles, type ChatFile } from "@/lib/project-chat-files";
 import { extractFilesFromClipboard } from "@/lib/clipboard-paste";
+import { useElementSize } from "@/lib/use-element-size";
 import { ChatFileDrafts, ChatImageDialog, ChatMessageFile, useProjectFileDrop } from "./ProjectChatFiles";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { builtinExpertAvatar } from "@/lib/builtin-capabilities";
@@ -152,6 +153,15 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
   const preview = (file: ChatFile, src: string) => setImage({ file, src });
   const fileScope = sharedProjectId && scopeKey ? scopeKey : "";
   const groupFiles = useChatFiles(fileScope);
+  const inputWidth = useElementSize(textarea, "width", canSend);
+
+  useLayoutEffect(() => {
+    const input = textarea.current;
+    if (!input) return;
+    input.style.height = "0px";
+    input.style.height = `${input.scrollHeight}px`;
+  }, [canSend, draft, inputWidth]);
+
   useEffect(() => {
     if (!image) return;
     const stillVisible = groupFiles.some(file => file.id === image.file.id)
@@ -713,7 +723,8 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         {groupFiles.length > 0 && <ChatFileDrafts files={groupFiles} scope={fileScope} pending={pending} preview={preview} />}
         {preparing && <small role="status">正在读取本机附件…</small>}
         <label className="project-conversation__sr" id={composerLabel} htmlFor={`${composerLabel}-field`}>项目消息</label>
-        <textarea id={`${composerLabel}-field`} ref={textarea} value={draft} rows={2} maxLength={MAX_MESSAGE_LENGTH} placeholder="发送消息，@同事、AI 专家或 Echo…"
+        <textarea id={`${composerLabel}-field`} ref={textarea} value={draft} rows={1} maxLength={MAX_MESSAGE_LENGTH}
+          placeholder={inputWidth !== null && inputWidth < 340 ? "输入 @ 提及同事、专家或 Echo" : "发送消息，@同事、AI 专家或 Echo…"}
           aria-autocomplete="list" aria-controls={options.length ? menuId : undefined} aria-activedescendant={options.length ? `${menuId}-${activeIndex}` : undefined}
           onPaste={event => {
             if (!fileScope) return;

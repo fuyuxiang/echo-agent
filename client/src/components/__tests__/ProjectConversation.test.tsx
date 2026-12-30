@@ -25,6 +25,57 @@ function Conversation(props: Partial<ProjectConversationProps>) {
     draft={draft} onDraftChange={setDraft} />;
 }
 
+it("项目消息框恢复多行草稿后随编辑增减高度，发送清空时回到默认高度", async () => {
+  // scrollHeight cannot shrink below the field's current height.
+  const height = vi.spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLTextAreaElement) {
+    return Math.max(56, this.value.split("\n").length * 24, parseFloat(this.style.height) || 0);
+  });
+  try {
+    render(<Conversation draft={"一\n二\n三"} />);
+    const input = screen.getByRole("textbox", { name: "项目消息" }) as HTMLTextAreaElement;
+    expect(input.style.height).toBe("72px");
+    expect(input.rows).toBe(1);
+    fireEvent.change(input, { target: { value: "短消息" } });
+    expect(input.style.height).toBe("56px");
+    fireEvent.change(input, { target: { value: "一\n二\n三\n四" } });
+    expect(input.style.height).toBe("96px");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(input.style.height).toBe("56px");
+  } finally {
+    height.mockRestore();
+  }
+});
+
+it("项目群分栏调宽后按新换行高度收起输入框并保留选区", () => {
+  let resize!: (width: number) => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      if (target instanceof HTMLTextAreaElement) {
+        resize = width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this);
+      }
+    }
+    unobserve() {}
+    disconnect() {}
+  });
+  try {
+    render(<Conversation draft={"长消息".repeat(30)} />);
+    const input = screen.getByRole("textbox", { name: "项目消息" }) as HTMLTextAreaElement;
+    let height = 144;
+    Object.defineProperty(input, "scrollHeight", { get: () => height });
+    act(() => resize(320));
+    expect(input.style.height).toBe("144px");
+    input.setSelectionRange(3, 9);
+    height = 72;
+    act(() => resize(640));
+    expect(input.style.height).toBe("72px");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([3, 9]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("系统发布消息保留独立引用，同一成果只显示一个可打开的文件入口", () => {
   const open = vi.fn();
   render(<Conversation onOpenAttachment={open} messages={[{

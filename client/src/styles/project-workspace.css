@@ -136,8 +136,9 @@
 .project-workspace-empty p { margin:0; line-height:1.8; font-size:var(--echo-ui-text-size); }
 .project-workspace-hint { margin:0; font-size:var(--echo-caption-size); line-height:1.8; color:var(--echo-text-medium); }
 .project-state-filters { display:flex; flex-wrap:wrap; align-items:center; gap:.2rem; }
-.project-workspace .project-state-filters .pd-btn { padding:.25rem .45rem; min-height:1.8rem; font-size:var(--echo-caption-compact-size); }
-.project-state-filters [aria-pressed="true"] { background:var(--echo-control-selected-bg); color:var(--echo-control-selected-fg); }
+.project-workspace .project-state-filters .pd-btn { padding:4px 10px; min-height:1.8rem; border-radius:var(--echo-radius-lg); font-size:var(--echo-resource-meta-size); }
+.project-state-filters button:hover { background:var(--echo-search-hover); color:var(--echo-search-text); }
+.project-state-filters button[aria-pressed="true"] { background:var(--echo-search-selected); color:var(--echo-search-text); font-weight:500; }
 .project-task-dot[data-status="running"] { background:var(--echo-status-success); border-color:var(--echo-status-success); }
 .project-task-dot[data-status="review"],.project-task-dot[data-status="attention"] { border-color:var(--echo-status-warning); }
 .project-workspace .pd-toolbar { gap:.6rem; flex-wrap:wrap; }

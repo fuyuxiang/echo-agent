@@ -1,8 +1,8 @@
 .project-group-panel > .project-panel-bar {
   min-height: 56px;
-  padding: 8px 12px 8px 20px;
+  padding: 8px 12px 8px 16px;
   gap: 3px;
-  border-bottom: 1px solid var(--echo-border-weak);
+  border-bottom: 1px solid var(--echo-search-border);
 }
 .project-group-panel > .project-panel-bar h2, .project-group-dialog h3 {
   display: flex;

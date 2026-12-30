@@ -37,6 +37,33 @@ async function composerGeometry(page, mainSelector, footerSelector) {
     };
   }, main);
 }
+async function checkGroupComposer(page, group) {
+  const message = group.getByRole('textbox', { name: '项目消息' });
+  const card = group.locator('.project-conversation__composer');
+  const focusedBorder = el => getComputedStyle(el).borderColor;
+  await page.getByRole('textbox', { name: '输入问题或任务' }).focus();
+  const border = await page.locator('.echo-composer--compact').evaluate(focusedBorder);
+  await message.focus();
+  await page.evaluate(() => document.fonts.ready);
+  for (const [left, right] of [
+    ['.echo-composer--compact', '.project-conversation__composer'],
+    ['.echo-composer__footer', '.project-conversation__tools'],
+    ['.echo-composer__disclaimer', '.project-conversation__visibility'],
+  ]) {
+    const a = await page.locator(left).boundingBox();
+    const b = await group.locator(right).boundingBox();
+    assert.ok(Math.abs(a.y - b.y) <= 1 && Math.abs(a.height - b.height) <= 1,
+      `${right} should match ${left}: ${b.y}/${b.height} vs ${a.y}/${a.height}`);
+  }
+  assert.equal(await card.evaluate(focusedBorder), border);
+  assert.equal(await message.evaluate(el => getComputedStyle(el).resize), 'none');
+  const initial = await message.boundingBox();
+  await message.fill('群消息\n'.repeat(20));
+  assert.ok((await message.boundingBox()).height > initial.height);
+  assert.ok(await message.evaluate(el => el.scrollHeight > el.clientHeight));
+  await message.fill('');
+  assert.equal((await message.boundingBox()).height, initial.height);
+}
 async function checkProjectGroupSplit(page, group, main, initialWidth, targetWidth) {
   const handle = page.getByRole('separator', { name: '调整项目群宽度' });
   const message = group.getByRole('textbox', { name: '项目消息' });
@@ -124,6 +151,7 @@ try {
       if (width >= 880) {
         assert.ok(composerBox.x + composerBox.width <= groupBox.x + 1, 'Docked group sits alongside the composer');
         await checkProjectComposer(page);
+        await checkGroupComposer(page, group);
       }
       else assert.equal(await group.getAttribute('aria-modal'), 'true');
       if (width >= 880) {
@@ -414,6 +442,7 @@ try {
       const projectComposer = await composerGeometry(page, '.project-workspace-main', '.project-home-composer');
       await header(page).getByRole('button', { name: '项目群' }).click();
       const homeGroup = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '项目群', exact: true });
+      if (width >= 880) await checkGroupComposer(page, homeGroup);
       await homeGroup.getByRole('textbox', { name: '项目消息' }).fill('首页群聊草稿');
       if (width >= 880) await checkProjectGroupSplit(page, homeGroup, page.locator('.project-workspace-main'), 444, 566);
       else assert.equal(await page.getByRole('separator', { name: '调整项目群宽度' }).count(), 0);
@@ -433,6 +462,7 @@ try {
       await toggle.click();
       const group = page.getByRole(width < 880 ? 'dialog' : 'complementary', {name:'项目群',exact:true});
       const draft = group.getByRole('textbox', {name:'项目消息'});
+      if (width >= 880) await checkGroupComposer(page, group);
       await draft.fill('暂存项目群草稿');
       const task = await page.locator('.chatview__main').boundingBox();
       const groupBounds = await group.boundingBox();
@@ -450,6 +480,17 @@ try {
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
       await toggle.click();
       assert.equal(await draft.inputValue(), '暂存项目群草稿');
+      if (width >= 880) {
+        await draft.fill('');
+        await page.evaluate(async () => {
+          const { applyFontSize, MAX_FONT_SIZE } = await import('/src/lib/font-size.ts');
+          applyFontSize(MAX_FONT_SIZE);
+        });
+        const handle = page.getByRole('separator', { name: '调整项目群宽度' });
+        for (let i = 0; i < 7; i++) await handle.press('ArrowRight');
+        assert.equal(await handle.getAttribute('aria-valuenow'), await handle.getAttribute('aria-valuemin'));
+        await checkGroupComposer(page, group);
+      }
       assert.deepEqual(errors, []);
       console.log(`PASS ${width}px task workbench group, file preview and draft restore`);
     } finally { await page.close(); }
