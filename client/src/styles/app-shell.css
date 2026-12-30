@@ -368,7 +368,7 @@ body.vscode-dark #sidebar-task-filter-menu {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
   min-height: 24px;
   padding: 0;
