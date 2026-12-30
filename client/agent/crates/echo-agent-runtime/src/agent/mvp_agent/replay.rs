@@ -233,6 +233,7 @@ impl MvpAgent {
         target_client_id: Option<&serde_json::Value>,
         cursor: Option<&str>,
         desktop_catchup: bool,
+        cold_desktop_reply: Option<usize>,
     ) -> Result<(u64, u64, Vec<(String, String)>, bool), acp::Error> {
         let mut replay_timer = crate::instrumentation_timer!("session.load_session_replay");
         replay_timer.with_field("session_id", session_id.0.as_ref());
@@ -287,6 +288,18 @@ impl MvpAgent {
             crate::util::event_id::ensure_event_counter_at_least(max_seq + 1);
         }
 
+        // Only compare a full, rewind-filtered cold replay. A cursor delta,
+        // resident turn or compacted summary cannot prove a missing receipt.
+        // Never synthesize a terminal: that could settle a real queued row.
+        if prepared.mark_replay
+            && let Some(index) = cold_desktop_reply
+            && let Some(prompt_id) = unconfirmed_prompt(&prepared.lines, index)
+        {
+            tracing::warn!(
+                session_id = %session_id.0, %prompt_id, prompt_index = index,
+                "model history contains work without a replay completion; verify effects before retrying"
+            );
+        }
         let lines_to_send = prepared.lines;
         let updates_count = lines_to_send.len() as u64;
         let mut drain = ReplayCompletionDrain::new();
@@ -484,4 +497,82 @@ mod drain_tests {
         tx1.send(Ok(())).unwrap();
         drain_all.await;
     }
+}
+
+/// An old unnumbered or compacted row is not a safe join key. Do not fall
+/// back to comparing transcript lengths or message text.
+pub(super) fn last_answered_prompt(
+    history: &[echo_agent_sampling_types::conversation::ConversationItem],
+) -> Option<usize> {
+    use echo_agent_sampling_types::conversation::ConversationItem as Item;
+    let mut answered = false;
+    for item in history.iter().rev() {
+        match item {
+            Item::User(user) if user.synthetic_reason.is_none() => {
+                // A later numbered question may have reached chat just before
+                // a crash. We still need to check the previous answered one.
+                let index = user.prompt_index?;
+                if answered {
+                    return Some(index);
+                }
+            }
+            Item::User(user) if user.prompt_index.is_some() => return None,
+            Item::Assistant(_) | Item::ToolResult(_) => answered = true,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn unconfirmed_prompt(lines: &[&str], index: usize) -> Option<String> {
+    let pos = lines
+        .iter()
+        .rposition(|line| line.contains("\"user_message_chunk\""))?;
+    let row: serde_json::Value = serde_json::from_str(lines[pos]).ok()?;
+    let params = &row["params"];
+    let update = &params["update"];
+    if update["sessionUpdate"] != "user_message_chunk"
+        || update["_meta"]["promptIndex"].as_u64()? != index as u64
+        || update["_meta"]["turnOrigin"]["origin"] != "user"
+    {
+        return None;
+    }
+    let id = params["_meta"]["promptId"].as_str()?;
+    for line in &lines[pos + 1..] {
+        if !line.contains("\"turn_completed\"") {
+            continue;
+        }
+        let row: serde_json::Value = serde_json::from_str(line).ok()?;
+        let update = &row["params"]["update"];
+        if update["sessionUpdate"] == "turn_completed"
+            && (update["prompt_id"] == id || update["promptId"] == id)
+        {
+            return None;
+        }
+    }
+    Some(id.to_owned())
+}
+
+#[test]
+fn cold_replay_diagnostic_requires_matching_last_user_and_missing_terminal() {
+    use echo_agent_sampling_types::conversation::ConversationItem as Item;
+    let mut history = vec![Item::user("question")];
+    history[0].set_prompt_index(3);
+    assert_eq!(last_answered_prompt(&history), None);
+    history.push(Item::assistant("answer"));
+    assert_eq!(last_answered_prompt(&history), Some(3));
+    history.push(Item::user("next, interrupted"));
+    history.last_mut().unwrap().set_prompt_index(4);
+    assert_eq!(last_answered_prompt(&history), Some(3));
+    history.push(Item::user("legacy"));
+    assert_eq!(last_answered_prompt(&history), None);
+    let user = r#"{"params":{"_meta":{"promptId":"b"},"update":{"sessionUpdate":"user_message_chunk","_meta":{"promptIndex":3,"turnOrigin":{"origin":"user"}}}}}"#;
+    let old = r#"{"params":{"update":{"sessionUpdate":"turn_completed","prompt_id":"a"}}}"#;
+    let done = r#"{"params":{"update":{"sessionUpdate":"turn_completed","prompt_id":"b"}}}"#;
+    assert_eq!(unconfirmed_prompt(&[user, old], 3).as_deref(), Some("b"));
+    assert_eq!(unconfirmed_prompt(&[user, done], 3), None);
+    assert_eq!(unconfirmed_prompt(&[user], 4), None);
+    let next = user.replace("Index\":3", "Index\":4");
+    assert_eq!(unconfirmed_prompt(&[user, &next], 3), None);
+    assert_eq!(unconfirmed_prompt(&[done], 3), None);
 }

@@ -32,6 +32,8 @@ async function inspectPalette(page) {
     const switchThumb = token("--echo-palette-white-100");
     const selected = token("--echo-control-selected-bg");
     const selectedFg = token("--echo-control-selected-fg");
+    const projectSelected = token("--echo-search-selected");
+    const projectFg = token("--echo-search-text");
     const primary = token("--echo-button-primary-bg");
     const primaryFg = token("--echo-button-primary-fg");
     const states = [selected, token("--echo-control-selected-bg-hover"), token("--echo-control-selected-bg-active")];
@@ -64,12 +66,16 @@ async function inspectPalette(page) {
     const selectedControls = controls.filter(control => control.selectedKind);
     const selectedCounts = Object.fromEntries(["project", "schedule", "sidebar"].map(kind => [kind, selectedControls.filter(control => control.selectedKind === kind).length]));
     const drift = selectedControls.filter(control => {
+      // Project material filters keep their neutral selection even while pressed.
+      if (control.selectedKind === "project") {
+        return !close(control.background, projectSelected) || !close(control.color, projectFg);
+      }
       const sidebar = control.selectedKind === "sidebar";
       const allowedBackgrounds = sidebar ? taskFilterStates : states;
       const foreground = sidebar ? taskFilterFg : selectedFg;
       return !allowedBackgrounds.some(state => close(control.background, state)) || !close(control.color, foreground);
     });
-    const branded = controls.filter(control => control.selectedKind === "sidebar" || [...states, ...primaryStates].some(state => close(control.background, state)));
+    const branded = controls.filter(control => control.selectedKind !== null || [...states, ...primaryStates].some(state => close(control.background, state)));
     const unreadable = branded.filter(control => contrast(control.background, control.color) < 4.5);
     const switches = [...document.querySelectorAll("[data-slot=switch][data-checked]")]
       .filter(el => el.checkVisibility()).map(el => {

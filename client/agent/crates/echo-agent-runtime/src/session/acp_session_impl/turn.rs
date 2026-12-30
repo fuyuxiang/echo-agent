@@ -2,9 +2,8 @@
 //! sampling loop).
 use super::scoped_memory_lookup::ExactMemoryQuery;
 use super::*;
-use crate::session::helpers::host_prompt_context::{
-    LOCAL_PROJECT, PRIVATE_TEAM_PROJECT, TEAM_PROJECT,
-};
+use crate::session::helpers::host_prompt_admission::{ReplacementOutcome, settle_replacement};
+use crate::session::helpers::host_prompt_context::HostProjectContext;
 use crate::util::dual_clock::DualClock;
 use echo_agent_tools::implementations::echo_agent_build::LoopFireMode;
 use echo_agent_tools::types::tool::ToolKind;
@@ -16,12 +15,6 @@ fn original_user_input(blocks: &[acp::ContentBlock]) -> Option<&str> {
         };
         text.meta.as_ref()?.get("echoAgentUserInput")?.as_str()
     })
-}
-
-fn project_marker(context: &str) -> Option<&'static str> {
-    [TEAM_PROJECT, PRIVATE_TEAM_PROJECT, LOCAL_PROJECT]
-        .into_iter()
-        .find(|key| context.starts_with(*key))
 }
 
 const DESKTOP_PROGRESS_LANGUAGE_INSTRUCTION: &str = "Write user-facing progress updates, \
@@ -317,6 +310,8 @@ fn provider_tool_name_hint(
 /// Apply only after the provider compatibility repair. A call that still has
 /// no function name cannot be dispatched or corrected safely: feeding it back
 /// as a tool result can make a malformed provider stream resample forever.
+/// Results are correlated by id within a batch. Reject an ambiguous batch
+/// before recording any call or granting any of its tools permission to run.
 /// Named calls retain their existing argument-validation/correction path.
 fn validate_repaired_provider_tool_calls(
     calls: &[echo_agent_sampling_types::ToolCall],
@@ -333,23 +328,43 @@ fn validate_repaired_provider_tool_calls(
             ),
         );
     }
+    if calls.len() > 1 {
+        let mut indices = std::collections::HashMap::with_capacity(calls.len());
+        for (index, call) in calls.iter().enumerate() {
+            if let Some(first) = indices.insert(call.id.as_ref(), index) {
+                let message = "模型服务在同一批工具调用中重复使用了调用 ID，本批工具均未执行。请重试或切换模型。";
+                return Err(
+                    acp::Error::new(acp::ErrorCode::InternalError.into(), message).data(
+                        serde_json::json!({
+                            "message": message,
+                            "error_kind": "model_response_format",
+                            "reason": "duplicate_tool_call_id",
+                            "first_index": first,
+                            "duplicate_index": index,
+                        }),
+                    ),
+                );
+            }
+        }
+    }
     Ok(())
 }
 
-// Keep tool processing failures distinct until the completion-recovery boundary.
+// A required-tool reminder starts a new turn with tools enabled. Never use
+// one after a tool processing failure or inside text-only schema repair.
 // The original ACP error still owns the normal turn failure and cleanup path.
 #[derive(Debug, thiserror::Error)]
 enum ConversationTurnError {
     #[error(transparent)]
     Ordinary(#[from] acp::Error),
     #[error(transparent)]
-    ToolExecution(acp::Error),
+    Terminal(acp::Error),
 }
 
 impl ConversationTurnError {
     fn into_acp(self) -> acp::Error {
         match self {
-            Self::Ordinary(error) | Self::ToolExecution(error) => error,
+            Self::Ordinary(error) | Self::Terminal(error) => error,
         }
     }
 }
@@ -600,6 +615,31 @@ impl SessionActor {
         }
     }
 
+    /// Raw replay can reconstruct ordinary user items from unnumbered
+    /// supplements too. Store provenance, never the host's project body.
+    pub(super) fn user_chunk_meta(
+        &self,
+        model_id: &str,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let mut meta = serde_json::Map::new();
+        meta.insert("modelId".into(), serde_json::json!(model_id));
+        if self.project_memory_scope().is_some() {
+            meta.insert(
+                crate::session::helpers::replay::PROJECT_TASK_KEY.into(),
+                serde_json::Value::Bool(true),
+            );
+        }
+        meta
+    }
+
+    pub(super) fn mark_project_user(&self, item: &mut ConversationItem) {
+        if let ConversationItem::User(user) = item
+            && self.project_memory_scope().is_some()
+        {
+            user.knowledge_context = Some("project-task".into());
+        }
+    }
+
     async fn emit_user_prompt_chunks(
         &self,
         prompt_id: &str,
@@ -609,8 +649,7 @@ impl SessionActor {
         prompt_index: usize,
         edit: Option<&crate::session::helpers::host_prompt_admission::HostPromptEdit>,
     ) -> Result<(), acp::Error> {
-        let mut chunk_meta = serde_json::Map::new();
-        chunk_meta.insert("modelId".into(), serde_json::json!(model_id));
+        let mut chunk_meta = self.user_chunk_meta(model_id);
         chunk_meta.insert(
             "configuredModelId".into(),
             serde_json::json!(self.models_manager.current_model_id().0.to_string()),
@@ -839,6 +878,8 @@ impl SessionActor {
         );
         let policy = input_origin.policy();
         if let Some(completion_id) = input_origin.completion_id() {
+            // Retire the wake even if storage denies the new turn. This
+            // deduplicates the notification, not the turn's delivery.
             self.mark_completions_reported(&[completion_id]).await;
             if let Some(reservations) = &self.tool_context.task_completion_reservations {
                 reservations.release(completion_id);
@@ -849,6 +890,15 @@ impl SessionActor {
         }
         self.ensure_session_disk_writable().await?;
         self.signals_handle().increment_turn();
+        // Promotion prepares the attachments. Keep the old draft recoverable
+        // through admission checks, then settle before the first external
+        // action or turn event, even if that action fails immediately.
+        let mut pending_replacement = send_now.then_some(prompt_id);
+        let mut accept_replacement = || {
+            if let Some(id) = pending_replacement.take() {
+                settle_replacement(&self.session_info.id.0, id, ReplacementOutcome::Accepted);
+            }
+        };
         if self.client_identifier.as_deref() == Some("echo-agent-desktop")
             && matches!(
                 input_origin.as_prompt_origin(),
@@ -862,6 +912,7 @@ impl SessionActor {
                     &text.text,
                 )
         {
+            accept_replacement();
             let reply = reply
                 .await
                 .map_err(|error| acp::Error::internal_error().data(error))?;
@@ -874,48 +925,6 @@ impl SessionActor {
             self.send_host_turn_output(&reply, desktop_only).await;
             return ok_end_turn(self.chat_state_handle.get_total_tokens().await, None);
         }
-        let declared_mode = self
-            .startup_hints
-            .inherited_turn_authority
-            .as_ref()
-            .filter(|authority| authority.prompt_mode.is_read_only())
-            .map(|authority| authority.prompt_mode)
-            .unwrap_or(prompt_mode);
-        let prompt_mode =
-            self.resolve_turn_prompt_mode(input_origin.as_prompt_origin(), declared_mode);
-        *self.turn_start_prompt_mode.lock() = prompt_mode;
-        *self.turn_prompt_mode.lock() = prompt_mode;
-        let mut prompt_blocks = prompt_blocks;
-        let host_project_context =
-            crate::session::helpers::host_prompt_context::take_project_context(
-                &mut prompt_blocks,
-                policy.authority.is_human_intent(),
-            );
-        let replace_context = policy.authority.is_human_intent() && !self.startup_hints.is_subagent;
-        let project_scope = if replace_context {
-            host_project_context.as_deref().and_then(project_marker)
-        } else {
-            self.project_memory_scope()
-        };
-        // Claim before lifecycle hooks, history changes or tool execution. A
-        // rejected turn must not publish its context to an existing session.
-        let _project_writer = if project_scope.is_some() && !self.is_readonly_turn() {
-            let parent = if self.startup_hints.is_subagent {
-                self.startup_hints.parent_session_id.as_deref()
-            } else {
-                None
-            };
-            Some(
-                project_writer::claim(
-                    self.tool_context.cwd.as_path(),
-                    self.session_info.id.0.as_ref(),
-                    parent,
-                )
-                .map_err(|message| acp::Error::invalid_params().data(message))?,
-            )
-        } else {
-            None
-        };
         let automation_input = if self.client_identifier.as_deref() == Some("echo-agent-desktop")
             && !self.startup_hints.is_subagent
         {
@@ -940,6 +949,86 @@ impl SessionActor {
                 AutomationTurnMode::Lookup(&mode[7..])
             }
             _ => AutomationTurnMode::Ordinary,
+        };
+        // A summary uses the project's memory boundary even while another
+        // session owns its writer. Pin read-only authority before hooks and
+        // writer admission, leaving the interactive session mode unchanged.
+        let prompt_mode = if automation_mode.text_only() {
+            PromptMode::Ask
+        } else {
+            let declared_mode = self
+                .startup_hints
+                .inherited_turn_authority
+                .as_ref()
+                .filter(|authority| authority.prompt_mode.is_read_only())
+                .map(|authority| authority.prompt_mode)
+                .unwrap_or(prompt_mode);
+            self.resolve_turn_prompt_mode(input_origin.as_prompt_origin(), declared_mode)
+        };
+        *self.turn_start_prompt_mode.lock() = prompt_mode;
+        *self.turn_prompt_mode.lock() = prompt_mode;
+        let mut prompt_blocks = prompt_blocks;
+        let host_project_context =
+            crate::session::helpers::host_prompt_context::take_project_context(
+                &mut prompt_blocks,
+                policy.authority.is_human_intent(),
+            );
+        let replace_context = policy.authority.is_human_intent() && !self.startup_hints.is_subagent;
+        // A late interjection is queued as User without the original
+        // metadata. Its id can only restrict recall, never restore a body,
+        // select a project or override new host-supplied guidance.
+        let fallback = replace_context
+            && host_project_context.is_none()
+            && super::interjection::is_interject_fallback(prompt_id);
+        let project_context = if replace_context && !fallback {
+            host_project_context.map(|body| HostProjectContext::Provided(body.into()))
+        } else {
+            // A plan decision after restart arrives without the request-local
+            // host body. Resolve provenance before it appends a fresh user item.
+            let current = self
+                .tool_context
+                .host_project_context
+                .read()
+                .map_err(|_| acp::Error::internal_error().data("无法确认项目上下文"))?
+                .clone();
+            let current = if fallback {
+                current
+                    .filter(|context| context.restricts_memory())
+                    .map(|_| HostProjectContext::MemoryRestricted)
+            } else {
+                current
+            };
+            if current.is_none()
+                && echo_agent_chat_state::compaction_utils::last_query_is_project_task(
+                    &self.chat_state_handle.get_conversation().await,
+                )
+            {
+                Some(HostProjectContext::MemoryRestricted)
+            } else {
+                current
+            }
+        };
+        // Claim before lifecycle hooks, history changes or tool execution. A
+        // rejected turn must not publish its context to an existing session.
+        let live_project = project_context
+            .as_ref()
+            .is_some_and(|context| context.body().is_some() && context.restricts_memory());
+        let _project_writer = if live_project && !self.is_readonly_turn() {
+            let parent = if self.startup_hints.is_subagent {
+                self.startup_hints.parent_session_id.as_deref()
+            } else {
+                None
+            };
+            Some(
+                project_writer::claim(
+                    self.tool_context.cwd.as_path(),
+                    self.session_info.id.0.as_ref(),
+                    parent,
+                )
+                .map_err(|message| acp::Error::invalid_params().data(message))?,
+            )
+        } else {
+            None
         };
         let bridge = self.tool_bridge_handle();
         let scheduled_turn = self.client_identifier.as_deref() == Some("echo-agent-desktop")
@@ -989,9 +1078,12 @@ impl SessionActor {
         if history_edit.is_none() {
             self.record_rewind_submission(&prompt_blocks);
         }
-        if replace_context && let Ok(mut context) = self.tool_context.host_project_context.write() {
-            *context = host_project_context.as_deref().map(Arc::from);
-        }
+        *self
+            .tool_context
+            .host_project_context
+            .write()
+            .map_err(|_| acp::Error::internal_error().data("无法更新项目上下文"))? =
+            project_context;
         if let Some(bash_command) = Self::extract_bash_command(&prompt_blocks) {
             if history_edit.is_some() {
                 return Err(acp::Error::invalid_params().data("请在输入框中单独运行命令"));
@@ -1000,6 +1092,7 @@ impl SessionActor {
                 return Err(acp::Error::invalid_params()
                     .data("Direct shell input is unavailable in read-only mode"));
             }
+            accept_replacement();
             return self
                 .handle_direct_bash_command(prompt_id, bash_command, &prompt_blocks)
                 .await;
@@ -1077,9 +1170,11 @@ impl SessionActor {
             crate::session::PromptOrigin::GoalSummary
                 | crate::session::PromptOrigin::GoalClassifierNudge
         ) && self.client_identifier.as_deref() == Some("echo-agent-desktop");
-        // A command copied from personal memory must not be rewritten by a
-        // skill or workflow that happens to have the same name.
-        let resolved = if ExactMemoryQuery::is_command(&original_prompt_text) {
+        // Treat summary material as data, including command-shaped text.
+        // Memory queries must also bypass skill and workflow rewrites.
+        let literal_prompt =
+            automation_mode.text_only() || ExactMemoryQuery::is_command(&original_prompt_text);
+        let resolved = if literal_prompt {
             Ok(prompt_blocks)
         } else {
             slash_commands::resolve(
@@ -1155,6 +1250,7 @@ impl SessionActor {
                             .map_err(|e| acp::Error::internal_error().data(e.to_string()))?
                             .map_err(|e| acp::Error::invalid_params().data(e))?;
                         }
+                        accept_replacement();
                         let reminder = self
                             .setup_goal_with_inputs(
                                 &objective,
@@ -1176,6 +1272,7 @@ impl SessionActor {
                     }
                     BuiltinAction::GoalResume => {
                         echo_agent_telemetry::session_ctx::log_event(slash_used);
+                        let mut validated_goal = None;
                         if self.client_identifier.as_deref() == Some("echo-agent-desktop") {
                             let current = self.goal_tracker.lock().snapshot().map(|goal| {
                                 (goal.goal_id.clone(), goal.objective.contains("\n\n附件（"))
@@ -1191,15 +1288,18 @@ impl SessionActor {
                                     self.validate_goal_attachments(&id, submitted, legacy)
                                         .await?,
                                 );
-                                if let Some(goal) = self.goal_tracker.lock().snapshot_mut()
-                                    && goal.goal_id == id
-                                    && goal.desktop_inputs.is_none()
-                                {
-                                    goal.desktop_inputs = goal_attachments
-                                        .clone()
-                                        .map(|inputs| self.desktop_goal_inputs(inputs));
-                                }
+                                validated_goal = Some(id);
                             }
+                        }
+                        accept_replacement();
+                        if let Some(id) = validated_goal
+                            && let Some(goal) = self.goal_tracker.lock().snapshot_mut()
+                            && goal.goal_id == id
+                            && goal.desktop_inputs.is_none()
+                        {
+                            goal.desktop_inputs = goal_attachments
+                                .clone()
+                                .map(|inputs| self.desktop_goal_inputs(inputs));
                         }
                         match self.resume_goal().await {
                             GoalResumeOutcome::Inference { reminder, user_msg } => {
@@ -1221,6 +1321,7 @@ impl SessionActor {
                             return Err(acp::Error::invalid_params()
                                 .data("Read-only runs cannot launch executable workflows"));
                         }
+                        accept_replacement();
                         self.persist_host_turn_user_echo(&original_prompt_text, prompt_id);
                         self.mark_front_message_committed().await;
                         let msg = self
@@ -1230,6 +1331,7 @@ impl SessionActor {
                         return ok_end_turn(0, None);
                     }
                     _ => {
+                        accept_replacement();
                         self.persist_host_turn_user_echo(&original_prompt_text, prompt_id);
                         return self.execute_builtin_slash_command(action).await;
                     }
@@ -1380,6 +1482,7 @@ impl SessionActor {
                 .push_str(&serde_json::json!(goal_paths).to_string());
         }
         let turn_model_id = self.current_model_id().await;
+        accept_replacement();
         self.events.begin_turn();
         let current_prompt_index = match history_edit {
             Some(edit) => edit.source_prompt_index as usize,
@@ -1711,11 +1814,9 @@ impl SessionActor {
                             .as_str()
                             .map(str::to_owned)
                     });
-                    if self.project_memory_scope().is_some() {
-                        user.knowledge_context = Some("project-task".into());
-                    }
                 }
             }
+            self.mark_project_user(&mut user_chat);
             user_chat.set_prompt_index(current_prompt_index);
             if !self.is_cursor_harness() {
                 for image in &user_images {
@@ -1912,6 +2013,17 @@ impl SessionActor {
                             .to_string(),
                     )
                     .await;
+                    break round;
+                }
+                // A new round would reset the schema retry budget and reopen
+                // ordinary tools. Let turn-end delivery report the failure.
+                if matches!(
+                    round,
+                    Ok(TurnOutcome::Completed {
+                        structured_output: Some(Err(_)),
+                        ..
+                    })
+                ) {
                     break round;
                 }
                 let goal_active = laziness_injection_active(
@@ -2111,7 +2223,7 @@ impl SessionActor {
         if matches!(
             &result,
             Ok(TurnOutcome::Completed { .. }) | Ok(TurnOutcome::StationarityEnded { .. })
-        ) && let Err(error) = self.disk_full_acp_error(flush_error.as_ref())
+        ) && let Err(error) = self.check_history_flush(flush_error.as_ref())
         {
             result = Err(error);
         }
@@ -2142,7 +2254,11 @@ impl SessionActor {
             )
             .await;
         match &result {
-            Ok(TurnOutcome::Completed { refusal, .. }) => {
+            Ok(TurnOutcome::Completed {
+                refusal,
+                structured_output,
+                ..
+            }) => {
                 self.emit_turn_ended(
                     crate::session::events::TurnOutcomeLabel::Completed,
                     None,
@@ -2156,6 +2272,17 @@ impl SessionActor {
                             error_details: None,
                             last_assistant_message: (!explanation.is_empty())
                                 .then(|| explanation.clone()),
+                        },
+                    );
+                } else if matches!(structured_output, Some(Err(_))) {
+                    // This branch bypassed Stop: the hook must not reopen
+                    // ordinary tools after the repair budget was exhausted.
+                    self.report_turn_end(
+                        prompt_id,
+                        TurnEnd::Failed {
+                            error: echo_agent_hooks::event::StopFailureKind::ServerError,
+                            error_details: Some("Structured output validation failed".into()),
+                            last_assistant_message: None,
                         },
                     );
                 }
@@ -2663,7 +2790,13 @@ impl SessionActor {
         }
         if !turn_succeeded && goal_active_now {
             let current_tokens = self.chat_state_handle.get_total_tokens().await as i64;
-            if self.enforce_goal_token_budget(current_tokens).await {
+            if self
+                .enforce_goal_token_budget(
+                    current_tokens,
+                    super::goal::GoalNoticeOrigin::SessionLoop,
+                )
+                .await
+            {
                 return;
             }
             let streak = self
@@ -2677,7 +2810,7 @@ impl SessionActor {
                     crate::session::goal_tracker::GoalPauseReason::BackOff,
                 )
                 .await;
-                self.send_slash_command_output(&format!(
+                self.emit_goal_pause_notice(&format!(
                     "Goal auto-paused after {GOAL_CONTINUATION_BACKOFF_THRESHOLD} consecutive \
                      non-completing turns. The model is not making progress. \
                      Use /goal resume to retry or /goal clear to abandon."
@@ -2698,6 +2831,7 @@ impl SessionActor {
         json_schema: Option<serde_json::Value>,
         exact_memory_query: Option<&'turn ExactMemoryQuery>,
         run: &'turn mut IdenticalToolCallRun,
+        structured_output_retries: &'turn mut u32,
     ) -> std::pin::Pin<
         Box<impl std::future::Future<Output = Result<TurnOutcome, ConversationTurnError>> + 'turn>,
     > {
@@ -2709,6 +2843,7 @@ impl SessionActor {
             json_schema,
             exact_memory_query,
             run,
+            structured_output_retries,
         ))
     }
 
@@ -2762,6 +2897,7 @@ impl SessionActor {
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
         );
+        let mut structured_output_retries = 0;
         if exact_memory_query.is_some() || automation_mode.text_only() {
             return self
                 .boxed_conversation_turn(
@@ -2772,6 +2908,7 @@ impl SessionActor {
                     json_schema,
                     exact_memory_query,
                     run,
+                    &mut structured_output_retries,
                 )
                 .await
                 .map_err(ConversationTurnError::into_acp);
@@ -2789,6 +2926,7 @@ impl SessionActor {
                         json_schema,
                         None,
                         run,
+                        &mut structured_output_retries,
                     )
                     .await
                     .map_err(ConversationTurnError::into_acp);
@@ -2806,6 +2944,7 @@ impl SessionActor {
                         json_schema,
                         None,
                         run,
+                        &mut structured_output_retries,
                     )
                     .await
                     .map_err(ConversationTurnError::into_acp);
@@ -2813,49 +2952,54 @@ impl SessionActor {
         };
         let required_tool = completion_req.tool.clone();
         let recovery_prompt = completion_req.reminder.clone();
-        let mut result = self
-            .boxed_conversation_turn(
-                automation_mode,
-                req_id,
-                trace_gcs_config.clone(),
-                artifact_tracker.as_ref(),
-                json_schema.clone(),
-                None,
-                run,
-            )
-            .await;
-        if matches!(
-            result,
-            Ok(TurnOutcome::MaxTurnsReached { .. }
-                | TurnOutcome::StationarityEnded { .. }
-                | TurnOutcome::Cancelled { .. }
-                | TurnOutcome::Completed {
-                    refusal: Some(_),
-                    ..
-                })
-        ) {
-            return result.map_err(ConversationTurnError::into_acp);
-        }
-        if let Ok(TurnOutcome::Completed {
-            ref tools_called, ..
-        }) = result
-            && tools_called.iter().any(|name| name == &required_tool)
-        {
-            tracing::info!(
-                "Completion requirement satisfied (tool '{}' called) for session {}",
-                required_tool,
-                self.session_info.id.0,
-            );
-            return result.map_err(ConversationTurnError::into_acp);
-        }
         let mut attempt = 0u32;
         loop {
+            let result = self
+                .boxed_conversation_turn(
+                    automation_mode,
+                    req_id,
+                    trace_gcs_config.clone(),
+                    artifact_tracker.as_ref(),
+                    json_schema.clone(),
+                    None,
+                    run,
+                    &mut structured_output_retries,
+                )
+                .await;
+            // Use one decision for both the initial and recovered attempts.
+            // A provider contract violation is never a missing-tool reminder.
             let error_desc = match &result {
-                Ok(_) => "Agent finished without completing required task".into(),
-                Err(ConversationTurnError::Ordinary(error)) => format!("{error:?}"),
-                Err(ConversationTurnError::ToolExecution(_)) => {
-                    return result.map_err(ConversationTurnError::into_acp);
+                Ok(TurnOutcome::Completed {
+                    tools_called,
+                    refusal: None,
+                    structured_output: None | Some(Ok(_)),
+                    ..
+                }) => {
+                    if tools_called.iter().any(|name| name == &required_tool) {
+                        tracing::info!(
+                            attempt,
+                            "Completion requirement satisfied (tool '{}' called) for session {}",
+                            required_tool,
+                            self.session_info.id.0,
+                        );
+                        return result.map_err(ConversationTurnError::into_acp);
+                    }
+                    "Agent finished without completing required task".into()
                 }
+                // All exits from a failed text-only correction are terminal,
+                // including errors before sampling and after auth resubmits.
+                Err(ConversationTurnError::Ordinary(error)) if structured_output_retries == 0 => {
+                    let kind = error
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.get("error_kind"))
+                        .and_then(serde_json::Value::as_str);
+                    if matches!(kind, Some("model_response_format" | "serialization")) {
+                        return result.map_err(ConversationTurnError::into_acp);
+                    }
+                    format!("{error:?}")
+                }
+                _ => return result.map_err(ConversationTurnError::into_acp),
             };
             attempt += 1;
             if attempt > recovery.max_retries {
@@ -2892,65 +3036,49 @@ impl SessionActor {
             sleep(delay).await;
             let recovery_message = ConversationItem::auto_recovery(recovery_prompt.clone());
             self.chat_state_handle.push_user_message(recovery_message);
-            result = self
-                .boxed_conversation_turn(
-                    automation_mode,
-                    req_id,
-                    trace_gcs_config.clone(),
-                    artifact_tracker.as_ref(),
-                    json_schema.clone(),
-                    None,
-                    run,
-                )
-                .await;
-            if matches!(
-                result,
-                Ok(TurnOutcome::MaxTurnsReached { .. }
-                    | TurnOutcome::StationarityEnded { .. }
-                    | TurnOutcome::Cancelled { .. }
-                    | TurnOutcome::Completed {
-                        refusal: Some(_),
-                        ..
-                    })
-            ) {
-                return result.map_err(ConversationTurnError::into_acp);
-            }
-            if let Ok(TurnOutcome::Completed {
-                ref tools_called, ..
-            }) = result
-                && tools_called.iter().any(|name| name == &required_tool)
-            {
-                tracing::info!(
-                    "Completion requirement satisfied after {} recovery attempt(s) \
-                     (tool '{}' called) for session {}",
-                    attempt,
-                    required_tool,
-                    self.session_info.id.0,
-                );
-                return result.map_err(ConversationTurnError::into_acp);
-            }
+            structured_output_retries = 0;
         }
     }
     pub(super) fn is_first_turn_memory_score_visible(score: f64) -> bool {
         format!("{score:.2}") != "0.00"
     }
     /// Project identity comes from the host, never from paths or user text.
-    pub(super) fn project_memory_scope(&self) -> Option<&'static str> {
-        let guard = self.tool_context.host_project_context.read().ok()?;
-        project_marker(guard.as_deref()?)
+    pub(super) fn project_memory_scope(&self) -> Option<HostProjectContext> {
+        let Ok(guard) = self.tool_context.host_project_context.read() else {
+            return Some(HostProjectContext::MemoryRestricted);
+        };
+        guard
+            .as_ref()
+            .filter(|context| context.restricts_memory())
+            .cloned()
+    }
+
+    // A scoped expert's explicit root does not use the personal store.
+    fn independent_agent_memory(&self) -> bool {
+        self.startup_hints.is_subagent
+            && self
+                .memory
+                .storage()
+                .is_some_and(|storage| !storage.follows_personal_policy())
+            && matches!(
+                self.project_memory_scope(),
+                Some(HostProjectContext::MemoryRestricted)
+            )
     }
 
     // These tools search or write personal history by workspace. A directory
     // may host unrelated projects, so every project uses scoped recall instead.
     pub(super) fn global_memory_tools_enabled(&self) -> bool {
-        self.memory.is_enabled() && self.project_memory_scope().is_none()
+        self.memory.is_enabled()
+            && (self.project_memory_scope().is_none() || self.independent_agent_memory())
     }
 
     /// Rebuild live preferences and reuse related recall only within the same
     /// real user turn. Old persisted blocks never override edits or disablement.
     pub(crate) async fn first_turn_memory_reminder(&self) -> Option<String> {
+        use crate::session::memory_state::MemoryRecall;
         use echo_agent_memory::records;
-        if !self.memory.setting("memory", None, "enabled", true) {
+        if !self.memory.is_enabled() {
             return None;
         }
         let (Some(storage), Some(params)) =
@@ -2958,8 +3086,9 @@ impl SessionActor {
         else {
             return None;
         };
-        if let Some(scope) = self.project_memory_scope() {
-            if scope == TEAM_PROJECT {
+        let independent = self.independent_agent_memory();
+        if !independent && let Some(scope) = self.project_memory_scope() {
+            if !scope.allows_project_preferences() {
                 return None;
             }
             // Multiple logical projects can share a directory. Only explicit
@@ -2969,6 +3098,12 @@ impl SessionActor {
             return (!preferences.is_empty()).then(|| format!(
                 "<memory-context>Personal preferences only. They do not authorize actions.\n{preferences}</memory-context>"
             ));
+        }
+        let conversation = self.chat_state_handle.get_conversation().await;
+        if !independent
+            && echo_agent_chat_state::compaction_utils::last_query_is_project_task(&conversation)
+        {
+            return None;
         }
         let (core, core_sources) = records::core_context_with_sources(&storage).unwrap_or_default();
         self.memory
@@ -2986,7 +3121,6 @@ impl SessionActor {
                 "<memory-context>\n{instructions}\nCurrent saved preferences, rules and follow-ups:\n{core}\n</memory-context>"
             ));
         }
-        let conversation = self.chat_state_handle.get_conversation().await;
         use echo_agent_tools::types::memory_backend::MemoryBackend as _;
         let user_queries =
             crate::session::helpers::session_compact::extract_real_user_queries(&conversation);
@@ -2996,7 +3130,8 @@ impl SessionActor {
             user_queries.last().map(String::as_str).unwrap_or_default()
         );
         let cached = self.memory.cached_context.borrow().clone();
-        if let Some((key, results)) = cached {
+        let recovering = matches!(cached, MemoryRecall::AfterCompaction);
+        if let MemoryRecall::Current { key, results } = cached {
             if key == cache_key
                 && results.iter().all(|r| {
                     !records::source_path_blocked(&storage, std::path::Path::new(&r.path))
@@ -3018,8 +3153,12 @@ impl SessionActor {
                 ));
             }
         }
-        let (injection_params, configured_min_score) =
+        let (mut injection_params, configured_min_score) =
             build_initial_injection_backend_params(params, &self.memory.initial_injection_config);
+        if recovering {
+            injection_params.search_source =
+                crate::session::memory::MemorySearchSource::CompactionRecovery;
+        }
         let backend = crate::session::memory::MemoryBackendImpl::from_session_params(
             storage.clone(),
             &injection_params,
@@ -3036,6 +3175,12 @@ impl SessionActor {
         };
         let inject_start = std::time::Instant::now();
         let search_result = backend.search(&query, 6, configured_min_score).await;
+        if recovering {
+            use std::sync::atomic::Ordering::Relaxed;
+            self.memory
+                .compaction_recovery_count
+                .fetch_add(backend.search_counter.load(Relaxed), Relaxed);
+        }
         let (outcome, mut inject_results) = match search_result {
             Ok(results) if results.is_empty() => (
                 echo_agent_telemetry::memory_telemetry::MemoryInjectionOutcome::Empty,
@@ -3090,11 +3235,14 @@ impl SessionActor {
                 duration_ms: inject_start.elapsed().as_millis() as u64,
             },
         );
-        if !self.memory.setting("memory", None, "enabled", true) {
+        if !self.global_memory_tools_enabled() {
             return None;
         }
         let (core, core_sources) = records::core_context_with_sources(&storage).unwrap_or_default();
-        *self.memory.cached_context.borrow_mut() = Some((cache_key, inject_results.clone()));
+        *self.memory.cached_context.borrow_mut() = MemoryRecall::Current {
+            key: cache_key,
+            results: inject_results.clone(),
+        };
         self.report_memory_sources(core_sources, &inject_results)
             .await;
         let retrieved =
@@ -3287,6 +3435,7 @@ impl SessionActor {
         json_schema: Option<serde_json::Value>,
         mut exact_memory_query: Option<&ExactMemoryQuery>,
         identical_tool_calls: &mut IdenticalToolCallRun,
+        structured_output_retries: &mut u32,
     ) -> Result<TurnOutcome, ConversationTurnError> {
         let conv_turn_start = std::time::Instant::now();
         let conv_turn_clock = DualClock::now();
@@ -3447,7 +3596,6 @@ impl SessionActor {
         let mut rate_limit_waits = self.rate_limit_wait_budget();
         let mut turn_span_totals = TurnSpanTotals::default();
         let mut model_fingerprint: Option<String> = None;
-        let mut structured_output_retries: u32 = 0;
         let mut repair_message: Option<String> = None;
         let mut media_gen_resamples: u32 = 0;
         let structured_output_validator = json_schema.as_ref().map(|schema| {
@@ -3598,7 +3746,9 @@ impl SessionActor {
             {
                 tracing::error!(error = %e, "Pre-sampling auto-compaction failed");
                 if Self::is_auth_compact_error(&e) {
-                    return Err(self.surface_compact_auth_failure(e).await.into());
+                    return Err(ConversationTurnError::Terminal(
+                        self.surface_compact_auth_failure(e).await,
+                    ));
                 }
             }
             let memory_reminder =
@@ -3715,7 +3865,7 @@ impl SessionActor {
                     .host_project_context
                     .read()
                     .ok()
-                    .and_then(|context| context.clone())
+                    .and_then(|context| context.as_ref()?.body().cloned())
             {
                 crate::session::helpers::host_prompt_context::apply_project_context(
                     &mut request.items,
@@ -3739,7 +3889,7 @@ impl SessionActor {
                 request.hosted_tools.clear();
             }
             // During schema correction only the synthetic final-output tool may run.
-            let repairing_json = structured_output_retries > 0;
+            let repairing_json = *structured_output_retries > 0;
             if matches!(automation_mode, AutomationTurnMode::Lookup(_)) {
                 request.hosted_tools.clear();
                 request
@@ -3970,7 +4120,9 @@ impl SessionActor {
                                     "suspended_secs": suspended.as_secs(),
                                 })),
                             );
-                            return Err(self.fail_turn_auth_budget_exhausted(msg).await.into());
+                            return Err(ConversationTurnError::Terminal(
+                                self.fail_turn_auth_budget_exhausted(msg).await,
+                            ));
                         }
                     }
                 }
@@ -4095,8 +4247,10 @@ impl SessionActor {
             if let Err(error) = validate_repaired_provider_tool_calls(response.tool_calls()) {
                 tracing::error!(
                     session_id = %self.session_info.id,
+                    loop_index,
                     tool_call_count = response.tool_calls().len(),
-                    "model provider returned an unrecoverable tool call without a function name"
+                    detail = ?error.data,
+                    "model provider returned an invalid tool call batch"
                 );
                 return Err(error.into());
             }
@@ -4118,13 +4272,13 @@ impl SessionActor {
                         .iter()
                         .any(|tc| !structured_output_tool || tc.name != STRUCTURED_OUTPUT_TOOL))
             {
-                return Err(acp::Error::internal_error()
-                    .data(if repairing_json {
+                return Err(ConversationTurnError::Terminal(
+                    acp::Error::internal_error().data(if repairing_json {
                         "调整 JSON 格式时不允许再次调用工具，已有结果已保留。"
                     } else {
                         "本次汇总仅允许使用现有记录"
-                    })
-                    .into());
+                    }),
+                ));
             }
             if checkpoint_written {
                 // Invalidate before any new tool or local hook can run.
@@ -4207,11 +4361,11 @@ impl SessionActor {
                 );
                 if !turn_refused
                     && schema_ok
-                    && structured_output_retries < STRUCTURED_OUTPUT_MAX_RETRIES
+                    && *structured_output_retries < STRUCTURED_OUTPUT_MAX_RETRIES
                 {
                     self.send_buffered_echo_agent_update(response_completed)
                         .await;
-                    structured_output_retries += 1;
+                    *structured_output_retries += 1;
                     repair_message = Some(format!(
                         "Correct the final output to satisfy the supplied schema. Reuse prior results. Do not repeat any actions. {reason}"
                     ));
@@ -4492,7 +4646,7 @@ impl SessionActor {
                 Err(error) => {
                     self.chat_state_handle
                         .repair_dangling_after_harness_halt("tool_execution");
-                    return Err(ConversationTurnError::ToolExecution(error));
+                    return Err(ConversationTurnError::Terminal(error));
                 }
             }
             let next_turn = tool_turn_count + 1;
@@ -4514,7 +4668,9 @@ impl SessionActor {
                 if let Err(e) = self.run_compact_only(trigger_info, false).await {
                     tracing::error!(error = %e, "Preflight overflow compaction failed");
                     if Self::is_auth_compact_error(&e) {
-                        return Err(self.surface_compact_auth_failure(e).await.into());
+                        return Err(ConversationTurnError::Terminal(
+                            self.surface_compact_auth_failure(e).await,
+                        ));
                     }
                 }
                 continue;
@@ -5197,6 +5353,70 @@ mod user_echo_broadcast_tests {
         InputOrigin, PromptOrigin, UserEchoMode, user_echo_mode, user_echo_notification_meta,
     };
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn raw_replay_restores_project_task_provenance_without_project_body() {
+        use super::super::support::create_test_actor;
+        use super::{HostProjectContext, PersistenceMsg, acp};
+        use crate::session::helpers::host_prompt_context::TEAM_PROJECT;
+        use crate::session::helpers::replay::{replay_for_cache, replay_to_prompt_with_context};
+        use crate::session::storage::{SessionUpdateEnvelope, UPDATES_FILE};
+        use echo_agent_chat_state::compaction_utils::{
+            last_query_is_project_task, personal_memory_conversation,
+        };
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (gateway, _gateway_rx) = tokio::sync::mpsc::unbounded_channel();
+                let (persistence, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let actor = create_test_actor(0, 200_000, 80, gateway, persistence).await;
+                let mut log = String::new();
+                for (index, text) in ["assigned project rules", "use short answers"]
+                    .iter()
+                    .enumerate()
+                {
+                    *actor.tool_context.host_project_context.write().unwrap() =
+                        (index == 0).then(|| {
+                            HostProjectContext::Provided(
+                                format!("{TEAM_PROJECT}private guidance").into(),
+                            )
+                        });
+                    let prompt_id = format!("prompt-{index}");
+                    let block = acp::ContentBlock::Text(acp::TextContent::new(*text));
+                    actor
+                        .emit_user_prompt_chunks(
+                            &prompt_id,
+                            &[block],
+                            &origin(&prompt_id),
+                            "test",
+                            index,
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                    let PersistenceMsg::Update(update) = rx.try_recv().unwrap() else {
+                        panic!("expected persisted user echo")
+                    };
+                    let envelope = SessionUpdateEnvelope::from_update(&update).unwrap();
+                    log.push_str(&serde_json::to_string(&envelope).unwrap());
+                    log.push('\n');
+                }
+                assert!(!log.contains("private guidance"));
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join(UPDATES_FILE);
+                std::fs::write(&path, log).unwrap();
+                let first = replay_to_prompt_with_context(&path, dir.path(), 1).unwrap();
+                assert_eq!(first.conversation.len(), 1);
+                assert!(last_query_is_project_task(&first.conversation));
+                assert!(personal_memory_conversation(first.conversation).is_empty());
+                let rebuilt = replay_for_cache(dir.path()).unwrap();
+                assert!(!last_query_is_project_task(&rebuilt));
+                let eligible = personal_memory_conversation(rebuilt);
+                assert_eq!(eligible.len(), 1);
+                assert_eq!(eligible[0].text_content(), "use short answers");
+            })
+            .await;
+    }
+
     #[test]
     fn background_echo_preserves_event_identity_and_binds_the_admitted_prompt() {
         let meta = user_echo_notification_meta(
@@ -5296,9 +5516,34 @@ mod provider_tool_call_compat_tests {
             call("read_file", r#"{"target_file":"README.md"}"#),
             call("", "验收成功"),
         ];
-        assert!(validate_repaired_provider_tool_calls(&calls).is_err());
+        let error = validate_repaired_provider_tool_calls(&calls).unwrap_err();
+        assert_eq!(error.data.unwrap()["reason"], "missing_function_name");
         assert_eq!(calls[0].name, "read_file");
         assert_eq!(calls[1].arguments.as_ref(), "验收成功");
+    }
+
+    #[test]
+    fn duplicate_provider_ids_reject_the_whole_batch_regardless_of_arguments() {
+        let first = call("write_file", r#"{"content":"private"}"#);
+        let mut other = first.clone();
+        other.id = "independent".into();
+        for duplicate in [first.clone(), call("read_file", r#"{"path":"secret"}"#)] {
+            let error =
+                validate_repaired_provider_tool_calls(&[first.clone(), other.clone(), duplicate])
+                    .unwrap_err();
+            let data = error.data.unwrap();
+            assert_eq!(data["error_kind"], "model_response_format");
+            assert_eq!(data["reason"], "duplicate_tool_call_id");
+            assert_eq!(data["first_index"], 0);
+            assert_eq!(data["duplicate_index"], 2);
+            let diagnostic = data.to_string();
+            for sensitive in ["provider-call-stable", "private", "secret"] {
+                assert!(!diagnostic.contains(sensitive));
+            }
+        }
+        // Equal arguments are valid, as is reusing an id in a later batch.
+        validate_repaired_provider_tool_calls(&[first.clone(), other]).unwrap();
+        validate_repaired_provider_tool_calls(&[first]).unwrap();
     }
 
     #[test]
@@ -5307,7 +5552,8 @@ mod provider_tool_call_compat_tests {
         let name = provider_tool_name_hint(&arguments, &HashSet::from(["search_tool"]))
             .expect("the existing compatibility hint still recovers a name");
         let repaired = call(name, &arguments.to_string());
-        let named_invalid_arguments = call("read_file", "not valid JSON");
+        let mut named_invalid_arguments = call("read_file", "not valid JSON");
+        named_invalid_arguments.id = "another-provider-call".into();
         validate_repaired_provider_tool_calls(&[repaired.clone(), named_invalid_arguments])
             .unwrap();
         assert_eq!(repaired.id.as_ref(), "provider-call-stable");

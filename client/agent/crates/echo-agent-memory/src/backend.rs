@@ -639,7 +639,12 @@ impl MemoryBackend for MemoryBackendImpl {
             index.vec_available(),
             query,
         );
-        let query_embedding = if self.search_source == MemorySearchSource::Injection {
+        // Both automatic sources run before sampling and must keep the
+        // interactive fallback budget. Explicit tool searches may wait.
+        let query_embedding = if matches!(
+            self.search_source,
+            MemorySearchSource::Injection | MemorySearchSource::CompactionRecovery
+        ) {
             tokio::time::timeout(std::time::Duration::from_millis(650), embedding_query)
                 .await
                 .unwrap_or(super::search::QueryEmbedding::EmbeddingFallback)

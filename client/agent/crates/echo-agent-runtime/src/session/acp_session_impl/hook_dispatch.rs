@@ -243,12 +243,22 @@ impl SessionActor {
         }
         // Fires observe-only client hooks before (and independent of) the on-disk registry guard below.
         let envelope = self.fire_hook(event, prompt_id.map(|s| s.to_string()), payload);
+        self.dispatch_file_hook(event, &envelope, tool_name).await;
+    }
+
+    pub(super) async fn dispatch_file_hook(
+        &self,
+        event: echo_agent_hooks::event::HookEventName,
+        envelope: &echo_agent_hooks::event::HookEventEnvelope,
+        tool_name: Option<&str>,
+    ) {
         let Some(registry) = self.allowed_hook_registry() else {
             return;
         };
+        let prompt_id = envelope.prompt_id.as_deref();
         let ctx = self.hook_run_ctx();
         let results =
-            echo_agent_hooks::dispatcher::dispatch_non_blocking(&registry, event, &envelope, &ctx)
+            echo_agent_hooks::dispatcher::dispatch_non_blocking(&registry, event, envelope, &ctx)
                 .await;
         self.send_hook_execution(&event.to_string(), tool_name, prompt_id, &results)
             .await;

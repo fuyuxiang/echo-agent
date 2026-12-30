@@ -2073,7 +2073,7 @@ fn parse_running_tasks(
     value: &serde_json::Value,
     requested_session_id: &str,
     source: RunningTaskSource,
-) -> Vec<RunningTask> {
+) -> Result<Vec<RunningTask>, String> {
     let collection_key = match source {
         RunningTaskSource::Task => "tasks",
         RunningTaskSource::Subagent => "subagents",
@@ -2083,10 +2083,11 @@ fn parse_running_tasks(
         .and_then(serde_json::Value::as_array)
         .or_else(|| value.as_array())
     else {
-        return Vec::new();
+        return Err(format!("缺少有效的 {collection_key} 列表"));
     };
 
-    rows.iter()
+    Ok(rows
+        .iter()
         .take(MAX_ADMIN_RESULTS)
         .filter_map(|item| {
             // task/list returns terminal history as well as live processes. The
@@ -2149,24 +2150,29 @@ fn parse_running_tasks(
                 session_id: Some(requested_session_id.to_string()),
             })
         })
-        .collect()
+        .collect())
 }
 
 async fn list_running_tasks(
     tx: &echo_agent_acp::AcpAgentTx,
     session_id: &str,
 ) -> Result<Vec<RunningTask>, String> {
-    let params = raw_params(&serde_json::json!({ "sessionId": session_id }));
-
     // Background terminal tasks and subagents are separate catalogs. Query
     // both; an older runtime may lack one endpoint, so retain the other result.
-    let task_result =
-        call_ext::<serde_json::Value>(tx, "echo.agent/task/list", params.clone()).await;
-    let subagent_result =
-        call_ext::<serde_json::Value>(tx, "echo.agent/subagent/list_running", params).await;
+    let task_result = call_ext::<serde_json::Value>(
+        tx,
+        "echo.agent/task/list",
+        raw_params(&serde_json::json!({ "sessionId": session_id, "runningSummary": true })),
+    )
+    .await;
+    let subagent_result = call_ext::<serde_json::Value>(
+        tx,
+        "echo.agent/subagent/list_running",
+        raw_params(&serde_json::json!({ "sessionId": session_id })),
+    )
+    .await;
 
     let mut tasks = Vec::new();
-    let mut successful_endpoints = 0_u8;
     let mut failures = Vec::new();
     for (method, source, result) in [
         ("echo.agent/task/list", RunningTaskSource::Task, task_result),
@@ -2177,18 +2183,19 @@ async fn list_running_tasks(
         ),
     ] {
         match result {
-            Ok(value) => match validate_admin_response(&value) {
-                Ok(()) => {
-                    successful_endpoints += 1;
-                    tasks.extend(parse_running_tasks(&value, session_id, source));
-                }
+            Ok(value) => match validate_admin_response(&value)
+                .and_then(|_| parse_running_tasks(&value, session_id, source))
+            {
+                Ok(rows) => tasks.extend(rows),
                 Err(error) => failures.push(format!("{method}: {error}")),
             },
             Err(error) => failures.push(format!("{method}: {error}")),
         }
     }
 
-    if successful_endpoints == 0 {
+    // Empty is authoritative only when both sources were available. The UI
+    // stops polling after a successful empty list.
+    if tasks.is_empty() && !failures.is_empty() {
         return Err(format!("运行中任务查询失败：{}", failures.join("；")));
     }
     for failure in failures {
@@ -3226,6 +3233,8 @@ mod tests {
         };
         assert_eq!(first.request.method.as_ref(), "echo.agent/task/list");
         assert_session_params(&first, "session-1");
+        let params: serde_json::Value = serde_json::from_str(first.request.params.get()).unwrap();
+        assert_eq!(params["runningSummary"], true);
         first
             .response_tx
             .send(Ok(agent_client_protocol::ExtResponse::new(
@@ -3294,6 +3303,43 @@ mod tests {
         assert_eq!(rows[1].id, "subagent-live");
         assert_eq!(rows[1].source, RunningTaskSource::Subagent);
         assert_eq!(rows[1].kind.as_deref(), Some("explore"));
+    }
+
+    #[tokio::test]
+    async fn running_tasks_do_not_report_an_empty_panel_when_one_catalog_failed() {
+        // Older agents can ignore runningSummary and send the completed log.
+        for (failed_catalog, has_subagent) in [
+            (
+                serde_json::json!({"tasks": [{"completed": true, "output": "x".repeat(262_145)}]}),
+                false,
+            ),
+            (serde_json::json!({"tasks": null}), false),
+            (serde_json::json!({}), true),
+        ] {
+            let (client, mut agent) = echo_agent_acp::acp_channels();
+            let task = tokio::spawn(async move { list_running_tasks(&client.tx, "s").await });
+            let mut subagents = Vec::new();
+            if has_subagent {
+                subagents.push(serde_json::json!({"id": "child", "parentSessionId": "s"}));
+            }
+            for result in [failed_catalog, serde_json::json!({"subagents": subagents})] {
+                let Some(echo_agent_acp::AcpAgentMessage::ExtMethod(call)) = agent.rx.recv().await
+                else {
+                    panic!("expected catalog request");
+                };
+                call.response_tx
+                    .send(Ok(agent_client_protocol::ExtResponse::new(
+                        crate::ext::raw_params(&serde_json::json!({ "result": result })),
+                    )))
+                    .unwrap();
+            }
+            let rows = task.await.unwrap();
+            if has_subagent {
+                assert_eq!(rows.unwrap()[0].id, "child");
+            } else {
+                assert!(rows.unwrap_err().contains("echo.agent/task/list"));
+            }
+        }
     }
 
     use super::{prompt_history_for_bound_workspace, HarnessState};

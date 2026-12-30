@@ -288,21 +288,35 @@ fn deserialize_response_event(data: &str) -> Result<rs::ResponseStreamEvent> {
     let mut event = match serde_json::from_str::<rs::ResponseStreamEvent>(data) {
         Ok(event) => event,
         Err(first_err) => {
-            // Try sanitizing: parse as Value, strip unknown tools, retry.
-            if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data) {
-                // Strip tools that async_openai's rs::Tool can't deserialize
-                // (e.g., EchoAgent-specific "x_search"). Instead of maintaining a
-                // hardcoded allowlist, try deserializing each tool entry —
-                // if it fails, drop it.
-                if let Some(tools) = value
-                    .pointer_mut("/response/tools")
-                    .and_then(|v| v.as_array_mut())
+            // Only the echoed tool definitions can be relaxed. Validate the
+            // original response without them first: going straight through
+            // Value would silently collapse duplicate status or call fields.
+            #[derive(serde::Deserialize)]
+            struct ToolEchoEvent {
+                #[serde(rename = "type")]
+                _event_type: String,
+                response: ToolEcho,
+            }
+            #[derive(serde::Deserialize)]
+            struct ToolEcho {
+                tools: Vec<serde_json::Value>,
+                #[serde(flatten)]
+                _response: rs::Response,
+            }
+            if let Ok(echo) = serde_json::from_str::<ToolEchoEvent>(data) {
+                let mut tools = echo.response.tools;
+                let original_len = tools.len();
+                tools.retain(|t| serde_json::from_value::<rs::Tool>(t.clone()).is_ok());
+                if tools.len() < original_len
+                    && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data)
+                    && let Some(slot) = value.pointer_mut("/response/tools")
                 {
-                    tools.retain(|t| serde_json::from_value::<rs::Tool>(t.clone()).is_ok());
-                }
-                if let Ok(mut event) = serde_json::from_value::<rs::ResponseStreamEvent>(value) {
-                    apply_terminal_event_overrides(&mut event, data);
-                    return Ok(event);
+                    *slot = serde_json::Value::Array(tools);
+                    if let Ok(mut event) = serde_json::from_value::<rs::ResponseStreamEvent>(value)
+                    {
+                        apply_terminal_event_overrides(&mut event, data);
+                        return Ok(event);
+                    }
                 }
             }
             tracing::error!(
@@ -2211,7 +2225,17 @@ impl SamplingClient {
             wrapper.trace = Some(trace);
         }
 
-        self.create_response(wrapper).await
+        let response = self.create_response(wrapper).await?;
+        // Keep non-executable partial text available to callers of this raw
+        // snapshot API. A local function request requires a completed batch.
+        if response
+            .output
+            .iter()
+            .any(|item| matches!(item, rs::OutputItem::FunctionCall(_)))
+        {
+            crate::stream::responses::validate_completed_response(&response)?;
+        }
+        Ok(response)
     }
 
     /// Send a conversation request using the Anthropic Messages API (streaming).
@@ -2313,10 +2337,13 @@ impl SamplingClient {
     }
 }
 
-/// Preserve stream interruption and truncation semantics for one-shot callers.
+/// Preserve decoding, stream interruption and truncation errors for one-shot callers.
 /// Other failures retain their status, `Retry-After` and `x-should-retry`.
 fn stream_collect_error(info: SamplingErrorInfo) -> SamplingError {
     match info.kind {
+        SamplingErrorKind::Serialization => {
+            return SamplingError::serialization_from_rendered(&info.message);
+        }
         SamplingErrorKind::MaxTokensTruncation => return SamplingError::MaxTokensTruncation,
         SamplingErrorKind::ChatStreamInterrupted => {
             return SamplingError::ChatStreamInterrupted {

@@ -139,6 +139,7 @@ export function Composer({
   streaming,
   cancelling = false,
   sendNowPending = false,
+  goalActive = false,
   awaitingQuestion = false,
   disabled,
   sendDisabled = false,
@@ -233,6 +234,8 @@ export function Composer({
   cancelling?: boolean;
   /** Runtime is cancelling the old turn and admitting its replacement. */
   sendNowPending?: boolean;
+  /** A goal can keep running while a queued message waits for its own turn. */
+  goalActive?: boolean;
   /** A structured AskUserQuestion card owns input until it is resolved. */
   awaitingQuestion?: boolean;
   disabled?: boolean;
@@ -1188,8 +1191,9 @@ export function Composer({
       action: () => { if (isCurrentDraftEpoch(epoch)) onSelectWorkspace?.(next, trigger); },
     });
   };
+  const replacingTurn = sendNowPending && !goalActive;
   const stop = async () => {
-    if (stopPendingRef.current !== null || cancelling || disabled || sendNowPending || workspacePickingRef.current || submissionLock.current === scopeEpochRef.current) return;
+    if (stopPendingRef.current !== null || cancelling || disabled || replacingTurn || workspacePickingRef.current || submissionLock.current === scopeEpochRef.current) return;
     const epoch = scopeEpochRef.current;
     stopPendingRef.current = epoch;
     setStopping(true);
@@ -1599,7 +1603,7 @@ export function Composer({
   const controlCommand = attachments.length === 0 && onControl && parseSessionControlCommand(text);
   const stopAction = streaming && (!hasDraft || controlCommand === "stop");
   const stopBusy = cancelling || stopping;
-  const stopDisabled = Boolean(disabled || workspacePicking || sendNowPending || sending || stopBusy);
+  const stopDisabled = Boolean(disabled || workspacePicking || replacingTurn || sending || stopBusy);
   const primaryLabel = stopAction ? stopBusy ? "正在停止" : "停止任务"
     : controlCommand ? `${controlCommand === "pause" ? "暂停" : "停止"}任务` : streaming ? "加入队列" : "发送";
   const primaryDisabled = stopAction
@@ -1973,7 +1977,7 @@ export function Composer({
                 else if (streaming) void enqueue();
                 else void send();
               }}
-              disabled={primaryDisabled} aria-label={primaryLabel} aria-busy={sending || stopBusy || sendNowPending}
+              disabled={primaryDisabled} aria-label={primaryLabel} aria-busy={sending || stopBusy || (stopAction ? replacingTurn : sendNowPending)}
               title={primaryTitle}>
               {stopAction || controlCommand === "stop" ? <Square size={13} fill="currentColor" />
                 : controlCommand === "pause" ? <Pause size={16} />

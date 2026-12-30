@@ -16,18 +16,21 @@ const FAILURE_CANCELLATION_CATEGORIES = new Set([
   "action_stationarity",
 ]);
 
+/** Stationarity ends with end_turn. Its category still blocks successful settlement. */
+export function isFailedTurn(stopReason: string, cancellationCategory?: string): boolean {
+  return FAILURE_STOP_REASONS.has(stopReason)
+    || FAILURE_CANCELLATION_CATEGORIES.has(cancellationCategory ?? "");
+}
+
 /** Translate a terminal protocol outcome into an honest sidebar lifecycle. */
 export function terminalSessionStatus(
   outcome: Pick<PromptComplete, "stopReason" | "cancelTrigger" | "cancellationCategory">,
   requestedAction?: "pause" | "stop",
 ): SessionStatus {
-  if (FAILURE_STOP_REASONS.has(outcome.stopReason)) return "failed";
+  if (outcome.stopReason === "cancelled" && outcome.cancelTrigger === "send_now") return "working";
+  if (isFailedTurn(outcome.stopReason, outcome.cancellationCategory)) return "failed";
   if (outcome.stopReason === "cancelled") {
-    if (outcome.cancelTrigger === "send_now") return "working";
-    if (outcome.cancelTrigger === "pause" || requestedAction === "pause") return "paused";
-    return FAILURE_CANCELLATION_CATEGORIES.has(outcome.cancellationCategory ?? "")
-      ? "failed"
-      : "stopped";
+    return outcome.cancelTrigger === "pause" || requestedAction === "pause" ? "paused" : "stopped";
   }
   return "completed";
 }

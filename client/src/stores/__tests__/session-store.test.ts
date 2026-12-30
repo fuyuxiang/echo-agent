@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { useSessionStore } from "../session-store";
+import { sessionControlReceiptState, useSessionStore } from "../session-store";
 import { useMessageQueueStore } from "../message-queue-store";
 import { collectSessionArtifacts } from "@/lib/session-artifacts";
 import { partitionAssistantParts } from "@/lib/execution-process";
@@ -1209,6 +1209,78 @@ describe("session-store transcripts", () => {
       cancellationCategory: "PermissionRejected",
       agentResult: "permission denied",
     });
+  });
+
+  it("F08 重载后只有精确的并入回执可以清理对应待核对行", () => {
+    const store = useSessionStore.getState();
+    store.setSession("A");
+    store.startStreaming("A", "running");
+    const paused = { status: "paused", recovery: "uncertain", text: "补充", createdAt: 1 } as const;
+    useMessageQueueStore.setState({ queues: { A: [
+      { ...paused, id: "b", promptId: "B" }, { ...paused, id: "c", promptId: "C" },
+    ] } });
+    store.absorbSendNow("A", "B", "previous");
+    store.absorbSendNow("A", "B", "previous");
+    expect(useMessageQueueStore.getState().getQueue("A")).toEqual([{ ...paused, id: "c", promptId: "C" }]);
+    expect(useSessionStore.getState().streaming).toBe(true);
+    expect(useSessionStore.getState().messages[0].promptId).toBe("running");
+    useMessageQueueStore.getState().clear("A");
+  });
+
+  it("F08 原回合结束后，新目标回合吸收同一条补充，不得启动后续队列", () => {
+    const store = useSessionStore.getState();
+    const queue = useMessageQueueStore.getState();
+    store.setSession("task");
+    store.startStreaming("task", "A");
+    queue.claimById("task", queue.enqueue("task", "补充"), "B");
+    queue.enqueue("task", "后续");
+    store.requestSendNow("B");
+    store.markComplete({ sessionId: "task", promptId: "A", stopReason: "end_turn" });
+    expect(store.absorbSendNow("task", "B", "goal-next")).toBeUndefined();
+    expect(useSessionStore.getState().sendNowPending).toBe(false);
+    expect(useSessionStore.getState().messages).toMatchObject([{ promptId: "goal-next", complete: false }]);
+    expect(queue.getQueue("task")).toMatchObject([{ text: "后续", status: "paused" }]);
+    queue.clear("task");
+  });
+
+  it.each(["reject", "confirm", "early"] as const)("F08 跨目标并入与停止交错，已吸收的消息不再待发（%s）", outcome => {
+    const store = useSessionStore.getState();
+    const queue = useMessageQueueStore.getState();
+    store.setSession("task");
+    store.startStreaming("task", "A");
+    queue.claimById("task", queue.enqueue("task", "补充"), "B");
+    store.requestSendNow("B");
+    if (outcome !== "early") store.markComplete({ sessionId: "task", promptId: "A", stopReason: "end_turn" });
+    const request = store.requestControl("task", "stop", "B");
+    store.absorbSendNow("task", "B", "goal-summary-123");
+    expect(sessionControlReceiptState("task", request)).toBe("pending");
+    if (outcome === "reject") {
+      store.rejectControl("task", "stop");
+      expect(useSessionStore.getState().streaming).toBe(true);
+      const { messages, streamingMessageId } = useSessionStore.getState();
+      expect(messages.find(message => message.id === streamingMessageId)?.promptId).toBe("goal-summary-123");
+    } else {
+      store.confirmControl("task", "stop");
+      expect(useSessionStore.getState().streaming).toBe(false);
+      expect(sessionControlReceiptState("task", request)).toBe("confirmed");
+    }
+    expect(useSessionStore.getState().sendNowPending).toBe(false);
+    expect(queue.getQueue("task")).toEqual([]);
+  });
+
+  it.each(["pause", "stop"] as const)("F08 并入回执先于 %s 确认时，控制权跟随原回合且不越过新回合", action => {
+    const store = useSessionStore.getState();
+    store.setSession("task");
+    store.startStreaming("task", "A");
+    store.requestSendNow("B");
+    const request = store.requestControl("task", action, "B");
+    store.absorbSendNow("task", "B", "A");
+    expect(sessionControlReceiptState("task", request)).toBe("pending");
+    store.confirmControl("task", action);
+    expect(useSessionStore.getState().control?.promptId).toBe("A");
+    expect(sessionControlReceiptState("task", request)).toBe("confirmed");
+    store.startStreaming("task", "C");
+    expect(sessionControlReceiptState("task", request)).toBeUndefined();
   });
 
   it("sendNow 在旧轮取消和新轮开始之间保持运行态", () => {

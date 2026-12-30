@@ -15,6 +15,53 @@ pub const PRIVATE_TEAM_PROJECT: &str = "<echo_private_team_project>";
 pub const TEAM_PROJECT: &str = "<echo_team_project>";
 pub const MAX_CONTEXT_BYTES: usize = 128 * 1024;
 
+/// A restored turn or a child in another directory can inherit the privacy
+/// restriction without inheriting instructions, project identity or authority.
+#[derive(Clone, Debug)]
+pub(crate) enum HostProjectContext {
+    Provided(std::sync::Arc<str>),
+    MemoryRestricted,
+}
+
+impl HostProjectContext {
+    pub(crate) fn body(&self) -> Option<&std::sync::Arc<str>> {
+        match self {
+            Self::Provided(body) => Some(body),
+            Self::MemoryRestricted => None,
+        }
+    }
+
+    pub(crate) fn allows_project_preferences(&self) -> bool {
+        self.body().is_some_and(|body| {
+            body.starts_with(LOCAL_PROJECT) || body.starts_with(PRIVATE_TEAM_PROJECT)
+        })
+    }
+
+    pub(crate) fn restricts_memory(&self) -> bool {
+        self.body().is_none_or(|body| is_project_body(body))
+    }
+}
+
+fn is_project_body(body: &str) -> bool {
+    [LOCAL_PROJECT, PRIVATE_TEAM_PROJECT, TEAM_PROJECT]
+        .iter()
+        .any(|prefix| body.starts_with(*prefix))
+}
+
+/// The same first valid host value that `take_project_context` will
+/// consume at admission. Other uses of this rail (journals) are unchanged.
+pub(crate) fn project_body(blocks: &[agent_client_protocol::ContentBlock]) -> Option<&str> {
+    blocks
+        .iter()
+        .find_map(|block| {
+            let agent_client_protocol::ContentBlock::Text(text) = block else {
+                return None;
+            };
+            context(text.meta.as_ref()?, PROJECT_CONTEXT_KEY)
+        })
+        .filter(|body| is_project_body(body))
+}
+
 pub fn automation_context(meta: &Map<String, Value>) -> Option<&str> {
     context(meta, AUTOMATION_CONTEXT_KEY)
 }

@@ -578,6 +578,10 @@ fn always_approve_policy_block() -> Option<String> {
 }
 
 pub(crate) fn ensure_always_approve_available() -> Result<(), String> {
+    if crate::harness::policy::locked_permission_mode().is_some_and(|mode| mode != "always-approve")
+    {
+        return Err("当前权限策略禁止定时任务使用完全访问权限".into());
+    }
     match always_approve_policy_block() {
         Some(reason) => Err(reason),
         None => Ok(()),
@@ -853,18 +857,11 @@ pub(crate) fn mark_session_permission_mode_syncing(session_id: &str, applied_mod
 }
 
 pub(crate) fn mark_session_permission_mode_synced(session_id: &str, mode: &str) {
-    // A recovered scheduled run can carry a temporary grant. Never cache it
-    // as the interactive mode after automation cleanup.
-    let (stored, revision) = crate::groups::permission_snapshot_for_session(session_id)
+    // Only the interactive choice belongs in this cache. Scheduled grants
+    // are scoped to the run and can expire while waiting for the runtime.
+    let (_, revision) = crate::groups::permission_snapshot_for_session(session_id)
         .map(|(mode, revision)| (Some(mode), revision))
         .unwrap_or_else(|| crate::meta::permission_snapshot(Some(session_id)).unwrap_or_default());
-    let mode = if crate::automations::is_full_access_session(session_id)
-        || crate::automations::has_active_run_for_session(session_id)
-    {
-        stored.as_deref().unwrap_or("ask")
-    } else {
-        mode
-    };
     publish_session_permission_mode(session_id, mode, revision);
 }
 
@@ -1104,6 +1101,44 @@ pub(crate) async fn sync_runtime_session_permission_mode(
         && !crate::automations::is_full_access_session(session_id);
     notify_runtime_permission_mode(tx, mode, Some(&[session_id.to_string()]), None, interactive)
         .await
+}
+
+/// The caller holds the permission transition lock. A launch grant may
+/// determine this ACK, but it must never become the next human turn's mode.
+pub(super) async fn sync_recovered_session_permissions(
+    tx: &echo_agent_acp::AcpAgentTx,
+    session_id: &str,
+) -> Result<String, String> {
+    let interactive_mode = effective_session_permission_mode(session_id);
+    let active = crate::automations::has_active_run_for_session(session_id);
+    let full = crate::automations::is_full_access_session(session_id);
+    let scheduled = active || full;
+    // A default run uses the same managed baseline as launch. An organization
+    // lock on always-approve is not a temporary grant owned by this run.
+    let temporary_grant = active && full && ensure_always_approve_available().is_ok();
+    let mode = if temporary_grant {
+        "always-approve".into()
+    } else if full {
+        // Cleanup in progress or the grant is no longer permitted.
+        "ask".into()
+    } else if active {
+        permission_mode_for_session()
+    } else {
+        interactive_mode.clone()
+    };
+    notify_runtime_permission_mode(tx, &mode, Some(&[session_id.to_string()]), None, !scheduled)
+        .await?;
+    if scheduled {
+        // Timeout revocation deliberately does not wait for this lock.
+        crate::automations::require_session_cleanup_complete(session_id)?;
+        if temporary_grant
+            && (!crate::automations::has_active_run_for_session(session_id)
+                || !crate::automations::is_full_access_session(session_id))
+        {
+            return Err("定时任务的临时授权已结束，请重新打开会话".into());
+        }
+    }
+    Ok(interactive_mode)
 }
 
 pub(crate) async fn sync_group_session_permission_modes(

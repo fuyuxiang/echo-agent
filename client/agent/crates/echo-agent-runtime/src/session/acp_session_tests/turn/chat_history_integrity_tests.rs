@@ -101,6 +101,17 @@ async fn desktop_actor(
     Arc<SessionActor>,
     tokio::sync::mpsc::UnboundedReceiver<SessionEvent>,
 ) {
+    desktop_actor_in(server, existing_system_prompt, None).await
+}
+
+async fn desktop_actor_in(
+    server: &MockInferenceServer,
+    existing_system_prompt: &str,
+    workspace: Option<&std::path::Path>,
+) -> (
+    Arc<SessionActor>,
+    tokio::sync::mpsc::UnboundedReceiver<SessionEvent>,
+) {
     let sampling_cfg = echo_agent_sampler::SamplerConfig {
         api_key: Some("test-key".to_string()),
         base_url: server.url(),
@@ -132,7 +143,12 @@ async fn desktop_actor(
 
     let (mut actor, events) =
         create_test_actor_ex(0, 256_000, 85, gateway_tx, persistence_tx).await;
+    if let Some(root) = workspace {
+        actor.tool_context.cwd = echo_agent_paths::AbsPathBuf::new(root.to_owned()).unwrap();
+        actor.session_info.cwd = actor.tool_context.cwd.as_str().to_owned();
+    }
     actor.sampler_handle = sampler_handle;
+    actor.hook_resolved_workspace_root = actor.tool_context.cwd.as_path().display().to_string();
     actor.client_identifier = Some("echo-agent-desktop".to_string());
     *actor.agent.borrow_mut() = test_echo_agent_build_agent_with_todo().await;
     assert_eq!(
@@ -178,7 +194,230 @@ async fn desktop_actor(
         });
     }
 
-    (actor, events)
+    (actor, observe_turn_events(events))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn send_now_replacement_waits_for_turn_checks_but_precedes_execution() {
+    use crate::session::helpers::host_prompt_admission::{
+        HostPromptAdmission, ReplacementOutcome, dispatch, promote, settle_replacement,
+    };
+    use crate::session::helpers::host_prompt_context::PROJECT_CONTEXT_KEY;
+
+    tokio::task::LocalSet::new()
+        .run_until(Box::pin(async {
+            let root = tempfile::tempdir().unwrap();
+            let _writer = project_writer::claim(root.path(), "other-session", None).unwrap();
+            let server = MockInferenceServer::start().await.unwrap();
+            server.enqueue_response(
+                "/v1/responses",
+                ScriptedResponse::sse(responses_api_script_exact("done", "test")),
+            );
+            let (actor, _) = desktop_actor_in(&server, "Desktop test", Some(root.path())).await;
+            let session = actor.session_id_string();
+            for (id, mode, error, expected) in [
+                (
+                    "writer-denied",
+                    PromptMode::Agent,
+                    "另一个项目任务",
+                    "restored",
+                ),
+                (
+                    "shell-denied",
+                    PromptMode::Ask,
+                    "read-only mode",
+                    "restored",
+                ),
+                ("host-failed", PromptMode::Agent, "host failed", "accepted"),
+                ("fast-turn", PromptMode::Agent, "", "accepted"),
+            ] {
+                let previous = format!("{id}-previous");
+                let old = HostPromptAdmission::begin(&session, &previous).unwrap();
+                let ticket = HostPromptAdmission::begin(&session, id).unwrap();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let commit = tx.clone();
+                ticket.on_promote(move || commit.send("attachments").unwrap());
+                let settle = tx.clone();
+                ticket.replace_on_dispatch(previous, move |outcome| {
+                    settle
+                        .send(match outcome {
+                            ReplacementOutcome::Accepted => "accepted",
+                            ReplacementOutcome::NotStarted => "restored",
+                        })
+                        .unwrap();
+                });
+                let mut meta = acp::Meta::new();
+                if id == "writer-denied" {
+                    meta.insert(
+                        PROJECT_CONTEXT_KEY.into(),
+                        "<echo_local_project></echo_local_project>".into(),
+                    );
+                } else if id == "shell-denied" {
+                    meta.insert("bash_command".into(), "pwd".into());
+                } else if id == "host-failed" {
+                    ticket.respond_with(
+                        id.into(),
+                        async move {
+                            tx.send("host action").unwrap();
+                            Err("host failed".into())
+                        },
+                        true,
+                    );
+                }
+                let block = acp::ContentBlock::Text(acp::TextContent::new(id).meta(meta));
+                let mut request =
+                    acp::PromptRequest::new(actor.session_info.id.clone(), vec![block]);
+                ticket.attach(&mut request);
+                dispatch(&session, id, request.meta.as_ref(), |_| Ok(())).unwrap();
+                assert!(old.withdrawn());
+                promote(&session, id);
+                assert_eq!(rx.try_recv().unwrap(), "attachments");
+                assert!(rx.try_recv().is_err());
+
+                actor.turn_report.start_next_turn();
+                *actor.current_prompt_id.lock().unwrap() = Some(id.to_owned());
+                let result = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    actor.handle_prompt(
+                        id,
+                        request.prompt,
+                        mode,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                        true,
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+                .await
+                .unwrap();
+                if error.is_empty() {
+                    assert_eq!(result.unwrap().stop_reason, acp::StopReason::EndTurn);
+                } else {
+                    let (_, detail) =
+                        crate::sampling::error::prompt_complete_fields(&Err(result.unwrap_err()));
+                    assert!(detail.as_str().unwrap().contains(error), "{id}: {detail}");
+                }
+                // Mirror ACP's fallback. A late error cannot restore a draft
+                // once the host has run an action, even in the same poll.
+                settle_replacement(&session, id, ReplacementOutcome::NotStarted);
+                drop(ticket);
+                assert_eq!(rx.try_recv().unwrap(), expected, "{id}");
+                if id == "host-failed" {
+                    assert_eq!(rx.try_recv().unwrap(), "host action");
+                }
+                assert!(rx.try_recv().is_err());
+            }
+        }))
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn project_recovery_summary_stays_readonly_while_another_session_writes() {
+    use crate::session::helpers::host_prompt_context::PROJECT_CONTEXT_KEY;
+    use echo_agent_chat_state::compaction_utils::last_query_is_project_task;
+
+    tokio::task::LocalSet::new()
+        .run_until(Box::pin(async {
+            let root = tempfile::tempdir().unwrap();
+            let _writer = project_writer::claim(root.path(), "other-session", None).unwrap();
+            let server = MockInferenceServer::start().await.unwrap();
+            server.enqueue_response(
+                "/v1/responses",
+                ScriptedResponse::sse(responses_api_script_exact("Recovered summary", "test")),
+            );
+            server.enqueue_response("/v1/responses", tool_call_sse("unexpected-write"));
+            let (actor, _) = desktop_actor_in(&server, "Desktop test", Some(root.path())).await;
+            let project = "<echo_local_project></echo_local_project>";
+            let submit = |id: &'static str, mode: &str| {
+                let mut meta = acp::Meta::new();
+                meta.insert("echoDesktopTask".into(), true.into());
+                meta.insert("desktopScheduledTurn".into(), true.into());
+                meta.insert("desktopAutomation".into(), mode.into());
+                meta.insert(PROJECT_CONTEXT_KEY.into(), project.into());
+                let text = acp::TextContent::new("Summarize saved results").meta(meta);
+                actor.turn_report.start_next_turn();
+                *actor.current_prompt_id.lock().unwrap() = Some(id.to_owned());
+                tokio::time::timeout(
+                    Duration::from_secs(30),
+                    actor.handle_prompt(
+                        id,
+                        vec![acp::ContentBlock::Text(text)],
+                        PromptMode::Agent,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+            };
+            let summary = submit("automation-recovery-summary", "finish")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(summary.stop_reason, acp::StopReason::EndTurn);
+            assert!(actor.is_readonly_turn());
+            assert_eq!(*actor.current_prompt_mode.lock(), PromptMode::Agent);
+            let history = actor.chat_state_handle.get_conversation().await;
+            assert!(last_query_is_project_task(&history));
+            assert!(history.iter().any(|item| {
+                matches!(item, ConversationItem::Assistant(_))
+                    && item.text_content().contains("Recovered summary")
+            }));
+            assert!(!actor.global_memory_tools_enabled());
+
+            // A model ignoring the empty tool list cannot run a local tool or
+            // open a command channel via the failure hook.
+            actor.client_hooks.borrow_mut().insert(
+                echo_agent_hooks::event::HookEventName::StopFailure,
+                vec![crate::extensions::hooks::ClientHookGroup {
+                    matcher: None,
+                    callback_ids: vec!["failure".into()],
+                    timeout: None,
+                }],
+            );
+            let queue = super::turn_end_hooks::TurnEndQueue::spawn(actor.clone());
+            let failure = submit("automation-recovery-tool", "finish")
+                .await
+                .unwrap()
+                .unwrap_err();
+            let (_, detail) = crate::sampling::error::prompt_complete_fields(&Err(failure));
+            assert_eq!(detail, "本次汇总仅允许使用现有记录");
+            queue.drain().await;
+            assert_eq!(
+                actor.turn_report.state(),
+                super::turn_report_slot::TurnReportState::Free
+            );
+            let history = actor.chat_state_handle.get_conversation().await;
+            assert!(tool_results_by_call_id(&history).is_empty());
+
+            // The next writable run must still contend for the original lease.
+            let blocked = submit("new-automation", "run").await.unwrap().unwrap_err();
+            let (_, detail) = crate::sampling::error::prompt_complete_fields(&Err(blocked));
+            assert!(detail.as_str().unwrap().contains("另一个项目任务"));
+            assert!(!actor.is_readonly_turn());
+            let requests = server
+                .requests()
+                .into_iter()
+                .filter(|request| request.header("x-echo-agent-turn-idx").is_some())
+                .collect::<Vec<_>>();
+            assert_eq!(requests.len(), 2);
+            for request in requests {
+                let body = request.body.unwrap();
+                assert!(body.to_string().contains(project));
+                assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
+            }
+        }))
+        .await;
 }
 
 /// Mid-turn system reminder (stationarity nudge after 8 identical tool calls)
@@ -352,7 +591,7 @@ async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
                 }
                 block.meta = Some(meta);
                 let schema = matches!(id, "chat-json" | "json-exhausted").then(|| serde_json::json!({"type":"object","required":["status"],"properties":{"status":{"type":"string"}}}));
-                tokio::time::timeout(
+                let response = tokio::time::timeout(
                     Duration::from_secs(60),
                     actor.handle_prompt(
                         id,
@@ -372,6 +611,19 @@ async fn desktop_text_is_streamed_once_and_json_repairs_never_repeat_tools() {
                 .await
                 .expect("prompt timeout")
                 .expect("desktop prompt failed");
+                if matches!(id, "chat-json" | "json-exhausted") {
+                    let failed = id == "json-exhausted";
+                    assert_eq!(response.structured_output.as_ref().unwrap().is_err(), failed);
+                    let delivery = crate::session::commands::prompt_delivery_result(&Ok(response));
+                    let (reason, detail) = crate::sampling::error::prompt_complete_fields(&delivery);
+                    if failed {
+                        assert_eq!(reason, "error");
+                        assert!(detail.as_str().unwrap().contains("JSON"));
+                    } else {
+                        assert_eq!(reason, "end_turn");
+                        assert!(detail.is_null());
+                    }
+                }
                 let requests = server
                     .requests()
                     .into_iter()
@@ -524,11 +776,35 @@ async fn missing_active_outputs_get_one_correction_and_one_disclosure() {
         .await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn oversized_tool_output_stops_on_storage_failure_even_with_recovery() {
+pub(super) async fn require_todo_with_recovery(actor: &SessionActor) {
     use echo_agent_core::config::{CompletionRequirement, RecoveryPolicy};
     use echo_agent_tools::implementations::echo_agent_build::todo::TodoWriteTool;
     use echo_agent_tools::registry::types::{ToolConfig, ToolServerConfig};
+
+    let mut definition = echo_agent_core::AgentDefinition::default_echo_agent_build();
+    definition.completion_requirement = Some(CompletionRequirement {
+        tool: "todo_write".into(),
+        reminder: "retry".into(),
+        recovery: Some(RecoveryPolicy {
+            max_retries: 1,
+            base_delay_ms: 0,
+            max_delay_ms: 0,
+        }),
+    });
+    let agent = test_agent_from_config(
+        ToolServerConfig {
+            tools: vec![ToolConfig::for_tool::<TodoWriteTool>()],
+            behavior_preset: None,
+        },
+        definition,
+        Arc::new(echo_agent_tools::computer::local::LocalTerminalBackend::new()),
+    )
+    .await;
+    *actor.agent.borrow_mut() = agent;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn oversized_tool_output_stops_on_storage_failure_even_with_recovery() {
     use echo_agent_tools::types::resources::SessionFolder;
 
     tokio::task::LocalSet::new()
@@ -536,26 +812,7 @@ async fn oversized_tool_output_stops_on_storage_failure_even_with_recovery() {
             for blocked in [true, false] {
                 let server = MockInferenceServer::start().await.unwrap();
                 let (actor, mut events) = desktop_actor(&server, "Desktop test").await;
-                let mut definition = echo_agent_core::AgentDefinition::default_echo_agent_build();
-                definition.completion_requirement = Some(CompletionRequirement {
-                    tool: "todo_write".into(),
-                    reminder: "retry".into(),
-                    recovery: Some(RecoveryPolicy {
-                        max_retries: 1,
-                        base_delay_ms: 0,
-                        max_delay_ms: 0,
-                    }),
-                });
-                let agent = test_agent_from_config(
-                    ToolServerConfig {
-                        tools: vec![ToolConfig::for_tool::<TodoWriteTool>()],
-                        behavior_preset: None,
-                    },
-                    definition,
-                    Arc::new(echo_agent_tools::computer::local::LocalTerminalBackend::new()),
-                )
-                .await;
-                *actor.agent.borrow_mut() = agent;
+                require_todo_with_recovery(&actor).await;
                 let dir = tempfile::tempdir().unwrap();
                 let results = dir.path().join("tool-results");
                 if blocked {
@@ -638,6 +895,206 @@ async fn oversized_tool_output_stops_on_storage_failure_even_with_recovery() {
                     }
                 }
                 assert_eq!(completed, 1);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn duplicate_call_ids_stop_the_desktop_turn_before_history_or_dispatch() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            use echo_agent_test_support::sse::{
+                responses_api_reasoning_only_events, with_terminal_output_items,
+            };
+
+            let server = MockInferenceServer::start().await.unwrap();
+            let call = |id| serde_json::json!({
+                "type": "function_call", "call_id": id, "name": "todo_write", "arguments": TODO_ARGS
+            });
+            let frames = with_terminal_output_items(
+                responses_api_reasoning_only_events("", "test"),
+                vec![call("first"), call("repeated"), call("repeated")],
+            );
+            server.enqueue_response("/v1/responses", ScriptedResponse::sse(frames));
+            server.enqueue_response(
+                "/v1/responses",
+                ScriptedResponse::sse(responses_api_script_exact("unexpected retry", "test")),
+            );
+            let (actor, mut events) = desktop_actor(&server, "Desktop test").await;
+            require_todo_with_recovery(&actor).await;
+            let error = tokio::time::timeout(
+                Duration::from_secs(30),
+                actor.handle_prompt(
+                    "duplicate-call-ids",
+                    vec![acp::ContentBlock::Text(acp::TextContent::new("update todos"))],
+                    PromptMode::Agent,
+                    None,
+                    None,
+                    None,
+                    None,
+                    true,
+                    false,
+                    None,
+                    None,
+                    None,
+                ),
+            )
+            .await
+            .expect("turn timed out")
+            .expect_err("the ambiguous batch was accepted");
+            assert_eq!(error.data.unwrap()["reason"], "duplicate_tool_call_id");
+            let history = actor.chat_state_handle.get_conversation().await;
+            assert!(!history.iter().any(|item| {
+                matches!(item, ConversationItem::Assistant(a) if !a.tool_calls.is_empty())
+            }));
+            assert!(tool_results_by_call_id(&history).is_empty());
+            while let Ok(event) = events.try_recv() {
+                if let SessionEvent::Notification(SessionNotification::Acp(n)) = event {
+                    assert!(!matches!(n.update, acp::SessionUpdate::ToolCall(_)));
+                }
+            }
+            let turn_requests = server
+                .requests()
+                .into_iter()
+                .filter(|request| request.header("x-echo-agent-turn-idx").is_some())
+                .count();
+            assert_eq!(turn_requests, 1);
+        })
+        .await;
+}
+
+/// A missing required tool may restart a normal turn, but a rejected model
+/// response or exhausted JSON repair must never reopen the tool set.
+#[tokio::test(flavor = "current_thread")]
+async fn completion_recovery_cannot_reopen_protocol_or_schema_failures() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            use echo_agent_test_support::sse::{
+                responses_api_reasoning_only_events, with_terminal_output_items,
+            };
+            for (case, expected_requests) in [
+                ("incomplete-call", 1),
+                ("exhausted-json", 4),
+                ("tool-during-repair", 2),
+                ("error-during-repair", 2),
+                ("missing-tool", 3),
+            ] {
+                let server = MockInferenceServer::start().await.unwrap();
+                let (actor, _) = desktop_actor(&server, "Desktop test").await;
+                require_todo_with_recovery(&actor).await;
+                let path = "/v1/responses";
+                let text = |content: &str| {
+                    ScriptedResponse::sse(responses_api_script_exact(content, "test"))
+                };
+                match case {
+                    "incomplete-call" => {
+                        let frames = with_terminal_output_items(
+                            responses_api_reasoning_only_events("", "test"),
+                            vec![serde_json::json!({
+                                "type":"function_call", "call_id":"a", "name":"todo_write",
+                                "status":"incomplete", "arguments":TODO_ARGS
+                            })],
+                        );
+                        server.enqueue_response(path, ScriptedResponse::sse(frames));
+                    }
+                    "exhausted-json" => {
+                        for _ in 0..4 {
+                            server.enqueue_response(path, text("not JSON"));
+                        }
+                        #[cfg(unix)]
+                        {
+                            // Direct handle_prompt bypasses the scheduler that
+                            // normally marks the desktop prompt as active.
+                            *actor.current_prompt_id.lock().unwrap() = Some(case.to_owned());
+                            *actor.hook_registry.borrow_mut() = Some(Arc::new(
+                                super::client_hooks_tests::file_registry_with_spec(
+                                    echo_agent_hooks::event::HookEventName::Stop,
+                                    r#"echo '{"decision":"block","reason":"keep working"}'"#,
+                                ),
+                            ));
+                            assert!(matches!(
+                                actor.run_stop_gate(case, 0).await,
+                                StopGateDecision::KeepWorking { .. }
+                            ));
+                            actor.turn_report.start_next_turn();
+                        }
+                    }
+                    "tool-during-repair" => {
+                        server.enqueue_response(path, text("not JSON"));
+                        server.enqueue_response(path, tool_call_sse("forbidden"));
+                    }
+                    "error-during-repair" => {
+                        server.enqueue_response(path, text("not JSON"));
+                        server.enqueue_response(
+                            path,
+                            ScriptedResponse::json(
+                                400,
+                                serde_json::json!({"error":{"message":"invalid repair request"}}),
+                            ),
+                        );
+                    }
+                    "missing-tool" => server.enqueue_response(path, text("no tool yet")),
+                    _ => unreachable!(),
+                }
+                server.enqueue_response(path, tool_call_sse("recovery-call"));
+                server.enqueue_response(path, text(r#"{"ok":true}"#));
+                let schema = matches!(
+                    case,
+                    "exhausted-json" | "tool-during-repair" | "error-during-repair"
+                )
+                .then(|| serde_json::json!({"type":"object","required":["ok"]}));
+                let result = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    actor.handle_prompt(
+                        case,
+                        vec![acp::ContentBlock::Text(acp::TextContent::new(
+                            "update todos",
+                        ))],
+                        PromptMode::Agent,
+                        None,
+                        None,
+                        None,
+                        None,
+                        true,
+                        false,
+                        schema,
+                        None,
+                        None,
+                    ),
+                )
+                .await
+                .expect("turn timed out");
+                let requests = server
+                    .requests()
+                    .into_iter()
+                    .filter(|request| request.header("x-echo-agent-turn-idx").is_some())
+                    .count();
+                assert_eq!(requests, expected_requests, "{case}: {result:?}");
+                let history = actor.chat_state_handle.get_conversation().await;
+                let results = tool_results_by_call_id(&history);
+                if case == "missing-tool" {
+                    assert!(result.is_ok(), "{result:?}");
+                    assert_eq!(results["recovery-call"].len(), 1);
+                    continue;
+                }
+                assert!(results.is_empty(), "{case}: {results:?}");
+                assert!(!history.iter().any(|item| {
+                    matches!(item, ConversationItem::Assistant(a) if !a.tool_calls.is_empty())
+                }));
+                if case == "exhausted-json" {
+                    assert!(matches!(result.unwrap().structured_output, Some(Err(_))));
+                } else {
+                    let error = result.expect_err("the provider protocol violation must surface");
+                    if case == "incomplete-call" {
+                        assert_eq!(error.data.unwrap()["error_kind"], "serialization");
+                    } else if case == "error-during-repair" {
+                        assert_eq!(
+                            crate::sampling::error::http_status_from_error(&error),
+                            Some(400)
+                        );
+                    }
+                }
             }
         })
         .await;

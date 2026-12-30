@@ -58,8 +58,11 @@ pub enum PromptCompletionKind {
     /// the real turn is still in flight) must be skipped. See
     /// `MvpAgent::prompt`'s short-circuit and `respond_removed_prompt`.
     RemovedFromQueue,
-    /// The queue row ended, but its content runs as part of another turn.
-    AbsorbedFromQueue,
+    /// The queue row ended. The owner accepted the content, but may still
+    /// be running or even waiting to start. This is not a turn completion.
+    AbsorbedFromQueue {
+        owner_prompt_id: String,
+    },
 }
 /// `_meta.cancellationCategory` of a hook-denied cancel; the pager matches it
 /// to render the blocked-by-a-hook marker.
@@ -95,9 +98,10 @@ impl PromptCompletionKind {
             }
             Self::MaxTurnsReached { .. } => Some(MAX_TURNS_REACHED_CATEGORY.to_string()),
             Self::StationarityEnded => Some(ACTION_STATIONARITY_CATEGORY.to_string()),
-            Self::Completed | Self::Rewound | Self::RemovedFromQueue | Self::AbsorbedFromQueue => {
-                None
-            }
+            Self::Completed
+            | Self::Rewound
+            | Self::RemovedFromQueue
+            | Self::AbsorbedFromQueue { .. } => None,
         }
     }
 }
@@ -120,6 +124,33 @@ pub struct PromptTurnOk {
 /// Result of a prompt turn, containing the stop reason, accumulated token count,
 /// and an optional turn-end signals snapshot (for trace metadata enrichment).
 pub(crate) type PromptTurnResult = Result<PromptTurnOk, acp::Error>;
+
+/// Live and replayed completion describe delivery. The direct ACP response
+/// still carries the model stop reason and the original structuredOutputError
+/// for schema-aware clients. Never replay actions to repair a failed delivery.
+pub(crate) fn prompt_delivery_result(
+    result: &PromptTurnResult,
+) -> Result<acp::StopReason, acp::Error> {
+    let ok = result.as_ref().map_err(Clone::clone)?;
+    if ok.stop_reason == acp::StopReason::EndTurn && matches!(ok.structured_output, Some(Err(_))) {
+        return Err(acp::Error::internal_error().data(
+            "本轮未能生成符合要求的 JSON。已有操作可能已生效，请先核对结果，再决定是否重新执行。",
+        ));
+    }
+    Ok(ok.stop_reason)
+}
+
+#[cfg(test)]
+#[test]
+fn schema_failure_does_not_override_a_refusal_or_cancellation() {
+    for reason in [acp::StopReason::Refusal, acp::StopReason::Cancelled] {
+        let mut result = ok_end_turn(1, None).unwrap();
+        result.stop_reason = reason;
+        result.structured_output = Some(Err("invalid".into()));
+        assert_eq!(prompt_delivery_result(&Ok(result)).unwrap(), reason);
+    }
+}
+
 /// Convenience: successful end-of-turn result.
 pub(crate) fn ok_end_turn(tokens: u64, snapshot: Option<TurnDeltaSnapshot>) -> PromptTurnResult {
     Ok(PromptTurnOk {
@@ -1035,7 +1066,12 @@ mod cancellation_category_meta_tests {
             (PromptCompletionKind::Completed, None),
             (PromptCompletionKind::Rewound, None),
             (PromptCompletionKind::RemovedFromQueue, None),
-            (PromptCompletionKind::AbsorbedFromQueue, None),
+            (
+                PromptCompletionKind::AbsorbedFromQueue {
+                    owner_prompt_id: "owner".into(),
+                },
+                None,
+            ),
         ] {
             assert_eq!(
                 kind.cancellation_category_meta().as_deref(),

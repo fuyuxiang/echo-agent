@@ -2713,32 +2713,26 @@ pub(super) async fn run_session(
                         finish_session_exit_feedback(&session).await;
                         return;
                     };
-                    let (turn_succeeded, suppress_goal_continuation, infra_pause_message) =
-                        SessionActor::post_turn_goal_degradation_plan(&result);
-                    // A `RemovedFromQueue` completion never started a turn, so
-                    // there is nothing to summarize below.
+                    // Removed or absorbed queue rows never started a turn.
                     let turn_ran = !matches!(
                         &result,
                         Ok(PromptTurnOk {
-                            completion_kind: PromptCompletionKind::RemovedFromQueue | PromptCompletionKind::AbsorbedFromQueue,
+                            completion_kind: PromptCompletionKind::RemovedFromQueue
+                                | PromptCompletionKind::AbsorbedFromQueue { .. },
                             ..
                         })
                     );
                     let completed_prompt_id = prompt_id.clone();
-                    let owned_completion = session.handle_completion(prompt_id, result, async {
+                    let Some(final_result) = session.handle_completion(prompt_id, result, async {
                         // Persist the last deltas before the durable TurnCompleted.
                         if let Some(notification) = replay_buffer.flush() {
                             session.emit_buffered(notification).await;
                         }
-                        if turn_ran && turn_succeeded {
-                            if let Err(error) = session.checkpoint_memory_extraction().await {
-                                tracing::warn!(%error, "could not checkpoint memory extraction");
-                            }
-                        }
-                    }).await;
-                    if !owned_completion {
+                    }).await else {
                         continue;
-                    }
+                    };
+                    let (turn_succeeded, suppress_goal_continuation, infra_pause_message) =
+                        SessionActor::post_turn_goal_degradation_plan(&final_result);
                     session.memory.jobs.interrupt_recovery();
                     if !turn_ran {
                         // An owned completion that ran no model turn still ends

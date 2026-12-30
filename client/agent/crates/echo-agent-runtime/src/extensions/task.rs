@@ -63,12 +63,44 @@ pub struct KillTaskResponse {
 #[serde(rename_all = "camelCase")]
 struct ListTasksRequest {
     session_id: String,
+    /// The task panel only needs stoppable rows. Other clients still get
+    /// full snapshots (including completed logs) unless they opt in.
+    #[serde(default)]
+    running_summary: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ListTasksResponse {
-    tasks: Vec<TaskSnapshot>,
+struct ListTasksResponse<T> {
+    tasks: Vec<T>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunningTaskSummary {
+    task_id: String,
+    owner_session_id: Option<String>,
+    kind: echo_agent_tools::computer::types::TaskKind,
+    description: String,
+}
+
+fn running_task_summaries(tasks: Vec<TaskSnapshot>) -> Vec<RunningTaskSummary> {
+    tasks
+        .into_iter()
+        .filter(TaskSnapshot::is_outstanding)
+        .map(|task| {
+            let label = task
+                .description
+                .or(task.display_command)
+                .unwrap_or(task.command);
+            RunningTaskSummary {
+                task_id: task.task_id,
+                owner_session_id: task.owner_session_id,
+                kind: task.kind,
+                description: label.chars().take(4096).collect(),
+            }
+        })
+        .collect()
 }
 
 /// Wire DTO for the `echo.agent/subagent/cancel` ext request.
@@ -387,9 +419,14 @@ pub async fn handle(agent: &MvpAgent, args: &acp::ExtRequest) -> ExtResult {
             let result = agent
                 .list_tasks(&req.session_id)
                 .await
-                .ok_or_else(|| "session not found or no terminal backend".to_string())
-                .map(|tasks| ListTasksResponse { tasks });
-            respond(result)
+                .ok_or_else(|| "session not found or no terminal backend".to_string());
+            if req.running_summary {
+                respond(result.map(|tasks| ListTasksResponse {
+                    tasks: running_task_summaries(tasks),
+                }))
+            } else {
+                respond(result.map(|tasks| ListTasksResponse { tasks }))
+            }
         }
         _ => Err(acp::Error::method_not_found()),
     }
@@ -495,6 +532,40 @@ pub(crate) async fn handle_subagent(agent: &MvpAgent, args: &acp::ExtRequest) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_summary_excludes_logs_and_preserves_live_owner_and_display_command() {
+        let legacy: ListTasksRequest =
+            serde_json::from_value(serde_json::json!({"sessionId": "s"})).unwrap();
+        assert!(!legacy.running_summary);
+        let mut live: TaskSnapshot = serde_json::from_value(serde_json::json!({
+            "task_id": "live", "owner_session_id": "s", "completed": false,
+            "command": "wrapped", "display_command": "运行".repeat(3000),
+            "cwd": "/workspace", "start_time": std::time::UNIX_EPOCH,
+            "output": "x".repeat(262_145), "output_file": "log", "truncated": false
+        }))
+        .unwrap();
+        let mut done = live.clone();
+        done.task_id = "done".into();
+        done.completed = true;
+        let legacy = serde_json::to_value(ListTasksResponse {
+            tasks: vec![done.clone()],
+        })
+        .unwrap();
+        assert_eq!(
+            legacy["tasks"][0]["output"].as_str().unwrap().len(),
+            262_145
+        );
+        live.output.push_str("LIVE_LOG");
+        let rows = running_task_summaries(vec![done, live]);
+        assert_eq!(rows.len(), 1);
+        let row = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(row["taskId"], "live");
+        assert_eq!(row["ownerSessionId"], "s");
+        assert_eq!(row["description"], "运行".repeat(2048));
+        assert!(row.get("output").is_none());
+        assert!(row.get("command").is_none());
+    }
 
     #[test]
     fn delete_scheduled_task_request_deserializes_camel_case() {

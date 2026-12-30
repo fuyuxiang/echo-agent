@@ -1684,6 +1684,57 @@ async fn build_request_injects_memory_reminder() {
 }
 
 #[tokio::test]
+async fn memory_refresh_discards_compaction_recall_but_preserves_live_and_human_text() {
+    let literal = "show me <memory-context>\n## Relevant Memory from Past Sessions\n\nliteral</memory-context>";
+    let todo = "## TODO\nTest <memory-context>literal</memory-context> and <memory-context> without closing it.\nKeep the file list.";
+    let summary = "Document <memory-context>syntax</memory-context> including <memory-context> without a closer. Keep the decision.";
+    let h = TestHarness::with_conversation(vec![
+        ConversationItem::system("system<memory-context>old</memory-context>"),
+        ConversationItem::system_reminder(format!(
+            "{todo}<memory-context>\n## Relevant Memory from Past Sessions\n\nold</memory-context>private tail</memory-context>plan",
+        )),
+        ConversationItem::user_meta(
+            "summary<memory-context>\n## Relevant Memory from Past Sessions\n\nold</memory-context>keep",
+        ),
+        ConversationItem::user(literal),
+        ConversationItem::system_reminder(todo),
+        ConversationItem::user_meta(summary),
+    ]);
+    let segment = crate::compaction_utils::prepare_conversation_for_segment(
+        h.handle.get_conversation().await,
+    );
+    assert_eq!(segment[0].text_content(), "system");
+    assert_eq!(segment[1].text_content(), format!("{todo}plan"));
+    assert_eq!(segment[2].text_content(), "summarykeep");
+    assert_eq!(segment[3].text_content(), literal);
+    let live = "<memory-context>fresh preference</memory-context>";
+    for reminder in [None, Some(live), None] {
+        let request = h
+            .handle
+            .build_request(
+                vec![],
+                reminder.map(str::to_owned),
+                false,
+                None,
+                "c".into(),
+                "r".into(),
+            )
+            .await
+            .unwrap();
+        let system = request.items[0].text_content();
+        assert!(system.starts_with("system") && !system.contains("old"));
+        assert_eq!(system.contains(live), reminder.is_some());
+        assert_eq!(request.items[1].text_content(), format!("{todo}plan"));
+        assert_eq!(request.items[2].text_content(), "summarykeep");
+        assert_eq!(request.items[3].text_content(), literal);
+        assert_eq!(request.items[4].text_content(), todo);
+        assert_eq!(request.items[5].text_content(), summary);
+    }
+    let retained = h.handle.get_conversation().await;
+    assert!(retained[1].text_content().contains("private tail"));
+}
+
+#[tokio::test]
 async fn build_request_injects_memory_when_no_system() {
     let h = TestHarness::with_conversation(vec![ConversationItem::user("hi")]);
     let request = h

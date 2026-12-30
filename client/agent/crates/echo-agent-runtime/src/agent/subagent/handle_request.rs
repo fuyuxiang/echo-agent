@@ -3,6 +3,7 @@ use super::attempt_runner::{
     capture_and_fold_one_turn_usage, run_one_turn_attempt,
 };
 use super::*;
+use crate::session::helpers::host_prompt_context::HostProjectContext;
 use crate::upload::trace::PromptMetadataParams;
 use echo_agent_sampling_types::ReasoningEffort;
 use echo_agent_tools::implementations::{echo_agent_build, opencode};
@@ -15,6 +16,33 @@ fn same_project_workspace(parent: &std::path::Path, child: &std::path::Path) -> 
         .ok()
         .zip(dunce::canonicalize(child).ok())
         .is_some_and(|(parent, child)| parent == child)
+}
+
+fn child_project_context(
+    parent: Option<&HostProjectContext>,
+    parent_cwd: &std::path::Path,
+    child_cwd: &std::path::Path,
+) -> Option<HostProjectContext> {
+    let context = parent?;
+    if same_project_workspace(parent_cwd, child_cwd) {
+        Some(context.clone())
+    } else {
+        context
+            .restricts_memory()
+            .then_some(HostProjectContext::MemoryRestricted)
+    }
+}
+
+fn child_memory_config(
+    context: Option<&HostProjectContext>,
+    config: Option<&crate::config::MemoryConfig>,
+) -> Option<crate::config::MemoryConfig> {
+    config
+        .filter(|config| {
+            config.root_dir_override.is_some()
+                || !matches!(context, Some(HostProjectContext::MemoryRestricted))
+        })
+        .cloned()
 }
 
 #[cfg(test)]
@@ -31,6 +59,43 @@ fn host_project_context_stays_inside_the_parent_workspace() {
         parent.path(),
         &parent.path().join("missing")
     ));
+    use crate::session::helpers::host_prompt_context::{
+        LOCAL_PROJECT, PRIVATE_TEAM_PROJECT, TEAM_PROJECT,
+    };
+    let config = crate::config::MemoryConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let nested = parent.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    for marker in [TEAM_PROJECT, PRIVATE_TEAM_PROJECT, LOCAL_PROJECT] {
+        let body = format!("{marker}private instructions");
+        let source = HostProjectContext::Provided(body.clone().into());
+        let same = child_project_context(Some(&source), parent.path(), parent.path()).unwrap();
+        assert_eq!(same.body().unwrap().as_ref(), body);
+        assert_eq!(same.allows_project_preferences(), marker != TEAM_PROJECT);
+        let child = child_project_context(Some(&source), parent.path(), &nested).unwrap();
+        let grandchild = child_project_context(Some(&child), &nested, &nested).unwrap();
+        for context in [&child, &grandchild] {
+            assert!(context.body().is_none() && context.restricts_memory());
+            assert!(!context.allows_project_preferences());
+            assert!(child_memory_config(Some(context), Some(&config)).is_none());
+            let isolated = crate::config::MemoryConfig {
+                root_dir_override: Some(other.path().into()),
+                ..config.clone()
+            };
+            assert_eq!(
+                child_memory_config(Some(context), Some(&isolated))
+                    .unwrap()
+                    .root_dir_override,
+                isolated.root_dir_override,
+            );
+        }
+    }
+    // A journal uses the host context rail but is not a project.
+    let journal = HostProjectContext::Provided("journal instructions".into());
+    assert!(child_project_context(Some(&journal), parent.path(), &nested).is_none());
+    assert!(child_memory_config(None, Some(&config)).is_some());
 }
 
 pub(super) fn task_model_override_error(
@@ -577,14 +642,15 @@ pub(crate) async fn run_shell_child(
     let task_prompt_text = prompt.clone();
     let (mut forked_conversation, mut inherited_prefix_len) =
         (forked_conversation, inherited_prefix_len.unwrap_or(0));
-    let host_project_context = ctx.parent_host_project_context.clone().filter(|_| {
-        same_project_workspace(
-            &ctx.parent_cwd,
-            std::path::Path::new(&child_session_info.cwd),
-        )
-    });
+    let host_project_context = child_project_context(
+        ctx.parent_host_project_context.as_ref(),
+        &ctx.parent_cwd,
+        std::path::Path::new(&child_session_info.cwd),
+    );
     if context_source == InitialContextSource::New
-        && let Some(project) = host_project_context.as_deref()
+        && let Some(project) = host_project_context
+            .as_ref()
+            .and_then(HostProjectContext::body)
     {
         let reminder = echo_agent_sampling_types::ConversationItem::system_reminder(format!(
             "<system-reminder>\n{project}\n</system-reminder>"
@@ -769,7 +835,7 @@ pub(crate) async fn run_shell_child(
     )
     .with_hunk_tracking_enabled(ctx.hunk_tracking_enabled);
     if let Ok(mut context) = tool_ctx.host_project_context.write() {
-        *context = host_project_context;
+        *context = host_project_context.clone();
     }
     tool_ctx.subagent_event_tx = Some(ctx.subagent_event_tx.clone());
     let task_output_budget = request
@@ -1177,7 +1243,7 @@ pub(crate) async fn run_shell_child(
                 c
             })
         } else {
-            ctx.memory_config.clone()
+            child_memory_config(host_project_context.as_ref(), ctx.memory_config.as_ref())
         },
         false,
         Default::default(),

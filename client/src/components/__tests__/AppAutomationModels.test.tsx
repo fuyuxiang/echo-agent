@@ -160,6 +160,7 @@ const emptyInteractions: client.PendingInteractions = {
 async function startStoppingTurn(
   readPending: () => client.PendingInteractions | Promise<client.PendingInteractions>,
   sendNowPromptId?: string,
+  goalActive = false,
 ) {
   const listeners = new Map<string, (payload: unknown) => void>();
   vi.mocked(listen).mockImplementation(async (event, callback) => {
@@ -197,6 +198,9 @@ async function startStoppingTurn(
   const stop = chatViewHarness.actual ? "停止任务" : "停止执行";
   const ready = chatViewHarness.actual ? stop : "追问";
   await waitFor(() => expect(screen.getByRole("button", { name: ready })).toBeEnabled());
+  if (goalActive) act(() => emit("agent://update", {
+    sessionId: "auto-1", sessionUpdate: "goal_updated", goal_id: "g", status: "active", objective: "整理资料",
+  }));
   if (sendNowPromptId) act(() => useSessionStore.getState().requestSendNow(sendNowPromptId, "auto-1"));
   fireEvent.click(screen.getByRole("button", { name: stop }));
   expect(invoke).toHaveBeenCalledWith("agent_cancel", {
@@ -739,6 +743,53 @@ describe("自动化会话模型同步", () => {
     fireEvent.click(screen.getByRole("button",{name:"停止执行"}));
     await waitFor(() => expect(useSessionStore.getState().transcripts["auto-1"].control?.phase).toBe("stopped"));
     expect(useMessageQueueStore.getState().getQueue("auto-1")).toMatchObject([{text:"保留的下一条",status:"paused"}]);
+  });
+
+  it("停止同时撤回两条准备中的消息，迟到的替换回执仅清理旧行", async () => {
+    const queue = useMessageQueueStore.getState();
+    const id = "auto-1";
+    queue.claimById(id, queue.enqueue(id, "旧消息"), "current-prompt");
+    queue.claimById(id, queue.enqueue(id, "新消息"), "replacement");
+    const { confirmStop, emit } = await startStoppingTurn(() => emptyInteractions, "replacement");
+    await act(async () => confirmStop());
+    expect(queue.getQueue(id)).toMatchObject([
+      { text: "旧消息", status: "paused", recovery: "uncertain" },
+      { text: "新消息", status: "paused", recovery: "uncertain" },
+    ]);
+    act(() => emit("agent://update", {
+      sessionId: id, sessionUpdate: "prompt_superseded", promptId: "current-prompt", replacementPromptId: "replacement",
+    }));
+    expect(queue.getQueue(id)).toMatchObject([{ text: "新消息", status: "paused", recovery: "uncertain" }]);
+    expect(useSessionStore.getState().control?.phase).toBe("stopped");
+  });
+
+  it.each([false, true])("立即发送等待期间停止，保留未确认的引用行和后续消息，原生已接收：%s", async admitted => {
+    chatViewHarness.actual = actualChatView;
+    const id = "auto-1";
+    const promptId = "quoted-prompt";
+    const queue = useMessageQueueStore.getState();
+    const rowId = queue.enqueue(id, "", [], undefined, "queued", undefined, undefined, ["引用原文"]);
+    queue.claimById(id, rowId, promptId);
+    queue.enqueue(id, "下一条");
+    const { confirmStop, emit } = await startStoppingTurn(() => emptyInteractions, promptId, true);
+    if (admitted) act(() => queue.acknowledgePrompt(id, promptId));
+    await act(async () => confirmStop());
+    expect(useSessionStore.getState().control?.phase).toBe("stopped");
+    expect(useSessionStore.getState().sendNowPending).toBe(false);
+    act(() => emit("agent://complete", {
+      sessionId: id, promptId: "current-prompt", stopReason: "cancelled", cancelTrigger: "stop",
+    }));
+    if (!admitted) {
+      expect(queue.getQueue(id)).toMatchObject([
+        { id: rowId, promptId, replyQuotes: ["引用原文"], status: "paused", recovery: "uncertain" },
+        { text: "下一条", status: "paused" },
+      ]);
+      act(() => emit("agent://complete", {
+        sessionId: id, promptId, stopReason: "cancelled", cancelTrigger: "stop",
+      }));
+    }
+    expect(queue.getQueue(id)).toMatchObject([{ text: "下一条", status: "paused" }]);
+    expect(client.agentSend).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1524,6 +1575,24 @@ describe("自动化会话模型同步", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("追问")).toBeEnabled());
     expect(useSessionStore.getState().streaming).toBe(status === "working");
+    expect(client.agentSend).not.toHaveBeenCalled();
+  });
+
+  it("R1 重载时由持久化无进展终态纠正仍在工作的摘要", async () => {
+    saveRecoverySessionId("auto-1");
+    vi.mocked(invoke).mockImplementation(async command => command === "desktop_recovery_status"
+      ? { phase: "restored" } : command === "notification_take_pending_opens" ? [] : null);
+    vi.mocked(sessionCatalog).mockResolvedValue([
+      { sessionId: "auto-1", cwd: "/workspace", title: "原任务", status: "working", currentModelId: "model-a" },
+    ]);
+    vi.mocked(client.agentRecoverSession).mockImplementationOnce(async () => {
+      handlers.onUpdate?.({ __sessionId: "auto-1", sessionUpdate: "turn_completed", prompt_id: "stalled",
+        stop_reason: "end_turn", _meta: { isReplay: true, cancellationCategory: "action_stationarity" } });
+      return { modelId: "model-a", activePromptId: null };
+    });
+    render(<App />);
+    await waitFor(() => expect(useSessionsStore.getState().independent.find(row => row.sessionId === "auto-1")?.status).toBe("failed"));
+    expect(useSessionStore.getState().streaming).toBe(false);
     expect(client.agentSend).not.toHaveBeenCalled();
   });
 
@@ -2365,6 +2434,213 @@ describe("队列发送与原生接收确认", () => {
     }] });
   }
 
+  it.each(["stop", "reject", "reject-queued", "reject-quota", "reject-document", "public", "durable", "retry", "removed"])("F05 检索中的原消息被立即发送替换后不再提交：%s", async outcome => {
+    const retry = outcome === "retry" || outcome === "removed";
+    if (retry) chatViewHarness.actual = (await vi.importActual<typeof import("../ChatView")>("../ChatView")).ChatView;
+    const real = await vi.importActual<typeof client>("@/lib/agent-client");
+    const { registerKbProvider, unregisterKbProvider } = await import("@/lib/knowledge-base");
+    const knowledge = useKnowledgeStore.getState();
+    const id = "auto-1";
+    const documentEdit = { sessionId: id, path: "/workspace/a.docx", title: "a.docx", revision: 3, selectedText: "原文" };
+    const queue = () => useMessageQueueStore.getState().getQueue(id);
+    const native = vi.mocked(invoke).getMockImplementation()!;
+    let releaseSearch: (() => void) | undefined;
+    let finishReplacement: (() => void) | undefined;
+    vi.mocked(client.agentSend).mockImplementation(real.agentSend);
+    vi.mocked(client.agentSendNow).mockImplementation(real.agentSendNow);
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "rewind_points") return [];
+      if (command === "agent_session_workspace_status") return { cwd: "/workspace", status: "ready", loaded: true };
+      if (command === "personal_knowledge_allowed") return true;
+      if (command === "agent_set_knowledge_sources") return {
+        personalSelected: true, personalAttached: true, organizationSelected: false, organizationAttached: false,
+      };
+      if (command === "personal_knowledge_search") return new Promise(resolve => {
+        releaseSearch = () => resolve({ items: [], retrievalMode: "hybrid", index: {
+          state: "ready", fileCount: 1, chunkCount: 1, embeddedChunkCount: 1, pendingEmbeddingCount: 0,
+          embeddingModel: "mock", rerankModel: "mock",
+        } });
+      });
+      if (command === "agent_send" && (args as { sendNow: boolean }).sendNow) {
+        if (outcome === "public" || outcome === "durable") {
+          const promptId = (args as { promptId: string }).promptId;
+          if (outcome === "durable") handlers.onUpdate?.({ __sessionId: id, sessionUpdate: "turn_completed",
+            prompt_id: promptId, stop_reason: "error", agent_result: "接收失败" });
+          handlers.onComplete?.({ sessionId: id, promptId, stopReason: "error", agentResult: "接收失败" });
+        }
+        if (outcome !== "stop") throw new Error("接收失败");
+        return new Promise<void>(resolve => { finishReplacement = resolve; });
+      }
+      return native(command, args);
+    });
+    real.invalidateAgentKnowledgeSourceSync();
+    registerKbProvider({ id: "f05", label: "mock", isEnabled: () => true, list: () => [] });
+    const setItem = Storage.prototype.setItem;
+    const quota = outcome === "reject-quota" ? vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key === "echoagent.outbox.v1" && value.includes("继续解释")) throw new DOMException("quota", "QuotaExceededError");
+      setItem.call(this, key, value);
+    }) : undefined;
+    try {
+      await start();
+      vi.stubGlobal("__TAURI_INTERNALS__", {});
+      created("model-a");
+      fireEvent.click(screen.getByText("打开自动化"));
+      const input = retry ? await screen.findByRole("textbox", { name: "输入问题或任务" }) : undefined;
+      await waitFor(() => expect(input ?? screen.getByText("追问")).toBeEnabled());
+      act(() => useKnowledgeStore.setState({ sessionSources: { [id]: ["personal"] }, turnTraces: {} }));
+      let originalId: string | undefined;
+      if (input) {
+        fireEvent.change(input, { target: { value: "继续解释" } });
+        fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      } else if (outcome === "reject-document") {
+        const { beginAgentTurn } = await import("@/lib/agent-turn");
+        const { documentEditPrompt } = await import("@/lib/document-workspace");
+        act(() => { beginAgentTurn({ sessionId: id, displayText: "继续解释", promptText: documentEditPrompt(documentEdit, "继续解释") }); });
+      } else if (outcome === "reject-queued") {
+        act(() => { originalId = useMessageQueueStore.getState().enqueue(id, "继续解释", ["/tmp/A.txt"]); });
+        fireEvent.click(screen.getByRole("button", { name: "立即发送" }));
+      } else fireEvent.click(screen.getByText("追问"));
+      await waitFor(() => expect(releaseSearch).toBeDefined());
+      expect(useKnowledgeStore.getState().retrievals[id]?.state).toBe("searching");
+      // A 在真实知识检索中等待，单字 B 跳过检索并先抵达宿主。
+      act(() => {
+        useMessageQueueStore.getState().enqueue(id, "B", ["/tmp/B.txt"]);
+        if (outcome === "reject-queued") useMessageQueueStore.getState().enqueue(id, "C");
+      });
+      if (retry) fireEvent.click(screen.getByRole("button", { name: /待发送 1 条/ }));
+      const row = screen.getByRole("button", { name: "编辑消息：B" }).closest<HTMLElement>("[role=listitem]")!;
+      fireEvent.click(within(row).getByRole("button", { name: "中断当前回复并立即发送这条" }));
+      const sends = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "agent_send");
+      await waitFor(() => expect(sends()).toHaveLength(1));
+      const promptId = vi.mocked(client.agentSendNow).mock.calls[0][4]!;
+      expect(sends()[0][1]).toMatchObject({ sessionId: id, promptId, displayText: "B", sendNow: true });
+      if (outcome === "stop") {
+        act(() => handlers.onUpdate?.({ __sessionId: id, sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "B" }, _meta: { promptId, promptIndex: 0 } }));
+        fireEvent.click(screen.getByText("停止执行"));
+        await waitFor(() => expect(useSessionStore.getState().control?.phase).toBe("stopped"));
+        expect(invoke).toHaveBeenCalledWith("agent_cancel", expect.objectContaining({ sessionId: id, promptId }));
+      } else await waitFor(() => expect(queue().find(item => item.text === "B")?.status).toBe("paused"));
+      expect(useKnowledgeStore.getState().retrievals[id]?.state).toBe("idle");
+      await act(async () => {
+        releaseSearch!();
+        await vi.mocked(client.agentSend).mock.results[0].value;
+      });
+      expect(sends()).toHaveLength(1);
+      expect(useKnowledgeStore.getState().retrievals[id]?.state).toBe("idle");
+      expect(useSessionStore.getState().streaming).toBe(false);
+      if (outcome === "stop") {
+        expect(queue()).toEqual([]);
+        return;
+      }
+      expect(useSessionsStore.getState().independent.find(row => row.sessionId === id)?.status).toBe("failed");
+      expect(queue().find(item => item.text === "B")).toMatchObject({ status: "paused", attachments: ["/tmp/B.txt"] });
+      if (quota) {
+        expect(quota.mock.results.some(result => result.type === "throw")).toBe(true);
+        expect(useSessionStore.getState().messages.find(message => message.role === "user")).toMatchObject({
+          parts: [{ kind: "text", text: "继续解释" }],
+        });
+      } else if (outcome === "reject-queued") {
+        expect(queue().map(item => item.text)).toEqual(["继续解释", "B", "C"]);
+        expect(queue()[0]).toMatchObject({ id: originalId, attachments: ["/tmp/A.txt"] });
+      } else {
+        expect(queue().map(item => item.text)).toEqual(["继续解释", "B"]);
+        if (outcome === "reject-document") expect(queue()[0].documentEdit).toEqual(documentEdit);
+      }
+      for (const item of queue()) {
+        expect(item.status).toBe("paused");
+        expect(item.promptId).toBeUndefined();
+        expect(screen.getByRole("button", { name: `编辑消息：${item.text}` })).toBeEnabled();
+      }
+      if (retry) {
+        const [original, rejected] = queue();
+        if (outcome === "removed") {
+          act(() => { useMessageQueueStore.getState().remove(id, rejected.id); });
+        }
+        await act(async () => fireEvent.click(screen.getByRole("button", { name: "重试" })));
+        expect(invoke).not.toHaveBeenCalledWith("rewind_points", expect.anything());
+        expect(invoke).not.toHaveBeenCalledWith("rewind_execute", expect.anything());
+        if (outcome === "removed") {
+          expect(sends()).toHaveLength(1);
+          expect(queue()).toEqual([original]);
+          return;
+        }
+        await waitFor(() => expect(sends()).toHaveLength(2));
+        const sent = sends()[1][1] as { promptId: string };
+        expect(sent).toMatchObject({ sessionId: id, displayText: "B", attachments: ["/tmp/B.txt"], sendNow: false });
+        expect(sent.promptId).not.toBe(promptId);
+        expect(queue()).toMatchObject([original, { id: rejected.id, promptId: sent.promptId, status: "sending" }]);
+        act(() => {
+          handlers.onUpdate?.({ __sessionId: id, sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "B" }, _meta: { promptId: sent.promptId, promptIndex: 0 } });
+          handlers.onComplete?.({ sessionId: id, promptId: sent.promptId, stopReason: "end_turn" });
+        });
+        expect(queue()).toEqual([original]);
+      }
+    } finally {
+      quota?.mockRestore();
+      await act(async () => {
+        releaseSearch?.();
+        finishReplacement?.();
+        await Promise.allSettled([client.agentSend, client.agentSendNow].flatMap(send => vi.mocked(send).mock.results.map(r => r.value)));
+        useKnowledgeStore.setState(knowledge);
+      });
+      unregisterKbProvider("f05");
+      real.invalidateAgentKnowledgeSourceSync();
+    }
+  });
+
+  it.each(["public", "durable"])("F05 未回显的替换请求先收到 %s 失败，再撤回旧请求；重试始终复用同一行", async first => {
+    chatViewHarness.actual = (await vi.importActual<typeof import("../ChatView")>("../ChatView")).ChatView;
+    const sessionId = "auto-1";
+    const queue = useMessageQueueStore.getState();
+    let reject!: (error: Error) => void;
+    vi.mocked(client.agentSendNow).mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    const native = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "agent_session_workspace_status") return { cwd: "/workspace", status: "ready", loaded: true };
+      if (command === "rewind_points") return [];
+      if (command === "agent_set_knowledge_sources") {
+        const { personal, organization } = args as { personal: boolean; organization: boolean };
+        return { personalSelected: personal, personalAttached: personal, organizationSelected: organization, organizationAttached: organization };
+      }
+      return native(command, args);
+    });
+    await start();
+    created("model-a");
+    fireEvent.click(screen.getByText("打开自动化"));
+    await screen.findByRole("textbox", { name: "输入问题或任务" });
+    act(() => {
+      const store = useSessionStore.getState();
+      store.pushUser("相同内容", ["/tmp/A.txt"], sessionId);
+      store.startStreaming(sessionId, "A");
+      queue.enqueue(sessionId, "相同内容", ["/tmp/B.txt"]);
+    });
+    const rowId = queue.getQueue(sessionId)[0].id;
+    fireEvent.click(screen.getByRole("button", { name: /待发送 1 条/ }));
+    fireEvent.click(screen.getByRole("button", { name: "中断当前回复并立即发送这条" }));
+    await waitFor(() => expect(client.agentSendNow).toHaveBeenCalledOnce());
+    const promptId = vi.mocked(client.agentSendNow).mock.calls[0][4]!;
+    await act(async () => {
+      if (first === "durable") handlers.onUpdate?.({ __sessionId: sessionId, sessionUpdate: "turn_completed",
+        prompt_id: promptId, stop_reason: "error", agent_result: "接收失败" });
+      handlers.onComplete?.({ sessionId, promptId, stopReason: "error", agentResult: "接收失败" });
+      reject(new Error("接收失败"));
+    });
+    expect(queue.getQueue(sessionId)).toMatchObject([{ id: rowId, status: "paused" }]);
+    act(() => handlers.onUpdate?.({ __sessionId: sessionId, sessionUpdate: "prompt_superseded",
+      promptId: "A", replacementPromptId: promptId, restorePrevious: true }));
+    vi.mocked(client.agentSend).mockRejectedValueOnce(new Error("再次被拒绝"));
+    for (const attempt of [1, 2]) {
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "重试" })));
+      await waitFor(() => expect(client.agentSend).toHaveBeenCalledTimes(attempt));
+      expect(vi.mocked(client.agentSend).mock.calls[attempt - 1][2]).toEqual(["/tmp/B.txt"]);
+      expect(queue.getQueue(sessionId)).toMatchObject([{ id: rowId, status: attempt === 1 ? "paused" : "sending" }]);
+    }
+    expect(invoke).not.toHaveBeenCalledWith("rewind_points", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("rewind_execute", expect.anything());
+  });
+
   it.each(["normal", "queued", "background", "replace"])("移入项目后将原消息交给宿主附加当前项目约定：%s", async (route) => {
     await start();
     created("model-a");
@@ -2546,12 +2822,227 @@ describe("队列发送与原生接收确认", () => {
       useMessageQueueStore.getState().enqueue("auto-1", "1123", ["/tmp/附件.docx"]);
       if (next) useMessageQueueStore.getState().enqueue("auto-1", "下一条");
     });
-    fireEvent.click(within(screen.getAllByRole("listitem")[0]).getByRole("button", { name: "中断当前回复并立即发送这条" }));
+    await act(async () => {
+      fireEvent.click(within(screen.getAllByRole("listitem")[0]).getByRole("button", { name: "中断当前回复并立即发送这条" }));
+    });
     expect(client.agentSendNow).toHaveBeenCalledOnce();
     return vi.mocked(client.agentSendNow).mock.calls[0][4]!;
   }
   const admit = (promptId: string) => handlers.onUpdate?.({ __sessionId: "auto-1", sessionUpdate: "user_message_chunk",
     content: { type: "text", text: "1123" }, _meta: { promptId } });
+
+  const summaryStatus = () => useSessionsStore.getState().independent.find(row => row.sessionId === "auto-1")?.status;
+  const absorb = (promptId: string, ownerPromptId = "previous") => handlers.onUpdate?.({
+    __sessionId: "auto-1", sessionUpdate: "prompt_absorbed", promptId, ownerPromptId,
+  });
+
+  it.each([
+    ["owner", "end_turn"], ["receipt", "end_turn"],
+    ["owner", "cancelled"], ["receipt", "cancelled"],
+    ["owner", "error"], ["receipt", "error"],
+  ] as const)("F08 并入后只按原回合结算一次（%s 先到，%s）", async (first, stopReason) => {
+    const promptId = await sendReplacement(true);
+    const queue = () => useMessageQueueStore.getState().getQueue("auto-1");
+    const finish = () => handlers.onComplete?.({ sessionId: "auto-1", promptId: "previous", stopReason });
+    act(() => {
+      absorb("stale");
+      absorb(promptId, "other");
+      const output = () => handlers.onUpdate?.({ __sessionId: "auto-1", sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "原回复" }, _meta: { promptId: "previous", eventId: "owner-chunk" } });
+      output();
+      output();
+      if (first === "owner") {
+        handlers.onUpdate?.({ __sessionId: "auto-1", sessionUpdate: "turn_completed",
+          prompt_id: "previous", stop_reason: stopReason, _meta: { eventId: "owner-terminal" } });
+        finish();
+      }
+    });
+    expect(useSessionStore.getState().sendNowPending).toBe(true);
+    expect(useSessionStore.getState().messages.find(message => message.promptId === "previous")?.parts)
+      .toMatchObject([{ kind: "text", text: "原回复" }]);
+    expect(queue()[0]).toMatchObject({ status: "sending", promptId });
+    expect(client.agentSend).not.toHaveBeenCalled();
+    act(() => absorb(promptId));
+    expect(useSessionStore.getState().sendNowPending).toBe(false);
+    expect(queue().some(item => item.promptId === promptId)).toBe(false);
+    expect(useSessionStore.getState().messages.some(item => item.promptId === promptId)).toBe(false);
+    if (first === "receipt") {
+      expect(useSessionStore.getState().streaming).toBe(true);
+      expect(summaryStatus()).toBe("working");
+      expect(client.agentSend).not.toHaveBeenCalled();
+      act(finish);
+    }
+    act(() => { absorb(promptId); finish(); });
+    if (stopReason === "end_turn") {
+      expect(client.agentSend).toHaveBeenCalledExactlyOnceWith("auto-1", "下一条", [], "下一条", expect.any(String));
+      expect(summaryStatus()).toBe("working");
+      expect(queue()).toMatchObject([{ status: "sending", text: "下一条" }]);
+    } else {
+      expect(useSessionStore.getState().streaming).toBe(false);
+      expect(summaryStatus()).toBe(stopReason === "cancelled" ? "stopped" : "failed");
+      expect(queue()).toMatchObject([{ status: "paused", text: "下一条" }]);
+      expect(client.agentSend).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["RAOC", "end_turn"], ["AROC", "end_turn"], ["AOCR", "error"], ["AORC", "end_turn"],
+    ["ROCA", "error"], ["ORAC", "end_turn"], ["OCAR", "end_turn"], ["OCRE", "error"],
+    ["AOCP", "error"], ["AOPC", "error"],
+  ] as const)("F08 新目标接管时保留首段、只结算真正的目标（%s，%s）", async (order, stopReason) => {
+    const replacement = await sendReplacement(true);
+    const sessionId = "auto-1";
+    const promptId = "goal-summary-123";
+    const old = () => handlers.onComplete?.({ sessionId, promptId: "previous", stopReason: "end_turn", usage: { totalTokens: 1 } });
+    const finish = () => handlers.onComplete?.({ sessionId, promptId, stopReason, usage: { totalTokens: 42 } });
+    const output = () => handlers.onUpdate?.({ __sessionId: sessionId, sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "新目标的第一段" }, _meta: { promptId, eventId: "new-goal-first" } });
+    act(() => {
+      for (const step of order) {
+        if (step === "R") absorb(replacement, promptId);
+        if (step === "P") absorb(replacement, "previous");
+        if (step === "A") old();
+        if (step === "O") { output(); output(); }
+        if (step === "C") finish();
+        if (step === "E") handlers.onUpdate?.({ __sessionId: sessionId, sessionUpdate: "turn_completed",
+          prompt_id: "previous", stop_reason: "end_turn", _meta: { eventId: "old-durable" } });
+      }
+    });
+    const current = () => useSessionStore.getState().transcripts[sessionId];
+    expect(current().pendingSendNowPromptId).toBeNull();
+    expect(current().streamingMessageId).toBeNull();
+    expect(current().messages.filter(message => message.promptId === promptId))
+      .toMatchObject([{ complete: true, parts: [{ kind: "text", text: "新目标的第一段" }], stopReason }]);
+    expect(summaryStatus()).toBe(stopReason === "error" ? "failed" : "completed");
+    act(() => { old(); absorb(replacement, promptId); output(); finish(); });
+    expect(current().usage.totalTokens).toBe(42);
+    expect(summaryStatus()).toBe(stopReason === "error" ? "failed" : "completed");
+    expect(useMessageQueueStore.getState().getQueue(sessionId)).toMatchObject([{ text: "下一条", status: "paused" }]);
+    expect(client.agentSend).not.toHaveBeenCalled();
+  });
+
+  it("F08 连续补充与后台切换只结算各自的发送行", async () => {
+    const first = await sendReplacement(true);
+    await act(async () => absorb(first));
+    const send = screen.getByRole("button", { name: "中断当前回复并立即发送这条" });
+    await waitFor(() => expect(send).toBeEnabled());
+    await act(async () => { fireEvent.click(send); });
+    const second = vi.mocked(client.agentSendNow).mock.calls[1][4]!;
+    act(() => {
+      useSessionsStore.getState().setCurrent("other");
+      useSessionStore.getState().setSession("other");
+      useSessionStore.getState().startStreaming("other", "unrelated");
+      absorb(first);
+    });
+    expect(useSessionStore.getState().transcripts["auto-1"].pendingSendNowPromptId).toBe(second);
+    act(() => {
+      absorb(second);
+      handlers.onComplete?.({ sessionId: "auto-1", promptId: "previous", stopReason: "end_turn" });
+    });
+    expect(useMessageQueueStore.getState().getQueue("auto-1")).toHaveLength(0);
+    expect(summaryStatus()).toBe("completed");
+    expect(useSessionStore.getState().streaming).toBe(true);
+    expect(useSessionStore.getState().messages[0].promptId).toBe("unrelated");
+  });
+
+  it.each(["before", "after"])("F05 宿主撤回只清理旧准备行，交接回执在回显 %s 到达", async order => {
+    const replacementPromptId = await sendReplacement();
+    const queue = useMessageQueueStore.getState();
+    const retire = () => handlers.onUpdate?.({ __sessionId: "auto-1", sessionUpdate: "prompt_superseded",
+      promptId: "previous", replacementPromptId });
+    act(() => {
+      queue.claimById("auto-1", queue.enqueue("auto-1", "准备附件"), "previous");
+      if (order === "before") retire();
+      admit(replacementPromptId);
+      retire();
+    });
+    expect(queue.getQueue("auto-1")).toMatchObject([{ status: "accepted", promptId: replacementPromptId }]);
+    expect(useSessionStore.getState().messages.filter(message => !message.complete))
+      .toMatchObject([{ promptId: replacementPromptId }]);
+    expect(summaryStatus()).toBe("working");
+  });
+
+  it("F05 旧消息的恢复回执迟于下一次立即发送时，不清除新请求", async () => {
+    const replacementPromptId = await sendReplacement();
+    const sessionId = "auto-1";
+    const queue = useMessageQueueStore.getState();
+    act(() => {
+      queue.claimById(sessionId, queue.enqueue(sessionId, "旧消息"), "previous");
+      handlers.onComplete?.({ sessionId, promptId: replacementPromptId, stopReason: "error" });
+      useSessionStore.getState().requestSendNow("newer", sessionId);
+      handlers.onUpdate?.({ __sessionId: sessionId, sessionUpdate: "prompt_superseded",
+        promptId: "previous", replacementPromptId, restorePrevious: true });
+    });
+    expect(queue.getQueue(sessionId).find(row => row.text === "旧消息")?.status).toBe("paused");
+    expect(useSessionStore.getState().transcripts[sessionId].pendingSendNowPromptId).toBe("newer");
+  });
+
+  it.each(["before", "after"])("F05 替换在权限检查时被拒绝，旧消息按原位保留（撤回回执 %s）", async order => {
+    const replacementPromptId = await sendReplacement(true);
+    const sessionId = "auto-1";
+    const queue = useMessageQueueStore.getState();
+    const restore = () => handlers.onUpdate?.({ __sessionId: sessionId, sessionUpdate: "prompt_superseded",
+      promptId: "previous", replacementPromptId, restorePrevious: true });
+    let previousId = "";
+    act(() => {
+      previousId = queue.enqueue(sessionId, "准备附件", ["/tmp/a.docx"]);
+      queue.claimById(sessionId, previousId, "previous");
+      if (order === "before") restore();
+      handlers.onComplete?.({ sessionId, promptId: replacementPromptId, stopReason: "error", agentResult: "无法应用桌面权限" });
+      restore();
+      restore();
+    });
+    expect(queue.getQueue(sessionId)).toMatchObject([
+      { text: "1123", status: "paused" }, { text: "下一条", status: "paused" },
+      { id: previousId, text: "准备附件", status: "paused", attachments: ["/tmp/a.docx"] },
+    ]);
+    expect(queue.getQueue(sessionId)[2].promptId).toBeUndefined();
+    expect(summaryStatus()).toBe("failed");
+    expect(useSessionStore.getState().streaming).toBe(false);
+    expect(client.agentSend).not.toHaveBeenCalled();
+  });
+
+  it.each(["error", "complete"])("R1 无进展终态不会被覆盖，后继回合不受旧错误影响（%s 先到）", async first => {
+    const promptId = await sendReplacement(true);
+    const sessionId = "auto-1";
+    const cancellationCategory = "action_stationarity";
+    const error = () => handlers.onTurnError?.({ sessionId, promptId, kind: "end_turn", detail: cancellationCategory });
+    const finish = () => handlers.onComplete?.({ sessionId, promptId, stopReason: "end_turn", cancellationCategory });
+    act(() => {
+      admit(promptId);
+      if (first === "error") error();
+      finish();
+      handlers.onUpdate?.({ __sessionId: sessionId, sessionUpdate: "turn_completed",
+        prompt_id: promptId, stop_reason: "end_turn", _meta: { eventId: "terminal", cancellationCategory } });
+      finish();
+    });
+    expect(summaryStatus()).toBe("failed");
+    act(error);
+    expect(summaryStatus()).toBe("failed");
+    expect(client.agentSend).not.toHaveBeenCalled();
+    expect(useMessageQueueStore.getState().getQueue(sessionId)).toMatchObject([
+      { text: "1123", status: "paused", recovery: "failed" }, { text: "下一条", status: "paused" },
+    ]);
+    act(() => {
+      const store = useSessionStore.getState();
+      store.startStreaming(sessionId, "local");
+      store.requestControl(sessionId, "stop", "local");
+      store.confirmControl(sessionId, "stop");
+      useSessionsStore.getState().upsert({ sessionId, status: "stopped" });
+      error();
+    });
+    expect(summaryStatus()).toBe("stopped");
+    act(() => {
+      useSessionStore.getState().startStreaming(sessionId, "successor");
+      handlers.onComplete?.({ sessionId, promptId: "successor", stopReason: "end_turn" });
+      finish();
+      error();
+      handlers.onAutomationUpdate?.({ phase: "finished", automationId: "a", automationName: "每日任务",
+        recordId: "r", sessionId, promptId, status: "failed", cwd: "/workspace" });
+    });
+    expect(summaryStatus()).toBe("completed");
+    expect(useSessionStore.getState().error).toBeNull();
+  });
 
   it.each(["before", "after"])("接收后立即隐藏整块队列，旧轮 %s 完成不会误删或重复发送", async order => {
     const promptId = await sendReplacement();

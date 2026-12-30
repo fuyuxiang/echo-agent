@@ -230,7 +230,9 @@ pub struct ToolContext {
     /// Same Arc as `SessionRegistry`'s retained heal lock so the actor tick
     /// and tray `list_running` cannot double-emit `SubagentFinished`.
     pub(crate) live_orphan_heal_lock: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) host_project_context: Arc<std::sync::RwLock<Option<Arc<str>>>>,
+    pub(crate) host_project_context: Arc<
+        std::sync::RwLock<Option<crate::session::helpers::host_prompt_context::HostProjectContext>>,
+    >,
     pub(crate) suppress_workspace_workflows: Arc<std::sync::atomic::AtomicBool>,
 }
 impl ToolContext {

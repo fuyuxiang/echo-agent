@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { agentCancel, agentInit, agentSend, agentSendNow, agentSetKnowledgeSources, invalidateAgentKnowledgeSourceSync } from "../agent-client";
+import { agentCancel, agentInit, agentSend, agentSendNow, agentSetKnowledgeSources, invalidateAgentKnowledgeSourceSync, supersedePromptSubmission } from "../agent-client";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 import type { OrgSession } from "../org-client";
@@ -68,6 +68,27 @@ it.each(["pause", "stop"] as const)("收回准备中的消息后，知识检索�
   retrieval.resolve({ promptText: "待发送", resultCount: 0, sourceCount: 0 });
   await sending;
   expect(invoke).not.toHaveBeenCalledWith("agent_send", expect.anything());
+});
+
+it("F05 只在同会话原消息的 IPC 仍未返回时向原生携带其身份", async () => {
+  const native = deferred<void>();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "agent_set_knowledge_sources") return attached;
+    if (command === "agent_send" && (args as { promptId: string }).promptId === "A") await native.promise;
+  });
+  const first = agentSend("task", "原消息", [], "原消息", "A");
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_send", expect.objectContaining({ promptId: "A" })));
+  expect(supersedePromptSubmission("other", "A")).toBeUndefined();
+  expect(supersedePromptSubmission("task", "A")).toEqual({ phase: "posted", promptId: "A" });
+  const options = { previousPromptId: "A" };
+  await agentSendNow("task", "替换", [], "替换", "B", options);
+  expect(invoke).toHaveBeenCalledWith("agent_send", expect.objectContaining({
+    promptId: "B", previousPromptId: "A", sendNow: true,
+  }));
+  native.resolve();
+  await first;
+  await agentSendNow("task", "再次发送", [], "再次发送", "C", options);
+  expect(vi.mocked(invoke).mock.lastCall?.[1]).not.toHaveProperty("previousPromptId");
 });
 
 it("取消尚未提交的立即发送时，只向原生停止被替换的回合", async () => {

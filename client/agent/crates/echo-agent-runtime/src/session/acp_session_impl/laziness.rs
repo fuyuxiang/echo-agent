@@ -464,7 +464,7 @@ impl SessionActor {
         // reports the number of SOURCE chat items the classifier saw,
         // not the 2 wire items. That matches the historical meaning
         // and keeps the cost dashboard interpretable.
-        let mut source_items = self.chat_state_handle.get_conversation().await;
+        let mut source_items = self.classifier_history().await;
         let window_start = laziness_window_start(
             &source_items,
             LAZINESS_CONTEXT_ITEM_LIMIT,

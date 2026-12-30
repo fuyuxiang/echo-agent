@@ -630,7 +630,11 @@ pub(crate) async fn generate_session_compact(
                                 timing.record_delta();
                                 content.push_str(&text_delta_event.delta);
                             }
-                            ResponseStreamEvent::ResponseCompleted(_) => {
+                            ResponseStreamEvent::ResponseCompleted(completed) => {
+                                echo_agent_sampler::stream::responses::validate_completed_response(
+                                    &completed.response,
+                                )
+                                .map_err(classify_sampling_error)?;
                                 break ("stop".to_string(), false);
                             }
                             ResponseStreamEvent::ResponseFailed(failed_event) => {

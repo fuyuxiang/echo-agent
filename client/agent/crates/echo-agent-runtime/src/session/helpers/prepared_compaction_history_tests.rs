@@ -9,6 +9,26 @@ fn data_image(bytes: usize) -> ContentPart {
 }
 
 #[test]
+fn compaction_does_not_replay_stale_generated_memory_into_the_summary() {
+    let literal = "preserve <memory-context>literal</memory-context>";
+    let prepared = build_compaction_chat_history(
+        vec![
+            ConversationItem::system("sys<memory-context>stale</memory-context>"),
+            ConversationItem::system_reminder(
+                "tasks<memory-context>\n## Relevant Memory from Past Sessions\n\nstale</memory-context>plan",
+            ),
+            ConversationItem::user(literal),
+        ],
+        None,
+        false,
+        0,
+    );
+    assert_eq!(prepared.items[0].text_content(), "sys");
+    assert_eq!(prepared.items[1].text_content(), "tasksplan");
+    assert_eq!(prepared.items[2].text_content(), literal);
+}
+
+#[test]
 fn reserved_tool_headroom_triggers_small_history_once() {
     let source = vec![ConversationItem::user_with_parts(vec![data_image(500)])];
     let unreserved = build_compaction_chat_history(source.clone(), None, true, 0);

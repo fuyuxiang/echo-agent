@@ -23,6 +23,35 @@ use crate::events::{SamplingChannel, SamplingErrorInfo, SamplingEvent};
 use crate::metrics::InferenceLatencyStats;
 use crate::types::RequestId;
 
+fn unfinished_function_call(item: &rs::OutputItem) -> bool {
+    // Compatible endpoints can omit the optional function status. Hosted
+    // tools are records of server-side work, never local dispatch requests.
+    matches!(item, rs::OutputItem::FunctionCall(call)
+        if matches!(call.status, Some(rs::OutputStatus::Incomplete | rs::OutputStatus::InProgress)))
+}
+
+/// Check a purportedly complete snapshot before conversion erases the wire
+/// statuses. Compaction consumes the raw stream and needs the same check.
+pub fn validate_completed_response(response: &rs::Response) -> Result<(), SamplingError> {
+    if response.status != rs::Status::Completed
+        || response.error.is_some()
+        || response.incomplete_details.is_some()
+    {
+        return Err(SamplingError::serialization_message(format!(
+            "Responses API completion conflict: status={:?}, error={}, incomplete_details={}",
+            response.status,
+            response.error.is_some(),
+            response.incomplete_details.is_some(),
+        )));
+    }
+    if let Some(index) = response.output.iter().position(unfinished_function_call) {
+        return Err(SamplingError::serialization_message(format!(
+            "Responses API completion contains an unfinished function_call at output index {index}"
+        )));
+    }
+    Ok(())
+}
+
 /// Returns whether a Responses API event reflects real model progress
 /// rather than a liveness-only heartbeat / status transition.
 pub(crate) fn responses_event_has_meaningful_content(event: &rs::ResponseStreamEvent) -> bool {
@@ -306,6 +335,7 @@ pub(crate) fn stream_responses_tracked<'a>(
         }
 
         let mut final_response: Option<rs::Response> = None;
+        let mut unfinished_call_index = None;
         let mut chunk_index: u64 = 0;
         let mut message_chunk_count: u64 = 0;
         let mut first_token_emitted = false;
@@ -581,6 +611,11 @@ pub(crate) fn stream_responses_tracked<'a>(
                 // For WebSearchCall this includes the query and source URLs.
                 // For CustomToolCall this includes x_search results.
                 ResponseStreamEvent::ResponseOutputItemDone(done_event) => {
+                    // A later snapshot can omit the item's status. Defer
+                    // rejection so a typed truncation/refusal keeps its reason.
+                    if unfinished_function_call(&done_event.item) {
+                        unfinished_call_index.get_or_insert(done_event.output_index);
+                    }
                     match &done_event.item {
                         rs::OutputItem::WebSearchCall(ws) => {
                             let result = serde_json::to_value(ws).ok();
@@ -712,6 +747,22 @@ pub(crate) fn stream_responses_tracked<'a>(
         } else {
             false
         };
+
+        if response.status != Status::Incomplete {
+            let validation = match unfinished_call_index {
+                Some(index) if !content_filtered => Err(SamplingError::serialization_message(format!(
+                    "Responses API output_item.done contains an unfinished function_call at output index {index}"
+                ))),
+                _ => validate_completed_response(&response),
+            };
+            if let Err(error) = validation {
+                yield SamplingEvent::Failed {
+                    request_id: request_id.clone(),
+                    error: SamplingErrorInfo::from(&error),
+                };
+                return;
+            }
+        }
 
         // Billing fields (`prompt_tokens`, `completion_tokens`,
         // `cached_prompt_tokens`, `reasoning_tokens`) are the cumulative

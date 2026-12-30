@@ -155,6 +155,7 @@ export async function preparePromptWithPersonalKnowledge(
   promptText: string,
   displayText: string,
   promptId?: string,
+  withdrawn?: () => boolean,
 ): Promise<PreparedKnowledgePrompt> {
   const store = useKnowledgeStore.getState();
   const selectedSources = store.bindSessionSources(sessionId);
@@ -177,8 +178,11 @@ export async function preparePromptWithPersonalKnowledge(
   }
 
   store.setRetrieval(sessionId, { state: "searching" }, promptId);
+  const skipped = { promptText, resultCount: 0, sourceCount: sources.length };
   try {
-    if (!await personalKnowledgeAllowed()) {
+    const allowed = await personalKnowledgeAllowed();
+    if (withdrawn?.()) return skipped;
+    if (!allowed) {
       store.setRetrieval(sessionId, {
         state: "blocked",
         message: "当前组织策略或连接状态不允许读取个人知识库",
@@ -186,6 +190,7 @@ export async function preparePromptWithPersonalKnowledge(
       return { promptText, resultCount: 0, sourceCount: sources.length };
     }
     const { entries, failures, native } = await withTimeout(retrieve(query), SEARCH_TIMEOUT_MS);
+    if (withdrawn?.()) return skipped;
     const keywordOnly = native?.retrievalMode === "keyword" || native?.retrievalMode === "keyword-reranked";
     const notice = native?.degradedReason;
     const searchDetails = { ...(keywordOnly ? { keywordOnly: true } : {}), ...(notice ? { notice } : {}) };
@@ -226,6 +231,7 @@ export async function preparePromptWithPersonalKnowledge(
       sourceCount: usedSources.size,
     };
   } catch (error) {
+    if (withdrawn?.()) return skipped;
     store.setRetrieval(sessionId, {
       state: "error",
       message: String(error).replace(/^Error:\s*/, ""),

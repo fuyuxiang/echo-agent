@@ -669,3 +669,200 @@ async fn unknown_prompt_completion_emits_no_turn_completed() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn desktop_success_waits_for_terminal_receipt_and_never_reappends_an_unknown_outcome() {
+    use crate::session::storage::{AppendUpdateError, committed_barrier_error};
+    use std::io::{Error, ErrorKind};
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for case in ["success", "rejected", "lost", "sync", "summary", "unreadable", "stationary"] {
+                let (gateway, mut gateway_rx) = mpsc::unbounded_channel();
+                let (tx, mut writes) = mpsc::unbounded_channel();
+                let (mut actor, _events) = create_test_actor_ex(0, 256_000, 85, gateway, tx).await;
+                actor.client_identifier = Some("echo-agent-desktop".into());
+                let (input, mut reply) = pending_input("p1");
+                actor.state.lock().await.pending_inputs.push_back(input);
+                let mut completed = crate::session::commands::ok_end_turn(0, None).unwrap();
+                completed.usage = Some(crate::extensions::notification::PromptUsage {
+                    num_turns: 7,
+                    ..Default::default()
+                });
+                if case == "stationary" {
+                    completed.completion_kind = PromptCompletionKind::StationarityEnded;
+                }
+                let completion = actor.handle_completion("p1".into(), Ok(completed), async {});
+                let mut attempted_id = serde_json::Value::Null;
+                let writer = async {
+                    loop {
+                        match writes.recv().await.unwrap() {
+                            PersistenceMsg::FlushAndAck { respond_to } => {
+                                respond_to.send(Ok(())).unwrap()
+                            }
+                            PersistenceMsg::AppendUpdateDurablyAndAck { update, respond_to } => {
+                                let crate::session::storage::SessionUpdate::EchoAgent(ref terminal) = update else {
+                                    panic!("expected durable terminal")
+                                };
+                                let meta = terminal.meta.as_ref().unwrap();
+                                attempted_id = meta["eventId"].clone();
+                                assert!(attempted_id.is_string());
+                                assert_eq!(meta.get("cancellationCategory").and_then(|c| c.as_str()),
+                                    (case == "stationary").then_some("action_stationarity"));
+                                assert_eq!(
+                                    turn_completed_fields(&[PersistenceMsg::Update(update)]),
+                                    Some(("p1".into(), "end_turn".into(), None))
+                                );
+                                assert!(matches!(
+                                    reply.try_recv(),
+                                    Err(oneshot::error::TryRecvError::Empty)
+                                ));
+                                let error = Error::from(ErrorKind::PermissionDenied);
+                                let status = match case {
+                                    "lost" => break,
+                                    "rejected" => Err(AppendUpdateError::NotCommitted(error)),
+                                    "sync" => Err(AppendUpdateError::Committed(
+                                        committed_barrier_error(error),
+                                    )),
+                                    "summary" | "unreadable" => Err(AppendUpdateError::Committed(error)),
+                                    _ => Ok(()),
+                                };
+                                respond_to.send(status).unwrap();
+                                if matches!(case, "summary" | "unreadable") {
+                                    let Some(PersistenceMsg::FlushAndSyncAndAck { respond_to }) = writes.recv().await else {
+                                        panic!("summary failure must verify session readability")
+                                    };
+                                    respond_to.send(if case == "summary" {
+                                        Ok(())
+                                    } else {
+                                        Err(Error::other("private synthetic path"))
+                                    }).unwrap();
+                                }
+                                break;
+                            }
+                            other => assert!(!is_turn_completed(&other)),
+                        }
+                    }
+                };
+                let (claimed, ()) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                        tokio::join!(completion, writer)
+                    })
+                    .await
+                    .unwrap();
+                let ok = matches!(case, "success" | "summary" | "stationary");
+                let result = claimed.unwrap();
+                assert_eq!(result.is_ok(), ok, "{case}");
+                if let Err(error) = &result {
+                    assert!(!format!("{error:?}").contains("private synthetic path"));
+                    assert_eq!(crate::sampling::error::prompt_usage_from_error(error).unwrap().num_turns, 7);
+                }
+                assert_eq!(reply.await.unwrap().is_ok(), ok, "{case}");
+                assert_eq!(
+                    SessionActor::post_turn_goal_degradation_plan(&result).0,
+                    ok,
+                    "{case}"
+                );
+                let mut signals = Vec::new();
+                while let Ok(msg) = gateway_rx.try_recv() {
+                    if let echo_agent_acp::AcpClientMessage::ExtNotification(args) = msg
+                        && args.request.method.as_ref() == "echo.agent/session_notification"
+                    {
+                        let value: serde_json::Value = serde_json::from_str(args.request.params.get()).unwrap();
+                        if value["update"]["sessionUpdate"] == "turn_completed" {
+                            signals.push(value);
+                        }
+                    }
+                }
+                assert_eq!(signals.len(), 1, "{case}");
+                let terminal = &signals[0];
+                assert_eq!(terminal["update"]["prompt_id"], "p1");
+                assert_eq!(terminal["update"]["usage"]["numTurns"], 7);
+                assert_eq!(terminal["update"]["stop_reason"], if ok { "end_turn" } else { "error" });
+                if ok {
+                    assert_eq!(terminal["_meta"]["eventId"], attempted_id);
+                } else if case != "rejected" {
+                    assert!(terminal["_meta"].get("eventId").is_none());
+                }
+                let remaining = drain_persistence(&mut writes);
+                assert!(
+                    !remaining
+                        .iter()
+                        .any(|m| matches!(m, PersistenceMsg::AppendUpdateDurablyAndAck { .. }))
+                );
+                let error_terminal = turn_completed_fields(&remaining);
+                if case == "rejected" {
+                    assert_eq!(error_terminal.unwrap().1, "error");
+                } else {
+                    assert_eq!(
+                        error_terminal, None,
+                        "{case} must not append a second terminal"
+                    );
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exhausted_goal_budget_can_finish_inside_the_session_loop() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway, _gateway_rx) = mpsc::unbounded_channel();
+            let (tx, mut writes) = mpsc::unbounded_channel();
+            let (actor, _events) = create_test_actor_ex(0, 256_000, 85, gateway, tx).await;
+            actor.goal_tracker.lock().create_goal(
+                "budget".into(),
+                "objective".into(),
+                Some(10),
+                0,
+                "2026-01-01T00:00:00Z".into(),
+                None,
+            );
+            let exhausted = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                actor.enforce_goal_token_budget(10, super::goal::GoalNoticeOrigin::SessionLoop),
+            )
+            .await
+            .expect("the replay consumer cannot wait for itself");
+            assert!(exhausted);
+            assert_eq!(
+                drain_persistence(&mut writes)
+                    .iter()
+                    .filter(|msg| is_agent_message_delta(msg))
+                    .count(),
+                1
+            );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn infra_pause_does_not_wait_for_its_own_session_loop() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway, _gateway_rx) = mpsc::unbounded_channel();
+            let (tx, mut writes) = mpsc::unbounded_channel();
+            let (actor, _events) = create_test_actor_ex(0, 256_000, 85, gateway, tx).await;
+            actor.goal_tracker.lock().create_goal(
+                "goal".into(),
+                "objective".into(),
+                None,
+                0,
+                "2026-01-01T00:00:00Z".into(),
+                None,
+            );
+            let paused = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                actor.apply_infra_pause_after_turn_err("unconfirmed delivery".into()),
+            )
+            .await
+            .unwrap();
+            assert!(paused);
+            assert!(
+                drain_persistence(&mut writes)
+                    .iter()
+                    .any(is_agent_message_delta)
+            );
+        })
+        .await;
+}

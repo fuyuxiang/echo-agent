@@ -101,6 +101,7 @@ pub(crate) struct TurnEndReport {
     prompt_id: String,
     event: event::HookEventName,
     payload: event::HookPayload,
+    desktop_epoch: Option<TurnEpoch>,
 }
 
 pub(super) fn cancel_reason_for_options(
@@ -142,11 +143,11 @@ pub(super) fn cancel_reason_for_completion(
         }),
         PromptCompletionKind::MaxTurnsReached { .. } => Some(StopCancelledReason::MaxTurns),
         PromptCompletionKind::StationarityEnded => Some(StopCancelledReason::NoProgress),
-        // `Completed` fires `Stop`; the other two never ran a turn.
+        // `Completed` fires `Stop`; queue dispositions never ran a turn.
         PromptCompletionKind::Completed
         | PromptCompletionKind::Rewound
         | PromptCompletionKind::RemovedFromQueue
-        | PromptCompletionKind::AbsorbedFromQueue => None,
+        | PromptCompletionKind::AbsorbedFromQueue { .. } => None,
     }
 }
 
@@ -315,7 +316,14 @@ impl SessionActor {
             prompt_id: prompt_id.to_string(),
             event,
             payload: end.into_payload(self.subagent_type_label()),
+            desktop_epoch: (self.client_identifier.as_deref() == Some("echo-agent-desktop"))
+                .then_some(epoch),
         };
+        // A desktop prompt's execution scope may end before the worker
+        // gets a turn. Observe the claimed event now, under its own mode.
+        let observation = (report.desktop_epoch.is_some()
+            && self.client_hooks.borrow().contains_key(&event.canonical()))
+        .then(|| report.payload.clone());
         if !self.send_queue_item(QueueItem::Report(Box::new(report))) {
             tracing::warn!(
                 prompt_id,
@@ -323,6 +331,9 @@ impl SessionActor {
             );
             // The claim is released on drop, so a later reporter on this turn can still report.
             return ReportOutcome::QueueClosed;
+        }
+        if let Some(payload) = observation {
+            self.fire_hook(event, Some(prompt_id.to_string()), payload);
         }
         match claim.commit() {
             CommitOutcome::Reported => ReportOutcome::Queued,
@@ -334,6 +345,21 @@ impl SessionActor {
     }
 
     async fn dispatch_turn_end(&self, report: TurnEndReport) {
+        if let Some(epoch) = report.desktop_epoch {
+            // A queued command must not borrow another turn's authority,
+            // even if the client reuses a prompt id. The client was already
+            // notified at the claim, before the scope could be released.
+            if self.turn_report.epoch() != epoch
+                || self.current_prompt_id.lock().unwrap().as_deref()
+                    != Some(report.prompt_id.as_str())
+            {
+                return;
+            }
+            let envelope =
+                self.make_hook_envelope(report.event, Some(report.prompt_id), report.payload);
+            self.dispatch_file_hook(report.event, &envelope, None).await;
+            return;
+        }
         self.dispatch_hook(report.event, report.payload, Some(&report.prompt_id), None)
             .await;
     }

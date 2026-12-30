@@ -15,6 +15,9 @@ use crate::sampling::{AssistantItem, ContentPart, ConversationItem, ToolCall};
 use crate::session::storage::{SessionUpdate, SessionUpdateEnvelope, jsonl::for_each_live_line};
 use std::collections::{HashMap, HashSet};
 
+/// A provenance bit only. The host's project context is request-local.
+pub(crate) const PROJECT_TASK_KEY: &str = "projectTask";
+
 /// Result of replaying updates.jsonl up to a target prompt index.
 #[derive(Debug)]
 pub struct ReplayResult {
@@ -212,6 +215,7 @@ struct ReplayState {
     current_user_text: String,
 
     current_user_prompt_index: Option<usize>,
+    current_user_is_project_task: bool,
 
     /// True once any user chunk with `_meta.promptIndex` has been seen.
     /// Unnumbered user runs after that are mid-turn phantoms (not turns).
@@ -270,6 +274,7 @@ impl ReplayState {
             in_user_message: false,
             current_user_text: String::new(),
             current_user_prompt_index: None,
+            current_user_is_project_task: false,
             seen_prompt_index_marker: false,
             current_agent_text: String::new(),
             has_pending_agent: false,
@@ -432,6 +437,7 @@ impl ReplayState {
             self.in_user_message = false;
             self.current_user_text.clear();
             self.current_user_prompt_index = None;
+            self.current_user_is_project_task = false;
             self.current_agent_text.clear();
             self.has_pending_agent = false;
             if let Some(context) = &mut self.context {
@@ -466,6 +472,7 @@ impl ReplayState {
         // timeline being discarded, so we drop them rather than flushing.
         self.current_user_text.clear();
         self.current_user_prompt_index = None;
+        self.current_user_is_project_task = false;
         self.current_agent_text.clear();
         self.has_pending_agent = false;
         self.in_user_message = false;
@@ -555,6 +562,12 @@ impl ReplayState {
             self.current_user_prompt_index = chunk_prompt_index;
         }
 
+        self.current_user_is_project_task |= chunk
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get(PROJECT_TASK_KEY))
+            .and_then(|value| value.as_bool())
+            == Some(true);
         if let agent_client_protocol::ContentBlock::Text(t) = &chunk.content {
             self.current_user_text.push_str(&t.text);
         }
@@ -639,6 +652,7 @@ impl ReplayState {
     }
 
     fn flush_pending_user(&mut self) {
+        let project_task = std::mem::take(&mut self.current_user_is_project_task);
         let parts = self
             .context
             .as_mut()
@@ -653,6 +667,9 @@ impl ReplayState {
             Some(parts) => ConversationItem::user_with_parts(parts),
             None => ConversationItem::user(text),
         };
+        if project_task && let ConversationItem::User(user) = &mut item {
+            user.knowledge_context = Some("project-task".into());
+        }
         if let Some(pi) = pi {
             item.set_prompt_index(pi);
             self.prompt_counter += 1;

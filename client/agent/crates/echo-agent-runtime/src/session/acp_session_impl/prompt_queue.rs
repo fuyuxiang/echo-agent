@@ -309,14 +309,17 @@ impl SessionActor {
         let front_awaiting_commit_now = Self::front_awaiting_commit(&state);
         let cancel_running_turn =
             send_now && Self::send_now_cancels_running_turn(&state, goal_active);
-        let merge_into_goal = send_now
-            && turn_running
-            && goal_active
-            && Self::extract_bash_command(&item.prompt_blocks).is_none();
-        if merge_into_goal {
+        let merge_owner = running_front_id.as_deref().filter(|_| {
+            send_now
+                && goal_active
+                && self.can_interject(&state, &item)
+                && Self::extract_bash_command(&item.prompt_blocks).is_none()
+        });
+        if let Some(owner_prompt_id) = merge_owner {
             self.enqueue_prompt_as_planner_steering(&item);
             self.enqueue_prompt_as_interjection(
                 item,
+                owner_prompt_id,
                 crate::session::events::InterjectionSource::Direct,
             );
         } else if send_now {
@@ -353,7 +356,7 @@ impl SessionActor {
                     "cancels_turn": cancel_running_turn,
                     "blocked_in_wait": blocked_in_wait,
                     "goal_active": goal_active,
-                    "merged_as_interjection": merge_into_goal,
+                    "merged_as_interjection": merge_owner.is_some(),
                     "front_awaiting_commit": front_awaiting_commit_now,
                 })),
             );
@@ -687,9 +690,79 @@ impl SessionActor {
         self.goal_tracker.lock().steer_planner(steering);
     }
 
+    // These fields are interpreted at turn start. Neither concatenating
+    // text nor interjecting text/images can transfer them to another turn.
+    fn turn_bound_metadata(key: &str) -> bool {
+        use crate::session::helpers::host_prompt_context::{
+            AUTOMATION_CONTEXT_KEY, REPLY_QUOTES_KEY,
+        };
+        matches!(
+            key,
+            REPLY_QUOTES_KEY
+                | "echoDesktopSideChatQuoteIndices"
+                | "echoAgentAttachments"
+                | "echoDesktopAttachmentSnapshots"
+                | "echoDesktopFullCoverage"
+                | "echoAgentKnowledgeContext"
+                | "echoDesktopExpectedGoal"
+                | "desktopContinuationOf"
+                | AUTOMATION_CONTEXT_KEY
+                | "desktopScheduledTurn"
+                | "desktopAutomation"
+        )
+    }
+
+    fn requires_separate_turn(item: &InputItem) -> bool {
+        item.json_schema.is_some()
+            || item.tool_overrides_update.is_some()
+            || item.prompt_blocks.iter().any(|block| match block {
+                acp::ContentBlock::Text(text) => text.meta.as_ref().is_some_and(|meta| {
+                    meta.iter().any(|(key, value)| {
+                        // The desktop stamps an empty list even for plain text.
+                        Self::turn_bound_metadata(key)
+                            && !(key == "echoDesktopAttachmentSnapshots"
+                                && value.as_array().is_some_and(Vec::is_empty))
+                    })
+                }),
+                acp::ContentBlock::Image(_) => false,
+                _ => true,
+            })
+    }
+
+    // Text-only steering cannot install or replace a host context. Keep
+    // the row intact unless both the running input and its admitted scope
+    // already carry exactly that project guidance.
+    fn can_interject(&self, state: &State, item: &InputItem) -> bool {
+        use crate::session::helpers::host_prompt_context::project_body;
+        if Self::requires_separate_turn(item) {
+            return false;
+        }
+        // Steering carries no mode. The selector can already refer to the
+        // next prompt, and a newly promoted front may not yet have set its
+        // immutable turn authority. Check the pinned row and the active mode.
+        let Some(front) = state.pending_inputs.front() else {
+            return false;
+        };
+        if state.running_prompt_id() != Some(front.prompt_id.as_str())
+            || front.prompt_mode != item.prompt_mode
+            // Synthetic turns can resolve a different mode when they start.
+            || (item.prompt_mode.is_read_only() && front.input_origin.is_synthetic())
+            || *self.turn_start_prompt_mode.lock() != item.prompt_mode
+        {
+            return false;
+        }
+        let body = project_body(&item.prompt_blocks);
+        project_body(&front.prompt_blocks) == body
+            && body.is_none_or(|body| {
+                self.project_memory_scope()
+                    .is_some_and(|scope| scope.body().is_some_and(|active| active.as_ref() == body))
+            })
+    }
+
     fn enqueue_prompt_as_interjection(
         &self,
         item: InputItem,
+        owner_prompt_id: &str,
         source: crate::session::events::InterjectionSource,
     ) {
         let InputItem {
@@ -727,7 +800,12 @@ impl SessionActor {
                 image_count,
                 redirect_kind: crate::session::events::RedirectKind::Interjection,
             });
-        Self::respond_unstarted_prompt(respond_to, PromptCompletionKind::AbsorbedFromQueue);
+        Self::respond_unstarted_prompt(
+            respond_to,
+            PromptCompletionKind::AbsorbedFromQueue {
+                owner_prompt_id: owner_prompt_id.to_owned(),
+            },
+        );
         tracing::info!(
             ?source,
             prompt_id = %prompt_id,
@@ -741,8 +819,8 @@ impl SessionActor {
     /// (cancel-and-run-next must not become continue-with-interject); edit
     /// hold (would inject stale pre-edit text); a different `queue_meta.owner`
     /// than the running prompt (leader mode: another client's next-turn row
-    /// stays queued); or a row with `tool_overrides_update` (interjection
-    /// discards the override payload that a normal turn drain would apply).
+    /// stays queued); or input that needs its own turn for metadata,
+    /// output schema, tool overrides, prompt mode or project context.
     /// No-op when idle or the held queue is empty.
     pub(super) async fn promote_queued_as_interjections(&self) {
         let mut state = self.state.lock().await;
@@ -777,7 +855,7 @@ impl SessionActor {
                 || item.send_now
                 || state.edit_holds.contains_key(&item.prompt_id)
                 || item_owner != running_owner.as_deref()
-                || item.tool_overrides_update.is_some()
+                || !self.can_interject(&state, item)
             {
                 break;
             }
@@ -796,6 +874,7 @@ impl SessionActor {
             }
             self.enqueue_prompt_as_interjection(
                 item,
+                running_id,
                 crate::session::events::InterjectionSource::Queue,
             );
         }
@@ -914,13 +993,16 @@ impl SessionActor {
             if let Some(new_text) = new_text.filter(|t| !t.trim().is_empty()) {
                 Self::apply_queued_prompt_edit(&mut item, new_text.to_string(), owner);
             }
-            let merge_into_goal = turn_running
-                && goal_active
-                && Self::extract_bash_command(&item.prompt_blocks).is_none();
-            if merge_into_goal {
+            let merge_owner = running_front_id.as_deref().filter(|_| {
+                goal_active
+                    && self.can_interject(&state, &item)
+                    && Self::extract_bash_command(&item.prompt_blocks).is_none()
+            });
+            if let Some(owner_prompt_id) = merge_owner {
                 self.enqueue_prompt_as_planner_steering(&item);
                 self.enqueue_prompt_as_interjection(
                     item,
+                    owner_prompt_id,
                     crate::session::events::InterjectionSource::Queue,
                 );
                 tracing::info!(
@@ -942,7 +1024,7 @@ impl SessionActor {
                     "from_queue_row": true,
                     "cancels_turn": cancel_running_turn,
                     "goal_active": goal_active,
-                    "merged_as_interjection": merge_into_goal,
+                    "merged_as_interjection": merge_owner.is_some(),
                     "front_awaiting_commit": front_awaiting_commit_now,
                 })),
             );
@@ -1059,9 +1141,8 @@ impl SessionActor {
     /// Semantics — last write wins via the actor's serialized mailbox.
     /// Concretely, for an entry whose `queue_meta.id == id`:
     /// 1. Rebuild the underlying `prompt_blocks` as a single
-    ///    [`acp::TextContent`] block carrying `new_text` (any non-text blocks
-    ///    such as pasted images on the original prompt are not preserved — the
-    ///    user has explicitly typed replacement text).
+    ///    [`acp::TextContent`] block carrying `new_text`, retaining the
+    ///    original images, references and turn-specific metadata.
     /// 2. Update `queue_meta.text`, bump `queue_meta.version`, and record
     ///    `last_editor` (the original `owner` attribution is preserved).
     /// 3. Re-broadcast `echo.agent/queue/changed` so every subscriber renders the
@@ -1186,7 +1267,16 @@ impl SessionActor {
         if pending.len() < 2 {
             return Vec::new();
         }
-        let gates: Vec<CombineGate<'_>> = pending.iter().map(Self::combine_gate).collect();
+        use crate::session::helpers::host_prompt_context::project_body;
+        let scope = project_body(&pending[0].prompt_blocks);
+        let gates: Vec<CombineGate<'_>> = pending
+            .iter()
+            .take_while(|row| {
+                row.prompt_mode == pending[0].prompt_mode
+                    && project_body(&row.prompt_blocks) == scope
+            })
+            .map(Self::combine_gate)
+            .collect();
         let n = combine_prefix_len(gates, skip_ids);
         if n < 2 {
             return Vec::new();
@@ -1202,7 +1292,9 @@ impl SessionActor {
             absorbed.push(next.prompt_id);
             Self::respond_unstarted_prompt(
                 next.respond_to,
-                PromptCompletionKind::AbsorbedFromQueue,
+                PromptCompletionKind::AbsorbedFromQueue {
+                    owner_prompt_id: pending[0].prompt_id.clone(),
+                },
             );
             let extra = Self::joined_text_blocks(&next.prompt_blocks);
             if let Some(front) = pending.front_mut() {
@@ -1220,7 +1312,6 @@ impl SessionActor {
         let mut has_text = false;
         let mut has_images = false;
         let mut is_expanded_skill = false;
-        let mut non_text_non_image = false;
         for block in &item.prompt_blocks {
             match block {
                 acp::ContentBlock::Text(t) => {
@@ -1232,11 +1323,10 @@ impl SessionActor {
                     }
                 }
                 acp::ContentBlock::Image(_) => has_images = true,
-                _ => non_text_non_image = true,
+                _ => {} // rejected by requires_separate_turn
             }
         }
-        // Follower eligibility also requires single plain text; encode via
-        // is_expanded_skill / has_images / non_text_non_image.
+        // Follower eligibility also requires plain text without images.
         let text = item
             .queue_meta
             .as_ref()
@@ -1244,11 +1334,7 @@ impl SessionActor {
             .unwrap_or("");
         echo_agent_prompt_queue::CombineGate {
             id: item.prompt_id.as_str(),
-            // A row with its own override can't merge into another turn (that would drop its bound).
-            is_plain_prompt: is_plain_prompt
-                && has_text
-                && !non_text_non_image
-                && item.tool_overrides_update.is_none(),
+            is_plain_prompt: is_plain_prompt && has_text && !Self::requires_separate_turn(item),
             is_synthetic: item.input_origin.is_synthetic(),
             is_expanded_skill,
             is_bash,
@@ -1357,7 +1443,7 @@ impl SessionActor {
         // A bash row executes `extract_bash_command`'s meta value, not the
         // block text — rebuild the meta with the edited text or the edit
         // demotes the row to a plain model prompt.
-        let meta = Self::extract_bash_command(&item.prompt_blocks)
+        let mut meta = Self::extract_bash_command(&item.prompt_blocks)
             .is_some()
             .then(|| {
                 let value = serde_json::to_value(
@@ -1369,15 +1455,35 @@ impl SessionActor {
                     .cloned()
                     .expect("PromptBlockMeta serializes to object")
             });
-        let mut blocks = vec![acp::ContentBlock::Text(
-            acp::TextContent::new(new_text.clone()).meta(meta),
-        )];
-        blocks.extend(
-            std::mem::take(&mut item.prompt_blocks)
-                .into_iter()
-                .filter(|b| matches!(b, acp::ContentBlock::Image(_))),
+        // Editing the text must not silently remove the project boundary.
+        use crate::session::helpers::host_prompt_context::{PROJECT_CONTEXT_KEY, project_body};
+        if let Some(body) = project_body(&item.prompt_blocks) {
+            meta.get_or_insert_with(Default::default)
+                .insert(PROJECT_CONTEXT_KEY.into(), serde_json::json!(body));
+        }
+        // A text-only edit cannot replace references or task settings. Move
+        // them without copying large quotes. Never replay stale command text.
+        item.prompt_blocks.retain_mut(|block| match block {
+            acp::ContentBlock::Text(text) => {
+                for (key, value) in text.meta.take().unwrap_or_default() {
+                    if key == "echoAgentUserInput" {
+                        meta.get_or_insert_with(Default::default)
+                            .insert(key, new_text.clone().into());
+                    } else if key == "echoDesktopTask" || Self::turn_bound_metadata(&key) {
+                        meta.get_or_insert_with(Default::default)
+                            .entry(key)
+                            .or_insert(value);
+                    }
+                }
+                false
+            }
+            acp::ContentBlock::Image(_) => true,
+            _ => false,
+        });
+        item.prompt_blocks.insert(
+            0,
+            acp::ContentBlock::Text(acp::TextContent::new(new_text.clone()).meta(meta)),
         );
-        item.prompt_blocks = blocks;
         if let Some(meta) = item.queue_meta.as_mut() {
             meta.text = new_text;
             meta.combined_texts = None;

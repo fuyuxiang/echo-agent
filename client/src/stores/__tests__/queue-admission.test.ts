@@ -66,6 +66,22 @@ it("a legacy user echo acknowledges the newly activated send-now identity", () =
   expect(useSessionStore.getState().sendNowPending).toBe(false);
 });
 
+it.each([false, true])("同文替换先收到模型输出，晚到的回显不会认领已撤回消息，暂停=%s", paused => {
+  prepare("s1", "A");
+  const chat = useSessionStore.getState();
+  chat.requestSendNow("B", "s1");
+  chat.retireSuperseded("s1", "A", "B");
+  chat.applyUpdate({ __sessionId: "s1", sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "B 的回复" }, _meta: { promptId: "B" } });
+  if (paused) chat.requestControl("s1", "pause", "B");
+  chat.applyUpdate({ __sessionId: "s1", sessionUpdate: "user_message_chunk",
+    content: { type: "text", text: "1123" }, _meta: { promptId: "B", promptIndex: 0 } });
+  const users = useSessionStore.getState().messages.filter(message => message.role === "user");
+  expect(users[0]).toMatchObject({ promptId: "A", attachments: ["/work/附件.docx"] });
+  expect(users[0].promptIndex).toBeUndefined();
+  if (!paused) expect(users[1]).toMatchObject({ promptId: "B", promptIndex: 0, attachments: [] });
+});
+
 it.each([false, true])("旧轮回显不消费立即发送的等待状态，已知索引=%s", knownIndex => {
   prepare("s1", "old");
   const queue = useMessageQueueStore.getState();

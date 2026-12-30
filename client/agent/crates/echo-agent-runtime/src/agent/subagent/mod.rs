@@ -112,7 +112,8 @@ impl AutoCompactThresholdTiers {
 /// about the full agent struct). Built by `MvpAgent::build_subagent_spawn_context()`.
 pub(crate) struct SubagentSpawnContext {
     pub parent_turn_authority: Option<crate::session::InheritedTurnAuthority>,
-    pub parent_host_project_context: Option<Arc<str>>,
+    pub parent_host_project_context:
+        Option<crate::session::helpers::host_prompt_context::HostProjectContext>,
     pub suppress_workspace_workflows: bool,
     /// Parent's LSP runtime — inherited via ToolContext, same as fs/terminal.
     pub lsp: Option<std::sync::Arc<dyn echo_agent_tools::implementations::lsp::LspBackend>>,

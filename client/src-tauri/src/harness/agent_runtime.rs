@@ -1064,6 +1064,7 @@ pub(crate) struct AutomationPromptOptions {
     pub(crate) lookup: Option<String>,
     pub(crate) checkpoint: bool,
     pub(crate) recovering: bool,
+    pub(crate) local_project: bool,
     pub(crate) project_report: bool,
 }
 
@@ -1098,6 +1099,17 @@ pub(crate) async fn prompt_for_automation(
     if let Some(acp::ContentBlock::Text(block)) = blocks.first_mut() {
         let meta = block.meta.get_or_insert_with(Default::default);
         meta.insert("desktopScheduledTurn".into(), serde_json::Value::Bool(true));
+        if options.local_project && !options.project_report && !options.document_report {
+            use echo_agent_runtime::session::helpers::host_prompt_context::{
+                LOCAL_PROJECT, PROJECT_CONTEXT_KEY,
+            };
+            // Keep the existing automation evidence in the prompt. The host
+            // marker supplies only the project memory and writer boundary.
+            meta.insert(
+                PROJECT_CONTEXT_KEY.into(),
+                serde_json::json!(format!("{LOCAL_PROJECT}</echo_local_project>")),
+            );
+        }
         if let Some(scope) = options.lookup {
             meta.insert(
                 "desktopAutomation".into(),

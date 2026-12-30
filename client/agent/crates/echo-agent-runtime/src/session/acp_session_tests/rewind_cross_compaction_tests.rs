@@ -105,6 +105,95 @@ async fn rewind_pre_compaction_with_cancelled_turns_truncates_context_gb2961() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn missing_checkpoint_marker_fork_and_restored_rewind_exclude_later_work() {
+    use crate::session::helpers::replay::find_latest_compaction_checkpoint;
+    use crate::session::storage::{CopySessionOptions, JsonlStorageAdapter, StorageAdapter};
+    use echo_agent_chat_state::compaction_utils::format_compact_summary_content;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway, _gateway_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (persistence, _persistence_rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut actor = create_test_actor(0, 200_000, 80, gateway, persistence).await;
+            let id = uuid::Uuid::new_v4();
+            actor.session_info.id = acp::SessionId::new(format!("no-marker-{id}"));
+            let source = &actor.session_info;
+            let mut target = source.clone();
+            target.id = acp::SessionId::new(format!("no-marker-fork-{id}"));
+            let adapter =
+                JsonlStorageAdapter::with_root(crate::util::echo_agent_home::echo_agent_home());
+            adapter
+                .init_session(source, crate::session::persistence::default_model_id())
+                .await
+                .unwrap();
+            for update in [user_chunk("P0", 0), agent_chunk("R0"), user_chunk("P1", 1)] {
+                adapter.append_update(source, &update).await.unwrap();
+            }
+            // A failed checkpoint write leaves a compacted chat cache but
+            // no marker or prompt indices in it. Both cuts must use updates.
+            for item in [
+                ConversationItem::system("SYS"),
+                ConversationItem::user_meta("prefix"),
+                ConversationItem::user("<user_query>\nP1\n</user_query>"),
+                ConversationItem::user_meta(format_compact_summary_content("late decision")),
+            ] {
+                adapter.append_chat_message(source, &item).await.unwrap();
+            }
+            adapter
+                .copy_session_data(
+                    source,
+                    &target,
+                    CopySessionOptions {
+                        fresh_title: true,
+                        target_prompt_index: Some(0),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let fork = adapter.load_session(&target).await.unwrap().chat_history;
+
+            let dir = crate::session::persistence::session_dir(source);
+            let mut snapshot = actor.chat_state_handle.snapshot().await.unwrap();
+            snapshot.conversation = adapter.load_session(source).await.unwrap().chat_history;
+            assert!(
+                snapshot
+                    .conversation
+                    .last()
+                    .unwrap()
+                    .text_content()
+                    .contains("late decision")
+            );
+            snapshot.prompt_index = 2;
+            snapshot.prompt_texts = vec!["P0".into(), "P1".into()];
+            snapshot.last_compaction_prompt_index =
+                find_latest_compaction_checkpoint(&dir.join("updates.jsonl"))
+                    .unwrap()
+                    .map(|c| c.prompt_index_at_compaction);
+            assert_eq!(snapshot.last_compaction_prompt_index, None);
+            actor.chat_state_handle.restore_snapshot(snapshot);
+            let result = actor
+                .handle_rewind(RewindRequest {
+                    target_prompt_index: 1,
+                    force: true,
+                    file_guard: None,
+                    mode: RewindMode::ConversationOnly,
+                })
+                .await
+                .unwrap();
+            let rewound = actor.chat_state_handle.get_conversation().await;
+            std::fs::remove_dir_all(dir).unwrap();
+            std::fs::remove_dir_all(crate::session::persistence::session_dir(&target)).unwrap();
+            assert!(result.success, "{result:?}");
+            for history in [fork, rewound] {
+                let texts: Vec<_> = history.iter().map(ConversationItem::text_content).collect();
+                assert_eq!(texts, ["SYS", "prefix", "P0", "R0"]);
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn history_edit_checks_the_prompt_identity_before_discarding_the_old_suffix() {
     tokio::task::LocalSet::new()
         .run_until(async {

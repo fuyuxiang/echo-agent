@@ -15,7 +15,7 @@ import { touchDraft } from "@/lib/draft-lifecycle";
 import type { SaveProjectArtifact } from "./components/DeliveryCards";
 import { localProjectMemory, teamProjectMemory, type ProjectMemorySelection } from "@/lib/project-memory";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
-import { documentEditPrompt, forgetDocumentSessions, refreshDocumentEdit, type DocumentEditContext } from "@/lib/document-workspace";
+import { documentEditFromPrompt, documentEditPrompt, forgetDocumentSessions, refreshDocumentEdit, type DocumentEditContext } from "@/lib/document-workspace";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import type { AutomationNavigation } from "@/lib/automation-notifications";
 import { SessionNavigation } from "./components/SessionHeader";
@@ -58,7 +58,7 @@ import {
   resolveConfiguredModelId,
   resolveSessionModelId,
 } from "./lib/model-selection";
-import { sessionControlReceiptState, useSessionStore } from "./stores/session-store";
+import { sessionControlReceiptState, useSessionStore, type SessionTranscript } from "./stores/session-store";
 import { useSessionsStore } from "./stores/sessions-store";
 import { useContinuationStore } from "./stores/continuation-store";
 import { latestContinuationTarget } from "./lib/session-continuation";
@@ -84,6 +84,7 @@ import {
   agentPrepareTaskWorkspace,
   agentPrepareSend,
   agentSendNow,
+  supersedePromptSubmission,
   agentCancel,
   agentLoadSession,
   agentRecoverSession,
@@ -121,7 +122,7 @@ import {
   type InitResult,
 } from "./lib/agent-client";
 import { isTauriAvailable } from "./lib/tauri-kb-reader";
-import type { AgentEntry, SessionSummary, ContinuationTarget, ConversationNavigationRequest } from "./lib/types";
+import type { AgentEntry, PromptComplete, SessionSummary, ContinuationTarget, ConversationNavigationRequest } from "./lib/types";
 import { flushProjectPersistence, hydrateProjectsFromBackend, projectOwnsSession, useProjectsStore, type ProjectMeta, type ProjectTab } from "./stores/projects-store";
 import type { ProjectViewSelection } from "./lib/project-view";
 import {
@@ -197,6 +198,7 @@ import {
 } from "./lib/subagent-navigation";
 import {
   isAgentOwnedActiveStatus,
+  isFailedTurn,
   isWaitingForUser,
   terminalSessionStatus,
 } from "./lib/turn-status";
@@ -288,6 +290,14 @@ function extractMarkdownBody(raw: string): string {
 function findSessionSummary(sessionId: string): SessionSummary | undefined {
   return useSessionsStore.getState().independent
     .find((entry) => entry.sessionId === sessionId);
+}
+
+function statusPromptId(transcript?: SessionTranscript) {
+  return transcript?.pendingSendNowPromptId
+    ?? transcript?.messages.find(message => message.id === transcript.streamingMessageId)?.promptId
+    ?? transcript?.control?.promptId
+    ?? transcript?.lastSettledPromptId
+    ?? transcript?.messages.slice().reverse().find(message => message.role === "assistant")?.promptId;
 }
 
 function requireSelectedGroup(result: GroupSelectionResult) {
@@ -904,6 +914,132 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const restoreSelection = rendererRestoreSelection.current ??= selectionGenerationRef.current;
       let runtimeInitialized = false;
       try {
+        // Both a normal terminal and a late absorption receipt can release
+        // the owner's session effects. Neither should replay the terminal event.
+        const finishSession = (p: PromptComplete, requestedAction?: SessionControlAction) => {
+          const summary = findSessionSummary(p.sessionId);
+          const terminalStatus = p.recoverySummary ? "stopped" : terminalSessionStatus(p, requestedAction);
+          const queuePolicy = queueTerminalPolicy(p.stopReason, p.cancellationCategory);
+          if (!queuePolicy.autoAdvance || requestedAction || p.recoverySummary) {
+            useMessageQueueStore.getState().pauseQueued(p.sessionId);
+          }
+          if (summary) {
+            sessionsStore.getState().upsert({
+              sessionId: p.sessionId,
+              status: terminalStatus,
+            });
+            const transcript = sessionStore.getState().transcripts[p.sessionId];
+            if (transcript) {
+              indexTaskArtifacts(p.sessionId, summary.title, summary.cwd, transcript.messages);
+            }
+          }
+
+          // Unknown side-channel sessions and failed turns must never start a
+          // queued follow-up automatically.
+          // A user cancellation/pause and every non-success terminal reason
+          // intentionally stop queue progression. In particular, cancelled
+          // must never make a paused conversation start the next prompt.
+          if (
+            !summary
+            || requestedAction
+            || p.recoverySummary
+            || !queuePolicy.autoAdvance
+            || pendingSessionInteractionStatus(p.sessionId)
+          ) return;
+          // Internal/external notifications are dispatched by the Rust bridge
+          // for every session (including background automation sessions).
+          // 消息队列自动续发(对齐 EchoAgent message-queue):该会话若有 active
+          // 队列项,取下一条继续发送,实现「回完一条自动发下一条」。
+          const queue = useMessageQueueStore.getState();
+          const q = queue.getQueue(p.sessionId);
+          if (hasActiveItems(q)) {
+            if (queue.pauseAutomaticAdvanceForEdit(p.sessionId)) return;
+            if (preparingProjectTurns.current.has(p.sessionId)) {
+              // The replacement may be rejected once it observes the completed
+              // turn. Keep later messages behind it for an explicit resume.
+              useMessageQueueStore.getState().pauseQueued(p.sessionId, "原回复已结束，后续消息已暂停，请按顺序恢复发送");
+              return;
+            }
+            const session = findSessionSummary(p.sessionId);
+            const queuedModelId = resolveSessionModelId(
+              modelsRef.current,
+              session?.assistantConversation ? defaultModelIdRef.current : session?.currentModelId,
+            );
+            if (!authReadyRef.current || !queuedModelId) {
+              if (sessionStore.getState().sessionId === p.sessionId) {
+                sessionStore.getState().setError(
+                  session?.assistantConversation
+                    ? "已暂停自动续发。请在模型设置中检查 Echo 的默认模型。"
+                    : "⚠️ 已暂停自动续发：当前会话的模型未配置，请重新选择模型。",
+                );
+              }
+              sessionsStore.getState().upsert({ sessionId: p.sessionId, status: "failed" });
+              return;
+            }
+            const queuedPromptId = createAgentPromptId();
+            const next = queue.claimNext(p.sessionId, queuedPromptId);
+            if (!next) return;
+
+            preparingProjectTurns.current.add(p.sessionId);
+            void (async () => {
+              const retry = () => useMessageQueueStore.getState().settleSending(
+                p.sessionId, "retry", queuedPromptId,
+              );
+              try {
+                if (usePermissionModeStore.getState().pending[p.sessionId]) await syncPendingTaskPermission(p.sessionId);
+                const queuedBody = queuedUserPrompt(next.text, next.replyQuotes, next.documentEdit);
+                const body = queuedBody instanceof Promise ? await queuedBody : queuedBody;
+                const candidate = prepareExistingProjectTurn(p.sessionId, body);
+                const prepared = candidate instanceof Promise ? await candidate : candidate;
+                const latest = sessionStore.getState().transcripts[p.sessionId];
+                if (signal.aborted || sessionsStore.getState().deletedSessionIds.includes(p.sessionId)
+                  || usePermissionModeStore.getState().pending[p.sessionId]
+                  || latest?.streamingMessageId || latest?.pendingSendNowPromptId
+                  || latest?.control || pendingSessionInteractionStatus(p.sessionId)) {
+                  retry();
+                  return;
+                }
+                beginAgentTurn({
+                  sessionId: p.sessionId,
+                  promptText: prepared.promptText,
+                  displayText: next.text,
+                  attachments: next.attachments,
+                  ...(next.replyQuotes?.length ? { options: { replyQuotes: next.replyQuotes } } : {}),
+                  promptId: queuedPromptId,
+                  allowBackgroundSession: true,
+                  onRejected: () => {
+                    prepared.setPending(true);
+                    retry();
+                  },
+                });
+                prepared.setPending(false);
+              } catch (error) {
+                retry();
+                if (signal.aborted) return;
+                useMessageQueueStore.getState().pauseQueued(p.sessionId);
+                if (sessionStore.getState().sessionId === p.sessionId) {
+                  sessionStore.getState().setError(friendlyError(error));
+                }
+                if (findSessionSummary(p.sessionId)) {
+                  sessionsStore.getState().upsert({ sessionId: p.sessionId, status: "failed" });
+                }
+              } finally {
+                preparingProjectTurns.current.delete(p.sessionId);
+              }
+            })();
+          }
+        };
+
+        // An absorption receipt can arrive before the previous goal's
+        // completion. Recheck it on either terminal channel, once per B.
+        const releaseAbsorption = (sessionId: string, t?: SessionTranscript) => {
+          const owner = t?.sendNowOwner;
+          if (!t?.pendingSendNowPromptId || !owner?.absorbedBy
+            || !t.completedPromptIds?.includes(owner.promptId)) return;
+          const result = sessionStore.getState().absorbSendNow(sessionId, t.pendingSendNowPromptId, owner.absorbedBy);
+          if (result) finishSession(result);
+        };
+
         const handlers: AgentEventHandlers = {
           onUpdate: (u) => {
             const updateType = (u as { sessionUpdate?: string; type?: string }).sessionUpdate
@@ -911,8 +1047,36 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             const updateSessionId = (u as { __sessionId?: string }).__sessionId;
             if (updateSessionId && sessionsStore.getState().deletedSessionIds.includes(updateSessionId)) return;
             const previous = updateSessionId ? sessionStore.getState().transcripts[updateSessionId] : undefined;
+            if (updateSessionId && "sessionUpdate" in u && u.sessionUpdate === "prompt_absorbed") {
+              if (typeof u.promptId === "string" && typeof u.ownerPromptId === "string" && !u._meta?.isReplay) {
+                const owner = sessionStore.getState().absorbSendNow(updateSessionId, u.promptId, u.ownerPromptId);
+                if (owner) finishSession(owner);
+              }
+              return;
+            }
+            if (updateSessionId && "sessionUpdate" in u && u.sessionUpdate === "prompt_superseded") {
+              if (typeof u.promptId === "string" && typeof u.replacementPromptId === "string" && !u._meta?.isReplay) {
+                const restored = u.restorePrevious === true;
+                const retired = sessionStore.getState().retireSuperseded(
+                  updateSessionId, u.promptId, u.replacementPromptId, restored,
+                );
+                // The terminal for B can arrive on the bridge while A's
+                // placeholder is still visible, deferring the sidebar update.
+                const current = sessionStore.getState().transcripts[updateSessionId];
+                if (restored && retired && current?.handledPromptCompletionIds?.includes(u.replacementPromptId)
+                  && !current.streamingMessageId && !current.pendingSendNowPromptId && !current.control
+                  && findSessionSummary(updateSessionId)?.status === "working") {
+                  useMessageQueueStore.getState().pauseQueued(updateSessionId);
+                  sessionsStore.getState().upsert({ sessionId: updateSessionId, status: "failed" });
+                }
+              }
+              return;
+            }
             const applied = sessionStore.getState().applyUpdate(u);
             const updatedTranscript = updateSessionId ? sessionStore.getState().transcripts[updateSessionId] : undefined;
+            if (applied && updateSessionId && updateType === "turn_completed" && !u._meta?.isReplay) {
+              releaseAbsorption(updateSessionId, updatedTranscript);
+            }
             if (updateSessionId && updatedTranscript?.replacedPromptIds
               && updatedTranscript.replacedPromptIds !== previous?.replacedPromptIds) {
               useSubagentStore.getState().removePrompts(updateSessionId, updatedTranscript.replacedPromptIds);
@@ -1019,7 +1183,6 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 cancellationCategory: p.cancellationCategory,
               },
             );
-            const summary = findSessionSummary(p.sessionId);
             const queuePolicy = queueTerminalPolicy(p.stopReason, p.cancellationCategory);
             // Retain the legacy prompt identity before completion can discard
             // an empty assistant placeholder.
@@ -1033,6 +1196,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             // they have no SessionSummary entry.
             const completedCurrentTurn = sessionStore.getState().markComplete(p);
             const currentTranscript = sessionStore.getState().transcripts[p.sessionId];
+            // Runtime can reject the replacement before the IPC promise or
+            // the old prompt settles. Keep this draft out of automatic sends.
+            if (queuePolicy.failed && p.promptId && before?.pendingSendNowPromptId === p.promptId) {
+              useMessageQueueStore.getState().holdSending(p.sessionId, p.promptId, false, p.agentResult);
+            }
             // A scoped old event may settle its own row. An unscoped event
             // rejected by the transcript must never consume a replacement row.
             if (p.promptId || completedCurrentTurn) {
@@ -1044,116 +1212,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             }
             // An old/duplicate terminal event may enrich its own message, but
             // cannot settle the replacement turn's UI or dispatch more work.
+            releaseAbsorption(p.sessionId, currentTranscript);
             if (!completedCurrentTurn || currentTranscript?.streamingMessageId
               || currentTranscript?.pendingSendNowPromptId) return;
-            if (!queuePolicy.autoAdvance || requestedAction || p.recoverySummary) {
-              useMessageQueueStore.getState().pauseQueued(p.sessionId);
-            }
-            if (summary) {
-              sessionsStore.getState().upsert({
-                sessionId: p.sessionId,
-                status: terminalStatus,
-              });
-              const transcript = sessionStore.getState().transcripts[p.sessionId];
-              if (transcript) {
-                indexTaskArtifacts(p.sessionId, summary.title, summary.cwd, transcript.messages);
-              }
-            }
-
-            // Unknown side-channel sessions and failed turns must never start a
-            // queued follow-up automatically.
-            // A user cancellation/pause and every non-success terminal reason
-            // intentionally stop queue progression. In particular, cancelled
-            // must never make a paused conversation start the next prompt.
-            if (
-              !summary
-              || requestedAction
-              || p.recoverySummary
-              || !queuePolicy.autoAdvance
-              || pendingSessionInteractionStatus(p.sessionId)
-            ) return;
-            // Internal/external notifications are dispatched by the Rust bridge
-            // for every session (including background automation sessions).
-            // 消息队列自动续发(对齐 EchoAgent message-queue):该会话若有 active
-            // 队列项,取下一条继续发送,实现「回完一条自动发下一条」。
-            const queue = useMessageQueueStore.getState();
-            const q = queue.getQueue(p.sessionId);
-            if (hasActiveItems(q)) {
-              if (queue.pauseAutomaticAdvanceForEdit(p.sessionId)) return;
-              if (preparingProjectTurns.current.has(p.sessionId)) {
-                // The replacement may be rejected once it observes the completed
-                // turn. Keep later messages behind it for an explicit resume.
-                useMessageQueueStore.getState().pauseQueued(p.sessionId, "原回复已结束，后续消息已暂停，请按顺序恢复发送");
-                return;
-              }
-              const session = findSessionSummary(p.sessionId);
-              const queuedModelId = resolveSessionModelId(
-                modelsRef.current,
-                session?.assistantConversation ? defaultModelIdRef.current : session?.currentModelId,
-              );
-              if (!authReadyRef.current || !queuedModelId) {
-                if (sessionStore.getState().sessionId === p.sessionId) {
-                  sessionStore.getState().setError(
-                    session?.assistantConversation
-                      ? "已暂停自动续发。请在模型设置中检查 Echo 的默认模型。"
-                      : "⚠️ 已暂停自动续发：当前会话的模型未配置，请重新选择模型。",
-                  );
-                }
-                sessionsStore.getState().upsert({ sessionId: p.sessionId, status: "failed" });
-                return;
-              }
-              const queuedPromptId = createAgentPromptId();
-              const next = queue.claimNext(p.sessionId, queuedPromptId);
-              if (!next) return;
-
-              preparingProjectTurns.current.add(p.sessionId);
-              void (async () => {
-                const retry = () => useMessageQueueStore.getState().settleSending(
-                  p.sessionId, "retry", queuedPromptId,
-                );
-                try {
-                  if (usePermissionModeStore.getState().pending[p.sessionId]) await syncPendingTaskPermission(p.sessionId);
-                  const queuedBody = queuedUserPrompt(next.text, next.replyQuotes, next.documentEdit);
-                  const body = queuedBody instanceof Promise ? await queuedBody : queuedBody;
-                  const candidate = prepareExistingProjectTurn(p.sessionId, body);
-                  const prepared = candidate instanceof Promise ? await candidate : candidate;
-                  const latest = sessionStore.getState().transcripts[p.sessionId];
-                  if (signal.aborted || sessionsStore.getState().deletedSessionIds.includes(p.sessionId)
-                    || usePermissionModeStore.getState().pending[p.sessionId]
-                    || latest?.streamingMessageId || latest?.pendingSendNowPromptId
-                    || latest?.control || pendingSessionInteractionStatus(p.sessionId)) {
-                    retry();
-                    return;
-                  }
-                  beginAgentTurn({
-                    sessionId: p.sessionId,
-                    promptText: prepared.promptText,
-                    displayText: next.text,
-                    attachments: next.attachments,
-                    ...(next.replyQuotes?.length ? { options: { replyQuotes: next.replyQuotes } } : {}),
-                    promptId: queuedPromptId,
-                    allowBackgroundSession: true,
-                    onRejected: () => {
-                      prepared.setPending(true);
-                      retry();
-                    },
-                  });
-                  prepared.setPending(false);
-                } catch (error) {
-                  retry();
-                  if (signal.aborted) return;
-                  useMessageQueueStore.getState().pauseQueued(p.sessionId);
-                  if (sessionStore.getState().sessionId === p.sessionId) {
-                    sessionStore.getState().setError(friendlyError(error));
-                  }
-                  if (findSessionSummary(p.sessionId)) {
-                    sessionsStore.getState().upsert({ sessionId: p.sessionId, status: "failed" });
-                  }
-                } finally {
-                  preparingProjectTurns.current.delete(p.sessionId);
-                }
-              })();
-            }
+            finishSession(p, requestedAction);
           },
           onTurnUsage: (payload) => {
             const config = loadQuotaConfig();
@@ -1279,8 +1341,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
               }
               const owner = automationSessionRunsRef.current.get(event.sessionId);
               const transcript = useSessionStore.getState().transcripts[event.sessionId];
-              const activePromptId = transcript?.pendingSendNowPromptId
-                ?? transcript?.messages.slice().reverse().find(message => message.role === "assistant")?.promptId;
+              const activePromptId = statusPromptId(transcript);
               const finishedPromptId = event.promptId ?? owner?.promptId;
               const staleFinish = event.phase === "finished" && (
                 (owner && owner.recordId !== event.recordId)
@@ -1435,9 +1496,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             // silently marking the turn complete.
             console.warn('[EchoAgent] Turn ended abnormally:', e);
             const transcript = sessionStore.getState().transcripts[e.sessionId];
-            const active = transcript?.messages.find(message => message.id === transcript.streamingMessageId);
-            const latest = [...(transcript?.messages ?? [])].reverse().find(message => message.role === "assistant");
-            const currentPromptId = transcript?.pendingSendNowPromptId ?? active?.promptId ?? latest?.promptId;
+            const currentPromptId = statusPromptId(transcript);
             if (e.promptId && currentPromptId && e.promptId !== currentPromptId) return;
             if (findSessionSummary(e.sessionId)) {
               sessionsStore.getState().upsert({ sessionId: e.sessionId, status: "failed" });
@@ -2340,29 +2399,43 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   };
 
   const handleRetrySend = async (request: MessageRetrySendRequest): Promise<boolean> => {
-    const { sessionId, displayText, promptText, attachments, replyQuotes } = request;
-    const blocked = (preparingEdit = false) => {
+    const { sessionId } = request;
+    const blocked = (preparing = false) => {
       const transcript = sessionStore.getState().transcripts[sessionId];
-      return Boolean(useContinuationStore.getState().pending[sessionId] || !preparingEdit && preparingProjectTurns.current.has(sessionId)
+      if (request.kind === "retryQueued") {
+        const last = transcript?.messages[transcript.messages.length - 1];
+        if (last?.promptId !== request.failedPromptId || last.retryQueueItemId !== request.recoveryQueueItemId
+          || !isFailedTurn(last.stopReason ?? "")) return true;
+      }
+      return Boolean(useContinuationStore.getState().pending[sessionId] || !preparing && preparingProjectTurns.current.has(sessionId)
         || usePermissionModeStore.getState().pending[sessionId]
         || transcript?.streamingMessageId || transcript?.pendingSendNowPromptId
         || transcript?.control?.phase === "pausing" || transcript?.control?.phase === "stopping"
         || pendingSessionInteractionStatus(sessionId) || sessionsStore.getState().deletedSessionIds.includes(sessionId));
     };
     if (blocked()) return false;
-    if (request.kind !== "edit") {
+    if (request.kind !== "edit" && request.kind !== "retryQueued") {
+      const { displayText, promptText, attachments, replyQuotes } = request;
       return beginAgentTurn({ sessionId, promptText, displayText, attachments, allowBackgroundSession: true,
         ...(replyQuotes?.length ? { options: { replyQuotes } } : {}),
       });
     }
     const isCurrentRuntime = captureAgentRuntime();
     const queue = useMessageQueueStore.getState();
+    if (request.kind === "retryQueued") {
+      const row = queue.getQueue(sessionId).find(item => item.id === request.recoveryQueueItemId);
+      // Uncertain or admitted attempts require the queue's review flow.
+      if (!row || row.recovery || row.editTarget || row.pendingConversationEdit) return false;
+    }
     const promptId = createAgentPromptId();
     const claimed = queue.claimById(sessionId, request.recoveryQueueItemId, promptId, "paused");
-    if (!claimed) throw new Error("无法认领编辑稿，请检查待发送队列。");
+    if (!claimed) {
+      if (request.kind === "retryQueued") return false;
+      throw new Error("无法认领编辑稿，请检查待发送队列。");
+    }
     preparingProjectTurns.current.add(sessionId);
     try {
-      if (request.branchCwd) {
+      if (request.kind === "edit" && request.branchCwd) {
         if (sessionStore.getState().sessionId !== sessionId) await agentLoadSession(sessionId, request.branchCwd);
         await agentPrepareSend(sessionId, request.branchCwd);
       }
@@ -2388,7 +2461,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           prepared.setPending(true);
           const detail = friendlyError(error);
           const staleEdit = claimed.editTarget && detail.includes("这条消息已被替换或删除，请刷新对话后重新编辑");
-          queue.holdSending(sessionId, promptId, !staleEdit, detail);
+          queue.holdSending(sessionId, promptId, request.kind === "edit" && !staleEdit, detail);
           if (claimed.editTarget) showToast(detail, 6000);
         },
       });
@@ -2435,7 +2508,9 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       return false;
     }
     if (!ensureQuotaAllowsSend() || preparingProjectTurns.current.has(sessionId)) return false;
+    const isCurrentRuntime = captureAgentRuntime();
     const previousTurn = transcript.transcripts[sessionId]?.streamingMessageId;
+    const previousPromptId = transcript.transcripts[sessionId]?.messages.find(message => message.id === previousTurn)?.promptId;
 
     const promptId = createAgentPromptId();
     let sendText = text;
@@ -2474,7 +2549,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       prepared = candidate instanceof Promise ? await candidate : candidate;
       const latest = sessionStore.getState();
       const target = latest.transcripts[sessionId];
-      if (latest.sessionId !== sessionId || target?.streamingMessageId !== previousTurn
+      if (!isCurrentRuntime() || latest.sessionId !== sessionId || target?.streamingMessageId !== previousTurn
         || !target?.streamingMessageId || target.pendingSendNowPromptId || target.control
         || usePermissionModeStore.getState().pending[sessionId]
         || hasPendingQuestionForSession(sessionId)) {
@@ -2489,7 +2564,28 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     } finally {
       preparingProjectTurns.current.delete(sessionId);
     }
-    transcript.requestSendNow(promptId, sessionId);
+    // Linearize the hand-off after validation and before the next await. An
+    // outstanding local lookup must never post after the replacement's echo.
+    const predecessor = previousPromptId ? supersedePromptSubmission(sessionId, previousPromptId) : undefined;
+    const rows = useMessageQueueStore.getState().getQueue(sessionId);
+    const previousIndex = previousPromptId ? rows.findIndex(item => item.promptId === previousPromptId) : -1;
+    // A public or durable rejection can precede the IPC promise. A local
+    // withdrawal must be recoverable on the first of those three paths.
+    // Never turn a guarded continuation into an ordinary editable prompt.
+    const withdrawn = predecessor?.phase === "withdrawn"
+      && !predecessor.options?.continuationOf && !predecessor.options?.expectedGoalId ? {
+        draft: {
+          text: predecessor.displayText, attachments: predecessor.attachments,
+          documentEdit: predecessor.text !== predecessor.displayText
+            ? documentEditFromPrompt(sessionId, predecessor.text) : undefined,
+          replyQuotes: predecessor.options?.replyQuotes, editTarget: predecessor.options?.editTarget,
+        },
+        prior: previousIndex < 0 ? undefined : { row: rows[previousIndex], index: previousIndex },
+      } : undefined;
+    transcript.requestSendNow(promptId, sessionId, withdrawn);
+    if (predecessor?.phase === "withdrawn" && previousPromptId) {
+      transcript.retireSuperseded(sessionId, previousPromptId, promptId);
+    }
     prepared.setPending(false);
     sessionsStore.getState().upsert({ sessionId, status: "working" });
 
@@ -2501,9 +2597,12 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       sendAttachments,
       sendText,
       promptId,
-      ...(replyQuotes?.length ? [{ replyQuotes }] : []),
+      ...(replyQuotes?.length || predecessor?.phase === "posted" ? [{
+        ...(replyQuotes?.length ? { replyQuotes } : {}),
+        ...(predecessor?.phase === "posted" ? { previousPromptId: predecessor.promptId } : {}),
+      }] : []),
     ).catch((error) => {
-      if (isAgentPromptSettled(sessionId, promptId)) return;
+      if (!isCurrentRuntime() || isAgentPromptSettled(sessionId, promptId)) return;
       const detail = friendlyError(error);
       const latest = sessionStore.getState();
       const targetTranscript = latest.transcripts[sessionId];
@@ -2511,23 +2610,24 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         (message) => message.role === "assistant" && message.promptId === promptId,
       ) ?? false;
       if (!promptWasAdmitted) prepared.setPending(true);
-      latest.rejectSendNow(promptId, sessionId);
+      const queue = useMessageQueueStore.getState();
+      let retryQueueItemId = queueItemId;
+      if (queueItemId) {
+        // Keep the same row for explicit recovery. A rejected replacement must
+        // not silently retry when the still-running previous turn completes.
+        queue.holdSending(sessionId, promptId, promptWasAdmitted, detail);
+      } else if (!promptWasAdmitted) {
+        // A direct composer send that never reached Runtime still needs a safe
+        // retry path. Once admitted, duplicating it would repeat side effects.
+        retryQueueItemId = queue.restoreUnsent(sessionId, { text: sendText, attachments: sendAttachments });
+        queue.pauseQueued(sessionId);
+      }
       latest.markComplete({
         sessionId,
         promptId,
         stopReason: "error",
         agentResult: detail,
-      });
-      if (queueItemId) {
-        // Keep the same row for explicit recovery. A rejected replacement must
-        // not silently retry when the still-running previous turn completes.
-        useMessageQueueStore.getState().holdSending(sessionId, promptId, promptWasAdmitted, detail);
-      } else if (!promptWasAdmitted) {
-        // A direct composer send that never reached Runtime still needs a safe
-        // retry path. Once admitted, duplicating it would repeat side effects.
-        useMessageQueueStore.getState().enqueue(sessionId, sendText, sendAttachments);
-        useMessageQueueStore.getState().pauseQueued(sessionId);
-      }
+      }, retryQueueItemId);
       if (latest.sessionId === sessionId) latest.setError(detail, { sessionId, promptId });
       const stillWorking = useSessionStore.getState().transcripts[sessionId];
       if (!stillWorking?.streamingMessageId && !stillWorking?.pendingSendNowPromptId) {
@@ -2577,7 +2677,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const receipt = sessionControlReceiptState(sessionId, request);
       if (!receipt) return false;
       if (receipt === "pending") sessionStore.getState().confirmControl(sessionId, action);
-      useMessageQueueStore.getState().pauseQueued(sessionId);
+      const queue = useMessageQueueStore.getState();
+      queue.pauseQueued(sessionId);
       sessionsStore.getState().upsert({
         sessionId,
         status: action === "pause" ? "paused" : "stopped",
@@ -2591,11 +2692,20 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       for (const request of questionState.queues[sessionId] ?? []) {
         questionState.dismiss(request.requestId, sessionId);
       }
-      useMessageQueueStore.getState().settleSending(
-        sessionId,
-        "consume",
-        activePromptId,
-      );
+      // Stopping the running goal may also withdraw a queued replacement.
+      // Without its own admission, that row can be the only copy of its input.
+      const pending = beforeCancel?.pendingSendNowPromptId;
+      const previous = beforeCancel?.sendNowOwner?.promptId;
+      if (pending && previous && queue.getQueue(sessionId).some(row => row.promptId === previous && row.status === "sending")) {
+        // Cancelling two preparations can withdraw both before either emits
+        // a terminal event. A later receipt still identifies the old row.
+        queue.holdSending(sessionId, previous, true);
+      }
+      if (pending && !queue.getQueue(sessionId).some(row => row.promptId === pending && row.status === "accepted")) {
+        queue.holdSending(sessionId, pending, true);
+      } else {
+        queue.settleSending(sessionId, "consume", activePromptId);
+      }
       return true;
     } catch (e) {
       const receipt = sessionControlReceiptState(sessionId, request);

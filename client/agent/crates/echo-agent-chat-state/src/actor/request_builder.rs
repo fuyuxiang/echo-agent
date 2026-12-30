@@ -6,6 +6,7 @@ use echo_agent_sampling_types::{
 };
 
 use super::ChatStateActor;
+use crate::compaction_utils::ModelRequestHistory;
 use crate::events::ChatStateEvent;
 use crate::image_budget::{ImageBudgetOutcome, apply_image_budget};
 use crate::types::PruningConfig;
@@ -104,22 +105,15 @@ impl ChatStateActor {
                 _ => None,
             })
             .collect();
-        if !persist_memory_reminder {
-            if let Some(ConversationItem::System(system)) = items.first_mut() {
-                if let Some(start) = system.content.find(MEMORY_CONTEXT_OPEN_TAG) {
-                    let end = system.content[start..]
-                        .find(crate::types::MEMORY_CONTEXT_CLOSE_TAG)
-                        .map(|i| start + i + crate::types::MEMORY_CONTEXT_CLOSE_TAG.len())
-                        .unwrap_or(system.content.len());
-                    system.content =
-                        format!("{}{}", &system.content[..start], &system.content[end..]).into();
-                }
-            }
+        items = if persist_memory_reminder {
+            ModelRequestHistory::with_persisted_memory(items)
+        } else {
+            ModelRequestHistory::from_raw(items)
         }
+        .into_items();
         if let Some(reminder) = memory_reminder {
             inject_memory_reminder(&mut items, &reminder);
         }
-        items = crate::compaction_utils::ModelRequestHistory::from_raw(items).into_items();
 
         // Step 4: Assemble request
         ConversationRequest {

@@ -64,6 +64,31 @@ describe("Composer", () => {
     await waitFor(() => expect(onCancel).toHaveBeenCalledOnce());
   });
 
+  it("普通回合正在被替换时保留停止按钮的等待状态", () => {
+    render(<Composer {...base} streaming sendNowPending />);
+    const stop = screen.getByRole("button", { name: "停止任务" });
+    expect(stop).toBeDisabled();
+    expect(stop).toHaveAttribute("aria-busy", "true");
+  });
+
+  it.each(["", "草稿"])("长期目标等待独立回合期间可停止，仍禁止重复入队：%s", async draft => {
+    const onCancel = vi.fn(async () => true);
+    const onEnqueue = vi.fn();
+    render(<Composer {...base} streaming sendNowPending goalActive onCancel={onCancel} onEnqueue={onEnqueue}
+      draft={draft} draftKey="goal" />);
+    const stop = screen.getByRole("button", { name: "停止任务" });
+    expect(stop).toBeEnabled();
+    expect(stop).toHaveAttribute("aria-busy", "false");
+    if (draft) {
+      expect(screen.getByRole("button", { name: "加入队列" })).toBeDisabled();
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    }
+    await act(async () => { fireEvent.click(stop); });
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onEnqueue).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveValue(draft);
+  });
+
   it("切换任务后，旧任务的停止请求不会阻止新任务发送", async () => {
     let finish!: () => void;
     const onCancel = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));

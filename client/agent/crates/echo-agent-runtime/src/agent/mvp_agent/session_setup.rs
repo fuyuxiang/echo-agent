@@ -135,6 +135,7 @@ impl AttachPolicy {
 /// blob, the leader unicast target, and the reconnect cursor. All ride the
 /// load request's `_meta`.
 struct ReplayRouting<'a> {
+    cold_desktop_reply: Option<usize>,
     persist_data: Option<&'a serde_json::Value>,
     target_client_id: Option<&'a serde_json::Value>,
     cursor: Option<&'a str>,
@@ -977,6 +978,16 @@ impl MvpAgent {
                 &cwd,
                 &updates_file_path,
                 ReplayRouting {
+                    cold_desktop_reply: if !session_exists
+                        && !no_replay
+                        && origin_client
+                            .as_ref()
+                            .is_some_and(|c| c.product == "echo-agent-desktop")
+                    {
+                        super::replay::last_answered_prompt(&chat_history)
+                    } else {
+                        None
+                    },
                     persist_data: persist_data.as_ref(),
                     target_client_id: target_client_id.as_ref(),
                     cursor: cursor.as_deref(),
@@ -1282,6 +1293,7 @@ impl MvpAgent {
                     target_client_id.as_ref(),
                     cursor.as_deref(),
                     routing.desktop_catchup,
+                    routing.cold_desktop_reply,
                 )
                 .await?;
             let desktop_cursor_rejected =

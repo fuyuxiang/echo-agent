@@ -481,6 +481,29 @@ async fn sample_typed_compaction(
 }
 
 #[tokio::test]
+async fn responses_compaction_rejects_a_failed_snapshot_even_after_summary_text() {
+    let mut frames = responses_summary_stream();
+    frames.pop();
+    frames.push(
+        Event::default().data(
+            json!({
+                "type": "response.completed",
+                "sequence_number": 2,
+                "response": {
+                    "id": "resp_test", "object": "response", "created_at": 1234567890,
+                    "model": "test-model", "status": "failed", "output": []
+                }
+            })
+            .to_string(),
+        ),
+    );
+    let result = sample_typed_compaction(ApiBackend::Responses, frames, false).await;
+    assert!(matches!(result, Err(CompactFailure::Deterministic(error))
+        if error.data.as_ref().and_then(|data| data.as_str())
+            .is_some_and(|text| text.contains("Responses"))));
+}
+
+#[tokio::test]
 async fn responses_compaction_requires_typed_terminal() {
     let mut draft = responses_summary_stream();
     let completed = draft.pop().unwrap();

@@ -25,13 +25,13 @@ import {
   type SessionControl,
   type SessionControlAction,
 } from "@/lib/session-control";
-import { terminalSessionStatus } from "@/lib/turn-status";
+import { isFailedTurn, terminalSessionStatus } from "@/lib/turn-status";
 import { readTurnIdentity, validPromptIndex, type ExecutionTurn } from "@/lib/execution-turn";
 import { documentVerificationFromRawOutput, officeReceiptFromRawOutput, type DocumentExportReceipt, type DocumentVerificationReceipt } from "@/lib/document-export";
 import { knowledgeToolContent } from "@/lib/knowledge-tool-output";
 import { liveInfoToolContent } from "@/lib/live-info-tool-output";
 import { readMessageTimestamp } from "@/lib/message-time";
-import { settleQueuedPrompt, useMessageQueueStore } from "./message-queue-store";
+import { settleQueuedPrompt, useMessageQueueStore, type WithdrawnDraft } from "./message-queue-store";
 
 /**
  * A single chat message in the transcript the UI renders.
@@ -55,6 +55,8 @@ export interface ChatMessage {
   continuationOf?: string;
   /** Stable terminal id used to deduplicate live and durable completion rails. */
   promptId?: string;
+  /** A local rejection can precede the user echo. Retry only its own outbox row. */
+  retryQueueItemId?: string;
   /** Native execution boundary, including internal background follow-ups. */
   execution?: ExecutionTurn;
   /** Source identities from the memory context that Runtime assembled for this turn. */
@@ -162,6 +164,19 @@ export interface SessionTranscript {
    *  being cancelled atomically. It becomes the next streaming assistant as
    *  soon as the runtime echoes the replacement turn. */
   pendingSendNowPromptId: string | null;
+  /** A goal can absorb the replacement. Retain its owner's public result
+   * until we know whether ownership actually changed. */
+  sendNowOwner?: {
+    promptId: string;
+    completion?: PromptComplete;
+    /** The IPC receipt and the streamed goal notifications use separate channels. */
+    absorbedBy?: string;
+    successorCompletion?: PromptComplete;
+    /** Only until the replacement is admitted or rejected on either channel. */
+    withdrawn?: WithdrawnDraft;
+  };
+  /** Empty successful bubbles are removed. Late errors still need an owner. */
+  lastSettledPromptId?: string;
   usage: Usage;
   goal?: { id: string; promptId?: string; objective: string; status: string; tokenBudget?: number };
   plan: Plan | null;
@@ -236,11 +251,13 @@ interface SessionState {
    *  focused conversation for ordinary composer sends. */
   startStreaming: (sessionId?: string, promptId?: string) => void;
   /** Keep the current assistant attached while Runtime atomically replaces it. */
-  requestSendNow: (promptId: string, sessionId?: string) => void;
-  /** Roll back a replacement request rejected before Runtime accepted it. */
+  requestSendNow: (promptId: string, sessionId?: string, withdrawn?: WithdrawnDraft) => void;
+  /** Roll back a replacement rejected without a public completion. */
   rejectSendNow: (promptId: string, sessionId?: string) => void;
+  absorbSendNow: (sessionId: string, promptId: string, ownerPromptId: string) => PromptComplete | undefined;
+  retireSuperseded: (sessionId: string, promptId: string, replacementPromptId: string, restorePrevious?: boolean) => boolean;
   /** Finalize metadata; return whether this is a new completion of the current turn. */
-  markComplete: (p: PromptComplete) => boolean;
+  markComplete: (p: PromptComplete, retryQueueItemId?: string) => boolean;
   /** End a background turn without claiming the later public completion. */
   finalizeTurn: (p: PromptComplete) => boolean;
   /** Arm a pause/stop barrier before sending the native cancel notification. */
@@ -601,11 +618,26 @@ function mergePaths(existing: string[] | undefined, incoming: string[]): string[
 interface CompletionMetadata {
   modelStatusCode?: number;
   promptId?: string;
+  retryQueueItemId?: string;
   stopReason?: string;
   cancelTrigger?: string;
   cancellationCategory?: string;
   agentResult?: string;
   completedAt?: number;
+}
+
+/** Capture before either terminal rail releases the prompt id from the outbox. */
+function failedQueueItemId(sessionId: string | null, promptId: string, stopReason: string) {
+  if (!sessionId || !promptId || !isFailedTurn(stopReason)) return;
+  return useMessageQueueStore.getState().getQueue(sessionId)
+    .find(row => row.promptId === promptId)?.id;
+}
+
+function restoreWithdrawnDraft(sessionId: string, before: SessionTranscript | undefined, promptId: string, reason: string) {
+  const withdrawn = before?.sendNowOwner?.withdrawn;
+  if (withdrawn && before?.pendingSendNowPromptId === promptId && isFailedTurn(reason)) {
+    useMessageQueueStore.getState().restoreUnsent(sessionId, withdrawn.draft, withdrawn.prior);
+  }
 }
 
 function rememberRecentId(ids: string[] = [], id?: string): string[] {
@@ -634,6 +666,7 @@ function completeStreamingAssistant(
   const agentResult = completion.agentResult;
   const terminalMetadata = {
     ...(completion.promptId ? { promptId: completion.promptId } : {}),
+    ...(completion.retryQueueItemId ? { retryQueueItemId: completion.retryQueueItemId } : {}),
     ...(completion.stopReason ? { stopReason: completion.stopReason } : {}),
     ...(completion.cancelTrigger ? { cancelTrigger: completion.cancelTrigger } : {}),
     ...(completion.cancellationCategory
@@ -862,6 +895,7 @@ function applyUserChunk(transcript: SessionTranscript, chunk: ReplayedUserChunk,
     !transcript.pendingSendNowPromptId
     &&
     optimistic?.role === "user"
+    && (!optimistic.promptId || optimistic.promptId === promptId)
     && optimistic.promptIndex === undefined
     && (!chunk.hasText || userMessageText(optimistic) === chunk.text)
   ) {
@@ -1045,6 +1079,10 @@ function mirrorOf(t: SessionTranscript | undefined) {
   };
 }
 
+// A pending stop names both B and A. When B is absorbed, only that exact
+// request may follow A. Dropping the caller also drops the association.
+const absorbedControls = new WeakMap<SessionControl, SessionControl>();
+
 export const useSessionStore = create<SessionState>((set, get) => {
   // Identity belongs to the cached projection, not the selected page or the
   // transport subscription. Weak ownership releases the ledger on cache drop;
@@ -1073,8 +1111,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
         ...EMPTY_TRANSCRIPT,
         control: readPersistedSessionControl(sid),
       };
-      const next = reducer(prev);
+      let next = reducer(prev);
       if (next === prev) return s;
+      if (!next.pendingSendNowPromptId && next.sendNowOwner) next = { ...next, sendNowOwner: undefined };
       const ledger = eventLedgers.get(prev);
       if (ledger) eventLedgers.set(next, ledger);
       const transcripts = { ...s.transcripts, [sid]: next };
@@ -1085,7 +1124,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
       return { transcripts };
     });
 
-  const completeTurn = (p: PromptComplete, publicCompletion: boolean): boolean => {
+  const completeTurn = (p: PromptComplete, source: "public" | "fallback" | "deferred", retryQueueItemId?: string): boolean => {
+    const publicCompletion = source === "public";
     // Route by the complete's own sessionId so a background session finishing
     // after we switched away finalizes ITS transcript (clearing its streaming
     // flag) instead of clobbering the focused one.
@@ -1101,18 +1141,22 @@ export const useSessionStore = create<SessionState>((set, get) => {
     const isDismissedControl = !!p.promptId
       && !!targetTranscript?.dismissedControlPromptIds.includes(p.promptId);
     const targetsOlderTurn = !!p.promptId && !!activePromptId && p.promptId !== activePromptId;
-    const alreadyHandled = !!p.promptId && !!targetTranscript?.handledPromptCompletionIds?.includes(p.promptId);
+    // A deferred owner already closed its message and settled its own queue
+    // row. Only the session control and usage effects were waiting on B.
+    const alreadyHandled = source !== "deferred" && !!p.promptId
+      && !!targetTranscript?.handledPromptCompletionIds?.includes(p.promptId);
     // A scheduler fallback must never overwrite the richer public outcome.
     if (!publicCompletion && alreadyHandled) return false;
     const unscopedReplacementCompletion = !p.promptId && p.cancelTrigger === "send_now"
       && !!activePromptId && !targetTranscript?.pendingSendNowPromptId;
     const preserveCurrentControl = isDismissedControl || targetsOlderTurn || alreadyHandled
       || unscopedReplacementCompletion;
-    const terminalAction = preserveCurrentControl
+    const status = terminalSessionStatus(p);
+    const terminalAction = preserveCurrentControl || status === "failed"
       ? undefined
       : p.cancelTrigger === "pause" || p.cancelTrigger === "stop"
         ? p.cancelTrigger
-        : requestedAction ?? (terminalSessionStatus(p) === "stopped" ? "stop" : undefined);
+        : requestedAction ?? (status === "stopped" ? "stop" : undefined);
     if (target && !preserveCurrentControl) {
       if (terminalAction) {
         persistSessionControl(target, {
@@ -1131,6 +1175,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
         ? t
         : completeStreamingAssistant(t, {
             promptId: p.promptId,
+            retryQueueItemId: retryQueueItemId ?? failedQueueItemId(target, p.promptId, p.stopReason),
             stopReason: p.stopReason,
             cancelTrigger: p.cancelTrigger,
             cancellationCategory: p.cancellationCategory,
@@ -1151,9 +1196,22 @@ export const useSessionStore = create<SessionState>((set, get) => {
             : undefined;
       const preservePendingSendNow = preserveCurrentControl
         || (p.stopReason === "cancelled" && p.cancelTrigger === "send_now");
+      const deferOwner = publicCompletion && targetsOlderTurn && !alreadyHandled
+        && t.pendingSendNowPromptId && t.sendNowOwner
+        && p.cancelTrigger !== "send_now";
+      let owner = t.sendNowOwner;
+      if (deferOwner && owner) {
+        if (owner.promptId === p.promptId) owner = { ...owner, completion: p };
+        else if (owner.absorbedBy === p.promptId || readTurnIdentity(undefined, p.promptId).origin === "goal"
+          || activeMessage?.promptId === p.promptId) {
+          owner = { ...owner, successorCompletion: p };
+        }
+      }
       return {
         ...completed,
         control,
+        sendNowOwner: owner,
+        lastSettledPromptId: preserveCurrentControl ? t.lastSettledPromptId : p.promptId || activeMessage?.promptId,
         pendingSendNowPromptId: preservePendingSendNow
           ? completed.pendingSendNowPromptId
           : null,
@@ -1163,6 +1221,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
           : t.handledPromptCompletionIds,
       };
     });
+    if (target && !preserveCurrentControl) restoreWithdrawnDraft(target, targetTranscript, p.promptId, p.stopReason);
     return !preserveCurrentControl;
   };
 
@@ -1259,6 +1318,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
           ...t,
           dismissedControlPromptIds: rememberDismissedControlPrompt(t),
           control: undefined,
+          lastSettledPromptId: undefined,
           executionStageTitle: undefined,
           streamingMessageId: id,
           awaitingUserEchoPromptId: promptId && t.messages[t.messages.length - 1]?.role !== "user"
@@ -1271,24 +1331,129 @@ export const useSessionStore = create<SessionState>((set, get) => {
       if (get().sessionId === sid) set({ error: null, runtimeErrorContext: null });
     },
 
-    requestSendNow: (promptId, sessionId) => {
+    requestSendNow: (promptId, sessionId, withdrawn) => {
       const sid = sessionId ?? get().sessionId;
       if (!sid || !promptId) return;
-      applyToTranscript(sid, (t) => ({
-        ...t,
-        pendingSendNowPromptId: promptId,
-      }));
+      applyToTranscript(sid, (t) => {
+        const owner = t.messages.find(message => message.id === t.streamingMessageId)?.promptId;
+        return { ...t, pendingSendNowPromptId: promptId, sendNowOwner: owner ? { promptId: owner, withdrawn } : undefined };
+      });
       set({ error: null, runtimeErrorContext: null });
+    },
+
+    retireSuperseded: (sessionId, promptId, replacementPromptId, restorePrevious = false) => {
+      const t = get().transcripts[sessionId];
+      if (!promptId || !replacementPromptId || promptId === replacementPromptId || !t) return false;
+      const queue = useMessageQueueStore.getState();
+      if (!restorePrevious && queue.getQueue(sessionId).some(row =>
+        row.promptId === promptId && row.recovery === "uncertain")) {
+        // A stop acknowledgement can close the bubble before this receipt.
+        queue.settleSending(sessionId, "consume", promptId);
+      }
+      if (t.completedPromptIds?.includes(promptId)) return false;
+      if (t.pendingSendNowPromptId && t.pendingSendNowPromptId !== replacementPromptId
+        && !(restorePrevious && t.sendNowOwner?.promptId === promptId
+          && t.handledPromptCompletionIds?.includes(replacementPromptId))) return false;
+      const index = t.messages.findIndex(message => message.role === "assistant" && !message.complete && message.promptId === promptId);
+      if (index === -1) return false;
+      applyToTranscript(sessionId, current => {
+        // The optimistic user bubble can survive a withdrawn submission without
+        // a native echo. A later same-text replacement must not inherit it.
+        const user = current.messages[index - 1];
+        if (user?.role === "user" && !user.promptId && user.promptIndex === undefined
+          && current.awaitingUserEchoPromptId !== promptId) {
+          const messages = [...current.messages];
+          messages[index - 1] = { ...user, promptId };
+          current = { ...current, messages };
+        }
+        return {
+          ...completeStreamingAssistant(current, { promptId, stopReason: "cancelled", cancelTrigger: "send_now" }),
+          handledPromptCompletionIds: rememberRecentId(current.handledPromptCompletionIds, promptId),
+        };
+      });
+      // The old preparation never reached the actor. On a pre-execution
+      // rejection retain its exact draft and position, without auto-sending it.
+      if (restorePrevious) queue.holdSending(sessionId, promptId, false);
+      else queue.settleSending(sessionId, "consume", promptId);
+      return true;
+    },
+
+    absorbSendNow: (sessionId, promptId, receiptOwner) => {
+      const t = get().transcripts[sessionId];
+      if (!promptId || !receiptOwner || promptId === receiptOwner) return;
+      const queue = useMessageQueueStore.getState();
+      if (!t?.pendingSendNowPromptId) {
+        // A reloaded renderer can have just the persisted outbox. An exact
+        // receipt retires that row but cannot authorize any queue advancement.
+        if (queue.getQueue(sessionId).some(row => row.promptId === promptId && row.recovery === "uncertain")) {
+          queue.settleSending(sessionId, "consume", promptId);
+        }
+        return;
+      }
+      if (t.pendingSendNowPromptId !== promptId || !t.sendNowOwner) return;
+      const previous = t.sendNowOwner;
+      const active = t.messages[messageIndexById(t.messages, t.streamingMessageId)]?.promptId;
+      const successor = previous.successorCompletion;
+      // A delayed receipt may name the outgoing round after a new goal has
+      // already produced output. Its older success cannot advance the queue.
+      const nextGoal = active && active !== previous.promptId && readTurnIdentity(undefined, active).origin === "goal"
+        ? active : successor?.promptId;
+      const ownerPromptId = receiptOwner === previous.promptId && nextGoal ? nextGoal : receiptOwner;
+      const changedOwner = previous.promptId !== ownerPromptId;
+      if (changedOwner) {
+        if (t.control && t.control.promptId !== promptId || t.replacedPromptIds?.includes(ownerPromptId)
+          || t.handledPromptCompletionIds?.includes(ownerPromptId) && successor?.promptId !== ownerPromptId) return;
+        // A can still be streaming when C acknowledges B. Do not retire A
+        // or transfer control based on a receipt for an unrelated prompt.
+        if (!t.completedPromptIds?.includes(previous.promptId)) {
+          if (readTurnIdentity(undefined, ownerPromptId).origin === "goal" || active === ownerPromptId
+            || successor?.promptId === ownerPromptId) {
+            applyToTranscript(sessionId, current => ({
+              ...current, sendNowOwner: { ...previous, absorbedBy: ownerPromptId },
+            }));
+          }
+          return;
+        }
+        if (active && active !== ownerPromptId) return;
+      }
+      const deferred = changedOwner
+        ? successor?.promptId === ownerPromptId ? successor : undefined
+        : t.control ? undefined : previous.completion;
+      let control = t.control;
+      if (control?.promptId === promptId) {
+        const transferred = { ...control, promptId: ownerPromptId };
+        absorbedControls.set(control, transferred);
+        control = transferred;
+      }
+      // A stop request for the merged prompt follows its actual owner. Install
+      // the new stream in the same update, even if the stop is later rejected.
+      const stream = changedOwner && !deferred && !active && !t.completedPromptIds?.includes(ownerPromptId)
+        ? ensureStreamingAssistant(t.messages, t.streamingMessageId, ownerPromptId) : undefined;
+      applyToTranscript(sessionId, current => ({
+        ...current,
+        ...(stream ? { messages: stream.messages, streamingMessageId: stream.id } : {}),
+        control,
+        pendingSendNowPromptId: null,
+        // Fence delayed B events without inventing a successful B turn.
+        completedPromptIds: rememberRecentId(current.completedPromptIds, promptId),
+        // Once C takes over, a public A arriving after its durable terminal
+        // may still enrich A's bubble, never overwrite C's status or usage.
+        handledPromptCompletionIds: rememberRecentId(changedOwner
+          ? rememberRecentId(current.handledPromptCompletionIds, previous.promptId)
+          : current.handledPromptCompletionIds, promptId),
+      }));
+      queue.settleSending(sessionId, "consume", promptId);
+      if (changedOwner) queue.pauseQueued(sessionId);
+      if (deferred && completeTurn(deferred, "deferred")) return deferred;
     },
 
     rejectSendNow: (promptId, sessionId) => {
       const sid = sessionId ?? get().sessionId;
       if (!sid) return;
-      applyToTranscript(sid, (t) =>
-        t.pendingSendNowPromptId === promptId
-          ? { ...t, pendingSendNowPromptId: null }
-          : t
-      );
+      const previous = get().transcripts[sid];
+      if (previous?.pendingSendNowPromptId !== promptId) return;
+      applyToTranscript(sid, t => ({ ...t, pendingSendNowPromptId: null }));
+      restoreWithdrawnDraft(sid, previous, promptId, "error");
     },
 
     requestControl: (sessionId, action, promptId) => {
@@ -1307,7 +1472,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
     },
 
     confirmControl: (sessionId, action) => {
-      const current = get().transcripts[sessionId]?.control;
+      const transcript = get().transcripts[sessionId];
+      const current = transcript?.control;
       // A terminal event may have won the race and cleared this request.
       if (!current || current.action !== action) return;
       const stable: SessionControl = {
@@ -1315,6 +1481,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
         phase: action === "pause" ? "paused" : "stopped",
       };
       persistSessionControl(sessionId, stable);
+      // A receipt can arrive before the outgoing goal closes. Once stopped,
+      // its merged input is already accounted for and must not be offered again.
+      if (transcript.pendingSendNowPromptId && transcript.sendNowOwner?.absorbedBy
+        && current.promptId === transcript.pendingSendNowPromptId) {
+        useMessageQueueStore.getState().settleSending(sessionId, "consume", current.promptId);
+      }
       applyToTranscript(sessionId, (transcript) =>
         transcript.control?.action === action
           ? finalizeControlledTranscript(transcript, stable)
@@ -1404,8 +1576,8 @@ export const useSessionStore = create<SessionState>((set, get) => {
       });
     },
 
-    markComplete: (p) => completeTurn(p, true),
-    finalizeTurn: (p) => completeTurn(p, false),
+    markComplete: (p, retryQueueItemId) => completeTurn(p, "public", retryQueueItemId),
+    finalizeTurn: (p) => completeTurn(p, "fallback"),
 
     failAllStreaming: (reason = "error", agentResult) =>
       set((state) => {
@@ -1426,6 +1598,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
                 agentResult,
               }),
               pendingSendNowPromptId: null,
+              sendNowOwner: undefined,
               planApprovals: [],
             };
             const ledger = eventLedgers.get(transcript);
@@ -1715,7 +1888,6 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const turnIdentity = readTurnIdentity(updateMeta, updatePromptId);
 
       const applySessionUpdate = (tr: SessionTranscript): SessionTranscript => {
-        if (eventId && eventLedgers.get(tr)?.has(eventId)) return tr;
         if (!isReplay && updatePromptId && tr.replacedPromptIds?.includes(updatePromptId)) return tr;
         if (!isReplay && t === "user_message_chunk" && updatePromptId) {
           const edit = updateMeta?.desktopEditedFrom as { sourcePromptIndex?: unknown; sourcePromptId?: unknown } | undefined;
@@ -1741,6 +1913,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
           const user = tr.messages[userIndex];
           if (chunk.hidden || chunk.promptIndex === undefined || !Number.isInteger(chunk.promptIndex)
             || chunk.promptIndex < 0 || !user
+            || user.promptId && user.promptId !== updatePromptId
             || user.promptIndex !== undefined && user.promptIndex !== chunk.promptIndex
             || !tr.messages.slice(userIndex + 1).some((message) => message.role === "assistant"
               && message.promptId === updatePromptId)) return tr;
@@ -2163,9 +2336,11 @@ export const useSessionStore = create<SessionState>((set, get) => {
               const completedAt = readMessageTimestamp(meta.agentTimestampMs);
               const promptId = boundedString(raw.prompt_id ?? raw.promptId ?? updatePromptId, 4_096);
               const targetsOlderTurn = !!promptId && !!activePromptId && promptId !== activePromptId;
+              const stopReason = boundedString(raw.stop_reason ?? raw.stopReason, 128);
               const completed = completeStreamingAssistant(tr, {
                 promptId,
-                stopReason: boundedString(raw.stop_reason ?? raw.stopReason, 128),
+                retryQueueItemId: isReplay ? undefined : failedQueueItemId(target, promptId, stopReason),
+                stopReason,
                 cancelTrigger: boundedString(meta.cancelTrigger, 128),
                 cancellationCategory: boundedString(meta.cancellationCategory, 128),
                 agentResult: boundedString(raw.agent_result ?? raw.agentResult, MAX_MESSAGE_TEXT_CHARS),
@@ -2187,8 +2362,29 @@ export const useSessionStore = create<SessionState>((set, get) => {
         }
       };
       applyToTranscript(target, tr => {
+        if (eventId && eventLedgers.get(tr)?.has(eventId)) return tr;
         const previousMessage = tr.messages[messageIndexById(tr.messages, tr.streamingMessageId)];
-        let next = applySessionUpdate(tr);
+        // The owner can keep streaming while a replacement is being prepared
+        // or merged. Its scoped chunks must neither admit nor be charged to B.
+        const goalProgress = tr.sendNowOwner && updatePromptId && turnIdentity.origin === "goal"
+          && updatePromptId !== tr.sendNowOwner.promptId
+          && !tr.control && !tr.completedPromptIds?.includes(updatePromptId)
+          && (!previousMessage || previousMessage.promptId === tr.sendNowOwner?.promptId
+            || previousMessage.promptId === updatePromptId)
+          && (!tr.sendNowOwner.absorbedBy || tr.sendNowOwner.absorbedBy === updatePromptId)
+          && (t === "agent_message_chunk" || t === "agent_thought_chunk" || t === "tool_call"
+            || t === "user_message_chunk" && normalizeUserChunk(u as unknown as Record<string, unknown>).hidden);
+        const ownerProgress = !isReplay && tr.pendingSendNowPromptId && tr.sendNowOwner && updatePromptId
+          && updatePromptId !== tr.pendingSendNowPromptId
+          && (previousMessage?.promptId === updatePromptId && t !== "user_message_chunk" || goalProgress)
+          && CONTROL_SUPPRESSED.has(t);
+        const input = ownerProgress ? {
+          ...tr, pendingSendNowPromptId: null,
+          streamingMessageId: previousMessage?.promptId === updatePromptId ? tr.streamingMessageId : null,
+        } : tr;
+        let next = applySessionUpdate(input);
+        if (next === input) return tr;
+        if (ownerProgress) next = { ...next, pendingSendNowPromptId: tr.pendingSendNowPromptId };
         if (next !== tr && eventId) rememberEvent(tr, eventId);
         if (next !== tr && eventId && t === "turn_completed") next = { ...next, completionCursor: eventId };
         if (next !== tr && updatePromptId && ["user_message_chunk", "agent_message_chunk", "agent_thought_chunk", "tool_call", "plan"].includes(t)) {
@@ -2234,8 +2430,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
         const newlyCompleted = beforePromptId && updated?.completedPromptIds?.includes(beforePromptId)
           && !previousTranscript?.completedPromptIds?.includes(beforePromptId) ? beforePromptId : undefined;
         const promptId = boundedString(raw.prompt_id ?? raw.promptId ?? updatePromptId, 4_096) || newlyCompleted || "";
-        settleQueuedPrompt({ sessionId: target, promptId,
-          stopReason: boundedString(raw.stop_reason ?? raw.stopReason, 128),
+        const stopReason = boundedString(raw.stop_reason ?? raw.stopReason, 128);
+        if (!isReplay) restoreWithdrawnDraft(target, previousTranscript, promptId, stopReason);
+        settleQueuedPrompt({ sessionId: target, promptId, stopReason,
           cancellationCategory: boundedString(updateMeta?.cancellationCategory, 128),
           pauseWaiting: !isReplay && beforePromptId === promptId });
       }
@@ -2314,6 +2511,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
 /** A successful cancel IPC may have ignored a named request for an older turn. */
 export function sessionControlReceiptState(sessionId: string, request: SessionControl): "pending" | "confirmed" | undefined {
+  request = absorbedControls.get(request) ?? request;
   const transcript = useSessionStore.getState().transcripts[sessionId];
   const current = transcript?.control;
   if (!transcript || !current) return;

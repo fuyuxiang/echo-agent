@@ -16,6 +16,11 @@ export interface ConversationEditTarget {
 }
 
 export type MessageRetrySendRequest = {
+  kind: "retryQueued";
+  sessionId: string;
+  failedPromptId: string;
+  recoveryQueueItemId: string;
+} | {
   sessionId: string;
   displayText: string;
   promptText: string;

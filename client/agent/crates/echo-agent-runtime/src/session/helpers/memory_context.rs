@@ -34,8 +34,7 @@ pub fn format_memory_reminder(results: &[MemorySearchResult]) -> Option<String> 
         return None;
     }
 
-    let mut section =
-        format!("{MEMORY_CONTEXT_OPEN_TAG}\n## Relevant Memory from Past Sessions\n\n");
+    let mut section = echo_agent_chat_state::compaction_utils::MEMORY_REMINDER_PREFIX.to_owned();
 
     for (i, r) in results.iter().enumerate() {
         let truncated = r.snippet.chars().count() > SNIPPET_MAX_CHARS;

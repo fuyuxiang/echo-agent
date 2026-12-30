@@ -1641,6 +1641,60 @@ pub async fn agent_load_session(
     Ok(attachment.model_id)
 }
 
+/// Attach only after the caller has verified account and workspace ownership.
+/// A load can refresh a resident actor *before* the reply reaches us. Do not
+/// send an elevation across that await: a scheduled run may start or revoke its
+/// temporary grant in the meantime. False flags leave a resident mode alone.
+pub(crate) async fn attach_recovered_session(
+    state: &HarnessState,
+    session_id: &str,
+    cwd: &Path,
+    cursor: Option<&str>,
+    resident_session_id: Option<uuid::Uuid>,
+    notify: impl FnOnce(),
+) -> Result<(echo_agent_acp::AcpAgentTx, agent_runtime::SessionAttachment), String> {
+    let tx = {
+        let _transition = super::permission_config::permission_transition_lock()
+            .lock()
+            .await;
+        crate::automations::require_session_cleanup_complete(session_id)?;
+        state
+            .tx
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or("agent not initialized")?
+    };
+    let resident_session_id = resident_session_id.filter(|_| {
+        state
+            .session_workspace(session_id)
+            .is_ok_and(|bound| bound == cwd)
+    });
+    let attachment = agent_runtime::load_session_attachment(
+        &tx,
+        session_id,
+        cwd,
+        "ask",
+        cursor,
+        resident_session_id,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    // Serialize the actual authorization with launch, rollback and explicit
+    // changes. A cold actor is not admitted until its effective mode is ACKed.
+    let _transition = super::permission_config::permission_transition_lock()
+        .lock()
+        .await;
+    if !state.is_runtime_current(&tx) {
+        return Err("agent not initialized".into());
+    }
+    crate::automations::require_session_cleanup_complete(session_id)?;
+    let interactive_mode =
+        super::permission_config::sync_recovered_session_permissions(&tx, session_id).await?;
+    state.admit_recovered_session(&tx, session_id, cwd, &interactive_mode, notify)?;
+    Ok((tx, attachment))
+}
+
 #[tauri::command]
 pub async fn agent_recover_session(
     app: tauri::AppHandle,
@@ -1710,68 +1764,22 @@ pub async fn agent_recover_session(
             }
         };
         crate::meta::bind_session_workspace(&session_id, &bound)?;
-        bound.to_string_lossy().into_owned()
+        bound
     };
-    let _permission_transition_guard =
-        crate::harness::permission_config::permission_transition_lock()
-            .lock()
-            .await;
-    crate::automations::require_session_cleanup_complete(&session_id)?;
-    let current_permission = || {
-        if crate::automations::is_full_access_session(&session_id) {
-            "always-approve".into()
-        } else {
-            crate::harness::permission_config::effective_session_permission_mode(&session_id)
-        }
-    };
-    let permission_mode = current_permission();
-    let tx = state
-        .tx
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or("agent not initialized")?;
-    drop(_permission_transition_guard);
-    // Reuse only an attachment that this desktop Runtime already admitted.
-    let resident_session_id = resident_session_id.filter(|_| {
-        state
-            .session_workspace(&session_id)
-            .is_ok_and(|bound| bound == Path::new(&cwd))
-    });
-    let mut attachment = agent_runtime::load_session_attachment(
-        &tx,
+    let (tx, mut attachment) = attach_recovered_session(
+        &state,
         &session_id,
-        &PathBuf::from(&cwd),
-        &permission_mode,
+        &cwd,
         cursor.as_deref(),
         resident_session_id,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    let _permission_transition_guard =
-        crate::harness::permission_config::permission_transition_lock()
-            .lock()
-            .await;
-    if !state.is_runtime_current(&tx) {
-        return Err("agent not initialized".into());
-    }
-    crate::automations::require_session_cleanup_complete(&session_id)?;
-    // Policy or an explicit mode selection can change while ACP loads history.
-    let permission_mode = current_permission();
-    crate::harness::permission_config::sync_runtime_session_permission_mode(
-        &tx,
-        &session_id,
-        &permission_mode,
+        || {
+            let _ = app.emit(
+                "agent://permission-mode",
+                crate::harness::permission_config::permission_mode_status(true, Some(&session_id)),
+            );
+        },
     )
     .await?;
-    // bind_session_workspace already persisted this exact scope before load.
-    state.admit_recovered_session(&tx, &session_id, Path::new(&cwd), &permission_mode, || {
-        let _ = app.emit(
-            "agent://permission-mode",
-            crate::harness::permission_config::permission_mode_status(true, Some(&session_id)),
-        );
-    })?;
-    drop(_permission_transition_guard);
     // Restore durable local MCP tools, then reapply this task's explicit
     // knowledge-source choice against the capabilities currently available.
     crate::automation::persist_registration(&tx, &session_id);
@@ -1968,6 +1976,7 @@ pub async fn agent_send(
     edit_target: Option<HostPromptEdit>,
     reply_quotes: Option<Vec<String>>,
     side_chat_quote_indices: Option<Vec<usize>>,
+    previous_prompt_id: Option<String>,
 ) -> Result<(), String> {
     if prompt_id.as_deref().is_some_and(|id| !valid_session_id(id))
         || !valid_session_id(&session_id)
@@ -1978,6 +1987,26 @@ pub async fn agent_send(
         .as_deref()
         .map(|id| HostPromptAdmission::begin(&session_id, id))
         .transpose()?;
+    if let (Some(true), Some(ticket), Some(previous)) =
+        (send_now, admission.as_ref(), previous_prompt_id)
+    {
+        if !valid_session_id(&previous) || Some(&previous) == prompt_id.as_ref() {
+            return Err("会话或消息 ID 无效或过长".into());
+        }
+        let mut update = serde_json::json!({
+            "sessionId": session_id, "sessionUpdate": "prompt_superseded",
+            "promptId": previous, "replacementPromptId": prompt_id,
+        });
+        let renderer = app.clone();
+        ticket.replace_on_dispatch(previous, move |outcome| {
+            if outcome == host_prompt_admission::ReplacementOutcome::NotStarted {
+                update["restorePrevious"] = serde_json::Value::Bool(true);
+            }
+            if let Err(error) = renderer.emit("agent://update", update) {
+                tracing::warn!(%error, "could not deliver superseded prompt");
+            }
+        });
+    }
     let result = agent_send_impl(
         app,
         state,
@@ -2043,6 +2072,32 @@ pub(crate) async fn agent_send_from_weixin(
     } else {
         result
     }
+}
+
+// Absorption closes a queue identity, not a model turn. Only the response
+// belonging to this exact submission can retire its renderer-side row.
+fn absorbed_prompt_update(
+    response: &agent_client_protocol::PromptResponse,
+    session_id: &str,
+    prompt_id: &str,
+) -> Option<serde_json::Value> {
+    let meta = response.meta.as_ref()?;
+    let owner = meta.get("echoQueueOwnerPromptId")?.as_str()?;
+    if response.stop_reason != agent_client_protocol::StopReason::Cancelled
+        || meta.get("echoQueueDisposition")?.as_str()? != "absorbed"
+        || meta.get("sessionId")?.as_str()? != session_id
+        || meta.get("promptId")?.as_str()? != prompt_id
+        || owner == prompt_id
+        || !valid_session_id(owner)
+    {
+        return None;
+    }
+    Some(serde_json::json!({
+        "sessionId": session_id,
+        "sessionUpdate": "prompt_absorbed",
+        "promptId": prompt_id,
+        "ownerPromptId": owner,
+    }))
 }
 
 fn unstarted_project_summary(
@@ -2581,6 +2636,19 @@ async fn agent_send_impl(
         }
     }
     if let Some(run) = admitted_prompt_id.as_deref() {
+        if send_now && !withdrawn() {
+            if let Some(update) = result
+                .as_ref()
+                .ok()
+                .and_then(|response| absorbed_prompt_update(response, &session_id, run))
+            {
+                state.with_current_runtime(&tx, || {
+                    if let Err(error) = app.emit("agent://update", update) {
+                        tracing::warn!(%session_id, %run, %error, "could not deliver prompt absorption");
+                    }
+                });
+            }
+        }
         if result.is_err() {
             crate::assistant::settle_posting(&session_id, run, Some(posting), "failed");
         } else if result.as_ref().is_ok_and(|response| {
@@ -2598,10 +2666,10 @@ async fn agent_send_impl(
             crate::project_personal_memory::invalidate_session(&session_id);
         } else if result.as_ref().is_ok_and(|response| {
             response.stop_reason == agent_client_protocol::StopReason::EndTurn
-                && response
-                    .meta
-                    .as_ref()
-                    .is_none_or(|m| !m.contains_key("echoQueueDisposition"))
+                && response.meta.as_ref().is_none_or(|m| {
+                    !m.contains_key("echoQueueDisposition")
+                        && !m.contains_key("structuredOutputError")
+                })
         }) {
             if let (Some(candidate), Some(id)) = (learning, admitted_prompt_id.as_deref()) {
                 crate::project_personal_memory::learn(app.clone(), candidate, id);
@@ -3590,6 +3658,42 @@ mod tests {
             super::insert_reply_quotes(&mut meta, quotes.clone(), indices);
             assert_eq!(meta["echoAgentReplyQuotes"], serde_json::json!(quotes));
             assert!(!meta.contains_key("echoDesktopSideChatQuoteIndices"));
+        }
+    }
+
+    #[test]
+    fn absorption_requires_a_matching_cancelled_response_and_distinct_owner() {
+        use agent_client_protocol::{PromptResponse, StopReason};
+        let update = |response: &PromptResponse| super::absorbed_prompt_update(response, "s", "B");
+        let mut response = PromptResponse::new(StopReason::Cancelled);
+        let meta = serde_json::json!({
+            "sessionId": "s", "promptId": "B", "echoQueueDisposition": "absorbed",
+            "echoQueueOwnerPromptId": "A"
+        });
+        response.meta = meta.as_object().cloned();
+        assert_eq!(
+            update(&response).unwrap(),
+            serde_json::json!({
+                "sessionId": "s", "sessionUpdate": "prompt_absorbed",
+                "promptId": "B", "ownerPromptId": "A"
+            })
+        );
+        response.stop_reason = StopReason::EndTurn;
+        assert!(update(&response).is_none());
+        response.stop_reason = StopReason::Cancelled;
+        for (key, value) in [
+            ("sessionId", "other"),
+            ("promptId", "other"),
+            ("echoQueueDisposition", "withdrawn"),
+            ("echoQueueOwnerPromptId", "B"),
+            ("echoQueueOwnerPromptId", " "),
+        ] {
+            let mut invalid = meta.clone();
+            invalid[key] = value.into();
+            response.meta = invalid.as_object().cloned();
+            assert!(update(&response).is_none());
+            response.meta.as_mut().unwrap().remove(key);
+            assert!(update(&response).is_none());
         }
     }
 

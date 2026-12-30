@@ -378,8 +378,12 @@ pub enum PersistenceMsg {
         commit: Option<String>,
         branch: Option<String>,
     },
-    /// Persist a compaction checkpoint file to `compaction_checkpoints/{id}.json`.
-    CompactionCheckpoint(crate::extensions::notification::CompactionCheckpointFile),
+    /// Publish the replay marker only after its checkpoint is available.
+    CompactionCheckpoint {
+        checkpoint: crate::extensions::notification::CompactionCheckpointFile,
+        auto_continue: Option<crate::extensions::notification::AutoContinueInfo>,
+        meta: serde_json::Value,
+    },
     /// Persist a compaction request+response artifact to
     /// `compaction_requests/{request_id}.json`. Used for offline prompt
     /// iteration — captures the exact ConversationItem list sent to the
@@ -1313,9 +1317,15 @@ impl PersistenceHandle {
                 "durable session update append is unsupported by a no-op persistence handle",
             )));
         }
+        Self::append_durable_on(&self.tx, update).await
+    }
+
+    pub(super) async fn append_durable_on(
+        tx: &mpsc::UnboundedSender<PersistenceMsg>,
+        update: SessionUpdate,
+    ) -> Result<(), DurableAppendError> {
         let (respond_to, response) = tokio::sync::oneshot::channel();
-        self.tx
-            .send(PersistenceMsg::AppendUpdateDurablyAndAck { update, respond_to })
+        tx.send(PersistenceMsg::AppendUpdateDurablyAndAck { update, respond_to })
             .map_err(|_| {
                 DurableAppendError::NotCommitted(io::Error::new(
                     io::ErrorKind::BrokenPipe,
@@ -1479,7 +1489,16 @@ impl SessionPersistence {
             .storage
             .append_update_commit_aware(&self.info, update)
             .await;
-        self.observe_append_update(&result);
+        self.observe_session_update(update, &result);
+        result
+    }
+
+    fn observe_session_update(
+        &mut self,
+        update: &SessionUpdate,
+        result: &Result<(), crate::session::storage::AppendUpdateError>,
+    ) {
+        self.observe_append_update(result);
         // ContentChunk arrives before the buffered transcript reaches disk.
         // Refresh after the durable terminal so a fast first index cannot keep
         // an empty document until the next process-wide bootstrap. Failed
@@ -1494,7 +1513,6 @@ impl SessionPersistence {
                 &self.info.cwd,
             );
         }
-        result
     }
 
     fn observe_io<T>(&mut self, result: &io::Result<T>) {
@@ -1658,6 +1676,17 @@ impl SessionPersistence {
         }
     }
 
+    async fn queue_extension_update(&mut self, notification: Box<EchoAgentSessionNotification>) {
+        // Extension events, including checkpoints, must not overtake buffered
+        // ACP chunks or earlier failed appends.
+        self.queue_pending_notification();
+        self.pending_updates
+            .push_back(SessionUpdate::EchoAgent(notification));
+        if let Err(error) = self.drain_updates().await {
+            tracing::warn!(%error, session_id = %self.info.id, "failed to drain session updates");
+        }
+    }
+
     async fn drain_updates(&mut self) -> Result<(), crate::session::storage::AppendUpdateError> {
         while let Some(update) = self.pending_updates.front().cloned() {
             let result = self.write_update(&update).await;
@@ -1751,7 +1780,7 @@ impl SessionPersistence {
             .storage
             .append_update_durable_commit_aware(&self.info, &update)
             .await;
-        self.observe_append_update(&result);
+        self.observe_session_update(&update, &result);
         match (&update, &result) {
             (SessionUpdate::Acp(notification), Ok(()))
             | (
@@ -1897,14 +1926,8 @@ impl SessionPersistence {
                                 }
                             }
                         }
-                        SessionUpdate::EchoAgent(_) => {
-                            // An extension event may not overtake an earlier
-                            // buffered ACP chunk or a previously failed append.
-                            self.queue_pending_notification();
-                            self.pending_updates.push_back(update);
-                            if let Err(error) = self.drain_updates().await {
-                                tracing::warn!(%error, "retaining uncommitted session updates for retry");
-                            }
+                        SessionUpdate::EchoAgent(notification) => {
+                            self.queue_extension_update(notification).await;
                         }
                     }
                 }
@@ -2206,14 +2229,43 @@ impl SessionPersistence {
                         tracing::warn!(?e, "failed to persist git HEAD");
                     }
                 }
-                PersistenceMsg::CompactionCheckpoint(checkpoint) => {
-                    if let Err(e) = self
+                PersistenceMsg::CompactionCheckpoint {
+                    checkpoint,
+                    auto_continue,
+                    meta,
+                } => {
+                    let result = self
                         .storage
                         .write_compaction_checkpoint(&self.info, &checkpoint)
-                        .await
-                    {
-                        tracing::warn!(?e, "failed to write compaction checkpoint file");
+                        .await;
+                    if let Err(error) = &result {
+                        self.observe_io(&result);
+                        tracing::warn!(
+                            %error,
+                            session_id = %self.info.id,
+                            checkpoint_id = %checkpoint.checkpoint_id,
+                            prompt_index = checkpoint.prompt_index_at_compaction,
+                            "checkpoint unavailable, preserving the original replay log without a marker"
+                        );
+                        continue;
                     }
+                    let marker = crate::extensions::notification::CompactionCheckpointInfo {
+                        checkpoint_file: format!(
+                            "compaction_checkpoints/{}.json",
+                            checkpoint.checkpoint_id
+                        ),
+                        checkpoint_id: checkpoint.checkpoint_id,
+                        prompt_index_at_compaction: checkpoint.prompt_index_at_compaction,
+                        auto_continue,
+                        schema_version: checkpoint.schema_version,
+                        created_at: checkpoint.created_at,
+                    };
+                    let notification = EchoAgentSessionNotification {
+                        session_id: self.info.id.clone(),
+                        update: EchoAgentSessionUpdate::CompactionCheckpoint(Box::new(marker)),
+                        meta: Some(meta),
+                    };
+                    self.queue_extension_update(Box::new(notification)).await;
                 }
                 PersistenceMsg::CompactionRequest(request) => {
                     if let Err(e) = self

@@ -7777,8 +7777,9 @@ mod tests {
     #[test]
     fn library_queries_are_bounded_and_cannot_change_the_endpoint() {
         assert!(library_query_path("../auth/logout", None, None, None, None, None).is_err());
+        assert!(library_query_path("memories", None, None, None, None, None).is_err());
         let path = library_query_path(
-            "memories",
+            "documents",
             Some("team"),
             Some("回滚 & scopeId=private"),
             Some("howto"),
@@ -7789,6 +7790,7 @@ mod tests {
         let url = Url::parse(&format!("http://local{path}")).unwrap();
         let pairs: HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(url.path(), "/api/v1/knowledge/library");
+        assert_eq!(pairs["resource"], "documents");
         assert_eq!(pairs["scopeId"], "team");
         assert_eq!(pairs["q"], "回滚 & scopeId=private");
         assert_eq!(pairs["page"], "1");

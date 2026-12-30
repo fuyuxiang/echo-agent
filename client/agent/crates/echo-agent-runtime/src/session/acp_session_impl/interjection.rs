@@ -56,15 +56,28 @@ impl SessionActor {
         images: Vec<acp::ImageContent>,
         front: bool,
     ) {
+        // An idle arrival has no previous turn to inherit authority from.
+        let selected = *self.current_prompt_mode.lock();
+        self.queue_fallback_in_mode(text, images, front, selected)
+            .await;
+    }
+
+    async fn queue_fallback_in_mode(
+        &self,
+        text: String,
+        images: Vec<acp::ImageContent>,
+        front: bool,
+        mode: PromptMode,
+    ) {
         let prompt_id = format!("{INTERJECT_FALLBACK_PROMPT_PREFIX}{}", uuid::Uuid::now_v7());
         let mut prompt_blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(text))];
         prompt_blocks.extend(images.into_iter().map(acp::ContentBlock::Image));
         // Respect an active plan mode: the interjection was aimed at a turn
         // that ran under it, so its fallback turn must not escape the gate.
         let prompt_mode = if self.plan_mode.lock().is_active() {
-            crate::session::plan_mode::PromptMode::Plan
+            PromptMode::Plan
         } else {
-            crate::session::plan_mode::PromptMode::Agent
+            mode
         };
         let (respond_to, _) = tokio::sync::oneshot::channel();
         // User message (skips queue_input); invalidate in-flight recap now.
@@ -116,9 +129,20 @@ impl SessionActor {
             .filter(|entry| entry.scope.is_none())
             .collect::<Vec<_>>();
         let count = stranded.len();
+        // The selector may have changed since these messages were absorbed.
+        // Never promote a read-only turn's remaining input to an Agent turn.
+        if count == 0 {
+            return 0;
+        }
+        let original = *self.turn_start_prompt_mode.lock();
+        let mode = if original.is_read_only() {
+            original
+        } else {
+            *self.current_prompt_mode.lock()
+        };
         // Reversed push_fronts keep entry 0 front-most.
         for entry in stranded.into_iter().rev() {
-            self.queue_interjection_fallback_prompt(entry.text, entry.attachments, true)
+            self.queue_fallback_in_mode(entry.text, entry.attachments, true, mode)
                 .await;
         }
         count
@@ -186,14 +210,13 @@ impl SessionActor {
     pub(super) async fn inject_synthetic_user_message(
         &self,
         text: &str,
-        item: ConversationItem,
+        mut item: ConversationItem,
         notify_pager: bool,
         images: &[acp::ImageContent],
     ) {
         let model_id = self.current_model_id().await;
-        let user_chunk_meta = serde_json::json!({ "modelId": model_id })
-            .as_object()
-            .cloned();
+        let user_chunk_meta = Some(self.user_chunk_meta(&model_id));
+        self.mark_project_user(&mut item);
 
         // Persist to updates.jsonl: one UserMessageChunk per content block
         // (text first, then any images — Image chunks already round-trip).

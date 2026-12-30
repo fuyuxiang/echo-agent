@@ -1561,49 +1561,20 @@ impl SessionActor {
                     _ => None,
                 }
             };
-        let memory_backend_impl = {
-            let g = self.memory.storage.borrow();
-            g.as_ref()
-                .zip(self.memory.backend_params.as_ref())
-                .map(|(storage, params)| {
-                    crate::session::memory::MemoryBackendImpl::from_session_params(
-                        storage.clone(),
-                        &crate::session::memory::MemoryBackendParams {
-                            search_source:
-                                crate::session::memory::MemorySearchSource::CompactionRecovery,
-                            ..params.clone()
-                        },
-                    )
-                })
-        };
-        let memory_opt_out = false;
-        let memory_ref: Option<&dyn echo_agent_tools::types::memory_backend::MemoryBackend> =
-            if memory_opt_out {
-                None
-            } else {
-                memory_backend_impl
-                    .as_ref()
-                    .map(|b| b as &dyn echo_agent_tools::types::memory_backend::MemoryBackend)
-            };
-        let suppress_state_reminder = false;
+        // Compacted state is checkpointed and replayed across scope changes.
+        // Recall belongs to first_turn_memory_reminder, which rebuilds it
+        // from current policy on the next model round (including auto-resume).
         let workflow_listing = self.workflow_listing_for_prompt();
-        let system_reminder = if suppress_state_reminder {
-            workflow_listing.as_deref().map(|listing| {
-                let tag = self.reminder_wrapper_tag();
-                format!("<{tag}>\n## Available Workflows\n{listing}\n</{tag}>")
-            })
-        } else {
-            to_system_reminder(
-                &state_context,
-                &discovered_agents_md,
-                skill_listing.as_deref(),
-                memory_ref,
-                subagent_tool_names.as_ref(),
-                mcp_tool_names.as_ref(),
-                workflow_listing.as_deref(),
-            )
-            .await
-        };
+        let system_reminder = to_system_reminder(
+            &state_context,
+            &discovered_agents_md,
+            skill_listing.as_deref(),
+            None,
+            subagent_tool_names.as_ref(),
+            mcp_tool_names.as_ref(),
+            workflow_listing.as_deref(),
+        )
+        .await;
         let system_reminder = {
             let plan_path = {
                 let guard = self.plan_mode.lock();
@@ -1646,22 +1617,6 @@ impl SessionActor {
                 system_reminder
             }
         };
-        if let Some(ref recovery_backend) = memory_backend_impl {
-            let n = recovery_backend
-                .search_counter
-                .load(std::sync::atomic::Ordering::Relaxed);
-            if n > 0 {
-                self.memory
-                    .compaction_recovery_count
-                    .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
-                tracing::debug!(
-                    target: echo_agent_telemetry::memory_log::TARGET,
-                    count = n,
-                    "MEMORY_COMPACTION_RECOVERY: {} search(es) performed",
-                    n,
-                );
-            }
-        }
         let agents_md_reminder = self.agent.borrow().agents_md_user_reminder();
         let compaction_context = state_context.for_compaction();
         let compaction_state_context: &CompactionStateContext = &compaction_context;
@@ -1816,9 +1771,14 @@ impl SessionActor {
         self.memory
             .context_injected
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        if self.memory.is_enabled() {
-            tracing::info!(target: echo_agent_telemetry::memory_log::TARGET, "MEMORY_COMPACT: post-compaction reset, next turn re-checks injection (search only if no block persisted)");
-        }
+        use crate::session::memory_state::MemoryRecall;
+        *self.memory.cached_context.borrow_mut() = if self.global_memory_tools_enabled()
+            && state_context.knowledge_context.as_deref() != Some("project-task")
+        {
+            MemoryRecall::AfterCompaction
+        } else {
+            MemoryRecall::Empty
+        };
         let _ = self
             .notifications
             .persistence_tx
@@ -2316,8 +2276,8 @@ impl SessionActor {
             );
         }
     }
-    /// Persist a compaction checkpoint: writes the compacted history to a separate file
-    /// and records a `CompactionCheckpoint` marker in `updates.jsonl`.
+    /// Queue one ordered file-and-marker write. The persistence actor alone
+    /// publishes the marker, after it has written the checkpoint.
     ///
     /// `auto_continue` should be `Some` when this compaction was triggered by auto-compact
     /// and an auto-continue prompt will follow.
@@ -2328,45 +2288,31 @@ impl SessionActor {
         auto_continue: Option<crate::extensions::notification::AutoContinueInfo>,
         original_user_info: Option<String>,
     ) {
-        use crate::extensions::notification::{
-            CompactionCheckpointFile, CompactionCheckpointInfo,
-            SessionUpdate as EchoAgentSessionUpdate,
-        };
-        let checkpoint_id = uuid::Uuid::new_v4().to_string();
-        let checkpoint_file = format!("compaction_checkpoints/{checkpoint_id}.json");
-        let created_at = chrono::Utc::now().to_rfc3339();
-        let file_data = CompactionCheckpointFile {
-            checkpoint_id: checkpoint_id.clone(),
+        let checkpoint = crate::extensions::notification::CompactionCheckpointFile {
+            checkpoint_id: uuid::Uuid::new_v4().to_string(),
             prompt_index_at_compaction,
             compacted_history: compacted_history.to_vec(),
             schema_version: 1,
-            created_at: created_at.clone(),
+            created_at: chrono::Utc::now().to_rfc3339(),
             original_user_info,
             reread_file_paths: vec![],
         };
         if self
             .notifications
             .persistence_tx
-            .send(PersistenceMsg::CompactionCheckpoint(file_data))
+            .send(PersistenceMsg::CompactionCheckpoint {
+                checkpoint,
+                auto_continue,
+                meta: self.build_notification_meta(),
+            })
             .is_err()
         {
-            tracing::warn!("Failed to send compaction checkpoint file to persistence channel");
+            tracing::warn!(
+                session_id = %self.session_info.id,
+                prompt_index_at_compaction,
+                "Failed to queue compaction checkpoint"
+            );
         }
-        let info = CompactionCheckpointInfo {
-            checkpoint_id,
-            prompt_index_at_compaction,
-            checkpoint_file,
-            auto_continue,
-            schema_version: 1,
-            created_at,
-        };
-        self.persist_echo_agent_update_only(EchoAgentSessionUpdate::CompactionCheckpoint(
-            Box::new(info),
-        ));
-        tracing::info!(
-            prompt_index_at_compaction,
-            "Persisted compaction checkpoint"
-        );
     }
 }
 #[cfg(test)]

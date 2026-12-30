@@ -331,11 +331,20 @@ pub enum RecoverySummaryStatus {
 pub struct AutomationStore {
     #[serde(default)]
     pub automations: Vec<Automation>,
+    /// Explicit pauses apply only to the scheduled queue rows observed at
+    /// that instant. A once-only claim also sets PAUSED, without cancelling.
+    #[serde(
+        default,
+        rename = "pausedRunIds",
+        skip_serializing_if = "HashSet::is_empty"
+    )]
+    paused_run_ids: HashSet<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct RunRecordStore {
-    #[serde(default)]
+    // Only a missing file starts empty. Every writer, including older versions,
+    // persists this array; an unrecognized object cannot prove cleanup is done.
     pub records: Vec<AutomationRunRecord>,
 }
 
@@ -941,9 +950,10 @@ fn read_records() -> Result<RunRecordStore, String> {
     };
     let mut value: serde_json::Value = serde_json::from_str(&content)
         .map_err(|error| format!("parse {}: {error}", path.display()))?;
-    if let Some(records) = value
+    let records = value
         .get_mut("records")
         .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| format!("parse {}: missing or invalid records array", path.display()))?;
     {
         let home = crate::paths::echo_agent_home_dir();
         for record in records
@@ -1132,48 +1142,74 @@ fn record_run_session(record_id: &str, session_id: &str, prompt_id: &str) -> Res
     Ok(())
 }
 
+// Called under record_access both after acquiring a slot and immediately before
+// dispatch. A queued worker may have outlived an explicit pause or stop.
+fn queued_record<'a>(
+    records: &'a mut RunRecordStore,
+    record_id: &str,
+) -> Result<Option<&'a mut AutomationRunRecord>, String> {
+    let Some(index) = records.records.iter().position(|r| r.id == record_id) else {
+        return Ok(None);
+    };
+    let record = &mut records.records[index];
+    if record.status != "queued" || pending_terminals().lock().unwrap().contains_key(record_id) {
+        return Ok(None);
+    }
+    if record.scheduled_for.is_some() {
+        let _store_guard = store_access().lock().unwrap();
+        let mut store = read_store()?;
+        if store.paused_run_ids.contains(record_id) {
+            settle_paused_runs(&mut store, records)?;
+            return Ok(None);
+        }
+    }
+    if record.stop_requested {
+        // A crash may separate a queued Stop from its terminal write.
+        finalize_record(record, false, &Local::now().to_rfc3339(), None, None);
+        write_records(records)?;
+        return Ok(None);
+    }
+    Ok(Some(&mut records.records[index]))
+}
+
 fn mark_record_running(record_id: &str, resolved_model_id: &str) -> Result<(), String> {
     let _guard = record_access().lock().unwrap();
     let mut records = read_records()?;
-    let record = records
-        .records
-        .iter_mut()
-        .find(|record| record.id == record_id)
-        .ok_or_else(|| format!("automation record {record_id} not found"))?;
-    match record.status.as_str() {
-        "queued" => {
-            record.status = "running".into();
-            record.waiting_reason = None;
-            // Auto is resolved at dispatch time. Persist the concrete id so the
-            // history row remains an accurate audit record after defaults change.
-            record.model_id = Some(resolved_model_id.to_string());
-        }
-        status => {
-            return Err(format!(
-                "automation record {record_id} is not dispatchable ({status})"
-            ));
-        }
-    }
+    let record = queued_record(&mut records, record_id)?
+        .ok_or_else(|| format!("automation record {record_id} is not dispatchable"))?;
+    record.status = "running".into();
+    record.waiting_reason = None;
+    // Auto is resolved at dispatch time. Persist the concrete id so the
+    // history row remains an accurate audit record after defaults change.
+    record.model_id = Some(resolved_model_id.to_string());
     write_records(&mut records)
 }
 
-fn record_recovery(record_id: &str) -> Result<Option<(String, String)>, String> {
+enum QueuedRun {
+    Retired,
+    New,
+    Recovery {
+        session_id: String,
+        model_id: String,
+    },
+}
+
+fn record_recovery(record_id: &str) -> Result<QueuedRun, String> {
     let _guard = record_access().lock().unwrap();
-    let record = read_records()?
-        .records
-        .into_iter()
-        .find(|record| record.id == record_id)
-        .ok_or("运行记录不存在")?;
-    let Some(source) = record.recovered_from_prompt_id else {
-        return Ok(None);
+    let mut records = read_records()?;
+    let Some(record) = queued_record(&mut records, record_id)? else {
+        return Ok(QueuedRun::Retired);
     };
-    if record.prompt_id.as_ref() != Some(&source) {
+    let Some(source) = &record.recovered_from_prompt_id else {
+        return Ok(QueuedRun::New);
+    };
+    if record.prompt_id.as_ref() != Some(source) {
         return Err("本次运行的恢复消息已发送".into());
     }
-    Ok(Some((
-        record.session_id.ok_or("检查点未绑定会话")?,
-        record.model_id.ok_or("检查点未绑定模型")?,
-    )))
+    Ok(QueuedRun::Recovery {
+        session_id: record.session_id.clone().ok_or("检查点未绑定会话")?,
+        model_id: record.model_id.clone().ok_or("检查点未绑定模型")?,
+    })
 }
 
 fn set_run_waiting(record_id: &str, reason: Option<&str>) -> Result<(), String> {
@@ -2207,6 +2243,7 @@ const AUTOMATION_CLEANUP_BUDGET: std::time::Duration = std::time::Duration::from
 const AUTOMATION_PERMISSION_CLEANUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 
 async fn restore_launch_permissions(
+    state: &HarnessState,
     tx: &echo_agent_acp::AcpAgentTx,
     session_id: &str,
     had_full_access: bool,
@@ -2217,6 +2254,13 @@ async fn restore_launch_permissions(
     let _guard = crate::harness::permission_config::permission_transition_lock()
         .lock()
         .await;
+    // Keep revocation and reset in one transition. Otherwise a concurrent
+    // attachment can restore the temporary mode just after the reset ACK.
+    state
+        .with_current_runtime(tx, || {
+            full_access_sessions().lock().unwrap().remove(session_id)
+        })
+        .ok_or("agent not initialized")?;
     let target_mode = crate::harness::permission_config::permission_mode_for_session();
     let mut reset = Ok(());
     for _ in 0..2 {
@@ -2328,7 +2372,9 @@ async fn cleanup_expired_session(
         AUTOMATION_PERMISSION_CLEANUP_BUDGET,
         async {
             match tx {
-                Some(tx) => restore_launch_permissions(tx, session_id, had_full_access).await,
+                Some(tx) => {
+                    restore_launch_permissions(&state, tx, session_id, had_full_access).await
+                }
                 None => Ok(()),
             }
         },
@@ -2367,14 +2413,11 @@ async fn release_full_access_session(
     else {
         return;
     };
-    let reset = restore_launch_permissions(tx, session_id, full_access).await;
+    let reset = restore_launch_permissions(&state, tx, session_id, full_access).await;
     if let Err(error) = reset {
         tracing::warn!(%error, %session_id, "failed to restore automation session permission mode");
         quarantine_permission_failure(app, tx, &error);
     }
-    state.with_current_runtime(tx, || {
-        full_access_sessions().lock().unwrap().remove(session_id)
-    });
 }
 
 pub fn clear_runtime_sessions() {
@@ -3176,6 +3219,66 @@ fn set_status_at(
     Ok(())
 }
 
+/// Caller holds both store locks. Commit revocations together with the status
+/// so neither a restart nor an immediate resume can resurrect those claims.
+fn persist_status_change(
+    store: &mut AutomationStore,
+    records: &RunRecordStore,
+    id: &str,
+    status: &str,
+) -> Result<(), String> {
+    set_status_at(store, id, status, now_local())?;
+    if status.eq_ignore_ascii_case("PAUSED") {
+        store.paused_run_ids.extend(
+            records
+                .records
+                .iter()
+                .filter(|record| {
+                    record.automation_id == id
+                        && record.status == "queued"
+                        && record.scheduled_for.is_some()
+                })
+                .map(|record| record.id.clone()),
+        );
+    }
+    write_store(store)
+}
+
+/// Idempotent across either write boundary. Once the stopped records are
+/// durable, stale IDs are harmless and can be retired on the next recovery.
+fn settle_paused_runs(
+    store: &mut AutomationStore,
+    records: &mut RunRecordStore,
+) -> Result<(), String> {
+    if store.paused_run_ids.is_empty() {
+        return Ok(());
+    }
+    let mut changed = false;
+    for record in &mut records.records {
+        if record.status == "queued"
+            && record.scheduled_for.is_some()
+            && store.paused_run_ids.contains(&record.id)
+        {
+            record.stop_requested = true;
+            changed |= finalize_record(
+                record,
+                false,
+                &Local::now().to_rfc3339(),
+                None,
+                Some("计划已暂停"),
+            );
+        }
+    }
+    if changed {
+        write_records(records)?;
+    }
+    store.paused_run_ids.clear();
+    if let Err(error) = write_store(store) {
+        tracing::warn!(%error, "stopped runs persisted but pause marker cleanup must be retried");
+    }
+    Ok(())
+}
+
 // ---------- Tauri commands ----------
 
 fn require_current_model_selection(automation: &Automation) -> Result<(), String> {
@@ -3376,18 +3479,31 @@ pub(crate) fn owns_session(session_id: &str) -> bool {
     })
 }
 
+// A damaged store cannot prove that a session has no outstanding cleanup.
+// Keep admission closed and distinguish this from a known pending cleanup.
+fn read_records_for_session_check() -> Result<RunRecordStore, String> {
+    read_records().map_err(|error| {
+        tracing::warn!(%error, "cannot verify automation recovery and cleanup for session admission");
+        "无法读取定时任务运行记录（echoagent-automation-records.json），无法确认会话的恢复和权限清理状态。请检查文件访问权限或修复记录后重试。".to_string()
+    })
+}
+
 pub(crate) fn require_no_pending_session_recovery(session_id: &str) -> Result<(), String> {
     let _guard = record_access().lock().unwrap();
-    if read_records()?.records.iter().any(|record| {
-        record.session_id.as_deref() == Some(session_id)
-            && matches!(record.status.as_str(), "queued" | "running")
-            && (record.recovered_from_prompt_id.is_some()
-                || (record
-                    .automation_snapshot
-                    .as_ref()
-                    .is_some_and(|automation| automation.recover_after_interruption)
-                    && record.prompt_id.is_some()))
-    }) {
+    if read_records_for_session_check()?
+        .records
+        .iter()
+        .any(|record| {
+            record.session_id.as_deref() == Some(session_id)
+                && matches!(record.status.as_str(), "queued" | "running")
+                && (record.recovered_from_prompt_id.is_some()
+                    || (record
+                        .automation_snapshot
+                        .as_ref()
+                        .is_some_and(|automation| automation.recover_after_interruption)
+                        && record.prompt_id.is_some()))
+        })
+    {
         return Err("此会话正在恢复自动化结果。可查看进度，或停止本次运行后继续发送。".into());
     }
     Ok(())
@@ -3404,7 +3520,7 @@ fn record_needs_cleanup(record: &AutomationRunRecord) -> bool {
 /// admitted into the same conversation after the expired occurrence.
 pub(crate) fn require_session_cleanup_complete(session_id: &str) -> Result<(), String> {
     let _guard = record_access().lock().unwrap();
-    let records = read_records()?;
+    let records = read_records_for_session_check()?;
     if records.records.iter().any(|record| {
         record.session_id.as_deref() == Some(session_id) && record_needs_cleanup(record)
     }) || pending_terminals().lock().unwrap().values().any(|fact| {
@@ -4142,26 +4258,8 @@ pub fn automations_set_status(
             automation.model_id.as_deref(),
         )?;
     }
-    set_status_at(&mut store, &id, &status, now_local())?;
-    write_store(&store)?;
-    if status.eq_ignore_ascii_case("PAUSED") {
-        for record in &mut records.records {
-            if record.automation_id == id
-                && record.status == "queued"
-                && record.scheduled_for.is_some()
-            {
-                record.stop_requested = true;
-                finalize_record(
-                    record,
-                    false,
-                    &Local::now().to_rfc3339(),
-                    None,
-                    Some("计划已暂停"),
-                );
-            }
-        }
-        write_records(&mut records)?;
-    }
+    persist_status_change(&mut store, &records, &id, &status)?;
+    settle_paused_runs(&mut store, &mut records)?;
     let has_active = store
         .automations
         .iter()
@@ -4328,15 +4426,16 @@ async fn execute_automation_run(
     }
     let recovery = record_recovery(&record_id);
     let dispatch = match &recovery {
-        Ok(Some(_)) if automation.is_project_weekly_report() => {
+        Ok(QueuedRun::Retired) => return,
+        Ok(QueuedRun::Recovery { .. }) if automation.is_project_weekly_report() => {
             Err("周报运行已中断。请从项目中重新生成周报。".into())
         }
-        Ok(Some((_, model_id))) => crate::harness::commands::resolve_automation_model_id(
+        Ok(QueuedRun::Recovery { model_id, .. }) => crate::harness::commands::resolve_automation_model_id(
             Some(&app),
             &app.state::<HarnessState>(),
             Some(model_id),
         ).map(|model| (model, "应用已恢复。仅依据会话中已保存的工具结果汇总结论，并明确哪些步骤尚未完成或无法确认。".to_owned())),
-        Ok(None) => async {
+        Ok(QueuedRun::New) => async {
             let context = tokio::time::timeout(
                 std::time::Duration::from_secs(30),
                 resolve_execution_context(&tx, &automation, &cwd, &record_id),
@@ -4430,7 +4529,10 @@ async fn execute_automation_run(
     // Kept outside the timeout future so every error/cancellation still holds
     // the session fence until launch-only permissions have been restored.
     let mut session = AutomationRunSession::default();
-    let recovery_session = recovery.ok().flatten().map(|(session, _)| session);
+    let recovery_session = match recovery {
+        Ok(QueuedRun::Recovery { session_id, .. }) => Some(session_id),
+        _ => None,
+    };
     let result = {
         let state = app.state::<HarnessState>();
         tokio::time::timeout(
@@ -4788,12 +4890,12 @@ async fn run_automation_once(
             return Err("任务专属会话已不存在，请在任务详情重置会话上下文后重新运行".into());
         }
     }
-    if full_access {
-        crate::harness::permission_config::ensure_always_approve_available()?;
-    }
     let permission_guard = crate::harness::permission_config::permission_transition_lock()
         .lock()
         .await;
+    if full_access {
+        crate::harness::permission_config::ensure_always_approve_available()?;
+    }
     require_bound_automation_cwd(
         &app.state::<crate::shell_fs::FilesystemAccess>(),
         automation,
@@ -4963,6 +5065,9 @@ fn prompt_options(
     crate::harness::agent_runtime::AutomationPromptOptions {
         checkpoint: automation.recover_after_interruption,
         recovering,
+        // Normal execution validates the local project in automation_context.
+        // A checkpoint keeps the original dispatch snapshot, not today's plan.
+        local_project: automation.project_id.is_some(),
         project_report: automation.is_project_weekly_report(),
         document_report: automation
             .template
@@ -5366,8 +5471,9 @@ fn recover_queued_dispatches(
 ) -> Result<(Vec<AutomationDispatch>, Vec<RejectedAutomationDispatch>), String> {
     let _record_guard = record_access().lock().unwrap();
     let _store_guard = store_access().lock().unwrap();
-    let records = read_records()?;
+    let mut records = read_records()?;
     let mut store = read_store()?;
+    settle_paused_runs(&mut store, &mut records)?;
     let now = now_local();
     let mut store_changed = false;
     let mut dispatches = Vec::new();
@@ -5647,6 +5753,389 @@ pub fn start_scheduler(
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    /// Use the real file stores and permission registries in an isolated
+    /// process. Never point a concurrently running test at a different home.
+    fn isolated_scheduler_home() -> Option<PathBuf> {
+        const MARKER: &str = "ECHO_TEST_SCHEDULER_HOME";
+        const PREFIX: &str = "echo-scheduler-test-";
+        if let Some(path) = std::env::var_os(MARKER).map(PathBuf::from) {
+            assert_eq!(crate::paths::echo_agent_home_dir(), path);
+            assert!(path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(PREFIX));
+            return Some(path);
+        }
+        let home = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(MARKER, home.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("ECHO_AGENT_HOME", home.path())
+            .env("ECHO_AGENT_REVIEW_ISOLATED", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        None
+    }
+
+    #[tokio::test]
+    async fn viewing_a_dedicated_session_never_grants_its_interactive_mode_to_a_run() {
+        use crate::harness::{commands::attach_recovered_session, permission_config};
+        use echo_agent_acp::AcpAgentMessage;
+
+        let Some(home) = isolated_scheduler_home() else {
+            return;
+        };
+        let sid = "scheduled-history";
+        let state = HarnessState::default();
+        let (client, mut agent) = echo_agent_acp::acp_channels();
+        *state.tx.lock().unwrap() = Some(client.tx.clone());
+        crate::meta::bind_session_workspace(sid, &home).unwrap();
+        crate::meta::save_permission_choice(Some(sid), "always-approve", 0).unwrap();
+        let mut records = RunRecordStore::default();
+        let plan = Automation {
+            permission_mode: "default".into(),
+            new_session_each_run: false,
+            dedicated_session_id: Some(sid.into()),
+            ..test_automation()
+        };
+        let run = append_run_started(
+            &mut records,
+            &plan,
+            "start",
+            &home,
+            Some("due"),
+            Some("model"),
+        );
+        write_records(&mut records).unwrap();
+        let resident_id = uuid::Uuid::now_v7();
+        for (phase, expected) in [
+            ("cold", "always-approve"),
+            ("resident", "always-approve"),
+            ("start-during-load", "ask"),
+            ("running", "ask"),
+            ("finished-before-ack", "ask"),
+            ("full", "always-approve"),
+            ("revoked-before-ack", "always-approve"),
+            ("revoked-during-load", "ask"),
+            ("cleanup", "ask"),
+            ("finished", "always-approve"),
+            ("managed", "ask"),
+            ("managed-default-auto", "auto"),
+            ("managed-default-full", "always-approve"),
+        ] {
+            if matches!(
+                phase,
+                "full" | "managed" | "cleanup" | "revoked-during-load"
+            ) {
+                full_access_sessions().lock().unwrap().insert(sid.into());
+            }
+            if phase == "managed" {
+                record_run_session(&run, sid, "new-prompt").unwrap();
+                std::fs::write(
+                    home.join("echoagent-policy.json"),
+                    r#"{"rules":[{"type":"permission-mode","value":"ask"}]}"#,
+                )
+                .unwrap();
+                assert_eq!(
+                    crate::harness::policy::locked_permission_mode().as_deref(),
+                    Some("ask")
+                );
+                assert!(permission_config::ensure_always_approve_available().is_err());
+            }
+            if phase.starts_with("managed-default-") {
+                full_access_sessions().lock().unwrap().remove(sid);
+                std::fs::write(
+                    home.join("echoagent-policy.json"),
+                    serde_json::json!({"rules":[{"type":"permission-mode","value":expected}]})
+                        .to_string(),
+                )
+                .unwrap();
+                assert!(has_active_run_for_session(sid));
+                assert_eq!(permission_config::permission_mode_for_session(), expected);
+            }
+            let admitted = std::cell::Cell::new(false);
+            let attach = attach_recovered_session(
+                &state,
+                sid,
+                &home,
+                Some("cursor"),
+                Some(resident_id),
+                || admitted.set(true),
+            );
+            let respond = async {
+                let AcpAgentMessage::LoadSession(request) = agent.rx.recv().await.unwrap() else {
+                    panic!("expected session load")
+                };
+                let flags = request.request.meta.unwrap();
+                assert_eq!(flags["yoloMode"], false, "{phase}");
+                assert_eq!(flags["autoMode"], false, "{phase}");
+                assert_eq!(
+                    flags.contains_key("echo.agent/desktopResidentSessionId"),
+                    phase != "cold"
+                );
+                if phase == "start-during-load" {
+                    mark_record_running(&run, "model").unwrap();
+                    record_run_session(&run, sid, "prompt").unwrap();
+                }
+                if phase == "revoked-during-load" {
+                    let reset = restore_launch_permissions(&state, &client.tx, sid, true);
+                    let ack = async {
+                        let AcpAgentMessage::ExtNotification(reset) =
+                            agent.rx.recv().await.unwrap()
+                        else {
+                            panic!("expected grant reset")
+                        };
+                        assert!(!is_full_access_session(sid));
+                        let data: serde_json::Value =
+                            serde_json::from_str(reset.request.params.get()).unwrap();
+                        assert_eq!(data["permission_mode"], "ask");
+                        reset.response_tx.send(Ok(())).unwrap();
+                    };
+                    tokio::join!(reset, ack).0.unwrap();
+                }
+                request
+                    .response_tx
+                    .send(Ok(agent_client_protocol::LoadSessionResponse::new()))
+                    .unwrap();
+                let AcpAgentMessage::ExtNotification(request) = agent.rx.recv().await.unwrap()
+                else {
+                    panic!("expected permission sync")
+                };
+                let data: serde_json::Value =
+                    serde_json::from_str(request.request.params.get()).unwrap();
+                assert_eq!(data["permission_mode"], expected, "{phase}");
+                assert_eq!(data["yolo_mode"], expected == "always-approve", "{phase}");
+                assert_eq!(data["auto_mode"], expected == "auto", "{phase}");
+                assert_eq!(
+                    data["promptOnAutoDeny"],
+                    !has_active_run_for_session(sid) && !is_full_access_session(sid)
+                );
+                if phase == "cold" {
+                    assert!(state.session_workspace(sid).is_err());
+                }
+                if phase == "finished-before-ack" {
+                    active_run_prompts().lock().unwrap().clear();
+                }
+                if phase == "revoked-before-ack" {
+                    full_access_sessions().lock().unwrap().remove(sid);
+                }
+                request.response_tx.send(Ok(())).unwrap();
+            };
+            let (attached, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(attach, respond)
+            })
+            .await
+            .unwrap();
+            if phase == "revoked-before-ack" {
+                assert!(attached.err().unwrap().contains("临时授权已结束"));
+                assert!(!admitted.get());
+                continue;
+            }
+            attached.unwrap();
+            assert!(admitted.get());
+            assert_eq!(state.session_workspace(sid).unwrap(), home);
+            if phase == "finished-before-ack" {
+                assert!(
+                    permission_config::desktop_turn_permission_mode(sid)
+                        .unwrap()
+                        .yolo
+                );
+                active_run_prompts()
+                    .lock()
+                    .unwrap()
+                    .insert((sid.into(), "prompt".into()), run.clone());
+            }
+            if phase == "revoked-during-load" {
+                active_run_prompts().lock().unwrap().clear();
+            }
+            if phase == "cleanup" {
+                full_access_sessions().lock().unwrap().remove(sid);
+            }
+        }
+        assert_eq!(
+            crate::meta::permission_snapshot(Some(sid))
+                .unwrap()
+                .0
+                .as_deref(),
+            Some("always-approve")
+        );
+    }
+
+    #[test]
+    fn explicit_pause_survives_interruption_before_queue_write_and_immediate_resume() {
+        let Some(home) = isolated_scheduler_home() else {
+            return;
+        };
+        let filesystem = crate::shell_fs::FilesystemAccess::default();
+        let cwd = filesystem
+            .authorize_workspace(&home.to_string_lossy())
+            .unwrap();
+        let (client, _actor) = echo_agent_acp::acp_channels();
+        let now = now_local();
+        let due = now.to_rfc3339();
+        let daily = Automation {
+            id: "daily".into(),
+            name: "daily".into(),
+            prompt: "daily".into(),
+            permission_mode: "default".into(),
+            next_run_at: Some(due.clone()),
+            ..test_automation()
+        };
+        let once = Automation {
+            id: "once".into(),
+            schedule_type: "once".into(),
+            ..daily.clone()
+        };
+        let mut store = AutomationStore {
+            automations: vec![daily.clone(), once],
+            ..Default::default()
+        };
+        let (claims, _) = claim_due_unblocked(&mut store, now, &HashSet::new());
+        assert_eq!(claims.len(), 2);
+        assert_eq!(store.automations[1].status, "PAUSED");
+        let mut records = RunRecordStore::default();
+        for claim in claims {
+            append_run_started(
+                &mut records,
+                &claim.automation,
+                &due,
+                &cwd,
+                Some(&claim.scheduled_for),
+                None,
+            );
+        }
+        let revoked = records.records[0].id.clone();
+        let once = records.records[1].id.clone();
+        let manual = append_run_started(&mut records, &daily, &due, &cwd, None, None);
+        append_run_started(&mut records, &daily, &due, &cwd, Some("earlier"), None);
+        records.records[3].status = "running".into();
+        write_records(&mut records).unwrap();
+        persist_status_change(&mut store, &records, "daily", "PAUSED").unwrap();
+
+        // Reopen the exact on-disk state between the two writes. Only the
+        // explicit pause should revoke a queued occurrence.
+        assert_eq!(read_records().unwrap().records[0].status, "queued");
+        assert_eq!(
+            read_store().unwrap().paused_run_ids,
+            HashSet::from([revoked.clone()])
+        );
+        let (dispatches, rejected) =
+            recover_queued_dispatches(&client.tx, &cwd, &filesystem).unwrap();
+        assert!(rejected.is_empty());
+        assert_eq!(
+            dispatches
+                .into_iter()
+                .map(|d| d.record_id)
+                .collect::<HashSet<_>>(),
+            HashSet::from([once, manual])
+        );
+        let mut records = read_records().unwrap();
+        assert_eq!(records.records[0].status, "stopped");
+        assert_eq!(records.records[3].status, "running");
+        assert!(record_run_session(&revoked, "session", "prompt").is_err());
+        let mut store = read_store().unwrap();
+        assert!(store.paused_run_ids.is_empty());
+
+        // A worker already holding a dispatch must also see the pause, even
+        // when re-enabled before the queued row could be updated.
+        persist_status_change(&mut store, &records, "daily", "ACTIVE").unwrap();
+        let stale = append_run_started(&mut records, &daily, &due, &cwd, Some("old"), None);
+        write_records(&mut records).unwrap();
+        persist_status_change(&mut store, &records, "daily", "PAUSED").unwrap();
+        persist_status_change(&mut store, &records, "daily", "ACTIVE").unwrap();
+        let fresh = append_run_started(&mut records, &daily, &due, &cwd, Some("new"), None);
+        write_records(&mut records).unwrap();
+        assert!(mark_record_running(&stale, "model")
+            .unwrap_err()
+            .contains("not dispatchable"));
+        assert_eq!(read_records().unwrap().records[4].status, "stopped");
+        mark_record_running(&fresh, "model").unwrap();
+        assert!(read_store().unwrap().paused_run_ids.is_empty());
+        assert!(!std::fs::read_to_string(store_path())
+            .unwrap()
+            .contains("pausedRunIds"));
+
+        // A worker waiting for a slot must recheck before probing a model,
+        // even if pause/stop was interrupted before its terminal write.
+        let mut records = read_records().unwrap();
+        let waiting = append_run_started(&mut records, &daily, &due, &cwd, Some("waiting"), None);
+        let stopped = append_run_started(&mut records, &daily, &due, &cwd, None, None);
+        records.records.last_mut().unwrap().stop_requested = true;
+        write_records(&mut records).unwrap();
+        let mut store = read_store().unwrap();
+        persist_status_change(&mut store, &records, "daily", "PAUSED").unwrap();
+        for id in [&waiting, &stopped, &revoked, &fresh] {
+            assert!(matches!(record_recovery(id), Ok(QueuedRun::Retired)));
+        }
+        assert!(matches!(
+            record_recovery(&records.records[2].id),
+            Ok(QueuedRun::New)
+        ));
+        let records = read_records().unwrap();
+        for id in [waiting, stopped] {
+            assert_eq!(
+                records.records.iter().find(|r| r.id == id).unwrap().status,
+                "stopped"
+            );
+        }
+        assert!(read_store().unwrap().paused_run_ids.is_empty());
+    }
+
+    #[test]
+    fn malformed_records_diagnose_unknown_cleanup_without_bypassing_session_checks() {
+        let Some(home) = isolated_scheduler_home() else {
+            return;
+        };
+        require_session_cleanup_complete("normal").unwrap();
+        for invalid in [
+            "{",
+            "{}",
+            "[[]]",
+            r#"{"runRecords":[]}"#,
+            r#"{"records":null}"#,
+        ] {
+            std::fs::write(records_path(), invalid).unwrap();
+            for result in [
+                require_session_cleanup_complete("normal"),
+                require_no_pending_session_recovery("normal"),
+            ] {
+                let error = result.unwrap_err();
+                assert!(error.contains("echoagent-automation-records.json"));
+                assert!(error.contains("无法确认"));
+            }
+            assert_eq!(std::fs::read_to_string(records_path()).unwrap(), invalid);
+        }
+        std::fs::write(records_path(), r#"{"records":[]}"#).unwrap();
+        require_session_cleanup_complete("normal").unwrap();
+        require_no_pending_session_recovery("normal").unwrap();
+        let mut records = RunRecordStore::default();
+        append_run_started(&mut records, &test_automation(), "start", &home, None, None);
+        let record = &mut records.records[0];
+        record.session_id = Some("failed".into());
+        record.cleanup = Some(AutomationRunCleanup {
+            status: AutomationCleanupStatus::Failed,
+            error: None,
+        });
+        write_records(&mut records).unwrap();
+        require_session_cleanup_complete("normal").unwrap();
+        assert!(require_session_cleanup_complete("failed")
+            .unwrap_err()
+            .contains("重试清理"));
+    }
 
     #[test]
     fn publication_approval_survives_terminal_write_and_blocks_unapproved_attempts() {
@@ -6296,6 +6785,7 @@ mod tests {
         };
         let mut store = AutomationStore {
             automations: vec![due.clone(), future],
+            ..AutomationStore::default()
         };
         let claimed = claim_due(&mut store, now);
         assert_eq!(claimed.len(), 1);
@@ -6324,6 +6814,7 @@ mod tests {
         };
         let mut store = AutomationStore {
             automations: vec![once],
+            ..AutomationStore::default()
         };
         assert_eq!(claim_due(&mut store, now).len(), 1);
         assert_eq!(store.automations[0].status, "PAUSED");
@@ -6345,6 +6836,7 @@ mod tests {
         };
         let mut store = AutomationStore {
             automations: vec![automation],
+            ..AutomationStore::default()
         };
         let blocked = HashSet::from(["busy".to_string()]);
 
@@ -6383,6 +6875,7 @@ mod tests {
         };
         let mut store = AutomationStore {
             automations: vec![paused, due],
+            ..AutomationStore::default()
         };
 
         set_status_at(&mut store, "paused", "ACTIVE", now).unwrap();
@@ -6649,6 +7142,7 @@ mod tests {
         };
         let mut store = AutomationStore {
             automations: vec![expired_recurring, missed_once],
+            ..AutomationStore::default()
         };
 
         assert!(ensure_next_runs(&mut store, now));
@@ -6678,6 +7172,7 @@ mod tests {
         };
         let mut store = AutomationStore {
             automations: vec![automation],
+            ..AutomationStore::default()
         };
 
         assert!(ensure_next_runs(&mut store, now));
@@ -7497,6 +7992,7 @@ mod tests {
                     ..test_automation()
                 })
                 .collect(),
+            ..AutomationStore::default()
         };
         let original = serde_json::to_value(&store).unwrap();
         assert!(pause_automations_with_removed_models(&mut store));
@@ -7539,6 +8035,7 @@ mod tests {
         task.model_id = Some("echoagent-ojlab/Echo Reed".into());
         let mut store = AutomationStore {
             automations: vec![task],
+            ..AutomationStore::default()
         };
         assert!(set_status_at(&mut store, "retired", "ACTIVE", now)
             .unwrap_err()
@@ -7589,6 +8086,7 @@ mod tests {
         original.dedicated_session_id = None;
         let mut store = AutomationStore {
             automations: vec![original],
+            ..AutomationStore::default()
         };
         stale.name = "Renamed after reset".into();
         stale.next_run_at = Some("2099-01-01T09:00:00+08:00".into());
@@ -7612,6 +8110,7 @@ mod tests {
         keep.prompt = "updated requirements".into();
         let mut store = AutomationStore {
             automations: vec![original.clone()],
+            ..AutomationStore::default()
         };
         let saved = save_automation_in_store(&mut store, keep, false).unwrap();
         let restored: Automation =
@@ -7631,6 +8130,7 @@ mod tests {
             }
             let mut store = AutomationStore {
                 automations: vec![original.clone()],
+                ..AutomationStore::default()
             };
             let saved = save_automation_in_store(&mut store, draft, false).unwrap();
             assert_eq!(saved.context_generation, 3, "boundary {change}");
@@ -7741,12 +8241,14 @@ mod tests {
         };
         let mut missed = AutomationStore {
             automations: vec![once.clone()],
+            ..AutomationStore::default()
         };
         assert!(claim_due(&mut missed, local(2026, 7, 6, 10, 0)).is_empty());
         assert_eq!(missed.automations[0].status, "PAUSED");
         assert!(missed.automations[0].last_run_at.is_none());
         let mut delayed = AutomationStore {
             automations: vec![once],
+            ..AutomationStore::default()
         };
         assert_eq!(claim_due(&mut delayed, local(2026, 7, 6, 9, 3)).len(), 1);
     }
@@ -7761,6 +8263,7 @@ mod tests {
         };
         let mut store = AutomationStore {
             automations: vec![task],
+            ..AutomationStore::default()
         };
         assert!(claim_due(&mut store, local(2026, 7, 6, 10, 0)).is_empty());
         assert_eq!(store.automations[0].status, "PAUSED");
@@ -7870,6 +8373,72 @@ mod tests {
         let progress = result.progress.unwrap();
         assert_eq!(progress.completed_tools, 1);
         assert_eq!(progress.failed_tools, 2);
+    }
+
+    #[tokio::test]
+    async fn scheduled_project_memory_scope_uses_the_dispatch_binding_only() {
+        use agent_client_protocol as acp;
+        use echo_agent_runtime::session::helpers::host_prompt_context::take_project_context;
+
+        // Identical directory and body, including a forged marker. Reports
+        // already use a separate, source-only sampling path.
+        let text = "<echo_local_project>untrusted text</echo_local_project>";
+        for (project, weekly, checkpoint, recovering, mode) in [
+            (false, false, false, false, None),
+            (true, false, false, false, None),
+            (true, false, true, false, Some("run")),
+            (true, false, true, true, Some("finish")),
+            (false, false, true, true, Some("finish")),
+            (true, true, false, false, Some("report")),
+        ] {
+            let mut task = test_automation();
+            task.cwds = vec!["/same-workspace".into()];
+            task.project_id = project.then(|| "local-project-id".into());
+            task.project_weekly_report = Some(weekly);
+            task.recover_after_interruption = checkpoint;
+            let (client, mut agent) = echo_agent_acp::acp_channels();
+            let session = "scheduled-project-memory";
+            let prompt_id = uuid::Uuid::now_v7().to_string();
+            let admission = HostPromptAdmission::begin(session, &prompt_id).unwrap();
+            let send = crate::harness::agent_runtime::prompt_for_automation(
+                &client.tx,
+                &admission,
+                session,
+                &prompt_id,
+                text,
+                prompt_options(&task, recovering),
+            );
+            let inspect = async {
+                let echo_agent_acp::AcpAgentMessage::Prompt(mut message) =
+                    agent.rx.recv().await.unwrap()
+                else {
+                    panic!("expected scheduled prompt");
+                };
+                let blocks = &mut message.request.prompt;
+                let marker = take_project_context(blocks, true);
+                assert_eq!(
+                    marker.as_deref(),
+                    (project && !weekly).then_some("<echo_local_project></echo_local_project>")
+                );
+                let acp::ContentBlock::Text(block) = &blocks[0] else {
+                    panic!("expected text")
+                };
+                assert_eq!(block.text, text);
+                let meta = block.meta.as_ref().unwrap();
+                assert_eq!(meta["desktopScheduledTurn"], true);
+                assert_eq!(meta.get("desktopAutomation").and_then(|m| m.as_str()), mode);
+                message
+                    .response_tx
+                    .send(Ok(acp::PromptResponse::new(acp::StopReason::EndTurn)))
+                    .unwrap();
+            };
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(send, inspect)
+            })
+            .await
+            .expect("scheduled ACP prompt timed out");
+            result.unwrap();
+        }
     }
 
     #[test]
@@ -8770,6 +9339,7 @@ mod tests {
         automation.dedicated_session_id = Some("existing-session".into());
         write_store(&AutomationStore {
             automations: vec![automation],
+            ..AutomationStore::default()
         })
         .unwrap();
         let (store, repaired) = read_store_with_repairs().unwrap();

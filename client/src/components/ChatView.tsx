@@ -615,24 +615,36 @@ export function ChatView({
       return;
     }
     const targetSessionId = sessionId;
-    // Find the last user message text.
-    const lastUserIndex = messages.map((message) => message.role).lastIndexOf("user");
-    const lastUserMsg = lastUserIndex >= 0 ? messages[lastUserIndex] : undefined;
-    if (!lastUserMsg) {
-      onToast?.("没有可重试的消息");
-      return;
-    }
-    const userText = lastUserMsg.parts
-      .filter((p) => p.kind === "text")
-      .map((p) => p.text)
-      .join("\n");
-    const userAttachments = lastUserMsg.attachments ?? [];
-    if (!userText.trim() && userAttachments.length === 0 && !lastUserMsg.replyQuotes?.length) return;
-
     retryingSessionsRef.current.add(targetSessionId);
     setRetryingSessions(new Set(retryingSessionsRef.current));
     setHistoryAction(null);
     try {
+      // A rejected Send Now can have an error notice but no user echo. Its
+      // preceding user bubble belongs to a different, possibly cancelled turn.
+      if (lastReply?.retryQueueItemId) {
+        if (kind !== "retry" || !lastReply.promptId || !onRetrySend) return;
+        if (await onPrepareRetry?.(targetSessionId) === false) return;
+        if (!await onRetrySend({
+          kind: "retryQueued",
+          sessionId: targetSessionId,
+          failedPromptId: lastReply.promptId,
+          recoveryQueueItemId: lastReply.retryQueueItemId,
+        })) onToast?.("无法重试这条消息，请检查待发送队列。");
+        return;
+      }
+      const lastUserIndex = messages.map((message) => message.role).lastIndexOf("user");
+      const lastUserMsg = lastUserIndex >= 0 ? messages[lastUserIndex] : undefined;
+      if (!lastUserMsg || lastReply?.promptId && lastUserMsg.promptId && lastUserMsg.promptId !== lastReply.promptId) {
+        onToast?.("没有可重试的消息");
+        return;
+      }
+      const userText = lastUserMsg.parts
+        .filter((p) => p.kind === "text")
+        .map((p) => p.text)
+        .join("\n");
+      const userAttachments = lastUserMsg.attachments ?? [];
+      if (!userText.trim() && userAttachments.length === 0 && !lastUserMsg.replyQuotes?.length) return;
+
       const prepared = await onPrepareRetry?.(targetSessionId);
       if (prepared === false) return;
       const checkRetryState = () => {
@@ -2023,6 +2035,7 @@ export function ChatView({
             onOpenSettings={setupRequiresSettings ? onOpenSettings : undefined}
             onSend={(text, attachments) => submitWithReplyQuotes(quotes => sendComposerMessage(text, attachments, quotes))}
             sendNowPending={sendNowPending}
+            goalActive={goal?.status === "active"}
             awaitingQuestion={awaitingQuestion || awaitingDecision || awaitingPlan}
             onEnqueue={
               sessionId

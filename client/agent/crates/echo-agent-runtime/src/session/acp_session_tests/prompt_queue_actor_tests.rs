@@ -231,9 +231,10 @@ fn combine_front_merges_consecutive_plain_prompts() {
         assert!(matches!(
             rx.try_recv(),
             Ok(Ok(PromptTurnOk {
-                completion_kind: PromptCompletionKind::AbsorbedFromQueue,
+                stop_reason: acp::StopReason::Cancelled,
+                completion_kind: PromptCompletionKind::AbsorbedFromQueue { owner_prompt_id },
                 ..
-            }))
+            })) if owner_prompt_id == "p1"
         ));
     }
 }
@@ -1159,9 +1160,9 @@ async fn edit_then_combine_uses_edited_text() {
             assert!(matches!(
                 p2_rx.try_recv(),
                 Ok(Ok(PromptTurnOk {
-                    completion_kind: PromptCompletionKind::AbsorbedFromQueue,
+                    completion_kind: PromptCompletionKind::AbsorbedFromQueue { owner_prompt_id },
                     ..
-                }))
+                })) if owner_prompt_id == "p1"
             ));
         })
         .await;
@@ -1694,11 +1695,13 @@ async fn promote_queued_as_interjections_sends_plain_and_stops_at_bash() {
     local
         .run_until(async {
             let (actor, _rx) = build_actor().await;
+            let (m1, rx1) = user_item_with_rx("m1", "A");
+            let (m2, rx2) = user_item_with_rx("m2", "A");
             {
                 let mut state = actor.state.lock().await;
                 state.pending_inputs.push_back(user_item("running", "A"));
-                state.pending_inputs.push_back(user_item("m1", "A"));
-                state.pending_inputs.push_back(user_item("m2", "A"));
+                state.pending_inputs.push_back(m1);
+                state.pending_inputs.push_back(m2);
                 state.pending_inputs.push_back(bash_item("b3", "A", "ls"));
                 state.pending_inputs.push_back(user_item("m4", "A"));
                 state.running_task = Some(running_task_stub("running"));
@@ -1706,6 +1709,13 @@ async fn promote_queued_as_interjections_sends_plain_and_stops_at_bash() {
 
             actor.promote_queued_as_interjections().await;
 
+            for mut rx in [rx1, rx2] {
+                assert!(matches!(
+                    rx.try_recv().unwrap().unwrap().completion_kind,
+                    PromptCompletionKind::AbsorbedFromQueue { owner_prompt_id }
+                        if owner_prompt_id == "running"
+                ));
+            }
             let state = actor.state.lock().await;
             let order: Vec<&str> = state
                 .pending_inputs
@@ -2271,6 +2281,427 @@ async fn queue_input_send_now_inserts_behind_running_front_and_requests_cancel()
         .await;
 }
 
+#[test]
+fn combine_only_folds_rows_with_the_same_prompt_mode() {
+    let modes = [PromptMode::Agent, PromptMode::Plan, PromptMode::Ask];
+    for first in modes {
+        for next in modes {
+            let mut rows = std::collections::VecDeque::from([
+                user_item("a", "A"),
+                user_item("b", "A"),
+                user_item("c", "A"),
+            ]);
+            rows[0].prompt_mode = first;
+            rows[1].prompt_mode = next;
+            rows[2].prompt_mode = first;
+            let merged = SessionActor::combine_front_pending_inputs(&mut rows, &[]);
+            if first == next {
+                assert_eq!(merged, ["b", "c"]);
+            } else {
+                assert!(merged.is_empty(), "{first} absorbed {next}");
+                assert_eq!(rows.len(), 3);
+                assert_eq!(rows[1].prompt_mode, next);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn desktop_goal_steering_keeps_the_next_readonly_mode_out_of_the_active_agent_turn() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for mode in [PromptMode::Plan, PromptMode::Ask] {
+                let (mut actor, _rx) = build_actor().await;
+                std::sync::Arc::get_mut(&mut actor)
+                    .unwrap()
+                    .client_identifier = Some("echo-agent-desktop".into());
+                {
+                    let mut state = actor.state.lock().await;
+                    state.pending_inputs.push_back(user_item("running", "A"));
+                    state.running_task = Some(running_task_stub("running"));
+                }
+                *actor.current_prompt_id.lock().unwrap() = Some("running".into());
+                actor.goal_tracker.lock().create_goal(
+                    "goal".into(),
+                    "objective".into(),
+                    None,
+                    0,
+                    "2026-01-01T00:00:00Z".into(),
+                    None,
+                );
+                actor
+                    .apply_session_mode(acp::SessionModeId::new(mode.to_string()))
+                    .await
+                    .unwrap();
+                let selected = *actor.current_prompt_mode.lock();
+                assert_eq!(selected, mode);
+                assert!(!actor.is_readonly_turn());
+                let (respond_to, mut reply) = oneshot::channel();
+                let cancel = actor
+                    .queue_input(QueueInputRequest {
+                        send_now: true,
+                        prompt_mode: selected,
+                        ..queue_input_request(
+                            vec![acp::ContentBlock::Text(acp::TextContent::new("review"))],
+                            "extra",
+                            respond_to,
+                        )
+                    })
+                    .await;
+                assert!(!cancel);
+                assert!(actor.pending_interjections.is_empty(), "absorbed {mode}");
+                assert!(matches!(
+                    reply.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                let state = actor.state.lock().await;
+                assert_eq!(state.pending_inputs.len(), 2);
+                let next = &state.pending_inputs[1];
+                assert_eq!(next.prompt_id, "extra");
+                assert_eq!(next.prompt_mode, mode);
+                assert!(next.send_now);
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn held_readonly_steering_needs_both_running_row_and_admitted_mode() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            {
+                let mut state = actor.state.lock().await;
+                let mut next = user_item("next", "A");
+                next.prompt_mode = PromptMode::Plan;
+                state.pending_inputs.push_back(user_item("running", "A"));
+                state.pending_inputs.push_back(next);
+                state.running_task = Some(running_task_stub("running"));
+            }
+            // A newly promoted Agent front may still see the previous Plan snapshot.
+            *actor.turn_start_prompt_mode.lock() = PromptMode::Plan;
+            actor.promote_queued_as_interjections().await;
+            assert!(actor.pending_interjections.is_empty());
+            // The inverse transition cannot rely on the front alone either.
+            actor.state.lock().await.pending_inputs[0].prompt_mode = PromptMode::Plan;
+            *actor.turn_start_prompt_mode.lock() = PromptMode::Agent;
+            actor.promote_queued_as_interjections().await;
+            assert!(actor.pending_interjections.is_empty());
+            *actor.turn_start_prompt_mode.lock() = PromptMode::Plan;
+            actor.promote_queued_as_interjections().await;
+            assert_eq!(actor.pending_interjections.drain_all().len(), 1);
+            assert_eq!(actor.state.lock().await.pending_inputs.len(), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn idle_interjection_uses_the_selected_mode_instead_of_the_last_turn() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            for selected in [PromptMode::Agent, PromptMode::Ask, PromptMode::Plan] {
+                *actor.turn_start_prompt_mode.lock() = PromptMode::Plan;
+                *actor.current_prompt_mode.lock() = selected;
+                actor
+                    .queue_interjection_fallback_prompt("idle".into(), vec![], true)
+                    .await;
+                let mut state = actor.state.lock().await;
+                assert_eq!(
+                    state.pending_inputs.pop_front().unwrap().prompt_mode,
+                    selected
+                );
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn stranded_ask_steering_stays_readonly_after_a_mode_switch() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            *actor.turn_start_prompt_mode.lock() = PromptMode::Ask;
+            *actor.current_prompt_mode.lock() = PromptMode::Agent;
+            actor.pending_interjections.push(PendingInterjection {
+                scope: None,
+                text: "read only".into(),
+                attachments: vec![],
+            });
+            assert_eq!(actor.flush_stranded_interjections().await, 1);
+            let state = actor.state.lock().await;
+            assert_eq!(state.pending_inputs[0].prompt_mode, PromptMode::Ask);
+        })
+        .await;
+}
+
+#[test]
+fn schema_belongs_to_its_own_turn_in_both_combine_positions() {
+    for index in [0, 1] {
+        let mut pending =
+            std::collections::VecDeque::from([user_item("p1", "A"), user_item("p2", "A")]);
+        pending[index].json_schema = Some(serde_json::json!({"type":"object"}));
+        SessionActor::combine_front_pending_inputs(&mut pending, &[]);
+        assert_eq!(pending.len(), 2);
+        assert!(pending[index].json_schema.is_some());
+    }
+}
+
+#[test]
+fn turn_bound_desktop_inputs_are_neither_combined_nor_used_as_the_combine_target() {
+    use crate::session::helpers::host_prompt_context::{AUTOMATION_CONTEXT_KEY, REPLY_QUOTES_KEY};
+    use serde_json::json;
+
+    for (key, value) in [
+        (REPLY_QUOTES_KEY, json!(["原文"])),
+        ("echoAgentAttachments", json!(["file.pdf"])),
+        (
+            "echoDesktopAttachmentSnapshots",
+            json!([{"path":"file.pdf"}]),
+        ),
+        ("echoDesktopFullCoverage", json!(["file.pdf"])),
+        ("echoAgentKnowledgeContext", json!("personal-knowledge")),
+        ("desktopContinuationOf", json!("previous")),
+        ("echoDesktopExpectedGoal", json!("goal")),
+        (AUTOMATION_CONTEXT_KEY, json!("automation context")),
+        ("desktopScheduledTurn", json!(true)),
+        ("desktopAutomation", json!("finish")),
+    ] {
+        for i in [0, 1] {
+            let mut rows =
+                std::collections::VecDeque::from([user_item("a", "A"), user_item("b", "A")]);
+            rows[i].prompt_blocks.push(acp::ContentBlock::Text(
+                acp::TextContent::new("detail")
+                    .meta(acp::Meta::from_iter([(key.into(), value.clone())])),
+            ));
+            let merged = SessionActor::combine_front_pending_inputs(&mut rows, &[]);
+            assert!(merged.is_empty(), "merged {key} in position {i}");
+            assert_eq!(rows.len(), 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn goal_steering_keeps_reply_quotes_on_their_own_turn_even_after_queue_edits() {
+    use crate::session::helpers::host_prompt_context::reply_reference_context;
+    use serde_json::json;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for direct in [true, false] {
+                let (actor, _rx) = build_actor().await;
+                {
+                    let mut state = actor.state.lock().await;
+                    state.pending_inputs.push_back(user_item("running", "A"));
+                    state.running_task = Some(running_task_stub("running"));
+                    state.front_message_committed = true;
+                }
+                *actor.current_prompt_id.lock().unwrap() = Some("running".into());
+                actor.goal_tracker.lock().create_goal(
+                    "goal".into(),
+                    "objective".into(),
+                    None,
+                    0,
+                    "2026-01-01T00:00:00Z".into(),
+                    None,
+                );
+                let placeholder = "请参考引用内容。";
+                let meta = json!({
+                    "echoDesktopTask": true,
+                    "displayText": "",
+                    "echoAgentUserInput": "",
+                    "echoDesktopAttachmentSnapshots": [],
+                    "echoAgentReplyQuotes": ["主会话原文", "侧边回复原文"],
+                    "echoDesktopSideChatQuoteIndices": [1],
+                });
+                let block = acp::ContentBlock::Text(
+                    acp::TextContent::new(placeholder).meta(meta.as_object().cloned()),
+                );
+                let (respond_to, mut reply) = oneshot::channel();
+                assert!(
+                    !actor
+                        .queue_input(QueueInputRequest {
+                            client_identifier: Some("A".into()),
+                            send_now: direct,
+                            ..queue_input_request(vec![block], "quoted", respond_to)
+                        })
+                        .await
+                );
+                if !direct {
+                    actor.promote_queued_as_interjections().await;
+                    assert!(actor.pending_interjections.is_empty());
+                    assert!(
+                        actor
+                            .handle_edit_queued_prompt("quoted", "解释".into(), Some("A"), None)
+                            .await
+                    );
+                    assert!(
+                        !actor
+                            .handle_interject_queued_prompt("quoted", 1, Some("A"), Some("翻译"))
+                            .await
+                    );
+                }
+                assert!(actor.pending_interjections.is_empty());
+                assert!(!actor.turn_report.absorbed("quoted"));
+                assert!(matches!(
+                    reply.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+                assert!(actor.has_runnable_queued_user_row().await);
+                let state = actor.state.lock().await;
+                let row = &state.pending_inputs[1];
+                assert_eq!(row.prompt_id, "quoted");
+                assert!(row.send_now);
+                let acp::ContentBlock::Text(text) = &row.prompt_blocks[0] else {
+                    panic!("missing quoted input")
+                };
+                assert_eq!(text.text, if direct { placeholder } else { "翻译" });
+                let meta = text.meta.as_ref().unwrap();
+                assert_eq!(meta["echoDesktopSideChatQuoteIndices"], json!([1]));
+                assert_eq!(meta["echoAgentUserInput"], if direct { "" } else { "翻译" });
+                let context = reply_reference_context(&row.prompt_blocks, &text.text).unwrap();
+                assert!(context.contains("主会话原文") && context.contains("侧边回复原文"));
+                assert!(!row.queue_meta.as_ref().unwrap().text.contains("原文"));
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn goal_interjections_preserve_host_project_scope_or_keep_the_original_row() {
+    use crate::session::helpers::host_prompt_context::{
+        HostProjectContext, PROJECT_CONTEXT_KEY, TEAM_PROJECT,
+    };
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let context = format!("{TEAM_PROJECT}current");
+            let project_block = |body: &str| {
+                let mut text = acp::TextContent::new("steering");
+                text.meta
+                    .get_or_insert_with(Default::default)
+                    .insert(PROJECT_CONTEXT_KEY.into(), serde_json::json!(body));
+                acp::ContentBlock::Text(text)
+            };
+            for index in [0, 1] {
+                let mut rows =
+                    std::collections::VecDeque::from([user_item("a", "A"), user_item("b", "A")]);
+                rows[index].prompt_blocks = vec![project_block(&context)];
+                SessionActor::combine_front_pending_inputs(&mut rows, &[]);
+                assert_eq!(rows.len(), 2);
+            }
+            for (running_project, input_project) in [(true, true), (false, true), (true, false)] {
+                let (actor, _rx) = build_actor().await;
+                let mut running = user_item("running", "A");
+                if running_project {
+                    running.prompt_blocks = vec![project_block(&context)];
+                    *actor.tool_context.host_project_context.write().unwrap() =
+                        Some(HostProjectContext::Provided(context.clone().into()));
+                }
+                {
+                    let mut state = actor.state.lock().await;
+                    state.pending_inputs.push_back(running);
+                    state.running_task = Some(running_task_stub("running"));
+                }
+                *actor.current_prompt_id.lock().unwrap() = Some("running".into());
+                actor.goal_tracker.lock().create_goal(
+                    "goal".into(),
+                    "objective".into(),
+                    None,
+                    0,
+                    "2026-01-01T00:00:00Z".into(),
+                    None,
+                );
+                let (respond_to, _reply) = oneshot::channel();
+                let block = if input_project {
+                    project_block(&context)
+                } else {
+                    acp::ContentBlock::Text(acp::TextContent::new("ordinary"))
+                };
+                assert!(
+                    !actor
+                        .queue_input(QueueInputRequest {
+                            send_now: true,
+                            ..queue_input_request(vec![block], "extra", respond_to)
+                        })
+                        .await
+                );
+                let same_project = running_project == input_project;
+                assert_eq!(actor.pending_interjections.is_empty(), !same_project);
+                if !same_project {
+                    actor
+                        .handle_edit_queued_prompt("extra", "edited".into(), None, None)
+                        .await;
+                    let mut state = actor.state.lock().await;
+                    let row = state.pending_inputs.back_mut().unwrap();
+                    assert_eq!(row.prompt_id, "extra");
+                    assert_eq!(row.queue_meta.as_ref().unwrap().text, "edited");
+                    assert_eq!(
+                        crate::session::helpers::host_prompt_context::take_project_context(
+                            &mut row.prompt_blocks,
+                            true
+                        )
+                        .as_ref(),
+                        input_project.then_some(&context)
+                    );
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn send_now_preserves_schema_and_tool_bounds_during_goal_steering() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = build_actor().await;
+            {
+                let mut state = actor.state.lock().await;
+                state.pending_inputs.push_back(user_item("running", "A"));
+                state.running_task = Some(running_task_stub("running"));
+            }
+            *actor.current_prompt_id.lock().unwrap() = Some("running".into());
+            actor.goal_tracker.lock().create_goal(
+                "goal".into(),
+                "objective".into(),
+                None,
+                0,
+                "2026-01-01T00:00:00Z".into(),
+                None,
+            );
+            for id in ["schema", "bound"] {
+                let (respond_to, _rx) = oneshot::channel();
+                let cancel = actor
+                    .queue_input(QueueInputRequest {
+                        send_now: true,
+                        json_schema: (id == "schema").then(|| serde_json::json!({"type":"object"})),
+                        tool_overrides_update: (id == "bound").then(x_search_cutoff_update),
+                        ..queue_input_request(
+                            vec![acp::ContentBlock::Text(acp::TextContent::new(id))],
+                            id,
+                            respond_to,
+                        )
+                    })
+                    .await;
+                assert!(!cancel);
+                let state = actor.state.lock().await;
+                let row = state
+                    .pending_inputs
+                    .iter()
+                    .find(|i| i.prompt_id == id)
+                    .unwrap();
+                assert_eq!(row.json_schema.is_some(), id == "schema");
+                assert_eq!(row.tool_overrides_update.is_some(), id == "bound");
+            }
+            assert!(actor.pending_interjections.is_empty());
+        })
+        .await;
+    let mut result = crate::session::commands::ok_end_turn(0, None);
+    result.as_mut().unwrap().structured_output = Some(Err("bad output".into()));
+    let (success, _, pause) = SessionActor::post_turn_goal_degradation_plan(&result);
+    assert!(!success);
+    assert!(pause.unwrap().contains("JSON"));
+}
+
 #[tokio::test]
 async fn queue_input_send_now_during_goal_turn_merges_as_interjections_fifo() {
     let local = tokio::task::LocalSet::new();
@@ -2298,14 +2729,19 @@ async fn queue_input_send_now_during_goal_turn_merges_as_interjections_fifo() {
 
             for id in ["sn-1", "sn-2"] {
                 let (respond_to, _prx) = oneshot::channel();
+                let mut text = acp::TextContent::new(id);
+                if id == "sn-2" {
+                    text.meta = serde_json::json!({
+                        "echoDesktopTask": true, "echoDesktopAttachmentSnapshots": [],
+                        "displayText": id, "echoAgentUserInput": id,
+                    })
+                    .as_object()
+                    .cloned();
+                }
                 let cancel = actor
                     .queue_input(QueueInputRequest {
                         send_now: true,
-                        ..queue_input_request(
-                            vec![acp::ContentBlock::Text(acp::TextContent::new(id))],
-                            id,
-                            respond_to,
-                        )
+                        ..queue_input_request(vec![acp::ContentBlock::Text(text)], id, respond_to)
                     })
                     .await;
                 assert!(!cancel, "goal turns never cancel-and-send");
@@ -2702,11 +3138,12 @@ async fn queue_send_now_during_goal_routes_by_kind() {
     local
         .run_until(async {
             let (actor, _rx) = build_actor().await;
+            let (q1, mut q1_rx) = user_item_with_rx("q1", "A");
             {
                 let mut state = actor.state.lock().await;
                 state.pending_inputs.push_back(user_item("running", "A"));
                 state.running_task = Some(running_task_stub("running"));
-                state.pending_inputs.push_back(user_item("q1", "A"));
+                state.pending_inputs.push_back(q1);
                 state.pending_inputs.push_back(bash_item("b1", "A", "ls"));
             }
             *actor
@@ -2726,6 +3163,11 @@ async fn queue_send_now_during_goal_routes_by_kind() {
                 .handle_interject_queued_prompt("q1", 0, Some("A"), None)
                 .await;
             assert!(!cancel);
+            assert!(matches!(
+                q1_rx.try_recv().unwrap().unwrap().completion_kind,
+                PromptCompletionKind::AbsorbedFromQueue { owner_prompt_id }
+                    if owner_prompt_id == "running"
+            ));
             let state = actor.state.lock().await;
             assert_eq!(
                 state
@@ -2929,11 +3371,12 @@ async fn stale_completion_leaves_promoted_turn_untouched() {
             };
             let mut finalized = false;
             assert!(
-                !actor
+                actor
                     .handle_completion("cancelled-old".to_string(), result(), async {
                         finalized = true;
                     })
                     .await
+                    .is_none()
             );
             assert!(!finalized);
             assert_eq!(actor.plan_mode.lock().state(), PlanModeState::ExitPending);
@@ -2956,6 +3399,7 @@ async fn stale_completion_leaves_promoted_turn_untouched() {
                         finalized = true;
                     })
                     .await
+                    .is_some()
             );
             assert!(finalized);
             let plan_mode = actor.plan_mode.lock();

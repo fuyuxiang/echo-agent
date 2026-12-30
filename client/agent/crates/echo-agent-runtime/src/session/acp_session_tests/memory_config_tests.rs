@@ -617,6 +617,299 @@ async fn test_first_turn_reminder_injects_without_persisted_block() {
         .await;
 }
 #[tokio::test(flavor = "current_thread")]
+async fn cold_plan_resume_inherits_project_memory_restriction_until_a_real_personal_turn() {
+    use echo_agent_chat_state::compaction_utils::last_query_is_project_task;
+    use echo_agent_sampling_types::ConversationItem;
+
+    tokio::task::LocalSet::new()
+        .run_until(Box::pin(async {
+            let mut task = ConversationItem::user("approved project task");
+            let ConversationItem::User(user) = &mut task else {
+                unreachable!()
+            };
+            user.knowledge_context = Some("project-task".into());
+            let mut actor = create_injection_ready_actor(vec![ConversationItem::system("sys"), task]).await;
+            assert!(actor.tool_context.host_project_context.read().unwrap().is_none());
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            actor.notifications.persistence_tx = tx;
+            let actor = Arc::new(actor);
+            actor.pending_interjections.push(PendingInterjection {
+                text: "late project request".into(),
+                attachments: vec![],
+                scope: None,
+            });
+            assert_eq!(actor.flush_stranded_interjections().await, 1);
+            let fallback = actor.state.lock().await.pending_inputs.pop_front().unwrap();
+            assert!(super::interjection::is_interject_fallback(&fallback.prompt_id));
+            for (id, project) in [
+                ("plan-resume-123", true),
+                (fallback.prompt_id.as_str(), true),
+                ("personal-turn", false),
+            ] {
+                let query = "tell me about rust backend services conventions";
+                let (ack, _ack_rx) = tokio::sync::oneshot::channel();
+                // Stop at the real post-append persistence barrier, before inference.
+                let mut turn = actor.handle_prompt(
+                    id, vec![acp::ContentBlock::Text(acp::TextContent::new(query))],
+                    PromptMode::Agent, None, None, None, None, false, false, None, Some(ack), None,
+                );
+                let mut echo = None;
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(deadline) => panic!("turn did not reach commit"),
+                        outcome = &mut turn => panic!("turn ended before commit: {outcome:?}"),
+                        message = rx.recv() => match message.unwrap() {
+                            PersistenceMsg::Update(crate::session::storage::SessionUpdate::Acp(n)) => {
+                                if let acp::SessionUpdate::UserMessageChunk(chunk) = n.update {
+                                    echo = Some(chunk.meta.as_ref().and_then(|m| m.get("projectTask"))
+                                        .and_then(|v| v.as_bool()).unwrap_or(false));
+                                }
+                            }
+                            PersistenceMsg::FlushAndAck { .. } => break,
+                            _ => {}
+                        },
+                    }
+                }
+                drop(turn);
+                assert_eq!(echo, Some(project));
+                let items = actor.chat_state_handle.get_conversation().await;
+                assert_eq!(last_query_is_project_task(&items), project);
+                assert_eq!(actor.global_memory_tools_enabled(), !project);
+                let reminder = actor.first_turn_memory_reminder().await;
+                if project {
+                    assert!(reminder.is_none());
+                    if id == fallback.prompt_id {
+                        assert!(actor.project_memory_scope().unwrap().body().is_none());
+                    }
+                } else {
+                    assert!(reminder.unwrap().contains("Project uses Rust"));
+                }
+            }
+        }))
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn project_supplements_keep_scope_in_chat_and_replayed_user_chunks() {
+    use crate::session::helpers::host_prompt_context::{HostProjectContext, TEAM_PROJECT};
+    use crate::session::helpers::replay::replay_for_cache;
+    use crate::session::storage::{SessionUpdateEnvelope, UPDATES_FILE};
+    use echo_agent_chat_state::compaction_utils::{
+        last_query_is_project_task, personal_memory_conversation,
+    };
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence, mut rx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 200_000, 80, gateway, persistence).await;
+            *actor.tool_context.host_project_context.write().unwrap() = Some(
+                HostProjectContext::Provided(format!("{TEAM_PROJECT}guidance").into()),
+            );
+            actor.pending_interjections.push(PendingInterjection {
+                text: "change project priority".into(),
+                attachments: vec![],
+                scope: None,
+            });
+            assert!(actor.drain_pending_interjections().await);
+            actor
+                .add_followup_message_as_user_turn("only check project docs")
+                .await;
+            let live = actor.chat_state_handle.get_conversation().await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut log = String::new();
+            for text in ["change project priority", "only check project docs"] {
+                let PersistenceMsg::Update(update) = rx.try_recv().unwrap() else {
+                    panic!("expected a user chunk")
+                };
+                let row =
+                    serde_json::to_string(&SessionUpdateEnvelope::from_update(&update).unwrap())
+                        .unwrap();
+                assert!(row.contains(text) && !row.contains("guidance"));
+                log.push_str(&row);
+                log.push('\n');
+                std::fs::write(dir.path().join(UPDATES_FILE), &log).unwrap();
+                let restored = replay_for_cache(dir.path()).unwrap();
+                assert!(last_query_is_project_task(&restored), "{text}");
+                assert!(personal_memory_conversation(restored).is_empty());
+            }
+            assert!(last_query_is_project_task(&live));
+            assert!(
+                personal_memory_conversation(live)
+                    .iter()
+                    .all(|item| !item.text_content().contains("project"))
+            );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn project_child_without_host_body_keeps_only_independent_agent_memory() {
+    use crate::session::helpers::host_prompt_context::HostProjectContext;
+    use echo_agent_sampling_types::ConversationItem;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut task =
+                ConversationItem::user("tell me about rust backend services conventions");
+            let ConversationItem::User(user) = &mut task else {
+                unreachable!()
+            };
+            user.knowledge_context = Some("project-task".into());
+            let mut actor = create_injection_ready_actor(vec![task]).await;
+            actor.startup_hints.is_subagent = true;
+            *actor.tool_context.host_project_context.write().unwrap() =
+                Some(HostProjectContext::MemoryRestricted);
+            let storage = actor.memory.storage().unwrap();
+            // Even if the backend is present, the policy must hold at both
+            // request and tool dispatch, including after a cached search.
+            for personal in [true, false, true] {
+                *actor.memory.storage.borrow_mut() =
+                    Some(storage.clone().with_personal_policy(personal));
+                assert_eq!(actor.global_memory_tools_enabled(), !personal);
+                let reminder = actor.first_turn_memory_reminder().await;
+                if personal {
+                    assert!(reminder.is_none());
+                } else {
+                    assert!(reminder.unwrap().contains("Project uses Rust"));
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn project_compaction_never_persists_workspace_recall_or_replays_old_reminders() {
+    use crate::session::helpers::host_prompt_context::{
+        HostProjectContext, LOCAL_PROJECT, PRIVATE_TEAM_PROJECT, TEAM_PROJECT,
+    };
+    use echo_agent_sampling_types::ConversationItem;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let query = "tell me about rust backend services conventions";
+            let mut project_task = ConversationItem::user(query);
+            let ConversationItem::User(task) = &mut project_task else {
+                unreachable!()
+            };
+            task.knowledge_context = Some("project-task".into());
+            let actor = Arc::new(
+                create_injection_ready_actor(vec![
+                    ConversationItem::system("system"),
+                    ConversationItem::system_reminder(
+                        "tasks<memory-context>\n## Relevant Memory from Past Sessions\n\nobsolete fact</memory-context>plan",
+                    ),
+                    project_task,
+                ])
+                .await,
+            );
+            let storage = actor.memory.storage().unwrap();
+            echo_agent_memory::records::remember(
+                &storage,
+                echo_agent_memory::records::RecordInput {
+                    scope: "global".into(),
+                    kind: "user".into(),
+                    key: "style".into(),
+                    content: "Use short answers".into(),
+                    ..Default::default()
+                },
+                None,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+            let server = echo_agent_test_support::MockInferenceServer::start()
+                .await
+                .unwrap();
+            server.set_response("Summary of prior work. ".repeat(30));
+            let chat = &actor.chat_state_handle;
+            let mut cfg = chat.get_sampling_config().await.unwrap();
+            cfg.base_url = server.url();
+            chat.update_sampling_config(cfg);
+            let project = &actor.tool_context.host_project_context;
+            *project.write().unwrap() = Some(HostProjectContext::Provided(Arc::from(TEAM_PROJECT)));
+            let classified = actor.classifier_history().await;
+            for text in [
+                crate::session::goal_evaluator::bounded_goal_transcript(&classified),
+                flatten_transcript_for_classifier(&classified, false),
+            ] {
+                assert!(text.contains("tasksplan") && !text.contains("obsolete fact"));
+            }
+            actor.run_compact(None).await.unwrap();
+            let requests = server.requests();
+            assert!(!requests.is_empty());
+            let body = requests[0].body.as_ref().unwrap().to_string();
+            assert!(!body.contains("obsolete fact") && body.contains("tasksplan"));
+            assert!(actor.first_turn_memory_reminder().await.is_none());
+            let history = chat.get_conversation().await;
+            assert!(
+                !history
+                    .iter()
+                    .any(|item| item.text_content().contains("Project uses Rust"))
+            );
+            for scope in [PRIVATE_TEAM_PROJECT, LOCAL_PROJECT] {
+                *project.write().unwrap() = Some(HostProjectContext::Provided(Arc::from(scope)));
+                let reminder = actor.first_turn_memory_reminder().await.unwrap();
+                assert!(
+                    reminder.contains("Use short answers")
+                        && !reminder.contains("Project uses Rust")
+                );
+            }
+            // Even a continuation before the host restores its project marker
+            // must not authorize the retained assignment for personal recall.
+            *project.write().unwrap() = None;
+            assert!(actor.first_turn_memory_reminder().await.is_none());
+            let searches = || actor.memory.telemetry_snapshot().compaction_recovery_count;
+            assert_eq!(searches(), 0);
+
+            // A new non-project query still uses the same FTS index. Only
+            // the first eligible request should perform a recovery search.
+            for (personal, expected) in [(true, 1), (false, 2)] {
+                *actor.memory.storage.borrow_mut() =
+                    Some(storage.clone().with_personal_policy(personal));
+                chat.push_user_message(ConversationItem::user(query));
+                actor
+                    .run_compact_only(
+                        super::compaction::AutoCompactTriggerInfo {
+                            tokens_used: 1_000,
+                            context_window: 100_000,
+                            percentage: 1,
+                            reason: "forced",
+                        },
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(searches(), expected - 1);
+                assert!(
+                    !chat
+                        .get_conversation()
+                        .await
+                        .iter()
+                        .any(|item| item.text_content().contains("Project uses Rust"))
+                );
+                let reminder = actor.first_turn_memory_reminder().await.unwrap();
+                assert_eq!(searches(), expected);
+                assert_eq!(
+                    actor.first_turn_memory_reminder().await.as_ref(),
+                    Some(&reminder)
+                );
+                assert_eq!(searches(), expected);
+                let request = chat
+                    .build_request(vec![], Some(reminder), false, None, "c".into(), "r".into())
+                    .await
+                    .unwrap();
+                assert!(
+                    request.items[0]
+                        .text_content()
+                        .contains("Project uses Rust")
+                );
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn test_first_turn_reminder_skips_all_displayed_zero_results() {
     let local = tokio::task::LocalSet::new();
     local

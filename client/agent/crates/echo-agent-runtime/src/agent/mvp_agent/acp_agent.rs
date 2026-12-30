@@ -25,6 +25,66 @@ fn tool_overrides_capability() -> serde_json::Value {
     serde_json::to_value(TOOL_OVERRIDES_CAPABILITY)
         .expect("ToolOverridesCapability is always serializable")
 }
+
+/// Settle only the submitted row. The owner has its own completion and may
+/// still be running when this response reaches the client.
+fn unstarted_prompt_response(
+    ok: &crate::session::commands::PromptTurnOk,
+    session_id: &str,
+    prompt_id: &str,
+    model_id: &str,
+) -> Option<acp::PromptResponse> {
+    use crate::session::commands::PromptCompletionKind as Completion;
+    let (disposition, owner) = match &ok.completion_kind {
+        Completion::RemovedFromQueue => ("withdrawn", None),
+        Completion::AbsorbedFromQueue { owner_prompt_id } => ("absorbed", Some(owner_prompt_id)),
+        _ => return None,
+    };
+    let mut meta = build_prompt_response_meta(PromptResponseMetaArgs {
+        session_id,
+        prompt_id,
+        total_tokens: 0,
+        model_id,
+        last_turn_usage: None,
+        prompt_usage: None,
+        cancellation_category: None,
+        cancel_trigger: None,
+        structured_output: None,
+        tool_overrides: ok.tool_overrides.clone(),
+    });
+    meta["echoQueueDisposition"] = serde_json::json!(disposition);
+    if let Some(owner) = owner {
+        meta["echoQueueOwnerPromptId"] = serde_json::json!(owner);
+    }
+    Some(acp::PromptResponse::new(acp::StopReason::Cancelled).meta(meta.as_object().cloned()))
+}
+
+#[cfg(test)]
+#[test]
+fn queue_response_names_the_submitted_prompt_and_only_an_actual_merge_owner() {
+    use crate::session::commands::{PromptCompletionKind, ok_end_turn};
+    let mut ok = ok_end_turn(0, None).unwrap();
+    assert!(unstarted_prompt_response(&ok, "session", "B", "model").is_none());
+    ok.stop_reason = acp::StopReason::Cancelled;
+    ok.completion_kind = PromptCompletionKind::RemovedFromQueue;
+    let withdrawn = unstarted_prompt_response(&ok, "session", "B", "model").unwrap();
+    assert_eq!(withdrawn.stop_reason, acp::StopReason::Cancelled);
+    let meta = withdrawn.meta.unwrap();
+    assert_eq!(meta["echoQueueDisposition"], "withdrawn");
+    assert!(!meta.contains_key("echoQueueOwnerPromptId"));
+
+    ok.completion_kind = PromptCompletionKind::AbsorbedFromQueue {
+        owner_prompt_id: "A".into(),
+    };
+    let absorbed = unstarted_prompt_response(&ok, "session", "B", "model").unwrap();
+    assert_eq!(absorbed.stop_reason, acp::StopReason::Cancelled);
+    let meta = absorbed.meta.unwrap();
+    assert_eq!(meta["sessionId"], "session");
+    assert_eq!(meta["promptId"], "B");
+    assert_eq!(meta["echoQueueDisposition"], "absorbed");
+    assert_eq!(meta["echoQueueOwnerPromptId"], "A");
+}
+
 #[async_trait::async_trait(?Send)]
 impl acp::Agent for MvpAgent {
     /// In the meta, we provide
@@ -1289,20 +1349,18 @@ impl acp::Agent for MvpAgent {
                 let registration = trace_context
                     .as_ref()
                     .map(|_| handle.chat_state_handle.begin_prompt_trace(&prompt_id));
-                handle.cmd_tx.send(command).map(|()| {
-                    if trace_context.is_none() {
-                        let _ = handle.cmd_tx.send(SessionCommand::SetNextTraceTurn {
-                            next_trace_turn,
-                            request_id: Some(prompt_id.clone()),
-                        });
-                    }
-                    registration
-                })
+                handle.cmd_tx.send(command).map_err(|e| {
+                    acp::Error::internal_error().data(format!("failed to dispatch prompt to session: {e}"))
+                })?;
+                if trace_context.is_none() {
+                    let _ = handle.cmd_tx.send(SessionCommand::SetNextTraceTurn {
+                        next_trace_turn,
+                        request_id: Some(prompt_id.clone()),
+                    });
+                }
+                Ok(registration)
             },
-        )?
-        .map_err(|e| {
-            acp::Error::internal_error().data(format!("failed to dispatch prompt to session: {e}"))
-        })?;
+        )?;
         drop(dispatch_guard);
         self.push_roster_activity_delta(
             &arguments.session_id,
@@ -1313,36 +1371,30 @@ impl acp::Agent for MvpAgent {
             .map_err(|_| {
                 acp::Error::internal_error().data("session failed to respond")
             })?;
+        if send_now {
+            // Executing turns settled the draft before their first action.
+            // Absorption also accepts the input without starting a new turn.
+            use crate::session::commands::PromptCompletionKind;
+            use crate::session::helpers::host_prompt_admission::{ReplacementOutcome, settle_replacement};
+            let outcome = match stop_result.as_ref().map(|ok| &ok.completion_kind) {
+                Ok(PromptCompletionKind::AbsorbedFromQueue { .. }) => ReplacementOutcome::Accepted,
+                _ => ReplacementOutcome::NotStarted,
+            };
+            settle_replacement(&arguments.session_id.0, &prompt_id, outcome);
+        }
         // Even the error path must not start post-turn uploads for a prompt
         // that never crossed actor admission.
         let trace_context = trace_context.filter(|_| accepted.load(std::sync::atomic::Ordering::Acquire));
+        if let Ok(ok) = &stop_result
+            && let Some(response) =
+                unstarted_prompt_response(ok, &arguments.session_id.0, &prompt_id, &model)
+        {
+            return Ok(response);
+        }
         let applied_tool_overrides = stop_result
             .as_ref()
             .ok()
             .and_then(|ok| ok.tool_overrides.clone());
-        use crate::session::commands::PromptCompletionKind as Completion;
-        let disposition = match stop_result.as_ref().map(|ok| &ok.completion_kind) {
-            Ok(Completion::RemovedFromQueue) => Some("withdrawn"),
-            Ok(Completion::AbsorbedFromQueue) => Some("absorbed"),
-            _ => None,
-        };
-        if let Some(disposition) = disposition {
-            let mut meta = build_prompt_response_meta(PromptResponseMetaArgs {
-                session_id: &arguments.session_id.to_string(),
-                prompt_id: &prompt_id,
-                total_tokens: 0,
-                model_id: &model,
-                last_turn_usage: None,
-                prompt_usage: None,
-                cancellation_category: None,
-                cancel_trigger: None,
-                structured_output: None,
-                tool_overrides: applied_tool_overrides.clone(),
-            });
-            meta["echoQueueDisposition"] = serde_json::json!(disposition);
-            return Ok(acp::PromptResponse::new(acp::StopReason::Cancelled)
-                .meta(meta.as_object().cloned()));
-        }
         let cancel_trigger: Option<String> = stop_result
             .as_ref()
             .ok()
@@ -1358,10 +1410,7 @@ impl acp::Agent for MvpAgent {
             .ok()
             .and_then(|ok| ok.completion_kind.cancellation_category_meta());
         {
-            let mapped = stop_result
-                .as_ref()
-                .map(|ok| ok.stop_reason)
-                .map_err(Clone::clone);
+            let mapped = crate::session::commands::prompt_delivery_result(&stop_result);
             let (stop_reason_value, agent_result_value) = crate::sampling::error::prompt_complete_fields(
                 &mapped,
             );

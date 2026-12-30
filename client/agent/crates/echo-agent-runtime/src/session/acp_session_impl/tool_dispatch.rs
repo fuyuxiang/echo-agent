@@ -279,9 +279,7 @@ impl SessionActor {
 
         // Send user message chunks to scrollback (so user sees their command)
         let model_id = self.current_model_id().await;
-        let user_chunk_meta = serde_json::json!({ "modelId": model_id })
-            .as_object()
-            .cloned();
+        let user_chunk_meta = Some(self.user_chunk_meta(&model_id));
         for block in prompt_blocks.iter() {
             let update = acp::SessionUpdate::UserMessageChunk(
                 acp::ContentChunk::new(block.clone()).meta(user_chunk_meta.clone()),
@@ -452,13 +450,14 @@ impl SessionActor {
         );
 
         // Add to chat history as a user message only
-        self.chat_state_handle
-            .push_user_message(ConversationItem::user(&user_message));
+        let mut item = ConversationItem::user(&user_message);
+        self.mark_project_user(&mut item);
+        self.chat_state_handle.push_user_message(item);
 
         self.chat_state_handle.flush();
 
         let flush_error = self.flush_to_disk().await.err();
-        self.disk_full_acp_error(flush_error.as_ref())?;
+        self.check_history_flush(flush_error.as_ref())?;
 
         let total_tokens = self.chat_state_handle.get_total_tokens().await;
         ok_end_turn(total_tokens, None)

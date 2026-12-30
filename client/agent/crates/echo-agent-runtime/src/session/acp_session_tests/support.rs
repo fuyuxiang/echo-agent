@@ -476,6 +476,29 @@ pub(crate) async fn create_test_actor_with_terminal(
     (actor, event_rx)
 }
 #[cfg(test)]
+/// Standalone turn tests do not run the session loop. Acknowledge only
+/// after every preceding notification is in the test's observation queue.
+pub(crate) fn observe_turn_events(
+    mut events: tokio::sync::mpsc::UnboundedReceiver<SessionEvent>,
+) -> tokio::sync::mpsc::UnboundedReceiver<SessionEvent> {
+    let (tx, observed) = tokio::sync::mpsc::unbounded_channel();
+    tokio::task::spawn_local(async move {
+        while let Some(event) = events.recv().await {
+            match event {
+                SessionEvent::FlushReplay {
+                    respond_to: Some(reply),
+                } => {
+                    let _ = reply.send(());
+                }
+                other => {
+                    let _ = tx.send(other);
+                }
+            }
+        }
+    });
+    observed
+}
+
 pub(crate) async fn create_test_actor(
     total_tokens: u64,
     context_window: u64,

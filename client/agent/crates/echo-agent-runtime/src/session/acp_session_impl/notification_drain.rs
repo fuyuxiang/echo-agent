@@ -329,6 +329,12 @@ impl SessionActor {
             );
         }
         self.chat_state_handle.clear_prompt_usage();
+        // Publish both parts of the new turn identity before the resource
+        // update can yield. A queued hook may still refer to a reused id.
+        self.turn_report.start_next_turn();
+        for id in absorbed {
+            self.turn_report.record_absorbed(id);
+        }
         {
             let mut current_prompt_id = self
                 .current_prompt_id
@@ -369,12 +375,6 @@ impl SessionActor {
         // Even an untraced prompt can append to the conversation before a
         // late uploader asks for the previous turn's messages.
         self.chat_state_handle.clear_turn_capture();
-        // Bump the epoch here rather than in `handle_prompt`: a cancel reads the slot as soon as
-        // `running_task` is set on the next line.
-        self.turn_report.start_next_turn();
-        for id in absorbed {
-            self.turn_report.record_absorbed(id);
-        }
         crate::session::helpers::host_prompt_admission::promote(
             &self.session_info.id.0,
             &prompt_id,

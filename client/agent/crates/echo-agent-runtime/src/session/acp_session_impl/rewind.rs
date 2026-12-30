@@ -141,12 +141,10 @@ impl SessionActor {
     /// compaction checkpoints correctly, so it always produces the right
     /// conversation regardless of target position.
     async fn needs_compaction_replay(&self) -> bool {
-        let last = self
-            .chat_state_handle
-            .snapshot()
-            .await
-            .and_then(|s| s.last_compaction_prompt_index);
-        match last {
+        let Some(snapshot) = self.chat_state_handle.snapshot().await else {
+            return false;
+        };
+        match snapshot.last_compaction_prompt_index {
             Some(compaction_at) => {
                 tracing::info!(
                     compaction_at,
@@ -154,7 +152,12 @@ impl SessionActor {
                 );
                 true
             }
-            None => false,
+            // A checkpoint write may have failed before its marker was
+            // published. The reloaded compacted cache still needs replay.
+            None => snapshot
+                .conversation
+                .iter()
+                .any(echo_agent_chat_state::compaction_utils::is_generated_compaction_summary),
         }
     }
 

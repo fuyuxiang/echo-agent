@@ -216,6 +216,20 @@ impl SessionActor {
         let _ = self.event_tx.send(SessionEvent::Notification(notification.into()));
     }
 
+    /// Called from run_session after completion, with its replay buffer already
+    /// drained. Waiting for a FlushReplay event here would wait on this actor.
+    pub(super) async fn emit_goal_pause_notice(&self, text: &str) {
+        let notification = self
+            .prepare_update(
+                acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(
+                    acp::ContentBlock::Text(acp::TextContent::new(text.to_owned())),
+                )),
+                None,
+            )
+            .await;
+        self.emit_notification_direct(notification).await;
+    }
+
     pub(super) async fn publish_scoped_memory_answer(
         &self,
         lookup: &super::scoped_memory_lookup::ExactMemoryLookup,
@@ -515,62 +529,100 @@ impl SessionActor {
         }
     }
     pub(super) async fn ensure_session_disk_writable(&self) -> Result<(), acp::Error> {
-        if !self.notifications.is_disk_full() {
-            return Ok(());
+        if self.notifications.is_disk_full() {
+            self.persistence_ack(|respond_to| PersistenceMsg::ProbeWritable { respond_to })
+                .await
+                .map_err(|error| Self::history_write_error(&error))?;
         }
-        let (respond_to, response) = tokio::sync::oneshot::channel();
-        if self
-            .notifications
-            .persistence_tx
-            .send(PersistenceMsg::ProbeWritable { respond_to })
-            .is_err()
-        {
-            return self.disk_full_acp_error(None);
+        // A writable directory does not imply the existing updates file
+        // accepts appends. Drain earlier pending writes before admitting more
+        // desktop work. This neither resubmits a prompt nor waits on event_tx.
+        if self.client_identifier.as_deref() == Some("echo-agent-desktop") {
+            self.flush_persistence()
+                .await
+                .map_err(|error| Self::history_write_error(&error))?;
         }
-        match response.await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => self.disk_full_acp_error(Some(&error)),
-            Err(_) => self.disk_full_acp_error(None),
-        }
+        Ok(())
     }
-    pub(super) fn disk_full_acp_error(
-        &self,
-        flush_error: Option<&std::io::Error>,
-    ) -> Result<(), acp::Error> {
+
+    pub(super) fn history_write_error(error: &std::io::Error) -> acp::Error {
         use crate::session::persistence::{io_error_to_acp, is_disk_full_io_error};
-        match flush_error {
-            Some(error) if is_disk_full_io_error(error) => Err(io_error_to_acp(error)),
-            _ if self.notifications.is_disk_full() => Err(io_error_to_acp(&std::io::Error::from(
-                std::io::ErrorKind::StorageFull,
-            ))),
-            _ => Ok(()),
+        tracing::warn!(%error, "session history receipt unavailable");
+        let mut failure = io_error_to_acp(error);
+        // Both completion rails understand a string message. Preserve the
+        // existing ACP code without exposing paths or implying a rollback.
+        if let Some(data) = failure.data.as_mut() {
+            data["detail"] = serde_json::json!(failure.message);
+            data["message"] = serde_json::json!(if is_disk_full_io_error(error) {
+                "磁盘空间不足，无法确认会话历史已保存。请释放空间并先核对已执行的操作，避免重复执行。"
+            } else {
+                "无法确认会话历史已保存。请检查存储空间和写入权限，先核对已执行的操作，避免重复执行。"
+            });
         }
+        failure
     }
-    /// Flush buffered notifications and drain the persistence merge buffer to
-    /// disk. Blocks until the persistence actor confirms the write is complete.
-    ///
-    /// Must NOT be called from within `run_session()` — the flush goes through
-    /// `event_tx`, which is consumed by the same select loop (deadlock / 5s timeout).
-    pub(super) async fn flush_to_disk(&self) -> std::io::Result<()> {
-        if let Err(e) = crate::session::replay_events::flush_replay_actor(&self.event_tx).await {
-            tracing::warn!(?e, "flush_replay_actor failed");
+
+    pub(super) fn check_history_flush(
+        &self,
+        error: Option<&std::io::Error>,
+    ) -> Result<(), acp::Error> {
+        if let Some(error) = error {
+            return Err(Self::history_write_error(error));
         }
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if self
-            .notifications
-            .persistence_tx
-            .send(PersistenceMsg::FlushAndAck { respond_to: tx })
-            .is_err()
-        {
+        if self.notifications.is_disk_full() {
+            return Err(Self::history_write_error(
+                &std::io::ErrorKind::StorageFull.into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Drain buffered events before asking persistence to acknowledge them.
+    /// Never call from run_session itself: it is the consumer of event_tx.
+    pub(super) async fn flush_to_disk(&self) -> std::io::Result<()> {
+        use crate::session::replay_events::{FlushReplayError, flush_replay_actor};
+        let replay = flush_replay_actor(&self.event_tx).await;
+        // Flush anything already staged even when the replay acknowledgement
+        // was lost. A successful write cannot certify a missing replay batch.
+        self.flush_persistence().await?;
+        replay.map_err(|error| {
+            let kind = match error {
+                FlushReplayError::EventChannelClosed => std::io::ErrorKind::BrokenPipe,
+                FlushReplayError::Timeout => std::io::ErrorKind::TimedOut,
+            };
+            std::io::Error::new(kind, "session replay flush was not acknowledged")
+        })
+    }
+
+    pub(super) async fn flush_persistence(&self) -> std::io::Result<()> {
+        if self.is_chat_kind {
+            // Thin chat sessions deliberately have no disk history.
             return Ok(());
         }
-        match rx.await {
-            Ok(result) => result,
-            Err(_) => Err(std::io::Error::new(
+        self.persistence_ack(|respond_to| PersistenceMsg::FlushAndAck { respond_to })
+            .await
+    }
+
+    pub(super) async fn persistence_ack(
+        &self,
+        request: impl FnOnce(tokio::sync::oneshot::Sender<std::io::Result<()>>) -> PersistenceMsg,
+    ) -> std::io::Result<()> {
+        let (respond_to, response) = tokio::sync::oneshot::channel();
+        self.notifications
+            .persistence_tx
+            .send(request(respond_to))
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "session persistence actor stopped before flush",
+                )
+            })?;
+        response.await.map_err(|_| {
+            std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "session persistence actor stopped before flush acknowledgement",
-            )),
-        }
+            )
+        })?
     }
     /// Extracts the update type name and relevant parameters for logging
     fn extract_update_info(
@@ -1000,6 +1052,13 @@ impl SessionActor {
             .send(PersistenceMsg::Update(
                 crate::session::storage::SessionUpdate::EchoAgent(Box::new(notification.clone())),
             ));
+        self.forward_echo_agent_notification(notification).await;
+    }
+
+    pub(super) async fn forward_echo_agent_notification(
+        &self,
+        notification: EchoAgentSessionNotification,
+    ) {
         let params = serde_json::to_value(&notification)
             .and_then(|v| serde_json::value::to_raw_value(&v))
             .ok();

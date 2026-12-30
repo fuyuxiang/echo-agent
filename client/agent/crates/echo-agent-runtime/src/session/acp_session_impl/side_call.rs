@@ -99,6 +99,14 @@ pub(super) fn should_strip_side_call_reasoning(
 }
 
 impl SessionActor {
+    /// These classifiers flatten typed turns into one prompt and render their
+    /// own author labels. Remove stale memory before that provenance is lost.
+    pub(super) async fn classifier_history(&self) -> Vec<ConversationItem> {
+        let mut items = self.chat_state_handle.get_conversation().await;
+        echo_agent_chat_state::compaction_utils::filter_generated_memory(&mut items, |_| false);
+        items
+    }
+
     /// Request skeleton for an auxiliary call that replays the parent conversation under the parent's `prompt_cache_key`.
     /// Temperature stays unset: cli-chat-proxy may inject a `thinking` config, and the Messages API then requires temperature == 1.
     pub(crate) fn parent_cached_request(&self, call: AuxCall) -> ConversationRequest {

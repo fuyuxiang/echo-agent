@@ -188,6 +188,8 @@ export type AcpSessionUpdate = (
 
 /** Host-owned extensions are distinct from the closed ACP wire subset. */
 export type HostSessionUpdate = (
+  | { sessionUpdate: "prompt_absorbed"; promptId: string; ownerPromptId: string }
+  | { sessionUpdate: "prompt_superseded"; promptId: string; replacementPromptId: string; restorePrevious?: boolean }
   | { sessionUpdate: "plan_approval_request"; requestId: string; toolCallId: string; planContent?: string }
   | { sessionUpdate: "plan_approval_resolved"; requestId: string }
   | { sessionUpdate: "goal_updated"; goal_id: string; objective: string; status: string; token_budget?: number }
@@ -907,7 +909,7 @@ export interface TurnErrorEvent {
   sessionId: string;
   /** Exact failing turn, shared with the terminal completion event. */
   promptId?: string;
-  kind: "rate_limit" | "rate_limited" | "error" | "refusal" | "content_filter" | "max_tokens" | "max_turns" | "cancelled";
+  kind: "rate_limit" | "rate_limited" | "error" | "refusal" | "content_filter" | "max_tokens" | "max_turns" | "cancelled" | "end_turn";
   /** Server-provided detail (absent for rate_limit — EchoAgent omits it so the
    *  client shows its own message). */
   detail?: string;

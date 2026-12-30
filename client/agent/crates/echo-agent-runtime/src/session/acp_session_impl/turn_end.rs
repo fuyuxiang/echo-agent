@@ -201,7 +201,7 @@ impl SessionActor {
         prompt_id: String,
         result: PromptTurnResult,
         before_finalize: impl Future<Output = ()>,
-    ) -> bool {
+    ) -> Option<PromptTurnResult> {
         let input = {
             let mut state = self.state.lock().await;
             if !state
@@ -218,22 +218,22 @@ impl SessionActor {
                         "running_prompt_id": state.running_prompt_id(),
                     })),
                 );
-                return false;
+                return None;
             }
             let Some(input) = state.pending_inputs.pop_front() else {
-                return false;
+                return None;
             };
             input
         };
         before_finalize.await;
 
-        let result = match result {
+        let mut result = match result {
             Ok(mut ok) => {
                 ok.tool_overrides = self.effective_tool_overrides();
                 if !matches!(
                     ok.completion_kind,
                     PromptCompletionKind::RemovedFromQueue
-                        | PromptCompletionKind::AbsorbedFromQueue
+                        | PromptCompletionKind::AbsorbedFromQueue { .. }
                 ) {
                     ok.last_model_usage = self.chat_state_handle.get_last_turn_usage().await;
                 }
@@ -245,6 +245,72 @@ impl SessionActor {
             }
             result => result,
         };
+        // This loop owns the replay buffer. It has just drained that buffer
+        // inline. Never wait on our own event_tx here. Keep the running slot
+        // until the desktop's successful terminal has a durable receipt.
+        enum Publication {
+            Buffered,
+            Committed(EchoAgentSessionNotification),
+            Unconfirmed,
+        }
+        let mut publication = Publication::Buffered;
+        if self.client_identifier.as_deref() == Some("echo-agent-desktop")
+            && !self.is_chat_kind
+            && let Ok(ok) = &result
+            && matches!(
+                ok.completion_kind,
+                PromptCompletionKind::Completed | PromptCompletionKind::StationarityEnded
+            )
+            && matches!(
+                crate::session::commands::prompt_delivery_result(&result),
+                Ok(acp::StopReason::EndTurn)
+            )
+        {
+            use crate::session::persistence::DurableAppendError;
+            match self.commit_desktop_completion(&prompt_id, ok).await {
+                Ok(notification) => publication = Publication::Committed(notification),
+                Err(DurableAppendError::NotCommitted(error)) => {
+                    // No success line was written. Queue a recoverable error
+                    // terminal via the normal path below.
+                    result = Err(crate::sampling::error::attach_prompt_usage(
+                        Self::history_write_error(&error),
+                        ok.usage.clone(),
+                    ));
+                }
+                Err(
+                    DurableAppendError::Committed(error)
+                    | DurableAppendError::AcknowledgementLost(error),
+                ) => {
+                    // A second persisted terminal could contradict a line
+                    // already on disk. Surface the unknown outcome live only.
+                    tracing::warn!(%prompt_id, %error, "turn completion durability unconfirmed");
+                    result = Err(crate::sampling::error::attach_prompt_usage(
+                        Self::history_write_error(&error),
+                        ok.usage.clone(),
+                    ));
+                    publication = Publication::Unconfirmed;
+                }
+            }
+            if let Err(error) = &result {
+                self.notify_desktop_receipt_failure(&input, error);
+            }
+        }
+        let finalizes_turn = !matches!(
+            result,
+            Ok(PromptTurnOk {
+                completion_kind: PromptCompletionKind::RemovedFromQueue
+                    | PromptCompletionKind::AbsorbedFromQueue { .. },
+                ..
+            })
+        );
+        // Keep the checkpoint inside the claimed turn, before acknowledging
+        // the caller. A failed delivery must not schedule successful learning.
+        if finalizes_turn
+            && Self::post_turn_goal_degradation_plan(&result).0
+            && let Err(error) = self.checkpoint_memory_extraction().await
+        {
+            tracing::warn!(%error, "could not checkpoint memory extraction");
+        }
         tracing::debug!(session_id = %self.session_info.id, %prompt_id, ok = result.is_ok(), "actor prompt finalized");
         let became_idle = {
             let mut current_prompt_id = self
@@ -280,14 +346,6 @@ impl SessionActor {
         };
         let mut state = self.state.lock().await;
         let _ = input.respond_to.send(result.clone());
-        let finalizes_turn = !matches!(
-            result,
-            Ok(PromptTurnOk {
-                completion_kind: PromptCompletionKind::RemovedFromQueue
-                    | PromptCompletionKind::AbsorbedFromQueue,
-                ..
-            })
-        );
         // Under the lock that promotion needs and before the task is cleared, so this
         // completion's turn is still the current one.
         if finalizes_turn
@@ -321,37 +379,106 @@ impl SessionActor {
         // mid-turn finalizes from replay instead of stranding on "Waiting…".
         // The caller flushed the replay buffer first, so this lands strictly
         // after the turn's last `session/update` delta.
-        if finalizes_turn {
-            let mapped = result
-                .as_ref()
-                .map(|ok| ok.stop_reason)
-                .map_err(Clone::clone);
-            let usage = match &result {
-                Ok(ok) => ok.usage.clone(),
-                Err(err) => crate::sampling::error::prompt_usage_from_error(err),
-            };
-            // `cancellationCategory` on the terminal `_meta` lets re-attaching
-            // viewers finalize with the same copy as the driver (a hook-denied
-            // turn must not render as "cancelled by user").
-            let cancellation_category = result
-                .as_ref()
-                .ok()
-                .and_then(|ok| ok.completion_kind.cancellation_category_meta());
-            self.emit_turn_completed(
-                prompt_id,
-                &mapped,
-                usage,
-                completion_cancel_trigger(&result),
-                cancellation_category.as_deref(),
-            )
-            .await;
+        match publication {
+            Publication::Committed(notification) => {
+                self.forward_echo_agent_notification(notification).await;
+                self.emit_status_snapshot_detached();
+            }
+            Publication::Unconfirmed => {
+                let mapped = crate::session::commands::prompt_delivery_result(&result);
+                let (reason, detail) = crate::sampling::error::prompt_complete_fields(&mapped);
+                self.send_echo_agent_notification_transient(
+                    crate::session::turn_completion::build_turn_completed(
+                        prompt_id,
+                        reason,
+                        detail,
+                        result
+                            .as_ref()
+                            .err()
+                            .and_then(crate::sampling::error::prompt_usage_from_error),
+                    ),
+                );
+                self.emit_status_snapshot_detached();
+            }
+            Publication::Buffered if !finalizes_turn => {}
+            Publication::Buffered => {
+                let mapped = crate::session::commands::prompt_delivery_result(&result);
+                let usage = match &result {
+                    Ok(ok) => ok.usage.clone(),
+                    Err(err) => crate::sampling::error::prompt_usage_from_error(err),
+                };
+                // `cancellationCategory` on the terminal `_meta` lets re-attaching
+                // viewers finalize with the same copy as the driver (a hook-denied
+                // turn must not render as "cancelled by user").
+                let cancellation_category = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|ok| ok.completion_kind.cancellation_category_meta());
+                self.emit_turn_completed(
+                    prompt_id,
+                    &mapped,
+                    usage,
+                    completion_cancel_trigger(&result),
+                    cancellation_category.as_deref(),
+                )
+                .await;
+            }
         }
-        true
+        Some(result)
     }
 
-    /// Emit the durable, replayable `TurnCompleted` terminal — the single
-    /// chokepoint shared by the completion (`handle_completion`) and cancel
-    /// (`cancel_running_task`) sites. Derives `(stop_reason, agent_result)`
+    async fn commit_desktop_completion(
+        &self,
+        prompt_id: &str,
+        ok: &PromptTurnOk,
+    ) -> Result<EchoAgentSessionNotification, crate::session::persistence::DurableAppendError> {
+        use crate::session::persistence::{DurableAppendError, PersistenceHandle};
+        use crate::session::storage::SessionUpdate;
+        // Covers builtins and host replies that do not enter the model loop.
+        self.flush_persistence()
+            .await
+            .map_err(DurableAppendError::NotCommitted)?;
+        self.close_rewind_window().await;
+        let (reason, detail) =
+            crate::sampling::error::prompt_complete_fields(&Ok(acp::StopReason::EndTurn));
+        let mut meta = self.build_notification_meta();
+        if let Some(category) = ok.completion_kind.cancellation_category_meta() {
+            meta["cancellationCategory"] = serde_json::json!(category);
+        }
+        let notification = EchoAgentSessionNotification {
+            session_id: self.session_info.id.clone(),
+            update: crate::session::turn_completion::build_turn_completed(
+                prompt_id.to_owned(),
+                reason,
+                detail,
+                ok.usage.clone(),
+            ),
+            meta: Some(meta),
+        };
+        match PersistenceHandle::append_durable_on(
+            &self.notifications.persistence_tx,
+            SessionUpdate::EchoAgent(Box::new(notification.clone())),
+        )
+        .await
+        {
+            // Derived summary bookkeeping can fail after the durable line.
+            Err(DurableAppendError::Committed(error)) => {
+                tracing::warn!(%prompt_id, %error, "turn persisted but summary update failed");
+                // The summary counter is derived, but the file itself is
+                // required on load. Verify it without appending another line.
+                self.persistence_ack(|respond_to| PersistenceMsg::FlushAndSyncAndAck {
+                    respond_to,
+                })
+                .await
+                .map_err(DurableAppendError::AcknowledgementLost)?;
+            }
+            other => other?,
+        }
+        Ok(notification)
+    }
+
+    /// Queue the replayable `TurnCompleted` for cancellations, errors and
+    /// non-desktop clients. Desktop success uses the commit-aware path above. Derives `(stop_reason, agent_result)`
     /// from the SAME source as the fire-and-forget `prompt_complete`
     /// (`prompt_complete_fields`), so the two signals never disagree, then
     /// persists + forwards via `send_echo_agent_notification`. Retiring
@@ -461,7 +588,7 @@ impl SessionActor {
 
     /// `(turn_succeeded, suppress_goal_continuation, infra_pause_message)`.
     /// StationarityEnded is success for the streak but skips GoalSummary re-queue.
-    /// `infra_pause_message` is extracted before `handle_completion` consumes `result`.
+    /// Use the final result after the desktop persistence barrier.
     pub(super) fn post_turn_goal_degradation_plan(
         result: &PromptTurnResult,
     ) -> (bool, bool, Option<String>) {
@@ -478,11 +605,13 @@ impl SessionActor {
                     | crate::session::commands::PromptCompletionKind::MaxTurnsReached { .. }
             )
         });
-        let turn_succeeded = result
+        // An exhausted schema repair is a failed delivery. A goal continuation
+        // would reopen tools without the constraints of that repair.
+        let delivery = crate::session::commands::prompt_delivery_result(result);
+        let turn_succeeded = delivery
             .as_ref()
-            .ok()
-            .is_some_and(|ok| !turn_cancelled && ok.stop_reason != acp::StopReason::Refusal);
-        let infra_pause_message = result
+            .is_ok_and(|reason| !turn_cancelled && *reason != acp::StopReason::Refusal);
+        let infra_pause_message = delivery
             .as_ref()
             .err()
             .filter(|err| Self::is_infra_turn_error(err))
@@ -506,7 +635,7 @@ impl SessionActor {
             )
             .await;
         if paused {
-            self.send_slash_command_output(&format!(
+            self.emit_goal_pause_notice(&format!(
                 "Goal paused due to turn error: {slash_detail}. Use /goal resume to retry."
             ))
             .await;

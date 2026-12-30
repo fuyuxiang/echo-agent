@@ -29,7 +29,7 @@
 | 入口 | 执行范围 |
 | --- | --- |
 | `pnpm test:rust` | 桌面宿主的 `--lib --tests`、ONNX 库 staging，以及单独的 resident Skill 热加载。macOS 运行前核对 Cargo 声明的宿主测试目标与实际编译的测试产物。 |
-| `pnpm test:runtime:rust` | Runtime 库的全部默认单测、Runtime 会话存储集成目标、Core 的模板与 Skill、Tools 的任务提醒与特定 Skill 状态，以及 Sampler 的流终止与模型策略集成目标。 |
+| `pnpm test:runtime:rust` | Runtime 与 ChatState 库的全部默认单测（含压缩后记忆隔离）、Runtime 会话存储集成目标、Core 的模板与 Skill、Tools 的任务提醒与特定 Skill 状态，以及 Sampler 的流终止与模型策略集成目标。 |
 | `pnpm test:memory:rust` | Memory crate 的默认库测试。离线模型资源需要通过 `pnpm test:retrieval-offline` 验证。 |
 | `pnpm test:runtime-smoke`、`pnpm test:memory-shutdown` | 通过宿主测试程序运行显式选择的真实 Runtime 场景，使用隔离配置及本机合成服务。 |
 

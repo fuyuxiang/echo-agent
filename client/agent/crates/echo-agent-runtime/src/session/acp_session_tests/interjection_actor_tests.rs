@@ -92,9 +92,12 @@ async fn goal_send_now_routes_text_and_image_as_planner_steering_and_interjectio
 
             assert!(!cancelled);
             assert!(cancel.is_cancelled());
+            let response = response_rx.await.unwrap().unwrap();
+            assert_eq!(response.stop_reason, acp::StopReason::Cancelled);
             assert!(matches!(
-                response_rx.await.unwrap().unwrap().completion_kind,
-                PromptCompletionKind::AbsorbedFromQueue
+                response.completion_kind,
+                PromptCompletionKind::AbsorbedFromQueue { owner_prompt_id }
+                    if owner_prompt_id == "running"
             ));
             let run = actor.goal_tracker.lock().take_planner_run().unwrap();
             assert_eq!(run.steering, ["steer"]);

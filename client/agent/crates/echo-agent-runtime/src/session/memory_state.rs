@@ -7,6 +7,19 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
+/// A compaction invalidates the old query cache. Defer its recovery search
+/// to the next authorized request, when live scope and settings are known.
+#[derive(Clone, Default)]
+pub(crate) enum MemoryRecall {
+    #[default]
+    Empty,
+    AfterCompaction,
+    Current {
+        key: String,
+        results: Vec<echo_agent_tools::types::memory_backend::MemorySearchResult>,
+    },
+}
+
 /// Memory subsystem state for a session.
 pub(crate) struct SessionMemory {
     pub jobs: crate::session::memory::background::MemoryJobs,
@@ -20,17 +33,10 @@ pub(crate) struct SessionMemory {
     pub backend_params: Option<crate::session::memory::MemoryBackendParams>,
     /// First-turn memory injection behavior resolved from local + remote config.
     pub initial_injection_config: crate::config::MemoryInitialInjectionConfig,
-    /// Per-process latch: the first-turn injection decision already ran in
-    /// this session segment. Cross-segment idempotency comes from
-    /// `conversation_has_memory_context`, not this flag.
+    /// Whether the first-turn injection decision ran in this session segment.
     pub context_injected: AtomicBool,
     /// Reuse search results within one user turn; validate against live files before use.
-    pub cached_context: RefCell<
-        Option<(
-            String,
-            Vec<echo_agent_tools::types::memory_backend::MemorySearchResult>,
-        )>,
-    >,
+    pub cached_context: RefCell<MemoryRecall>,
     /// Memory flush configuration (from MemoryConfig).
     pub flush_config: crate::config::MemoryFlushConfig,
     /// When `true`, auto-compact checks are suppressed during memory flush.
@@ -313,35 +319,13 @@ impl echo_agent_sampling_types::ConversationRequestPreflight for MemoryRequestPo
         if self.extraction && !enabled {
             return Err("Memory was disabled before the request could be sent");
         }
-        for item in &mut request.items {
-            if let echo_agent_sampling_types::ConversationItem::System(system) = item {
-                let mut cursor = 0;
-                while let Some(offset) = system.content[cursor..].find("<memory-context>") {
-                    let start = cursor + offset;
-                    let end = system.content[start..]
-                        // Treat embedded closing markers as memory data too.
-                        // An early marker must not leave private text outside
-                        // the span removed when memory is disabled/forgotten.
-                        .rfind("</memory-context>")
-                        .map(|offset| start + offset + "</memory-context>".len())
-                        .unwrap_or(system.content.len());
-                    if enabled
-                        && echo_agent_memory::records::permitted(
-                            &self.storage,
-                            &system.content[start..end],
-                        )
-                        .unwrap_or(false)
-                    {
-                        cursor = end;
-                    } else {
-                        system.content =
-                            format!("{}{}", &system.content[..start], &system.content[end..])
-                                .into();
-                        cursor = start;
-                    }
-                }
-            }
-        }
+        echo_agent_chat_state::compaction_utils::filter_generated_memory(
+            &mut request.items,
+            |block| {
+                enabled
+                    && echo_agent_memory::records::permitted(&self.storage, block).unwrap_or(false)
+            },
+        );
         Ok(())
     }
 }
@@ -373,9 +357,15 @@ mod live_policy_tests {
         };
         std::fs::write(home.join("config.toml"), "[memory]\nenabled = true\n").unwrap();
         let original = ConversationRequest {
-            items: vec![ConversationItem::system(
-                "instructions<memory-context>private fact</memory-context>keep",
-            )],
+            items: vec![
+                ConversationItem::system(
+                    "instructions<memory-context>private fact</memory-context>keep",
+                ),
+                ConversationItem::system_reminder(
+                    "tasks<memory-context>\n## Relevant Memory from Past Sessions\n\nprivate fact</memory-context>plan",
+                ),
+                ConversationItem::user("literal <memory-context>private fact</memory-context>"),
+            ],
             ..Default::default()
         };
         assert!(
@@ -429,10 +419,20 @@ mod live_policy_tests {
         let mut forgotten = original.clone();
         policy.apply(&mut forgotten).unwrap();
         assert_eq!(forgotten.items[0].text_content(), "instructionskeep");
+        assert_eq!(forgotten.items[1].text_content(), "tasksplan");
+        assert_eq!(
+            forgotten.items[2].text_content(),
+            original.items[2].text_content()
+        );
         std::fs::write(home.join("config.toml"), "[memory]\nenabled = false\n").unwrap();
         let mut retry = original.clone();
         policy.apply(&mut retry).unwrap();
         assert_eq!(retry.items[0].text_content(), "instructionskeep");
+        assert_eq!(retry.items[1].text_content(), "tasksplan");
+        assert_eq!(
+            retry.items[2].text_content(),
+            original.items[2].text_content()
+        );
         let mut embedded_marker = ConversationRequest {
             items: vec![ConversationItem::system(
                 "before<memory-context>first</memory-context>private tail</memory-context>after",

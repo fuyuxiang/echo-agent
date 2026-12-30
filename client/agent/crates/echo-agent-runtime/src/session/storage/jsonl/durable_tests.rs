@@ -3,6 +3,27 @@ use crate::session::info::Info;
 use crate::session::persistence::default_model_id;
 use crate::session::storage::{SessionUpdate, StorageAdapter};
 
+#[test]
+fn missing_delimiter_is_not_a_retryable_unwritten_json_record() {
+    use crate::session::storage::AppendUpdateError;
+    let record = b"{\"terminal\":true}\n";
+    for limit in [0, record.len() - 2, record.len() - 1, record.len()] {
+        let mut bytes = vec![0; limit];
+        let result = JsonlStorageAdapter::write_jsonl_record(&mut bytes.as_mut_slice(), record);
+        if limit == record.len() {
+            result.unwrap();
+        } else if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            assert_eq!(value["terminal"], true);
+            let Err(AppendUpdateError::Committed(error)) = result else {
+                panic!("readable terminal must not be appended again")
+            };
+            assert!(crate::session::storage::is_committed_barrier_error(&error));
+        } else {
+            assert!(matches!(result, Err(AppendUpdateError::NotCommitted(_))));
+        }
+    }
+}
+
 fn info() -> Info {
     Info {
         id: acp::SessionId::new("durable-jsonl"),

@@ -266,6 +266,7 @@ pub(crate) fn terminal_error_data(
         kind,
         echo_agent_sampler::SamplingErrorKind::MaxTokensTruncation
             | echo_agent_sampler::SamplingErrorKind::ChatStreamInterrupted
+            | echo_agent_sampler::SamplingErrorKind::Serialization
     ) {
         return error_data_with_status(message, http_status);
     }
@@ -506,6 +507,17 @@ mod tests {
             error_detail_from_data(&data).as_deref(),
             Some("upstream unavailable")
         );
+    }
+
+    #[test]
+    fn terminal_serialization_retains_its_kind_without_changing_prompt_details() {
+        let data = terminal_error_data(
+            "protocol mismatch".into(),
+            None,
+            echo_agent_sampler::SamplingErrorKind::Serialization,
+        );
+        assert_eq!(data["error_kind"], "serialization");
+        assert_eq!(error_message_from_data(&data), "protocol mismatch");
     }
 
     #[test]

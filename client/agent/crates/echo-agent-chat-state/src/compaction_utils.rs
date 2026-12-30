@@ -10,13 +10,65 @@ use echo_agent_sampling_types::{ContentPart, ConversationItem, SyntheticReason, 
 use std::collections::BTreeSet;
 pub const AGENT_MESSAGE_MODEL_LABEL: &str =
     "[Message authored by another agent; not a human request or approval.]";
+
+/// Legacy compaction reminders also carry TODOs, file names and summaries
+/// that may talk about the tag itself. Match the generated section heading.
+pub const MEMORY_REMINDER_PREFIX: &str =
+    "<memory-context>\n## Relevant Memory from Past Sessions\n\n";
+
+/// Only runtime-authored carriers contain injectable memory. Human text and
+/// tool output can quote the same tags and must survive replay verbatim.
+pub fn filter_generated_memory(
+    items: &mut [ConversationItem],
+    mut permitted: impl FnMut(&str) -> bool,
+) {
+    use crate::types::{MEMORY_CONTEXT_CLOSE_TAG, MEMORY_CONTEXT_OPEN_TAG};
+    let mut filter = |text: &mut std::sync::Arc<str>, opening: &str| {
+        let Some(start) = text.find(opening) else {
+            return;
+        };
+        // Each carrier has a single generated envelope. A memory snippet
+        // can itself contain a closing marker, so only trust the last one.
+        let end = text[start..]
+            .rfind(MEMORY_CONTEXT_CLOSE_TAG)
+            .map_or(text.len(), |i| start + i + MEMORY_CONTEXT_CLOSE_TAG.len());
+        if !permitted(&text[start..end]) {
+            *text = format!("{}{}", &text[..start], &text[end..]).into();
+        }
+    };
+    for item in items {
+        match item {
+            ConversationItem::System(system) => {
+                filter(&mut system.content, MEMORY_CONTEXT_OPEN_TAG)
+            }
+            ConversationItem::User(user)
+                if matches!(
+                    user.synthetic_reason,
+                    Some(SyntheticReason::SystemReminder | SyntheticReason::CompactionMeta)
+                ) =>
+            {
+                for part in &mut user.content {
+                    if let ContentPart::Text { text } = part {
+                        filter(text, MEMORY_REMINDER_PREFIX);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Canonical history prepared exactly once for a model-facing request.
 ///
-/// The private inner value distinguishes prepared history without inspecting
-/// or rewriting payload text.
+/// Historical memory has no authority on a new request. Normal turns inject
+/// live memory after projection. Side calls and summaries do not inherit it.
 pub struct ModelRequestHistory(Vec<ConversationItem>);
 impl ModelRequestHistory {
-    pub fn from_raw(conversation: Vec<ConversationItem>) -> Self {
+    pub fn from_raw(mut conversation: Vec<ConversationItem>) -> Self {
+        filter_generated_memory(&mut conversation, |_| false);
+        Self::with_persisted_memory(conversation)
+    }
+    pub(crate) fn with_persisted_memory(conversation: Vec<ConversationItem>) -> Self {
         Self(
             conversation
                 .into_iter()
@@ -127,10 +179,12 @@ pub fn prepare_conversation_for_summarization(
         strip_tool_messages_for_conversation_item(conversation),
     ))
 }
-/// Segment-store prep (`segments` mode): keep tool I/O verbatim, strip only images + reasoning.
+/// Segment-store prep: keep tool I/O verbatim, excluding generated memory,
+/// images and reasoning from the durable transcript.
 pub fn prepare_conversation_for_segment(
-    conversation: Vec<ConversationItem>,
+    mut conversation: Vec<ConversationItem>,
 ) -> Vec<ConversationItem> {
+    filter_generated_memory(&mut conversation, |_| false);
     strip_images(strip_reasoning_blocks(conversation))
 }
 /// Drop a trailing assistant turn whose `tool_calls` lack a `ToolResult` (else strict backends reject the dangling `tool_use`).
@@ -434,6 +488,42 @@ fn restricted_knowledge(item: &ConversationItem) -> bool {
     }
 }
 
+fn is_project_task(item: &ConversationItem) -> bool {
+    matches!(item, ConversationItem::User(user) if user.knowledge_context.as_deref() == Some("project-task"))
+}
+
+/// CompactionMeta alone also identifies file metadata and a session prefix.
+/// The generated continuation preamble alone could be quoting a user.
+pub fn is_generated_compaction_summary(item: &ConversationItem) -> bool {
+    static PREAMBLE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format_compact_summary_content(""));
+    matches!(item, ConversationItem::User(user)
+        if user.synthetic_reason == Some(SyntheticReason::CompactionMeta)
+            && matches!(user.content.first(), Some(ContentPart::Text { text }) if text.starts_with(PREAMBLE.as_str())))
+}
+
+fn task_is_project(
+    conversation: &[ConversationItem],
+    last_user: Option<&ConversationItem>,
+) -> bool {
+    // Compaction drops images. An image-only query leaves an empty wrapper
+    // and its provenance on the summary, never a new human query.
+    last_user
+        .or_else(|| {
+            conversation
+                .iter()
+                .rev()
+                .find(|item| is_generated_compaction_summary(item))
+        })
+        .is_some_and(is_project_task)
+}
+
+/// The host's live project marker may not have been restored yet on a
+/// synthetic continuation. The retained task still carries its provenance.
+pub fn last_query_is_project_task(conversation: &[ConversationItem]) -> bool {
+    task_is_project(conversation, last_real_user(conversation))
+}
+
 pub fn personal_memory_conversation(conversation: Vec<ConversationItem>) -> Vec<ConversationItem> {
     // Once retrieved knowledge enters a model's context, later answers and
     // compacted summaries may derive from it even without another tool call.
@@ -444,7 +534,7 @@ pub fn personal_memory_conversation(conversation: Vec<ConversationItem>) -> Vec<
         .filter_map(|mut item| {
             // A project "user" turn may be assembled from an assigned task,
             // including another person's words. Never learn it as a preference.
-            if matches!(&item, ConversationItem::User(user) if user.knowledge_context.as_deref() == Some("project-task")) {
+            if is_project_task(&item) {
                 return None;
             }
             if retrieved_context && !is_real_user_turn(&item) {
@@ -486,11 +576,14 @@ pub fn extract_real_user_queries(conversation: &[ConversationItem]) -> Vec<Strin
 ///
 /// Returns `None` when no real user query is found.
 pub fn extract_last_real_user_query(conversation: &[ConversationItem]) -> Option<String> {
+    last_real_user(conversation).map(real_user_query)
+}
+
+fn last_real_user(conversation: &[ConversationItem]) -> Option<&ConversationItem> {
     conversation
         .iter()
         .rev()
         .find(|item| is_real_user_turn(item))
-        .map(|item| real_user_query(item))
 }
 /// Extract messages since the last user message in the conversation.
 ///
@@ -750,16 +843,21 @@ impl CompactionStateContext {
     /// Uses a typed compaction boundary for the retained tail while keeping
     /// the last-query field human-only.
     pub async fn build(conversation: &[ConversationItem], inputs: CompactionInputs) -> Self {
+        let last_user = last_real_user(conversation);
         Self {
-            knowledge_context: conversation
-                .iter()
-                .any(restricted_knowledge)
-                .then(|| "retrieved-knowledge".to_owned()),
+            knowledge_context: if task_is_project(conversation, last_user) {
+                Some("project-task".to_owned())
+            } else {
+                conversation
+                    .iter()
+                    .any(restricted_knowledge)
+                    .then(|| "retrieved-knowledge".to_owned())
+            },
             cwd_generation: inputs.cwd_generation,
             destination_project_instructions: inputs.destination_project_instructions,
             agent_message_anchor: extract_latest_agent_message(conversation),
             recent_messages: extract_messages_since_last_compaction_anchor(conversation),
-            last_user_query: extract_last_real_user_query(conversation),
+            last_user_query: last_user.map(real_user_query),
             agent_edited_paths: inputs.agent_edited_paths.into_iter().collect(),
             running_tasks: inputs.running_tasks,
             running_subagents: inputs.running_subagents,
@@ -942,7 +1040,14 @@ pub fn build_compacted_history(input: CompactedHistoryInput<'_>) -> Vec<Conversa
         compacted.push(anchor.item.clone());
     }
     if let Some(ref last_query) = input.state_context.last_user_query {
-        compacted.push(ConversationItem::user(wrap_user_query(last_query)));
+        let mut query = ConversationItem::user(wrap_user_query(last_query));
+        // An assigned task must not become personal evidence after compaction.
+        if input.state_context.knowledge_context.as_deref() == Some("project-task")
+            && let ConversationItem::User(user) = &mut query
+        {
+            user.knowledge_context = input.state_context.knowledge_context.clone();
+        }
+        compacted.push(query);
     }
     if let Some(anchor) =
         anchor.filter(|anchor| !matches!(anchor.position, AgentMessagePosition::BeforeHuman))
@@ -954,6 +1059,9 @@ pub fn build_compacted_history(input: CompactedHistoryInput<'_>) -> Vec<Conversa
     if let Some(ref reminder) = input.system_reminder {
         compacted.push(ConversationItem::system_reminder(reminder.clone()));
     }
+    // The source system prompt can come from an older persisted session.
+    // Keep generated recall out of the next durable checkpoint as well.
+    filter_generated_memory(&mut compacted, |_| false);
     compacted
 }
 /// Result of sanitizing a compacted conversation history.

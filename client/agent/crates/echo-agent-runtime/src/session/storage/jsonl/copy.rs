@@ -340,11 +340,17 @@ impl JsonlStorageAdapter {
             .transpose()?;
         if let Some(count) = prompt_count {
             let updates = self.updates_file(source_info);
-            if options.fresh_title
-                && crate::session::helpers::replay::find_latest_compaction_checkpoint(&updates)?
-                    .is_some()
+            if chat_to_copy
+                .iter()
+                .any(echo_agent_chat_state::compaction_utils::is_generated_compaction_summary)
+                || (options.fresh_title
+                    && crate::session::helpers::replay::find_latest_compaction_checkpoint(
+                        &updates,
+                    )?
+                    .is_some())
             {
                 // A current compacted summary can describe work AFTER the cut.
+                // A failed checkpoint write leaves a summary without a marker.
                 // Use the same checkpoint-aware reconstruction as rewind.
                 let replay = crate::session::helpers::replay::replay_to_prompt_with_context(
                     &updates,

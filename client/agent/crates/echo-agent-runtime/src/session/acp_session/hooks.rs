@@ -461,10 +461,52 @@ impl SessionActor {
         if !self.is_hook_execution_allowed() {
             return;
         }
-        let hooks = self.client_hooks.borrow();
-        let Some(groups) = hooks.get(&envelope.hook_event_name.canonical()) else {
+        self.send_client_observation(envelope);
+    }
+
+    /// The session loop still owns the front input, but the worker has
+    /// released its subagent scope by the time the terminal write fails.
+    /// Send only an ACP observation. Never reopen the prompt or run a
+    /// repository hook with idle (or a later turn's) authority.
+    pub(super) fn notify_desktop_receipt_failure(
+        &self,
+        input: &super::InputItem,
+        error: &acp::Error,
+    ) {
+        let event = HookEventName::StopFailure;
+        if self.client_identifier.as_deref() != Some("echo-agent-desktop")
+            || input.prompt_mode.is_read_only()
+            || self.is_readonly_turn()
+            || !self.client_hooks.borrow().contains_key(&event)
+        {
+            return;
+        }
+        let Some(claim) = self.turn_report.claim_at(self.turn_report.epoch()) else {
             return;
         };
+        let envelope = self.make_hook_envelope(
+            event,
+            Some(input.prompt_id.clone()),
+            HookPayload::StopFailure {
+                error: Self::stop_failure_error_type(error),
+                error_details: Self::turn_error_detail(error)
+                    .as_deref()
+                    .map(echo_agent_hooks::event::clip_stop_entry_text),
+                last_assistant_message: None,
+                subagent_type: self.subagent_type_label(),
+            },
+        );
+        if self.send_client_observation(&envelope) {
+            let _ = claim.commit();
+        }
+    }
+
+    fn send_client_observation(&self, envelope: &HookEventEnvelope) -> bool {
+        let hooks = self.client_hooks.borrow();
+        let Some(groups) = hooks.get(&envelope.hook_event_name.canonical()) else {
+            return false;
+        };
+        let mut accepted = false;
         let match_value = envelope.payload.match_value();
         for callback_id in matching_callback_ids(groups, match_value) {
             let dispatch = ClientHookDispatch {
@@ -472,11 +514,13 @@ impl SessionActor {
                 envelope,
             };
             if let Some(params) = dispatch_params(&dispatch) {
-                self.notifications
+                accepted |= self
+                    .notifications
                     .gateway
                     .forward_fire_and_forget(acp::ExtNotification::new(HOOK_EVENT_METHOD, params));
             }
         }
+        accepted
     }
 }
 

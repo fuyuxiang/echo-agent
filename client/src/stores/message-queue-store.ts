@@ -1,5 +1,6 @@
 import type { DocumentEditContext } from "@/lib/document-workspace";
 import type { ConversationEditTarget } from "@/lib/message-retry";
+import { isFailedTurn } from "@/lib/turn-status";
 import { isReplyQuote, type ReplyQuote } from "@/lib/user-message";
 /**
  * 消息队列 store —— 对齐 EchoAgent `session:enqueueMessage/getMessageQueue/...`。
@@ -60,9 +61,13 @@ export interface QueueItem {
 /** sessionId → 有序队列。 */
 type QueueMap = Record<string, QueueItem[]>;
 type StoredQueueMap = Record<string, Array<QueueItem & { coding?: unknown }>>;
+export type UnsentDraft = Pick<QueueItem, "text" | "attachments" | "replyQuotes" | "editTarget" | "documentEdit">;
+export type WithdrawnDraft = { draft: UnsentDraft; prior?: { row: QueueItem; index: number } };
 
 interface QueueState {
   queues: QueueMap;
+  /** Keep rejected input editable in memory even when the outbox cannot be saved. */
+  restoreUnsent: (sessionId: string, draft: UnsentDraft, prior?: WithdrawnDraft["prior"]) => string;
   /** 入队一条(追加到末尾,默认 queued)。返回新 item 的 id。 */
   enqueue: (sessionId: string, text: string, attachments?: string[], documentEdit?: DocumentEditContext, status?: EditableQueueItemStatus,
     pendingConversationEdit?: PendingConversationEdit, editTarget?: ConversationEditTarget, replyQuotes?: ReplyQuote[]) => string;
@@ -188,6 +193,16 @@ function commitQueues(queues: QueueMap, set: (state: { queues: QueueMap }) => vo
 
 export const useMessageQueueStore = create<QueueState>((set, get) => ({
   queues: restoredQueues(),
+  restoreUnsent: (sessionId, draft, prior) => {
+    const rows = [...queueOf(get().queues, sessionId)];
+    const original = prior?.row ?? { ...draft, id: newId(), createdAt: Date.now() };
+    if (rows.some(row => row.id === original.id)) return original.id;
+    rows.splice(Math.max(0, prior?.index ?? 0), 0, {
+      ...original, status: "paused", promptId: undefined, recovery: undefined, sendError: undefined,
+    });
+    set({ queues: { ...get().queues, [sessionId]: rows } });
+    return original.id;
+  },
   beginEdit: (sessionId, id) => {
     const item = queueOf(get().queues, sessionId).find((row) => row.id === id);
     if (!item || isQueueItemInFlight(item)) return;
@@ -445,19 +460,7 @@ export function queueTerminalPolicy(
   stopReason: string,
   cancellationCategory?: string,
 ): QueueTerminalPolicy {
-  if (
-    [
-      "rate_limit",
-      "rate_limited",
-      "error",
-      "refusal",
-      "content_filter",
-      "max_tokens",
-      "max_turns",
-    ].includes(stopReason)
-    || ["HookDenied", "max_turns_reached", "action_stationarity"]
-      .includes(cancellationCategory ?? "")
-  ) {
+  if (isFailedTurn(stopReason, cancellationCategory)) {
     return { settlement: "retry", autoAdvance: false, failed: true };
   }
   if (stopReason === "cancelled") {

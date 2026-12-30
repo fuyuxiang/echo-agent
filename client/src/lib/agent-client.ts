@@ -573,6 +573,7 @@ export async function agentSetKnowledgeSources(
 async function synchronizeKnowledgeSources(
   sessionId: string,
   promptId?: string,
+  withdrawn?: () => boolean,
 ): Promise<KnowledgeSource[]> {
   const generation = runtimeGeneration;
   const store = useKnowledgeStore.getState();
@@ -582,6 +583,7 @@ async function synchronizeKnowledgeSources(
   const organizationPrerequisiteError = sources.includes("organization")
     ? await organizationSelectionError(sessionId, organizationScopeIds)
     : undefined;
+  if (withdrawn?.()) return sources;
   requireRuntimeGeneration(generation);
   let result = !organizationPrerequisiteError && appliedKnowledgeSources.get(sessionId)?.key === key
     ? appliedKnowledgeSources.get(sessionId)?.result
@@ -595,6 +597,7 @@ async function synchronizeKnowledgeSources(
       console.warn("[EchoAgent] Knowledge source synchronization failed:", error);
     }
   }
+  if (withdrawn?.()) return sources;
   requireRuntimeGeneration(generation);
   const unavailableLabels = [
     sources.includes("personal") && !result?.personalAttached ? "个人知识库" : null,
@@ -655,6 +658,8 @@ export async function agentPrepareSend(sessionId: string, cwd: string): Promise<
 }
 
 export interface AgentTurnOptions {
+  /** Only Send Now may replace an outstanding native submission. */
+  previousPromptId?: string;
   mode?: "ask" | "plan" | "agent";
   continuationOf?: string;
   expectedGoalId?: string;
@@ -700,7 +705,25 @@ export function agentSendNow(
   return sendAgentPrompt({ sessionId, text, attachments, displayText, promptId, options, sendNow: true });
 }
 
-const pendingPromptSubmissions = new Map<string, { phase: "preparing" | "posted" | "withdrawn" }>();
+interface PromptSubmission {
+  phase: "preparing" | "posted" | "withdrawn";
+  text: string;
+  displayText: string;
+  attachments: string[];
+  options?: AgentTurnOptions;
+}
+
+const pendingPromptSubmissions = new Map<string, PromptSubmission>();
+
+/** Transfer only an unsent prompt. Once posted, the native admission fence owns cancellation. */
+export function supersedePromptSubmission(sessionId: string, promptId: string) {
+  const submission = pendingPromptSubmissions.get(`${sessionId}\0${promptId}`);
+  if (submission?.phase === "posted") return { phase: "posted" as const, promptId };
+  if (submission?.phase !== "preparing") return;
+  submission.phase = "withdrawn";
+  const { text, displayText, attachments, options } = submission;
+  return { phase: "withdrawn" as const, text, displayText, attachments, options };
+}
 
 async function sendAgentPrompt({ sessionId, text, attachments, displayText, promptId, options, sendNow }: {
   sessionId: string;
@@ -713,7 +736,7 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
 }): Promise<void> {
   const generation = runtimeGeneration;
   const key = promptId ? `${sessionId}\0${promptId}` : undefined;
-  const submission: { phase: "preparing" | "posted" | "withdrawn" } = { phase: "preparing" };
+  const submission: PromptSubmission = { phase: "preparing", text, displayText, attachments, options };
   if (key && pendingPromptSubmissions.has(key)) throw new Error("该消息正在处理，请等待当前发送结束");
   if (key) pendingPromptSubmissions.set(key, submission);
   const withdrawn = () => submission.phase === "withdrawn";
@@ -727,11 +750,11 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
     if (privateLookup) {
       useKnowledgeStore.getState().beginTurnTrace(sessionId, promptId, []);
     } else {
-      await synchronizeKnowledgeSources(sessionId, promptId);
+      await synchronizeKnowledgeSources(sessionId, promptId, withdrawn);
       if (withdrawn()) return;
       requireRuntimeGeneration(generation);
       assertKnowledgeBoundary();
-      ({ promptText } = await preparePromptWithPersonalKnowledge(sessionId, text, displayText, promptId));
+      ({ promptText } = await preparePromptWithPersonalKnowledge(sessionId, text, displayText, promptId, withdrawn));
       if (withdrawn()) return;
       requireRuntimeGeneration(generation);
       assertKnowledgeBoundary();
@@ -748,6 +771,9 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
       displayText,
       promptId: promptId ?? null,
       sendNow,
+      ...(sendNow && options?.previousPromptId
+        && pendingPromptSubmissions.get(`${sessionId}\0${options.previousPromptId}`)?.phase === "posted"
+        ? { previousPromptId: options.previousPromptId } : {}),
       ...replyQuotePayload(options?.replyQuotes),
       ...(options?.mode ? { mode: options.mode } : {}),
       ...(options?.continuationOf ? { continuationOf: options.continuationOf } : {}),

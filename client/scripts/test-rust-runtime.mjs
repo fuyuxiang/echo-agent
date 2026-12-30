@@ -1,4 +1,4 @@
-// Include tests owned by the embedded Runtime, Core, Tools and Sampler crates.
+// Include tests owned by the embedded Runtime, ChatState, Core, Tools and Sampler crates.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdtempSync, realpathSync } from 'node:fs';
@@ -124,6 +124,21 @@ for (const group of groups) {
   const result = await runNativeTestProcess(program, [...group.args, `--test-threads=${group.threads}`], { ...options, env: group.env });
   if (result !== 0) status = result;
 }
+// Runtime library tests link ChatState without its cfg(test) request builder
+// and compaction tests. Exercise those boundaries in their owning crate.
+const chatWorkspace = realpathSync(join(root, 'agent/crates/echo-agent-chat-state'));
+const chatProgram = buildHarness('echo-agent-chat-state', chatWorkspace);
+const chatOptions = { cwd: chatWorkspace, env: groupEnvironment('chat-state') };
+const chatTests = listTests(chatProgram, [], chatOptions);
+for (const name of [
+  'memory_refresh_discards_compaction_recall_but_preserves_live_and_human_text',
+  'project_assignment_cannot_become_a_personal_preference_after_recompaction',
+]) {
+  assert([...chatTests.active].some(test => test.endsWith(`::${name}`)), `Missing active ChatState test: ${name}`);
+}
+console.log(`Running ChatState: ${chatTests.active.size} active, ${chatTests.ignored} ignored`);
+const chatStatus = await runNativeTestProcess(chatProgram, ['--test-threads=2'], chatOptions);
+if (chatStatus !== 0) status = chatStatus;
 const coreWorkspace = realpathSync(join(root, 'agent/crates/echo-agent-core'));
 const coreProgram = buildHarness('echo-agent-core', coreWorkspace);
 const templateFilter = 'prompt::template::tests::';
@@ -180,6 +195,8 @@ for (const [packageName, directory, target, criticalTests] of [
   ['echo-agent-sampler', realpathSync(join(root, 'agent/crates/echo-agent-sampler')), 'chat_stream_termination', [
     'guard_partial_text_never_retries_or_completes', 'messages_truncation_after_visible_output_fails_without_retry',
     'responses_truncation_after_a_tool_call_fails_without_dispatchable_output',
+    'responses_completed_rejects_conflicting_parent_before_accepting_tools_or_text',
+    'responses_unfinished_call_rejects_every_call_in_the_final_snapshot',
     'cancellation_stops_a_model_request_waiting_for_headers',
   ]],
   ['echo-agent-sampler', realpathSync(join(root, 'agent/crates/echo-agent-sampler')), 'model_dispatch_policy', [

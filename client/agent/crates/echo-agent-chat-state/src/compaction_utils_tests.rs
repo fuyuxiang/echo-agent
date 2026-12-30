@@ -3125,3 +3125,67 @@ fn retrieved_provenance_survives_compaction_and_disk_roundtrip() {
     assert!(safe.iter().all(is_real_user_turn));
     assert!(!safe.iter().any(|item| item.text_content().contains("结论")));
 }
+
+#[tokio::test]
+async fn project_assignment_cannot_become_a_personal_preference_after_recompaction() {
+    let query = "use my colleague's project rules";
+    let literal = "explain <memory-context>example</memory-context> and <memory-context> followed by project rules";
+    let summary = format_compact_summary_content(literal);
+    assert!(!is_generated_compaction_summary(&ConversationItem::user(
+        &summary
+    )));
+    assert!(!is_generated_compaction_summary(
+        &ConversationItem::user_meta("prefix")
+    ));
+    for mut task in [
+        ConversationItem::user(query),
+        ConversationItem::user_with_parts(vec![ContentPart::Image {
+            url: "data:image/png;base64,abc".into(),
+        }]),
+    ] {
+        let ConversationItem::User(user) = &mut task else {
+            unreachable!()
+        };
+        let image_only = matches!(user.content.first(), Some(ContentPart::Image { .. }));
+        user.knowledge_context = Some("project-task".into());
+        let mut items = vec![task];
+        for _ in 0..2 {
+            let state = CompactionStateContext::build(&items, CompactionInputs::default()).await;
+            let compacted = build_compacted_history(CompactedHistoryInput {
+                system_message: ConversationItem::system("sys"),
+                user_message_prefix: String::new(),
+                agents_md_reminder: None,
+                state_context: &state.for_compaction(),
+                compaction_summary: literal.into(),
+                system_reminder: Some(format!("## TODO List\n{literal}")),
+                summary_before_recent: false,
+                transcript_hint: None,
+                summary_count: 1,
+            });
+            items = serde_json::from_slice(&serde_json::to_vec(&compacted).unwrap()).unwrap();
+            let summary_item = items
+                .iter()
+                .find(|item| is_generated_compaction_summary(item))
+                .unwrap();
+            assert_eq!(summary_item.text_content(), summary);
+            assert_eq!(
+                items.last().unwrap().text_content(),
+                format!("## TODO List\n{literal}")
+            );
+            if !image_only {
+                assert_eq!(extract_last_real_user_query(&items).as_deref(), Some(query));
+            }
+            assert!(last_query_is_project_task(&items));
+            assert!(personal_memory_conversation(items.clone()).is_empty());
+            // A later genuine personal turn must keep its own provenance.
+            items.push(ConversationItem::user("please use short answers"));
+            assert!(!last_query_is_project_task(&items));
+            let state = CompactionStateContext::build(&items, CompactionInputs::default()).await;
+            assert_eq!(
+                state.knowledge_context.as_deref(),
+                Some("retrieved-knowledge")
+            );
+            items.pop();
+        }
+    }
+}

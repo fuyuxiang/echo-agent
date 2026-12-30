@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// The session loop owns the replay buffer. Only turn workers may wait
+/// for it to drain a goal notice.
+pub(super) enum GoalNoticeOrigin {
+    SessionLoop,
+    TurnWorker,
+}
+
 /// Per-role toolset capability requirement for the parent-side gate.
 ///
 /// Each role needs a different minimum toolset to do its job; a configured
@@ -95,7 +102,7 @@ impl SessionActor {
                 .ok_or_else(|| "goal state disappeared before evaluation".to_string())?;
             (snapshot.objective.clone(), snapshot.plan_file.clone())
         };
-        let transcript = bounded_goal_transcript(&self.chat_state_handle.get_conversation().await);
+        let transcript = bounded_goal_transcript(&self.classifier_history().await);
         let plan = match plan_file {
             Some(path) => tokio::fs::read_to_string(path)
                 .await
@@ -1140,7 +1147,11 @@ impl SessionActor {
         self.chat_state_handle.replace_conversation(kept);
     }
 
-    pub(super) async fn enforce_goal_token_budget(&self, current_tokens: i64) -> bool {
+    pub(super) async fn enforce_goal_token_budget(
+        &self,
+        current_tokens: i64,
+        origin: GoalNoticeOrigin,
+    ) -> bool {
         let (tokens_used, finished_marginal) = self.goal_tokens(current_tokens);
         let Some(budget) = self.goal_tracker.lock().token_budget() else {
             return false;
@@ -1156,15 +1167,22 @@ impl SessionActor {
             tokens_used,
             finished_marginal,
         );
-        self.send_slash_command_output(&format!(
+        let notice = format!(
             "Goal token budget reached ({tokens_used} of {budget} tokens) — goal \
              stopped. Use /goal clear, then /goal <objective> to start a new one."
-        ))
-        .await;
+        );
+        match origin {
+            GoalNoticeOrigin::SessionLoop => self.emit_goal_pause_notice(&notice).await,
+            GoalNoticeOrigin::TurnWorker => self.send_slash_command_output(&notice).await,
+        }
         true
     }
 
-    async fn prepare_goal_continuation(&self, current_tokens: i64) -> Option<GoalContinuationPlan> {
+    async fn prepare_goal_continuation(
+        &self,
+        current_tokens: i64,
+        origin: GoalNoticeOrigin,
+    ) -> Option<GoalContinuationPlan> {
         let legacy = !self.goal_runs_on_workflow_engine();
         if legacy {
             self.drain_goal_updates(current_tokens, DrainPurpose::TurnEnd)
@@ -1186,7 +1204,7 @@ impl SessionActor {
 
         let (tokens_used, finished_marginal) = self.goal_tokens(current_tokens);
 
-        if self.enforce_goal_token_budget(current_tokens).await {
+        if self.enforce_goal_token_budget(current_tokens, origin).await {
             return None;
         }
 
@@ -1369,7 +1387,10 @@ impl SessionActor {
             }
         };
         let current_tokens = self.chat_state_handle.get_total_tokens().await as i64;
-        if self.enforce_goal_token_budget(current_tokens).await {
+        if self
+            .enforce_goal_token_budget(current_tokens, GoalNoticeOrigin::TurnWorker)
+            .await
+        {
             return GoalRoundDecision::EndTurn;
         }
         match verdict.decision {
@@ -1424,7 +1445,10 @@ impl SessionActor {
             return GoalRoundDecision::EndTurn;
         }
         let current_tokens = self.chat_state_handle.get_total_tokens().await as i64;
-        let Some(mut plan) = self.prepare_goal_continuation(current_tokens).await else {
+        let Some(mut plan) = self
+            .prepare_goal_continuation(current_tokens, GoalNoticeOrigin::TurnWorker)
+            .await
+        else {
             return GoalRoundDecision::EndTurn;
         };
         plan.directive.push_str("\nEvaluator next step: ");
@@ -1452,7 +1476,10 @@ impl SessionActor {
             .snapshot()
             .map(|goal| goal.goal_id.clone());
         let current_tokens = self.chat_state_handle.get_total_tokens().await as i64;
-        let Some(plan) = self.prepare_goal_continuation(current_tokens).await else {
+        let Some(plan) = self
+            .prepare_goal_continuation(current_tokens, GoalNoticeOrigin::SessionLoop)
+            .await
+        else {
             return;
         };
         {
@@ -2050,7 +2077,10 @@ impl SessionActor {
     /// emitted here — once per continued round.
     pub(super) async fn run_goal_round_end_legacy(&self) -> GoalRoundDecision {
         let current_tokens = self.chat_state_handle.get_total_tokens().await as i64;
-        let Some(plan) = self.prepare_goal_continuation(current_tokens).await else {
+        let Some(plan) = self
+            .prepare_goal_continuation(current_tokens, GoalNoticeOrigin::TurnWorker)
+            .await
+        else {
             return GoalRoundDecision::EndTurn;
         };
         // A Continue directive is unconditionally injected — returning it

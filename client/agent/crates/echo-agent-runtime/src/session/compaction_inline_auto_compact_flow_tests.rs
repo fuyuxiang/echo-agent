@@ -278,6 +278,118 @@ async fn create_test_actor(
         trace_config_template: std::cell::RefCell::new(None),
     }
 }
+#[tokio::test(flavor = "current_thread")]
+async fn checkpoint_marker_requires_a_replayable_file_and_preserves_auto_continue() {
+    use crate::extensions::notification::AutoContinueInfo;
+    use crate::session::helpers::replay::{
+        find_latest_compaction_checkpoint, replay_to_prompt_with_context,
+    };
+    use crate::session::storage::{SessionUpdate, UPDATES_FILE};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let info = crate::session::info::Info {
+                id: acp::SessionId::new("test-auto-compact"),
+                cwd: dir.path().to_string_lossy().into_owned(),
+            };
+            let persistence = crate::session::persistence::new_with_explicit_dir(
+                &info,
+                dir.path().to_owned(),
+                acp::ModelId::new("test-model"),
+                crate::sampling::Client::new(echo_agent_sampler::SamplerConfig::default()).unwrap(),
+                crate::test_support::TEST_MODEL.into(),
+            )
+            .await
+            .unwrap();
+            let (gtx, _grx) = mpsc::unbounded_channel();
+            let actor = create_test_actor(0, 100_000, 85, gtx, persistence.tx.clone()).await;
+            let flush = async || {
+                let (respond_to, ack) = tokio::sync::oneshot::channel();
+                persistence
+                    .tx
+                    .send(PersistenceMsg::FlushAndAck { respond_to })
+                    .unwrap();
+                ack.await.unwrap().unwrap();
+            };
+            let append = |text: &str| {
+                let update = acp::SessionNotification::new(
+                    info.id.clone(),
+                    acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(
+                        acp::ContentBlock::Text(acp::TextContent::new(text)),
+                    )),
+                );
+                persistence
+                    .tx
+                    .send(PersistenceMsg::Update(SessionUpdate::Acp(Box::new(update))))
+                    .unwrap();
+            };
+            let updates = dir.path().join(UPDATES_FILE);
+            let checkpoints = dir.path().join("compaction_checkpoints");
+            // A file in the directory's place fails even for privileged users.
+            std::fs::write(&checkpoints, "obstruction").unwrap();
+            append("before");
+            actor.persist_compaction_checkpoint(&[ConversationItem::user("lost")], 1, None, None);
+            append("after");
+            flush().await;
+            assert!(
+                find_latest_compaction_checkpoint(&updates)
+                    .unwrap()
+                    .is_none()
+            );
+            let replay = replay_to_prompt_with_context(&updates, dir.path(), usize::MAX).unwrap();
+            let text: String = replay
+                .conversation
+                .iter()
+                .map(ConversationItem::text_content)
+                .collect();
+            assert!(text.contains("before") && text.contains("after"));
+
+            std::fs::remove_file(&checkpoints).unwrap();
+            #[cfg(unix)]
+            {
+                // Replay does not follow checkpoint symlinks. A writable
+                // target must not trick the writer into publishing one.
+                let foreign = tempfile::tempdir().unwrap();
+                std::os::unix::fs::symlink(foreign.path(), &checkpoints).unwrap();
+                actor.persist_compaction_checkpoint(
+                    &[ConversationItem::user("lost")],
+                    1,
+                    None,
+                    None,
+                );
+                flush().await;
+                assert!(
+                    find_latest_compaction_checkpoint(&updates)
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(std::fs::read_dir(foreign.path()).unwrap().next().is_none());
+                std::fs::remove_file(&checkpoints).unwrap();
+            }
+            let auto_continue = AutoContinueInfo {
+                prompt_text: "resume".into(),
+            };
+            actor.persist_compaction_checkpoint(
+                &[ConversationItem::user("compacted")],
+                2,
+                Some(auto_continue.clone()),
+                Some("original".into()),
+            );
+            flush().await;
+            let marker = find_latest_compaction_checkpoint(&updates)
+                .unwrap()
+                .unwrap();
+            assert_eq!(marker.auto_continue, Some(auto_continue));
+            let replay = replay_to_prompt_with_context(&updates, dir.path(), usize::MAX).unwrap();
+            assert_eq!(replay.last_compaction_prompt_index, Some(2));
+            assert_eq!(replay.original_user_info.as_deref(), Some("original"));
+            assert_eq!(replay.conversation[0].text_content(), "compacted");
+            assert_eq!(replay.conversation[1].text_content(), "resume");
+        })
+        .await;
+}
+
 /// Test check_auto_compact_needed uses state values.
 #[tokio::test(flavor = "current_thread")]
 async fn test_check_auto_compact_needed_uses_state() {

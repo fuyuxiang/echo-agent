@@ -444,6 +444,33 @@ impl JsonlStorageAdapter {
         )
         .map_err(super::AppendUpdateError::into_io_error)
     }
+    // A reader using str::lines can already decode the final JSON object
+    // when the disk fills exactly before its newline. Retrying that record
+    // would turn a missing delimiter into a duplicate on the next append.
+    fn write_jsonl_record(
+        writer: &mut impl Write,
+        mut remaining: &[u8],
+    ) -> Result<(), super::AppendUpdateError> {
+        use super::AppendUpdateError::{Committed, NotCommitted};
+        while !remaining.is_empty() {
+            let error = match writer.write(remaining) {
+                Ok(0) => io::Error::from(io::ErrorKind::WriteZero),
+                Ok(written) => {
+                    remaining = &remaining[written..];
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => error,
+            };
+            return Err(if remaining == b"\n" {
+                Committed(super::committed_barrier_error(error))
+            } else {
+                NotCommitted(error)
+            });
+        }
+        Ok(())
+    }
+
     /// A complete replay line must never be appended again after a barrier error.
     /// Partial writes remain uncommitted and are healed by the next append.
     fn append_jsonl_line_sync_commit_aware_with(
@@ -478,7 +505,7 @@ impl JsonlStorageAdapter {
                     line.insert(0, b'\n');
                 }
             }
-            file.write_all(&line).map_err(NotCommitted)?;
+            Self::write_jsonl_record(&mut file, &line)?;
             file.flush()
                 .map_err(|error| Committed(super::committed_barrier_error(error)))?;
             if matches!(durability, AppendDurability::Durable) {
@@ -1838,11 +1865,26 @@ impl StorageAdapter for JsonlStorageAdapter {
         checkpoint: &crate::extensions::notification::CompactionCheckpointFile,
     ) -> io::Result<()> {
         let dir = self.session_dir(info).join("compaction_checkpoints");
-        tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join(format!("{}.json", checkpoint.checkpoint_id));
         let bytes = serde_json::to_vec_pretty(checkpoint)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        tokio::fs::write(path, bytes).await
+        tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&dir)?;
+            // Replay rejects symlinked directories. Never publish a marker
+            // for a file it cannot open, even if the link is writable.
+            if !dir.symlink_metadata()?.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid checkpoint directory",
+                ));
+            }
+            super::write_bytes_atomic(&path, &bytes)?;
+            Self::sync_file_durable(&OpenOptions::new().write(true).open(&path)?)?;
+            Self::sync_parent_directory(&path)?;
+            Self::sync_parent_directory(&dir)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
     async fn write_compaction_request(
         &self,

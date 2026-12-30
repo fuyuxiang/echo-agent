@@ -32,6 +32,26 @@ describe("terminalSessionStatus", () => {
       cancellationCategory: "PermissionRejected",
     })).toBe("stopped");
   });
+
+  it("无进展保护使用 end_turn，重复结算仍应判为失败且不影响下一轮", () => {
+    const outcome = { stopReason: "end_turn", cancellationCategory: "action_stationarity" };
+    expect(terminalSessionStatus(outcome)).toBe("failed");
+    expect(terminalSessionStatus(outcome, "stop")).toBe("failed");
+    expect(terminalSessionStatus({ stopReason: "end_turn" })).toBe("completed");
+  });
+
+  it("明确的失败类别优先于暂停意图，保留立即发送的替换语义", () => {
+    const limit = { stopReason: "cancelled", cancellationCategory: "max_turns_reached" };
+    expect(terminalSessionStatus(limit, "pause")).toBe("failed");
+    expect(terminalSessionStatus({ ...limit, cancelTrigger: "send_now" })).toBe("working");
+  });
+
+  it("不把任意类别视作失败", () => {
+    expect(terminalSessionStatus({
+      stopReason: "end_turn",
+      cancellationCategory: "unknown",
+    })).toBe("completed");
+  });
 });
 
 describe("active status families", () => {

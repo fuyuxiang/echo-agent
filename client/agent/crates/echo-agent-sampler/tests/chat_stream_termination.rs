@@ -609,6 +609,234 @@ async fn responses_truncation_after_a_tool_call_fails_without_dispatchable_outpu
         if error.kind == SamplingErrorKind::MaxTokensTruncation));
 }
 
+fn responses_snapshot() -> Value {
+    json!({
+        "object":"response", "id":"resp_test", "model":MODEL, "created_at":1,
+        "status":"completed",
+        "output":[
+            {"type":"function_call","call_id":"a","name":"write_file","arguments":FINAL_ARGS},
+            {"type":"function_call","call_id":"b","name":"write_file","arguments":FINAL_ARGS,"status":"completed"}
+        ]
+    })
+}
+
+async fn sample_responses_snapshot(response: Value, prefix: Vec<Value>) -> Run {
+    let mut frames = prefix;
+    frames.push(json!({"type":"response.completed", "response":response}));
+    let frames = frames
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut frame)| {
+            frame["sequence_number"] = json!(index);
+            SseEvent::data(frame.to_string())
+        })
+        .collect();
+    let server = MockInferenceServer::start().await.unwrap();
+    server.enqueue_response("/v1/responses", ScriptedResponse::sse(frames));
+    let config = SamplerConfig {
+        api_backend: ApiBackend::Responses,
+        ..config(server.url())
+    };
+    let events = collect_backend_events(config, false).await;
+    let run = Run {
+        requests: server.requests().len(),
+        events,
+    };
+    assert_eq!(
+        run.requests, 1,
+        "conflicting model output must not be retried"
+    );
+    run
+}
+
+fn assert_responses_conflict(run: Run) {
+    let SamplingEvent::Failed { error, .. } = run.terminal() else {
+        panic!("contradictory Responses output reached completion")
+    };
+    assert_eq!(error.kind, SamplingErrorKind::Serialization);
+    assert!(!error.is_retryable);
+    assert!(error.message.contains("Responses"));
+    assert!(!error.message.contains("summary.txt"));
+}
+
+#[tokio::test]
+async fn responses_completed_rejects_conflicting_parent_before_accepting_tools_or_text() {
+    for status in ["failed", "cancelled", "in_progress", "queued"] {
+        let mut snapshot = responses_snapshot();
+        snapshot["status"] = json!(status);
+        assert_responses_conflict(sample_responses_snapshot(snapshot, vec![]).await);
+    }
+    for (field, value) in [
+        (
+            "error",
+            json!({"code":"server_error","message":"summary.txt"}),
+        ),
+        ("incomplete_details", json!({"reason":"max_output_tokens"})),
+    ] {
+        let mut snapshot = responses_snapshot();
+        snapshot[field] = value;
+        assert_responses_conflict(sample_responses_snapshot(snapshot, vec![]).await);
+    }
+    let mut snapshot = responses_snapshot();
+    snapshot["status"] = json!("failed");
+    snapshot["output"] = json!([{
+        "type":"message","role":"assistant","status":"completed","id":"m",
+        "content":[{"type":"output_text","text":"draft","annotations":[]}]
+    }]);
+    assert_responses_conflict(sample_responses_snapshot(snapshot, vec![]).await);
+}
+
+#[tokio::test]
+async fn responses_unfinished_call_rejects_every_call_in_the_final_snapshot() {
+    for status in ["incomplete", "in_progress"] {
+        let mut snapshot = responses_snapshot();
+        snapshot["output"][1]["status"] = json!(status);
+        assert_responses_conflict(sample_responses_snapshot(snapshot, vec![]).await);
+    }
+}
+
+#[tokio::test]
+async fn responses_compatibility_fallback_never_merges_duplicate_status_fields() {
+    // Keep this on the wire. A Value fixture would already have lost the
+    // conflicting key before it reached the sampler.
+    for (tools, parent, child) in [
+        ("", r#""status":"failed","#, ""),
+        (
+            r#""tools":[{"type":"x_search"}],"#,
+            r#""status":"failed","#,
+            "",
+        ),
+        (
+            r#""tools":[{"type":"x_search"}],"#,
+            "",
+            r#""status":"incomplete","#,
+        ),
+        (r#""tools":[{"type":"x_search"}],"#, "", ""),
+    ] {
+        let frame = format!(
+            r#"{{"type":"response.completed","sequence_number":0,"response":{{
+                "id":"r","object":"response","created_at":1,"model":"test",
+                {tools}{parent}"status":"completed","output":[{{
+                    "type":"function_call","call_id":"a","name":"write_file",
+                    "arguments":"{{}}",{child}"status":"completed"
+                }}]
+            }}}}"#
+        );
+        let server = MockInferenceServer::start().await.unwrap();
+        server.enqueue_response(
+            "/v1/responses",
+            ScriptedResponse::sse(vec![SseEvent::data(frame.replace('\n', ""))]),
+        );
+        let events = collect_backend_events(
+            SamplerConfig {
+                api_backend: ApiBackend::Responses,
+                ..config(server.url())
+            },
+            false,
+        )
+        .await;
+        let run = Run {
+            events,
+            requests: server.requests().len(),
+        };
+        assert_eq!(run.requests, 1);
+        if parent.is_empty() && child.is_empty() {
+            assert!(
+                matches!(run.terminal(), SamplingEvent::Completed { response, .. }
+                if response.tool_calls().len() == 1)
+            );
+        } else {
+            assert!(matches!(run.terminal(), SamplingEvent::Failed { error, .. }
+                if error.kind == SamplingErrorKind::Serialization && !error.is_retryable));
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_unfinished_output_item_done_cannot_be_masked_by_the_final_snapshot() {
+    let snapshot = responses_snapshot();
+    let mut item = snapshot["output"][1].clone();
+    item["status"] = json!("incomplete");
+    let done = json!({"type":"response.output_item.done","output_index":1,"item":item});
+    assert_responses_conflict(sample_responses_snapshot(snapshot, vec![done]).await);
+}
+
+#[tokio::test]
+async fn responses_accepts_progress_then_completed_and_legacy_statusless_calls() {
+    let snapshot = responses_snapshot();
+    let mut item = snapshot["output"][1].clone();
+    item["status"] = json!("in_progress");
+    let added = json!({"type":"response.output_item.added","output_index":1,"item":item});
+    let done =
+        json!({"type":"response.output_item.done","output_index":1,"item":snapshot["output"][1]});
+    let run = sample_responses_snapshot(snapshot, vec![added, done]).await;
+    let SamplingEvent::Completed { response, .. } = run.terminal() else {
+        panic!("valid call batch rejected")
+    };
+    assert_eq!(response.stop_reason, Some(StopReason::ToolCalls));
+    let calls = response.tool_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].id.as_ref(), "a");
+    assert_eq!(calls[1].id.as_ref(), "b");
+}
+
+#[tokio::test]
+async fn responses_nonstreaming_conversation_rejects_unfinished_tool_snapshots() {
+    let server = MockInferenceServer::start().await.unwrap();
+    let client = SamplingClient::new(SamplerConfig {
+        api_backend: ApiBackend::Responses,
+        ..config(server.url())
+    })
+    .unwrap();
+    let mut failed = responses_snapshot();
+    failed["status"] = json!("failed");
+    let mut partial = responses_snapshot();
+    partial["output"][1]["status"] = json!("incomplete");
+    for response in [failed, partial] {
+        server.enqueue_response("/v1/responses", ScriptedResponse::json(200, response));
+        assert!(matches!(
+            client.conversation_responses(request()).await,
+            Err(SamplingError::Serialization(_))
+        ));
+    }
+    server.enqueue_response(
+        "/v1/responses",
+        ScriptedResponse::json(200, responses_snapshot()),
+    );
+    assert_eq!(
+        client
+            .conversation_responses(request())
+            .await
+            .unwrap()
+            .output
+            .len(),
+        2
+    );
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn responses_one_shot_collection_preserves_a_nonretryable_protocol_failure() {
+    let server = MockInferenceServer::start().await.unwrap();
+    let client = SamplingClient::new(SamplerConfig {
+        api_backend: ApiBackend::Responses,
+        ..config(server.url())
+    })
+    .unwrap();
+    let mut response = responses_snapshot();
+    response["status"] = json!("failed");
+    let event = json!({"type":"response.completed", "sequence_number":0, "response":response});
+    server.enqueue_response(
+        "/v1/responses",
+        ScriptedResponse::sse(vec![SseEvent::data(event.to_string())]),
+    );
+    assert!(matches!(
+        client.conversation_collect(request()).await,
+        Err(SamplingError::Serialization(_))
+    ));
+    assert_eq!(server.requests().len(), 1);
+}
+
 #[tokio::test]
 async fn typed_terminal_events_complete_while_http_body_is_still_open() {
     let text = "Verified answer.";

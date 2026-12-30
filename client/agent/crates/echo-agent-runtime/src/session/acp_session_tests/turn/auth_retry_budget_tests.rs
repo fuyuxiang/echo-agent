@@ -149,7 +149,9 @@ async fn session_token_actor(
     let (persistence_tx, persistence_rx) = tokio::sync::mpsc::unbounded_channel();
     drain_persistence(persistence_rx);
 
-    let mut actor = create_test_actor(0, 256_000, 85, gateway_tx, persistence_tx).await;
+    let (mut actor, events) =
+        create_test_actor_ex(0, 256_000, 85, gateway_tx, persistence_tx).await;
+    drop(observe_turn_events(events));
     actor.sampler_handle = sampler_handle;
     actor.auth_manager = Some(auth_manager);
     actor.auth_method_id = test_auth_method_id("cached_token");
@@ -209,6 +211,14 @@ async fn run_prompt(
     actor: &Arc<SessionActor>,
     prompt_id: &str,
 ) -> Result<crate::session::commands::PromptTurnOk, acp::Error> {
+    run_prompt_with_schema(actor, prompt_id, None).await
+}
+
+async fn run_prompt_with_schema(
+    actor: &Arc<SessionActor>,
+    prompt_id: &str,
+    schema: Option<serde_json::Value>,
+) -> Result<crate::session::commands::PromptTurnOk, acp::Error> {
     let prompt_blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(
         "hello".to_string(),
     ))];
@@ -224,13 +234,70 @@ async fn run_prompt(
             None,
             true,
             /* send_now */ false,
-            None,
+            schema,
             None,
             None,
         ),
     )
     .await
     .expect("turn must finish within timeout")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exhausted_auth_during_json_repair_cannot_restart_a_tool_enabled_turn() {
+    use echo_agent_test_support::ScriptedResponse;
+    use echo_agent_test_support::sse::responses_api_script_exact;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let server = MockInferenceServer::start().await.unwrap();
+            let (_dir, am) = expired_auth_manager(Arc::new(WakeGapRefresher {
+                calls: Arc::new(AtomicU32::new(0)),
+                fail_pre_request: false,
+            }));
+            let (actor, updates) = session_token_actor(&server, am).await;
+            super::chat_history_integrity_tests::require_todo_with_recovery(&actor).await;
+            let path = "/v1/responses";
+            server.enqueue_response(
+                path,
+                ScriptedResponse::sse(responses_api_script_exact("invalid JSON", "test")),
+            );
+            for _ in 0..=AuthRetrySchedule::MAX_RETRIES {
+                server.enqueue_response(
+                    path,
+                    ScriptedResponse::json(401, serde_json::json!({"error":"unauthorized"})),
+                );
+            }
+            // A wrongly restarted completion attempt would consume this answer.
+            server.enqueue_response(
+                path,
+                ScriptedResponse::sse(responses_api_script_exact(r#"{"ok":true}"#, "test")),
+            );
+            let result = run_prompt_with_schema(
+                &actor,
+                "auth-budget-in-repair",
+                Some(serde_json::json!({"type":"object","required":["ok"]})),
+            )
+            .await;
+            let error = result.expect_err("a completion reminder must not reset the auth budget");
+            assert_eq!(
+                crate::sampling::error::http_status_from_error(&error),
+                Some(401)
+            );
+            let (kind, message) = terminal_failure(&updates).expect("terminal auth notification");
+            assert_eq!(kind, "auth");
+            assert!(message.contains("authenticated inference requests were still rejected"));
+            let requests: Vec<_> = server
+                .requests()
+                .into_iter()
+                .filter(|request| request.path.ends_with("/responses"))
+                .collect();
+            assert_eq!(requests.len(), 2 + AuthRetrySchedule::MAX_RETRIES as usize);
+            for request in &requests[1..] {
+                let body = request.body.as_ref().expect("repair request body");
+                assert!(!body["tools"].to_string().contains("todo_write"));
+            }
+        })
+        .await;
 }
 
 /// The wake sequence: the resolver has nothing wire-valid, the send goes
