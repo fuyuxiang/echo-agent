@@ -116,8 +116,31 @@
   white-space: nowrap;
 }
 .project-group-members > button svg, .project-group-options > button svg { flex: none; color: var(--echo-text-medium); }
-.create-colleague-dialog.project-group-settings { width: 530px; }
+.create-colleague-dialog.project-group-settings { width: 530px; height: 580px; }
 .project-group-settings .create-colleague-body { display: flex; gap: 16px; padding-bottom: 0; }
+.project-group-skeleton {
+  height: max(38px, calc(1lh + 14px));
+  border-radius: var(--echo-radius-control);
+  background: var(--echo-search-selected);
+}
+.project-conversation-knowledge .project-group-skeleton {
+  width: 104px;
+  height: 12px;
+  margin-block: max(5px, calc(0.5lh - 6px));
+  margin-left: 31px;
+  border-radius: 4px;
+}
+.project-conversation-knowledge .project-group-skeleton:last-child { width: 80px; }
+.project-conversation-knowledge .project-group-skeleton::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin-left: -27px;
+  transform: translateY(-2px);
+  background: inherit;
+  border-radius: 3px;
+}
 .project-group-settings h4 { margin: 0; color: var(--echo-text-medium); font-weight: 500; }
 .project-group-options h4 { margin-bottom: 12px; }
 .project-group-options > button { min-height: 54px; }
@@ -126,8 +149,16 @@
 .project-group-settings .project-settings-field { min-width: 0; font-weight: 500; }
 .project-group-settings .project-settings-field select { min-height: 38px; padding-block: 6px; font-weight: 400; }
 .project-group-settings .project-settings-field small { font-weight: 400; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
-.project-group-settings .project-conversation-knowledge { margin-top: 6px; gap: 9px; font-size: var(--echo-ui-text-size); }
-.project-group-settings .project-conversation-knowledge legend { font-weight: 500; padding-bottom: 14px; }
-.project-group-settings .project-conversation-knowledge input { flex: none; width: 16px; height: 16px; accent-color: var(--echo-search-text); }
+/* WebKit can count an in-flow legend twice on the first grid layout. */
+.project-group-settings .project-conversation-knowledge {
+  position: relative;
+  margin-top: 6px;
+  padding-top: calc(1lh + 14px);
+  align-content: start;
+  gap: 9px;
+  font-size: var(--echo-ui-text-size);
+}
+.project-group-settings .project-conversation-knowledge legend { position: absolute; top: 0; left: 0; padding: 0; font-weight: 500; }
+.project-group-settings .project-conversation-knowledge input { flex: none; width: 16px; height: 16px; margin: 3px 3px 3px 4px; accent-color: var(--echo-search-text); }
 .project-group-settings .create-colleague-footer { border: none; padding: 20px var(--group-gutter) 24px; }
 .project-group-settings .create-colleague-footer button { min-height: 34px; }

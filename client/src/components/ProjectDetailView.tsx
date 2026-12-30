@@ -1334,7 +1334,7 @@ export function ProjectDetailView({
       </ProjectGroupSplit>
       {groupDialog && chatSharedId && workspace.snapshot && createPortal(groupDialog.view === "settings"
         ? <ProjectConversationSettingsDialog key={chatScope} scope={chatScope} projectId={chatSharedId} onClose={popPanel}
-          group={{ enabled: sharedSettingsEnabled, memberCount: activeMembers.length, expertCount: conversation.experts.length,
+          group={{ enabled: sharedSettingsEnabled, isAdmin: workspace.snapshot.role === "admin", memberCount: activeMembers.length, expertCount: conversation.experts.length,
             onOpen: (view, dirty) => {
               const navigate = () => pushPanel({ type: "group", view });
               if (dirty) requestConfirmation({ title: "舍弃未保存的修改？", description: "离开群设置后将丢失本次修改。",

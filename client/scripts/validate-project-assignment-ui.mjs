@@ -42,8 +42,34 @@ try {
       const experts = page.getByRole('dialog', { name: 'AI 专家', exact: true });
       const composer = chat.getByRole('textbox', { name: '项目消息', exact: true });
       await composer.fill('保留群草稿');
+      await page.evaluate(() => {
+        const ipc = window.__TAURI_INTERNALS__;
+        const invoke = ipc.invoke;
+        ipc.invoke = async (command, args) => {
+          if (command === 'org_project_request' && args.action === 'conversationSettings') {
+            ipc.invoke = invoke;
+            await new Promise(resolve => { window.releaseGroupSettings = resolve; });
+          }
+          return invoke(command, args);
+        };
+      });
       await page.getByRole('button', { name: '群设置', exact: true }).click();
+      await settings.getByRole('status').filter({ hasText: '正在读取模型和知识范围' }).waitFor();
+      const skeleton = settings.locator('.project-group-skeleton');
+      assert.ok(await skeleton.first().isVisible());
+      assert.ok(await settings.getByRole('button', { name: '保存', exact: true }).isDisabled());
+      const loadingBounds = await settings.boundingBox();
+      const knowledge = settings.locator('.project-conversation-knowledge');
+      const footer = settings.locator('.create-colleague-footer button').first();
+      const loadingKnowledge = await knowledge.boundingBox();
+      const loadingAction = await footer.boundingBox();
+      await shot('group-settings-loading');
+      await page.evaluate(() => window.releaseGroupSettings());
       await settings.getByRole('checkbox', { name: '团队设计规范' }).waitFor();
+      assert.equal(await skeleton.count(), 0);
+      assert.deepEqual(await settings.boundingBox(), loadingBounds, '群设置加载完成后弹窗位置与尺寸应保持不变');
+      assert.deepEqual(await knowledge.boundingBox(), loadingKnowledge, '两行知识选项应与骨架高度一致');
+      assert.deepEqual(await footer.boundingBox(), loadingAction, '群设置底部按钮不应横移');
       await shot('group-settings');
       await settings.getByRole('button', { name: /项目成员/ }).click();
       await panel.getByRole('button', { name: /林夏/ }).waitFor();

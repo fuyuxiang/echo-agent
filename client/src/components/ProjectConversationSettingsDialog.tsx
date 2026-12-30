@@ -14,7 +14,7 @@ function projectConversationModelLabel(settings: ProjectConversationSettings) {
 export function ProjectConversationSettingsDialog({ projectId, scope, group, onClose }: {
   projectId: string;
   scope: string;
-  group?: { enabled: boolean; memberCount: number; expertCount: number; onOpen: (view: "members" | "experts", dirty: boolean) => void };
+  group?: { enabled: boolean; isAdmin: boolean; memberCount: number; expertCount: number; onOpen: (view: "members" | "experts", dirty: boolean) => void };
   onClose: () => void;
 }) {
   const [original, setOriginal] = useState<ProjectConversationSettings>();
@@ -31,6 +31,7 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
   const { requestClose, closeDialog } = useUnsavedClose({ dirty, busy, onClose, scopeKey: scope });
   const focus = useModalFocus<HTMLDivElement>(true, requestClose);
   const enabled = group?.enabled ?? true;
+  const showSave = enabled && (original ? original.canManage : group?.isAdmin && !error);
   const title = group ? "群设置" : "共享对话设置";
 
   useEffect(() => {
@@ -86,7 +87,17 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
           <h4>共享对话</h4>
         </>}
         {!enabled && <p className="project-workspace-hint" role="status">组织服务暂不支持配置共享对话模型和知识范围。</p>}
-        {enabled && !original && !error && <p role="status">正在读取模型和知识范围…</p>}
+        {enabled && !original && !error && (group ? <>
+          <div className="project-settings-field">对话模型
+            <span className="project-group-skeleton" aria-hidden="true" />
+            <small role="status">正在读取模型和知识范围…</small>
+          </div>
+          <fieldset className="project-conversation-knowledge" aria-hidden="true">
+            <legend>可用知识</legend>
+            <span className="project-group-skeleton" />
+            <span className="project-group-skeleton" />
+          </fieldset>
+        </> : <p role="status">正在读取模型和知识范围…</p>)}
         {enabled && original && <>
           <label className="project-settings-field">{group ? "对话模型" : "共享对话模型"}
             <Select aria-label="共享对话模型" value={model} disabled={busy || !original.canManage} onChange={event => setModel(event.target.value)}>
@@ -111,8 +122,8 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
         {error && <div className="project-inline-error" role="alert">{error}<InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => setLoadAttempt(attempt => attempt + 1)}>{dirty ? "放弃修改并重新读取" : "重新读取"}</InlineButton></div>}
       </div>
       <div className="create-colleague-footer">
-        <InlineButton type="button" className="pd-btn" onClick={requestClose} disabled={busy}>{original?.canManage ? "取消" : "关闭"}</InlineButton>
-        {enabled && original?.canManage && <InlineButton type="button" className="pd-btn pd-btn--primary" onClick={() => void save()} disabled={busy || !dirty}>{busy ? "保存中…" : group ? "保存" : "保存共享设置"}</InlineButton>}
+        <InlineButton type="button" className="pd-btn" onClick={requestClose} disabled={busy}>{showSave ? "取消" : "关闭"}</InlineButton>
+        {showSave && <InlineButton type="button" className="pd-btn pd-btn--primary" onClick={() => void save()} disabled={busy || !dirty}>{busy ? "保存中…" : group ? "保存" : "保存共享设置"}</InlineButton>}
       </div>
     </div>
   </div>{closeDialog}</>;
