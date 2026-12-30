@@ -363,7 +363,7 @@ echo-agent-tool-types = { path = "crates/echo-agent-tool-types" }
 echo-agent-tracing = { path = "crates/echo-agent-tracing" }
 echo-agent-tty-utils = { path = "crates/echo-agent-tty-utils" }
 # RUSTSEC-2026-0724 is fixed in 5.19.1.
-zbus = { version = "5.19.1" }
+zbus = { version = "5.19.2" }
 zip = "9"
 # RUSTSEC-2026-0391 and the related zstd-safe advisories require this release.
 zstd = "0.14.3"
@@ -459,6 +459,8 @@ uninlined_format_args = "allow"
 useless_format = "allow"
 
 [patch.crates-io]
+# Apply the SSE parser fix to the sampler and every transitive consumer.
+eventsource-stream = { path = "../third-party/rust/eventsource-stream" }
 # Preserve ONNX 1.22 ABI while supporting both Cargo build-output layouts.
 ort-sys = { path = "../third-party/rust/ort-sys" }
 # ABI-compatible safety backports for the pager's ratatui dependencies.

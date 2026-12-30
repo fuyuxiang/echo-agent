@@ -225,13 +225,18 @@ def rust_audit(output):
     if "let mut p: *mut libc::c_char" not in variant or "                &mut p," not in variant:
         raise RuntimeError("GLib VariantStrIter backport is missing")
     runtime = tomllib.loads((ROOT / "agent/Cargo.toml").read_text())
+    for manifest in (tauri, runtime):
+        patch = manifest.get("patch", {}).get("crates-io", {}).get("eventsource-stream", {})
+        if patch.get("path") != "../third-party/rust/eventsource-stream":
+            raise RuntimeError("The eventsource-stream security backport is not active")
     for name, path in [("lru-0-12", "../third-party/rust/lru-0.12"), ("lru-0-16", "../third-party/rust/lru-0.16")]:
         if runtime.get("patch", {}).get("crates-io", {}).get(name, {}).get("path") != path:
             raise RuntimeError(f"Runtime LRU security backport is not active: {name}")
     fuzz = tomllib.loads((ROOT / "agent/crates/echo-agent-markdown/fuzz/Cargo.toml").read_text())
     if fuzz.get("patch", {}).get("crates-io", {}).get("lru", {}).get("path") != "../../../../third-party/rust/lru-0.12":
         raise RuntimeError("Markdown fuzz LRU security backport is not active")
-    for directory in ["third-party/rust/glib", "third-party/rust/lru-0.12", "third-party/rust/lru-0.16", "third-party/rust/ort-sys", "third-party/rust/faster-hex"]:
+    for package in ("glib", "lru-0.12", "lru-0.16", "ort-sys", "faster-hex", "eventsource-stream"):
+        directory = f"third-party/rust/{package}"
         source = ROOT / directory
         provenance = json.loads((source / "SOURCE.json").read_text())
         for file, expected in provenance["patchedSha256"].items():

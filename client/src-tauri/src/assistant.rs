@@ -2455,7 +2455,7 @@ async fn dispatch(
         };
         return Ok(format!(
             "已向{label}提交任务 #{}。{follow_up}",
-            crate::weixin::short_id(&target)
+            crate::weixin::short_id(target)
         ));
     }
     Ok(format!(

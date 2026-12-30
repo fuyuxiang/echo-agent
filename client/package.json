@@ -192,7 +192,8 @@
       "katex": "^0.18.4",
       "parse5": "8.1.1",
       "archiver-utils>glob": "^14.0.6",
-      "exceljs>unzipper": "^0.12.5"
+      "exceljs>unzipper": "^0.12.5",
+      "minimatch@11": "^11.0.25"
     }
   },
   "license": "AGPL-3.0-only"

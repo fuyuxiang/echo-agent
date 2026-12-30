@@ -4162,11 +4162,7 @@ fn library_query_path(
 ) -> Result<String, String> {
     if !matches!(
         resource,
-        "summary"
-            | "documents"
-            | "skills"
-            | "document-submissions"
-            | "skill-submissions"
+        "summary" | "documents" | "skills" | "document-submissions" | "skill-submissions"
     ) {
         return Err("organization library resource is invalid".into());
     }

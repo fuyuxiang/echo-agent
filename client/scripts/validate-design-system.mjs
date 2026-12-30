@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-runtime.mjs";
+import { annotateUiReviewFailure, createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-runtime.mjs";
 import { inspectButtonBackgrounds, assertButtonBackgrounds } from "./ui-button-audit.mjs";
 import { assertSettingsActionsSeparated } from "./ui-settings-audit.mjs";
 import { inspectRenderedColors } from "./ui-color-audit.mjs";
@@ -23,7 +23,7 @@ const scenarios = [
 const surfaces = process.argv.includes("--controls-only") ? ["page:技能", "page:连接器", "page:插件", "page:项目"] : [
   "home", "home:unconfigured", "home:loading", "home:error", "conversation", "search", "browser-toolbar", "color-system",
   "capabilities", "page:技能", "page:连接器", "page:插件", "page:项目", "collapsed-project",
-  "page:自动化", "automation-edit", "page:知识库", "organization", "organization-login", "meeting",
+  "page:自动化", "automation-edit", "automation-edit:custom", "page:知识库", "organization", "organization-login", "meeting",
   "model", "general", "personalize", "memory", "personal-memory", "shortcuts",
   "usage", "data", "archived", "security", "help", "agent-mail", "notify-channels", "weixin-unconnected",
   "modal-long", "modal-error", "about", "feedback", "update", "results", "details", "trust", "execution", "runtime", "queue",
@@ -161,6 +161,7 @@ try {
       const [surface,variant]=spec.split(":");
       const params=new URLSearchParams({ surface,theme,extensionState:"populated" });
       if(variant) params.set(surface==="page"?"label":"state",variant);
+      if (surface === "organization") params.set("orgExperts", "1");
       try {
         // The first surface also loads the module graph from a cold Vite server.
         await page.goto(`${address(server)}/__ui-review?${params}`, { waitUntil: "networkidle", timeout: 90_000 });
@@ -174,16 +175,22 @@ try {
         throw error;
       }
       if(await page.locator(".capability-search input").count()) await checkSearch(page);
-      if(surface==="automation-edit") {
-        await page.getByRole("button", { name: "高级设置", exact: true }).click();
+      if (spec === "automation-edit:custom") {
+        const advanced = page.getByRole("button", { name: "高级设置", exact: true });
+        await advanced.click();
+        assert.equal(await advanced.getAttribute("aria-expanded"), "true");
         const toggles=await page.locator(".echo-switch[data-checked]").evaluateAll(elements=>elements.map(e=>({track:getComputedStyle(e).backgroundColor,thumb:getComputedStyle(e.querySelector("[data-slot=switch-thumb]")).backgroundColor})));
         assert.ok(toggles.length>0 && toggles.every(toggle=>toggle.track!==toggle.thumb),"Checked switch thumb disappears into its track");
       }
       await inspect(page,spec,scenario,["capabilities","page:项目","general","modal-long","meeting"].includes(spec));
       if(surface === "model") await assertSettingsActionsSeparated(page);
-      if(surface==="organization") for(const tab of ["经验","文档","Skill"]) {
-        await page.getByRole("navigation",{name:"组织功能",exact:true}).getByRole("button",{name:tab,exact:true}).click();
-        await inspect(page,`organization-${tab}`,scenario,true);
+      if (surface === "organization") {
+        const navigation = page.getByRole("navigation", { name: "组织功能", exact: true });
+        for (const tab of ["文档", "Skill", "专家"]) {
+          await navigation.getByRole("button", { name: tab, exact: true }).click();
+          if (tab === "专家") await page.getByRole("button", { name: "查看专家 研发协作专家 详情" }).waitFor();
+          await inspect(page, `organization-${tab}`, scenario, true);
+        }
       }
       await page.close();
     }
@@ -291,4 +298,7 @@ try {
   }
   writeFileSync(join(output,"evidence.json"),JSON.stringify(evidence,null,2));
   console.log(`Design system passed: ${evidence.length} surface/state observations; screenshots and computed styles: ${output}`);
+} catch (error) {
+  annotateUiReviewFailure(error);
+  throw error;
 } finally { await browser?.close();await groupServer.close();await server.close(); }

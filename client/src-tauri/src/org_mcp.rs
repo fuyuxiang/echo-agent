@@ -1224,9 +1224,9 @@ fn retain_document_knowledge(value: &mut Value) {
     };
     let mut used_experience = false;
     for field in ["memories", "runbooks", "gotchas", "rules"] {
-        used_experience |= result.remove(field).is_some_and(|items| {
-            items.as_array().is_some_and(|items| !items.is_empty())
-        });
+        used_experience |= result
+            .remove(field)
+            .is_some_and(|items| items.as_array().is_some_and(|items| !items.is_empty()));
     }
     if used_experience && result.contains_key("sufficient") {
         result.insert("sufficient".into(), Value::Bool(false));
@@ -1712,11 +1712,14 @@ mod tests {
             "traceId": "trace-1"
         });
         retain_document_knowledge(&mut result);
-        assert_eq!(result, json!({
-            "evidence": [{ "docId": "document-1" }],
-            "sufficient": false,
-            "traceId": "trace-1"
-        }));
+        assert_eq!(
+            result,
+            json!({
+                "evidence": [{ "docId": "document-1" }],
+                "sufficient": false,
+                "traceId": "trace-1"
+            })
+        );
     }
 
     #[test]

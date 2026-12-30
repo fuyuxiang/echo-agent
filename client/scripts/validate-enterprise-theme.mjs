@@ -166,15 +166,16 @@ try {
     await capture("project-config-定时任务");
     await projectSchedules.getByRole("button", { name: "关闭任务详情", exact: true }).click();
 
-    await go(shared, { surface: "organization-shell", orgState: "many" });
-    for (const tab of ["概览", "经验", "文档", "Skill"]) {
-      await page.locator(".org-memory__nav button").filter({ hasText: tab }).click();
+    await go(shared, { surface: "organization-shell", orgState: "many", orgExperts: "1" });
+    const organizationNavigation = page.getByRole("navigation", { name: "组织功能", exact: true });
+    for (const tab of ["文档", "Skill", "专家"]) {
+      await organizationNavigation.getByRole("button", { name: tab, exact: true }).click();
+      if (tab === "专家") await page.getByRole("button", { name: "查看专家 研发协作专家 详情" }).waitFor();
       await capture(`organization-${tab}`);
-      if (tab !== "概览") {
-        await page.getByRole("button", { name: /我的提交/ }).click();
-        await capture(`organization-${tab}-submissions`);
-        await page.getByRole("button", { name: /已发布/ }).click();
-      }
+      const ownView = tab === "专家" ? "我的发布" : "我的提交";
+      await page.getByRole("button", { name: ownView, exact: true }).click();
+      await capture(`organization-${tab}-${ownView}`);
+      await page.getByRole("button", { name: "已发布", exact: true }).click();
     }
     await go(targeted, { surface: "project", state: "unavailable" });
     await page.locator(".pd-composer-warning").getByText(/原项目模型.*已不可用/).scrollIntoViewIfNeeded();
@@ -193,8 +194,14 @@ try {
 
     for (const scenario of ["completed", "recording-error"]) {
       await go(meeting, { scenario });
-      await page.getByRole("heading", { name: "产品评审周会", exact: true }).waitFor();
-      if (scenario === "completed") await page.waitForFunction(() => document.querySelector("audio")?.readyState >= 1);
+      if (scenario === "completed") {
+        const title = "产品评审周会";
+        await page.getByRole("region", { name: "会议记录" }).getByText(title, { exact: true }).click();
+        await page.getByRole("region", { name: "会议详情" }).getByRole("heading", { name: title, exact: true }).waitFor();
+        await page.waitForFunction(() => document.querySelector("audio")?.readyState >= 1);
+      } else {
+        await page.getByText(/短句转写暂不可用/).waitFor();
+      }
       await capture(`meeting-${scenario}`);
     }
     await go(groups, { groupShell: "1" });

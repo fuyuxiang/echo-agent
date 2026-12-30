@@ -1,0 +1,21 @@
+{
+  "upstream": "https://crates.io/crates/eventsource-stream/0.2.3",
+  "upstream_commit": "3d46f1c758f9ee4681e9da0427556d24c53f9c01",
+  "upstream_archive_sha256": "74fef4569247a5f429d9156b9d0a2599914385dd189c539334c625d8099d90ab",
+  "license": "MIT",
+  "patches": [
+    "RUSTSEC-2026-0733"
+  ],
+  "fixes": [
+    "Remove the UTF-8 byte order mark at the start of the stream using a character-aware prefix operation."
+  ],
+  "patchedSha256": {
+    "Cargo.toml": "ede1a9c854bc8ac7c244067dec14c586d64b1c2594eccda879f6052ba6cc8a3f",
+    "src/event.rs": "03d5d46465fe2d3d0373f6d012590741f9f84f5dda57df66786417acf0516cbd",
+    "src/event_stream.rs": "f15fb238a2806a28e41bf4c08ee6410276826c6b6617b2795926a872eed43f89",
+    "src/lib.rs": "94e82213ff961832a6c8f51d537649a5a5dfcab9ab8ebb9f81e8858193c55911",
+    "src/parser.rs": "a6380905ac00c427edba0044a839e7aab2fde9389887cd6807373767f8e8b5c9",
+    "src/traits.rs": "9ad6cbbc3797df9421bdec0f22f4c74c1be8aec39f951eea3da17b867225a988",
+    "src/utf8_stream.rs": "258999764ac23fa12f46a3ad13d70e617a866bcddbbda44d807ecc03d1efb885"
+  }
+}

@@ -1321,7 +1321,8 @@ function Fixture() {
   const [recoverySent, setRecoverySent] = useState("");
   const [automationNotificationSequence, setAutomationNotificationSequence] = useState(0);
   const [automationDraft, setAutomationDraft] = useState(() => buildDraft(
-    createAutomationTemplates()[0], "/Users/review/Documents/EchoAgent",
+    query.get("state") === "custom" ? undefined : createAutomationTemplates()[0],
+    "/Users/review/Documents/EchoAgent",
   ));
   if (surface === "browser-toolbar") return <div className="tool-side-panel" style={{width:"min(100%, 520px)",height:"100%"}}><BrowserPreview sessionId="review-browser-toolbar" active /></div>;
   if (surface === "about") return <AboutDialog open onClose={() => {}} />;

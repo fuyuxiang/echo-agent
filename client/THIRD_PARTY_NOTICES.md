@@ -94,6 +94,9 @@ directory records upstream versions, advisories and the local changes.
   `VariantStrIter` out-pointer fix while retaining GTK3 compatibility.
 - `third-party/rust/lru-0.12/` and `third-party/rust/lru-0.16/`: lru 0.12.5 and 0.16.4, MIT,
   including upstream node-detachment and shared-key-reference safety fixes.
+- `third-party/rust/eventsource-stream/`: eventsource-stream 0.2.3, used under the
+  upstream MIT license option (`LICENSE-MIT`), with a UTF-8 stream-prefix fix for
+  RUSTSEC-2026-0733.
 - `third-party/rust/faster-hex/`: faster-hex 0.10.1, MIT, with the unused heapless 0.8
   dependency removed from the Gitoxide build. Upstream third-party license
   notices are included in that directory.
