@@ -8,11 +8,14 @@ import { installDesktopContextMenu } from "./lib/desktop-context-menu";
 import { applyFontSize, readFontSize } from "./lib/font-size";
 import { startRendererHealth } from "./lib/renderer-recovery";
 import { installFocusVisibility } from "./lib/focus-visibility";
+import { installReadingSelection } from "./lib/reading-selection";
 
 import "./styles/index.css";
 
 const uninstallFocusVisibility = installFocusVisibility();
 import.meta.hot?.dispose(uninstallFocusVisibility);
+const uninstallReadingSelection = installReadingSelection();
+import.meta.hot?.dispose(uninstallReadingSelection);
 
 if (isTauri()) {
   const uninstall = installDesktopContextMenu();

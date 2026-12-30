@@ -62,7 +62,7 @@ export function ReplyQuotes({ quotes, onRemove }: {
               {hasSideChat && <div className="reply-quotes__source">
                 {typeof quote !== "string" && quote.source === "sideChat" ? "来自侧边聊天" : "来自主会话"}
               </div>}
-              <blockquote>{replyQuoteText(quote)}</blockquote>
+              <blockquote data-selectable-text="">{replyQuoteText(quote)}</blockquote>
             </div>
             {onRemove && id && quotes.length > 1 && <InlineButton type="button" className="reply-quotes__remove"
               aria-label={`移除第 ${index + 1} 条引用`} onClick={() => {

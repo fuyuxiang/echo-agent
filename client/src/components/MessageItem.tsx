@@ -546,7 +546,7 @@ export const MessageItem = memo(function MessageItem({
           {message.replyQuotes?.length ? <div className="msg__reply-quotes"><ReplyQuotes quotes={message.replyQuotes} /></div> : null}
           {(!hasReplyQuotes || plainText || attachments.length > 0) && <div className={"msg__bubble" + (attachments.length ? " msg__bubble--with-attachments" : "")}>
             <AttachmentList key={`${sessionId ?? ""}:${message.id}`} paths={attachments} cwd={cwd} variant="message" />
-            <div>
+            <div data-reading-selection="">
               {message.parts.map((p, i) => {
                 if (p.kind !== "text") return null;
                 const visibleText = stripInjectedUserContext(p.text);
@@ -598,7 +598,7 @@ export const MessageItem = memo(function MessageItem({
   const showReplyRetry = onRetry && !outcome && !message.cancellationCategory && message.stopReason !== "cancelled" && canReexecuteTurn(message);
   const showReplyActions = !assistantChat && message.complete && (hasAnswerText || showReplyRetry || onExtractSkill);
   const response = assistantGroups?.responseParts.map((part, index) => (
-    <Markdown key={index} complete={message.complete} markdownTheme="loose" theme={theme} config={markdownConfig} findQuery={findQuery}>
+    <Markdown key={index} complete={message.complete} markdownTheme="loose" theme={theme} config={markdownConfig} findQuery={findQuery} readingSelection>
       {part.text}
     </Markdown>
   ));

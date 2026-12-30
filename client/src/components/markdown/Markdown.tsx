@@ -491,6 +491,7 @@ function MarkdownInner({
   theme = "light",
   findQuery,
   mapSourceSelection,
+  readingSelection,
 }: MarkdownProps) {
   const preprocessed = useMemo(
     () => preprocessMarkdown(children ?? ""),
@@ -639,7 +640,7 @@ function MarkdownInner({
       : "markdown-body";
 
   return (
-    <div className={themeClass} data-md-theme={markdownTheme}>
+    <div className={themeClass} data-md-theme={markdownTheme} data-reading-selection={readingSelection ? "" : undefined}>
       <MarkdownCodeBlockContext.Provider value={codeBlockOptions}>
         <MarkdownErrorBoundary
           fallbackText={preprocessed}
@@ -677,7 +678,8 @@ export const Markdown = memo(MarkdownInner, (prev, next) => {
     prev.config === next.config &&
     prev.markdownTheme === next.markdownTheme &&
     prev.findQuery === next.findQuery &&
-    prev.mapSourceSelection === next.mapSourceSelection
+    prev.mapSourceSelection === next.mapSourceSelection &&
+    prev.readingSelection === next.readingSelection
   );
 });
 

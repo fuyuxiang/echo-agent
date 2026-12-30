@@ -56,6 +56,19 @@ async function validateReplySelection(browser) {
     });
     await firstLine.waitFor();
     assert.equal(await side.isVisible(), false);
+    const firstLinePoints = await firstLine.evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const text = range.getBoundingClientRect();
+      const box = node.closest("p").getBoundingClientRect();
+      return { word: text.left + 10, blank: (text.right + box.right) / 2, y: text.top + text.height / 2 };
+    });
+    await page.mouse.dblclick(firstLinePoints.word, firstLinePoints.y);
+    await actions.waitFor();
+    assert((await selectedText()).trim(), "double-clicking a word must open the selection actions");
+    await page.mouse.dblclick(firstLinePoints.blank, firstLinePoints.y);
+    await actions.waitFor({ state: "hidden" });
+    assert.equal(await selectedText(), "", "double-clicking the paragraph's blank area must not select text");
     await page.getByText("这是用户原来的问题", { exact: true }).evaluate(node => {
       document.getSelection().selectAllChildren(node);
     });

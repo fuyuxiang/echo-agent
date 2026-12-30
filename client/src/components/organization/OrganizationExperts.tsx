@@ -260,7 +260,7 @@ function ExpertContent({ content }: { content: {
         <dt>指令模式</dt><dd>{settings.promptMode === "full" ? "完整系统指令" : "追加到系统指令"}</dd>
       </dl>
     </details>}
-    <h4>专家指令</h4><p className="org-detail-panel__text">{content.prompt}</p>
+    <h4>专家指令</h4><p className="org-detail-panel__text" data-selectable-text="">{content.prompt}</p>
   </>;
 }
 
@@ -334,7 +334,7 @@ function ExpertUpload({ scopes, generation, busy, error, onClearError, onClose, 
           {previewError && <p className="org-memory-form__wide" role="alert">{previewError} <Button onClick={refreshPreview}>重新预览</Button></p>}
           {reviewed && <section className="org-memory-form__wide org-expert-publish-preview" aria-label="发布内容预览">
             <h4>{reviewed.name}</h4>
-            {reviewed.description && <p className="org-detail-panel__text">{reviewed.description}</p>}
+            {reviewed.description && <p className="org-detail-panel__text" data-selectable-text="">{reviewed.description}</p>}
             <ExpertContent content={reviewed} />
           </section>}
           {error && <p className="org-memory-form__wide" role="alert">{error} <Button onClick={refreshPreview}>重新预览</Button></p>}

@@ -193,7 +193,7 @@ export function WorkspaceTerminal({ sessionId, active, toolbarTarget }: {
       }}>
       <span ref={measure} className="workspace-terminal__measure" aria-hidden>M</span>
       <div className="workspace-terminal__content">
-        <div role="log" aria-live="off">{lines.map((line, index) => <div className="workspace-terminal__line" key={index}>{line || "\u00a0"}</div>)}</div>
+        <div role="log" aria-live="off" data-selectable-text="">{lines.map((line, index) => <div className="workspace-terminal__line" key={index}>{line || "\u00a0"}</div>)}</div>
         {running && <>
           <span className="workspace-terminal__cursor" style={cursor} aria-hidden />
           <Textarea embedded ref={input} aria-label="终端输入" spellCheck={false} autoCapitalize="off" autoCorrect="off" rows={1}

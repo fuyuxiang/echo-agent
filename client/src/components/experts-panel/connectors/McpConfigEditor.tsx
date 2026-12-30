@@ -105,7 +105,7 @@ export function McpConfigEditor({
   const contentBody = <>
       <div className="mcp-editor-path">
         <span className="mcp-editor-path-label">配置文件路径</span>
-        <span className="mcp-editor-path-value">{filePath}</span>
+        <span className="mcp-editor-path-value" data-selectable-text="">{filePath}</span>
         {hasChanges && <span className="mcp-editor-unsaved">未保存</span>}
       </div>
       <div className="mcp-editor-body">

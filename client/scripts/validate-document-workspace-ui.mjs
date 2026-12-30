@@ -11,7 +11,7 @@ const server=await createUiReviewServer(0,{fixture:'/scripts/fixtures/document-w
 let browser, page;
 try{
   browser=await(await reviewChromium()).launch({headless:true,executablePath:process.env.CHROME_BIN});
-  page=await browser.newPage({viewport:{width:1536,height:960}});page.setDefaultTimeout(20000);page.setDefaultNavigationTimeout(60000);
+  page=await browser.newPage({viewport:{width:1536,height:960},permissions:['clipboard-read','clipboard-write']});page.setDefaultTimeout(20000);page.setDefaultNavigationTimeout(60000);
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   const selectText = async locator => {
     const previous = await locator.innerText();
@@ -241,6 +241,8 @@ try{
   await page.mouse.move(quoteBounds.right-1,quoteY,{steps:12});
   await page.mouse.up();
   await editSelection.waitFor();
+  await page.keyboard.press('ControlOrMeta+c');
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'让每天的安排清晰、从容。');
   const actionBounds=await editSelection.boundingBox();
   assert(Math.min(Math.abs(actionBounds.y-quoteBounds.bottom),Math.abs(quoteBounds.top-actionBounds.y-actionBounds.height))<24,
     'the action must appear near the selected text at fit-width zoom');

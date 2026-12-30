@@ -355,7 +355,7 @@ page.setDefaultNavigationTimeout(60000);
   await page.screenshot({ path: join(output, "organization-xlsx-preview.png") });
 
   await page.goto("http://127.0.0.1:1439/__ui-review?surface=memory");
-  await page.getByRole("switch", { name: "使用记忆", exact: true }).locator("..").click();
+  await page.getByRole("switch", { name: "使用记忆", exact: true }).click();
   await page.getByText("记忆配置已保存，立即用于后续提取和模型请求。").waitFor();
   assert.equal(await page.getByRole("switch", { name: "使用记忆", exact: true }).isChecked(), false);
 
@@ -435,7 +435,7 @@ page.setDefaultNavigationTimeout(60000);
   layouts += await validateQueueUi(page, output);
   layouts += await validateAutomationEditorUi(page, output);
   await page.setViewportSize({ width: 1024, height: 720 });
-  await page.goto("http://127.0.0.1:1439/__ui-review?surface=automation-edit");
+  await page.goto("http://127.0.0.1:1439/__ui-review?surface=automation-edit&state=custom");
   await page.getByRole("button", { name: "高级设置", exact: true }).click();
   await page.locator("#automation-workspace-path").focus();
   assert.equal(await page.locator(".atm-workspace-input__dropdown").count(), 0, "selected workspace should not suggest itself on focus");

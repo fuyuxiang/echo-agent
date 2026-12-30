@@ -11,14 +11,15 @@ export async function validateConversationLayout(page, output) {
     return viewport && Math.abs(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop) < 2
       && !document.querySelector(".chatview__jump-latest");
   });
-  const summaryAligned = () => page.waitForFunction(() => {
-    const trigger = document.querySelector('.session-header button[aria-label="成果与进度"]');
+  const summaryAligned = (headerSelector = ".session-header") => page.waitForFunction(selector => {
+    const toolbar = document.querySelector(selector);
+    const trigger = toolbar?.querySelector('button[aria-label="成果与进度"]');
     const summary = trigger?.getBoundingClientRect();
-    const header = document.querySelector(".session-header")?.getBoundingClientRect();
+    const header = toolbar?.getBoundingClientRect();
     return summary?.width && summary.height && header && summary.top >= header.top && summary.bottom <= header.bottom
       && summary.left >= header.left && summary.right <= header.right
       && trigger.contains(document.elementFromPoint(summary.left + summary.width / 2, summary.top + summary.height / 2));
-  });
+  }, headerSelector);
   const rows = () => page.locator(".sidebar__conv").evaluateAll(elements => elements.map(element => {
     const rect = node => {
       const box = node.getBoundingClientRect();
@@ -36,7 +37,8 @@ export async function validateConversationLayout(page, output) {
     const openView = label => openWorkspaceView(page, label);
     const originalComposer = await page.locator(".chatview .echo-composer").boundingBox();
     await openView("网页预览");
-    await summaryAligned();
+    // Narrow previews take over the workspace and move the trigger into its toolbar.
+    await summaryAligned(width === 1920 ? ".session-header" : ".tool-side-panel__header");
     const movedComposer = await page.locator(".chatview .echo-composer").boundingBox();
     if (width === 1920) {
       assert.ok(Math.abs(originalComposer.width - movedComposer.width) < 1, "wide composer should retain its width");

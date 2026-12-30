@@ -87,4 +87,5 @@ export type MarkdownProps = {
   /** 会话内查找的当前关键词(非空时启用 inline 高亮)。 */
   findQuery?: string;
   mapSourceSelection?: boolean;
+  readingSelection?: boolean;
 };

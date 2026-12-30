@@ -26,6 +26,6 @@ export const MeetingTranscriptPassage = memo(function MeetingTranscriptPassage({
           <InlineButton type="button" disabled={disabled} onClick={() => onRenameSpeaker(originalSpeaker, segment.speaker.trim())}>应用到所有「{originalSpeaker}」段落</InlineButton>}
       </> : <span>{segment.speaker || "说话人未确定"}</span>}
     </div>
-    {editing ? <textarea aria-label={`第 ${index + 1} 段转写`} rows={Math.max(2, Math.ceil(segment.text.length / 50))} value={segment.text} disabled={disabled} onChange={event => onText(segment.id, event.target.value)} /> : <p>{segment.text}</p>}
+    {editing ? <textarea aria-label={`第 ${index + 1} 段转写`} rows={Math.max(2, Math.ceil(segment.text.length / 50))} value={segment.text} disabled={disabled} onChange={event => onText(segment.id, event.target.value)} /> : <p data-reading-selection="">{segment.text}</p>}
   </div>;
 });

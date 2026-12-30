@@ -335,7 +335,7 @@ export function McpModal({
                           onCheckedChange={() => void handleToggle(server, !server.enabled)} />
                     </div>
                     <div className="mcp-detail-grid">
-                      {server.target && <><span>地址 / 命令</span><strong className="mcp-detail-target">{server.target}</strong></>}
+                      {server.target && <><span>地址 / 命令</span><strong className="mcp-detail-target" data-selectable-text="">{server.target}</strong></>}
                       <span>来源</span><strong>{server.source || "本地"}{server.vendor ? ` · ${server.vendor}` : ""}</strong>
                       <span>运行状态</span><strong>{server.live ? "当前任务已加载" : "将在任务启动后连接"}</strong>
                     </div>

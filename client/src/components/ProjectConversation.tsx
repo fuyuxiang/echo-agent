@@ -692,7 +692,7 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
                 {!message.retracted && message.replyTo && <InlineButton type="button" className="project-conversation__quoted" disabled={!quoted && !onOpenMessage} onClick={() => jumpToMessage(message.replyTo!)}>
                   <Reply size={13} aria-hidden="true" /><span>{quoted ? `${quoted.author.name} · ${messageSummary(quoted)}` : "查看原消息"}</span>
                 </InlineButton>}
-                {!message.retracted && message.text && <div className="project-conversation__text"><MessageText kind={message.author.kind} text={message.text} /></div>}
+                {!message.retracted && message.text && <div className="project-conversation__text" data-reading-selection=""><MessageText kind={message.author.kind} text={message.text} /></div>}
                 {own && !message.retracted && message.echoCancelled && <small className="project-conversation__status" role="status">
                   Echo 已停止本次处理。请核对权限、来源和模型设置后重新发送。
                 </small>}

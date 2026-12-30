@@ -7,7 +7,7 @@ export async function validateOfficeExportMenu(page, output, { width, height, th
   const labels = ["导出为Markdown", "导出为Word", "导出为PDF", "导出为PPT", "导出为Excel"];
   const trigger = page.getByRole("group", { name: "回复操作" }).getByRole("button", { name: "更多", exact: true }).last();
   assert.equal(await trigger.getAttribute("data-tip"), "更多");
-  const focused = (item) => item.evaluate((element) => document.activeElement === element);
+  const waitForFocus = (item) => item.and(page.locator(":focus")).waitFor();
   let layouts = 0;
   for (const enlarged of [false, true]) {
     if (enlarged) {
@@ -37,20 +37,20 @@ export async function validateOfficeExportMenu(page, output, { width, height, th
     assert.equal(geometry.childCount, labels.length, `${label}: menu should show only export options`);
     const markdown = menu.getByRole("menuitem", { name: "导出为Markdown", exact: true });
     const excel = menu.getByRole("menuitem", { name: "导出为Excel", exact: true });
-    assert.ok(await focused(markdown), `${label}: keyboard opening should focus Markdown`);
+    await waitForFocus(markdown);
     await page.keyboard.press("End");
-    assert.ok(await focused(excel), `${label}: End should focus Excel`);
+    await waitForFocus(excel);
     await page.keyboard.press("ArrowDown");
-    assert.ok(await focused(markdown), `${label}: ArrowDown should wrap to Markdown`);
+    await waitForFocus(markdown);
     await page.keyboard.press("ArrowUp");
-    assert.ok(await focused(excel), `${label}: ArrowUp should wrap to Excel`);
+    await waitForFocus(excel);
     await page.keyboard.press("Home");
-    assert.ok(await focused(markdown), `${label}: Home should focus Markdown`);
+    await waitForFocus(markdown);
     await page.screenshot({ path: join(output, `office-export-${width}-${theme}${enlarged ? "-large-font" : ""}.png`) });
     layouts += 1;
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
-    assert.ok(await focused(trigger), `${label}: Escape should restore trigger focus`);
+    await waitForFocus(trigger);
     await page.keyboard.press("ArrowDown");
     await menu.waitFor();
     await page.keyboard.press("End");
