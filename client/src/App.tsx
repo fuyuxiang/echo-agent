@@ -102,6 +102,7 @@ import {
   agentSetModel,
   agentSetSessionExpert,
   agentAuthStatus,
+  documentCapabilities,
   sessionContinue,
   sessionContinueInWorkspace,
   type ContinuationRequest,
@@ -120,6 +121,7 @@ import {
   replayPendingAgentInteractions,
   subscribeAgentEvents,
   type AgentEventHandlers,
+  type AssistantDocumentReading,
   type InitResult,
 } from "./lib/agent-client";
 import { isTauriAvailable } from "./lib/tauri-kb-reader";
@@ -2210,6 +2212,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     continuationOf?: string,
     expectedGoalId?: string,
     draftReplyQuotes?: ReplyQuote[],
+    documentReading?: AssistantDocumentReading,
   ): Promise<boolean> => {
     if (!text.trim() && attachments.length === 0 && !draftReplyQuotes?.length && !queueItemId) return false;
     if (!currentSessionId) return handleSendNew(text, attachments);
@@ -2324,13 +2327,23 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         retry();
         return false;
       }
+      if (documentReading) {
+        const caps = await documentCapabilities(documentReading.modelId);
+        if (!isCurrentRuntime() || !assistantScope || sessionId !== initialSessionId
+          || sessionStore.getState().sessionId !== sessionId || sessionStore.getState().streaming
+          || !caps.planner || caps.revision !== documentReading.revision) {
+          showToast("助理会话或模型已变化，请重新核对附件和接收方");
+          return false;
+        }
+      }
       const accepted = beginAgentTurn({
         sessionId,
         promptText: prepared.promptText,
         displayText: sendText,
         attachments: sendAttachments,
-        ...(continuationOf || expectedGoalId || replyQuotes?.length ? { options: {
+        ...(documentReading || continuationOf || expectedGoalId || replyQuotes?.length ? { options: {
           continuationOf, expectedGoalId, ...(replyQuotes?.length ? { replyQuotes } : {}),
+          ...(documentReading ? { documentReading } : {}),
         } } : {}),
         promptId: queuePromptId,
         onRejected: () => {

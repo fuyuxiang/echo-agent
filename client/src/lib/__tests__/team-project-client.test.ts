@@ -45,9 +45,9 @@ it("accepts an explicit task file capability independently of analysis permissio
 });
 it("only accepts explicit Echo capabilities and known image processing modes", async () => {
  const basic = {version: 6, memberSearch: false, memberRoles: false, idempotentCreate: false};
- const enabled = { ...basic, projectEchoAnalysis: true, projectEchoDocuments: true, projectEchoVision: "vision", projectEchoOcrFallback: "ocr.example:1234", projectEchoRevision: 42 };
+ const enabled = { ...basic, documentPlanVersion:1, projectEchoAnalysis: true, projectEchoDocuments: true, projectEchoVision: "vision", projectEchoOcrFallback: "ocr.example:1234", projectEchoRevision: 42 };
  vi.mocked(invoke).mockResolvedValueOnce(enabled).mockResolvedValueOnce({
-   ...basic, projectEchoAnalysis: "true", projectEchoDocuments: 1, projectEchoVision: "unknown", projectEchoOcrFallback: "https://host/private?key",
+   ...basic, documentPlanVersion:"1", projectEchoAnalysis: "true", projectEchoDocuments: 1, projectEchoVision: "unknown", projectEchoOcrFallback: "https://host/private?key",
  });
  await expect(projectCollaborationCapabilities()).resolves.toEqual(enabled);
  await expect(projectCollaborationCapabilities()).resolves.toEqual(basic);

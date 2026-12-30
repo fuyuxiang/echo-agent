@@ -10,6 +10,7 @@ use tauri::{AppHandle, Emitter, State};
 
 pub mod assignment;
 mod collaboration;
+mod documents;
 mod public_search;
 mod vision;
 
@@ -122,6 +123,8 @@ pub struct SendInput {
     public_keywords: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_vision: Option<vision::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_documents: Option<documents::Selection>,
     #[serde(default)]
     collaborate: bool,
     client_request_id: String,
@@ -851,6 +854,14 @@ fn add_message(
             return Err("公开搜索仅可单独提及 Echo".into());
         }
     }
+    if let Some(mut selection) = input.local_documents.take() {
+        selection.check(
+            &input,
+            project["defaultModelId"].as_str().or(model_id.as_deref()),
+        )?;
+        selection.bind(project_id, project)?;
+        input.local_documents = Some(selection);
+    }
     if let Some(mut selection) = input.local_vision.take() {
         selection.check(
             &input,
@@ -875,6 +886,8 @@ fn add_message(
             .map(|s| decode::<SendInput>(&s))
             .transpose()?;
         if saved.as_ref().and_then(|s| s.local_vision.as_ref()) != input.local_vision.as_ref()
+            || saved.as_ref().and_then(|s| s.local_documents.as_ref())
+                != input.local_documents.as_ref()
             || saved.as_ref().and_then(|s| s.public_keywords.as_ref())
                 != input.public_keywords.as_ref()
             || existing.text != input.text
@@ -1875,6 +1888,7 @@ fn make_context(
     project_id: &str,
     source: &Message,
     expert_replies: Vec<Reference>,
+    include_history_and_index: bool,
 ) -> Result<Context, String> {
     let mut connection = project_database(project_id)?;
     let project = project_record(project_id)?;
@@ -1885,7 +1899,7 @@ fn make_context(
     let terms = search_terms(&source.text);
     let mut scope = source.clone();
     scope.references.extend(expert_replies);
-    let mut previous = source.reply_to.clone();
+    let mut previous = source.reply_to.clone().filter(|_| include_history_and_index);
     for _ in 0..6 {
         let Some(id) = previous else {
             break;
@@ -1898,8 +1912,11 @@ fn make_context(
         scope.references.extend(parent.references);
         previous = parent.reply_to;
     }
-    let (mut docs, incomplete_documents) =
-        document_sources(&connection, project_id, &project, Some(&scope), &terms, 6)?;
+    let (mut docs, incomplete_documents) = if include_history_and_index {
+        document_sources(&connection, project_id, &project, Some(&scope), &terms, 6)?
+    } else {
+        (Vec::new(), false)
+    };
     let mut evidence = vec![message_evidence(source.clone(), &allowed)];
     let linked = |kind: &str, item: &Value| {
         scope
@@ -1972,7 +1989,9 @@ fn make_context(
         evidence.push(entry);
     }
     evidence.append(&mut docs);
-    evidence.extend(message_sources(&connection, &scope, &terms, &allowed)?);
+    if include_history_and_index {
+        evidence.extend(message_sources(&connection, &scope, &terms, &allowed)?);
+    }
     // Spend the context budget on all applicable source types before clipping
     // long text. Each reference sent to the model corresponds to one source.
     let per_source = (MAX_CONTEXT_CHARS / evidence.len().max(1)).clamp(320, 2400);
@@ -2258,6 +2277,9 @@ fn save_answer(
         .map_err(error)?;
     require_pending_job(&tx, job)?;
     revalidate_evidence(&tx, project_id, context)?;
+    if let Some(selected) = &job.input.local_documents {
+        selected.current(project_id, job, source)?;
+    }
     let message_ids = context
         .evidence
         .iter()
@@ -2479,6 +2501,12 @@ async fn reply(
     explicit: bool,
 ) -> Result<Option<Message>, String> {
     let authorized_source = checked_message(project_id, &source.id)?.ok_or("回复来源已变化")?;
+    if let Some(selected) = &job.input.local_documents {
+        if target_id != ECHO || !explicit || fallback != selected.model_id {
+            return Err("文档接收方已变化，请重新确认".into());
+        }
+        return selected.reply(model, job, &authorized_source).await;
+    }
     let expert = if target_id == ECHO {
         None
     } else {
@@ -2631,7 +2659,7 @@ async fn reply(
             }
         } else {
             tauri::async_runtime::spawn_blocking(move || {
-                make_context(&id, &source_copy, expert_replies)
+                make_context(&id, &source_copy, expert_replies, true)
             })
             .await
             .map_err(|_| "读取项目证据失败")??
@@ -2641,7 +2669,7 @@ async fn reply(
         scope
     } else {
         tauri::async_runtime::spawn_blocking(move || {
-            make_context(&id, &source_copy, expert_replies)
+            make_context(&id, &source_copy, expert_replies, true)
         })
         .await
         .map_err(|_| "读取项目证据失败")??
@@ -2895,6 +2923,7 @@ mod tests {
         let mut draft = SendInput {
             public_keywords: None,
             local_vision: None,
+            local_documents: None,
             collaborate: false,
             client_request_id: "ordinary".into(),
             text: "讨论分工".into(),
@@ -2990,6 +3019,7 @@ mod tests {
         let draft = |client_request_id: &str, text: &str| SendInput {
             public_keywords: None,
             local_vision: None,
+            local_documents: None,
             collaborate: false,
             client_request_id: client_request_id.into(),
             text: text.into(),
@@ -3126,6 +3156,7 @@ mod tests {
             SendInput {
                 public_keywords: None,
                 local_vision: None,
+                local_documents: None,
                 collaborate: false,
                 client_request_id: "question".into(),
                 text: "总结资料".into(),
@@ -3267,6 +3298,7 @@ mod tests {
             let input = SendInput {
                 public_keywords: None,
                 local_vision: None,
+                local_documents: None,
                 collaborate: false,
                 client_request_id: id.into(),
                 text: "@Echo 核对".into(),
@@ -3313,6 +3345,7 @@ mod tests {
         let input = SendInput {
             public_keywords: None,
             local_vision: None,
+            local_documents: None,
             collaborate: false,
             client_request_id: "human-message".into(),
             text: "@Echo 依据是什么？".into(),
@@ -3351,6 +3384,7 @@ mod tests {
         let mut input = SendInput {
             public_keywords: None,
             local_vision: None,
+            local_documents: None,
             collaborate: false,
             client_request_id: "publication".into(),
             text: String::new(),
@@ -3384,6 +3418,7 @@ mod tests {
         let input = SendInput {
             public_keywords: None,
             local_vision: None,
+            local_documents: None,
             collaborate: false,
             client_request_id: "edit-source".into(),
             text: "旧验收范围".into(),
@@ -3460,6 +3495,7 @@ mod tests {
             SendInput {
                 public_keywords: None,
                 local_vision: None,
+                local_documents: None,
                 collaborate: false,
                 client_request_id: "mirror-check".into(),
                 text: "私有聊天".into(),

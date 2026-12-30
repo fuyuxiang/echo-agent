@@ -6,6 +6,10 @@ import type { ProjectEchoCapabilities } from "@/lib/team-project-client";
 import { extractFilesFromClipboard } from "@/lib/clipboard-paste";
 import { useElementSize } from "@/lib/use-element-size";
 import { ChatFileDrafts, ChatImageDialog, ChatMessageFile, useChatEchoInputs, useProjectFileDrop } from "./ProjectChatFiles";
+import { DocumentReadingMode } from "./DocumentReadingMode";
+import { useProjectDocuments } from "./useProjectDocuments";
+import { documentRequest } from "@/lib/project-document-request";
+import { onlyText, needsLocalOnly, planReading } from "../../scripts/vendor/echo-document-core/plan";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { builtinExpertAvatar } from "@/lib/builtin-capabilities";
 import { ExpertAvatar } from "./experts-panel/experts/ExpertAvatar";
@@ -29,6 +33,7 @@ export interface ProjectConversationProps {
   echoCapabilities?: ProjectEchoCapabilities;
   publicSearch?: {host: string; revision: string};
   expertAnalysisReview?: boolean;
+  localDocumentModel?: string;
   localVision?: {modelId:string; revision:string};
   onRefreshEchoCapabilities?: () => void;
   messages: ProjectChatMessage[];
@@ -125,7 +130,7 @@ function messageSummary(message: ProjectChatMessage) {
   return summary.length > 160 ? `${Array.from(summary).slice(0, 140).join("")}…` : summary;
 }
 
-export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, taskChatFilesEnabled, echoCapabilities, publicSearch, expertAnalysisReview, localVision, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
+export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnabled, taskChatFilesEnabled, echoCapabilities, publicSearch, expertAnalysisReview, localVision, localDocumentModel, onRefreshEchoCapabilities, messages, members, memberDetails, currentUserId, visibilityLabel, canSend, canModerate, draft,
   onPlanTasks, assignmentCard, assignmentSourceId, decisionSuggestion, taskOptions = [], renderTaskCard, mentionRequest, onMentionHandled,
   composition, onDraftChange, onCompositionChange, onSend, onAddFiles, selectedAttachments = [], onRemoveAttachment, onOpenAttachment,
   onOpenReference, onProposeDecision, onSchedule, onCreateTask, onExecuteMessage, onSendForExecution, onEditMessage, onRetractMessage, onOpenTask, onOpenMessage, focusMessageId, loading, error, onRetry,
@@ -477,7 +482,7 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
   const mentionsEcho = draftRecipients.some(id => recipients.some(member => member.kind === "echo" && member.id === id));
   const planning = !groupFiles.length && !!onPlanTasks && isProjectPlanningRequest({ text: draft.trim(), mentionIds: draftRecipients });
   const echo = useChatEchoInputs(fileScope, fileDraft, !!fileScope && canSend && mentionsEcho && !planning,
-    echoCapabilities, replyingTo, currentUserId);
+    echoCapabilities, replyingTo, currentUserId, draft);
   const showCollaboration = collaborationEnabled && canCollaborate(draftRecipients);
   const showExecution = onSendForExecution && mentionsEcho;
   const canSelectTaskFiles = (message: ProjectChatMessage) => taskChatFilesEnabled && !!message.files?.length &&
@@ -488,6 +493,9 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
   const [imageGrant, setImageGrant] = useState<{scope:string; ids:string[]}>();
   const selectedImages = localKey && imageGrant?.scope === localKey ? imageGrant.ids : [];
   useEffect(() => setImageGrant(old => old?.scope === localKey ? old : undefined), [localKey]);
+  const localDocs = useProjectDocuments(JSON.stringify([scope,currentUserId,localVision?.revision]),
+    !sharedProjectId && canSend && mentionsEcho && draftRecipients.length === 1 && !planning ? localDocumentModel : undefined,
+    selectedAttachments);
   const reviewExpert = sharedProjectId && expertAnalysisReview && currentUserId && echo.gatewayRevision &&
     replyingTo?.author.kind === "echo" && replyingTo.attachmentAnalysis && !replyingTo.retracted && replyingTo.revision &&
     replyingTo.replyTo && history.get(replyingTo.replyTo)?.author.id === currentUserId &&
@@ -533,6 +541,14 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         await onPlanTasks(sources, outgoing);
       } else {
         if (echo.error) throw new Error(echo.error);
+        if (localDocs.selected) {
+          if (sharedProjectId || selectedImages.length || keywords !== undefined || mentionIds.length !== 1 || mentionIds[0] !== "echo") {
+            throw new Error("本机文档请单独交给 Echo 分析，关闭公开搜索和原图识别后再试。");
+          }
+          const plan = planReading({question:outgoing.text, mode:localDocs.mode, multiFile:localDocs.ids.length > 1});
+          if (!plan.allowTransfer) throw new Error(plan.blocked ?? "本次要求仅在本机处理，未发送给项目模型。");
+          outgoing.localDocuments = localDocs.selected;
+        }
         if (!sharedProjectId && localVision && selectedImages.length && mentionIds.length === 1 && mentionIds[0] === "echo") {
           outgoing.localVision = { ...localVision, assetIds: selectedImages };
         }
@@ -549,12 +565,22 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
             outgoing.echoRequest.publicSearch = "policy";
             outgoing.echoRequest.search = {keywords:keywords.trim(), revision:publicSearch.revision};
           }
+          if (echo.inputs.length) {
+            if (echoCapabilities?.documentPlanVersion === 1) {
+              outgoing.echoRequest = documentRequest(outgoing.echoRequest, echoCapabilities.documentSettings,
+                echo.mode, outgoing.text, echo.auxiliary);
+            } else if (needsLocalOnly(outgoing.text) || onlyText(outgoing.text) || planReading({question:outgoing.text}).blocked) {
+              throw new Error("旧版服务不能保证本次范围，请升级或取消勾选。");
+            }
+          }
         }
         await onSend(outgoing);
-        if (mounted.current && contextRef.current === scope) { setSearch(undefined); setReviewConsent(undefined); setImageGrant(undefined); }
+        if (mounted.current && contextRef.current === scope) { setSearch(undefined); setReviewConsent(undefined); setImageGrant(undefined); localDocs.clear(); }
       }
       if (outgoing.pendingFileIds) removeChatFiles(fileScope, outgoing.pendingFileIds);
-      if (fileDraft.reply || fileDraft.full) updateChatFileDraft(fileScope, { reply: undefined, full: undefined });
+      if (fileDraft.reply || fileDraft.full || fileDraft.documentBinding || fileDraft.documentMode) {
+        updateChatFileDraft(fileScope, { reply: undefined, full: undefined, documentMode:undefined, documentBinding:undefined });
+      }
       if (!mounted.current || contextRef.current !== scope) return;
       if (revision === editRevision.current) {
         if (draftRef.current === submitting) updateText("", 0);
@@ -793,9 +819,21 @@ export function ProjectConversation({ scopeKey, sharedProjectId, chatFilesEnable
         </div>}
         {(groupFiles.length > 0 || !!replyingTo?.files?.length) &&
           <ChatFileDrafts selection={echo} scope={fileScope} pending={pending} preview={preview} />}
+        {localDocs.caps && <div className="project-chat-echo">
+          <span className="project-document-recipient">仅将勾选的文档内容发送给 {localDocs.caps.recipient}。
+            {localDocs.caps.maxImages && localDocs.mode !== "text" ? "按需发送图像。" : "仅读取文字。"}</span>
+          {localDocs.documents.map(file => <label key={file.id}><input type="checkbox"
+            disabled={pending || !!selectedImages.length || keywords !== undefined}
+            checked={localDocs.ids.includes(file.id)} onChange={event => localDocs.toggle(file.id,event.target.checked)} />阅读 {file.title}</label>)}
+          {!!localDocs.selected && <>
+            <DocumentReadingMode mode={localDocs.mode} disabled={pending} onChange={localDocs.setMode} />
+            <label><input type="checkbox" checked={localDocs.full} disabled={pending}
+              onChange={event => localDocs.setFull(event.target.checked)} />逐项分析</label>
+          </>}
+        </div>}
         {localKey && <div className="project-public-search">
           <small>选中的原图将发送给 {localVision?.modelId}。仅支持已确认识图的模型，合计最多 5 MiB。</small>
-          {localImages.map(file => <label key={file.id}><input type="checkbox" disabled={pending}
+          {localImages.map(file => <label key={file.id}><input type="checkbox" disabled={pending || !!localDocs.selected}
             checked={selectedImages.includes(file.id)} onChange={event => setImageGrant({scope:localKey, ids:event.currentTarget.checked
               ? [...selectedImages,file.id] : selectedImages.filter(id => id !== file.id)})} />识别 {file.title}</label>)}
         </div>}

@@ -218,6 +218,26 @@ describe("Composer", () => {
     expect(screen.getByRole("button", {name:"停止任务"})).toBeEnabled();
   });
 
+  it("个人助理只把已确认接收方和阅读偏好绑定到当前附件，取消后保留草稿", async () => {
+    const probe = vi.spyOn(agentClient, "documentCapabilities").mockResolvedValue({
+      revision: "r1", planner: true, source: "local", status: "verified", directVision: true, maxImages: 2,
+      recipient: "example.test / actual", scopedPdf: false,
+    });
+    try {
+      const attachments = ["/tmp/报告.pptx"];
+      const onSend = vi.fn(async () => false);
+      render(<Composer {...base} onSend={onSend} assistantChat modelId="chosen" externalText="只看第 2 页"
+        externalAttachments={attachments} externalTextNonce={1} />);
+      expect(await screen.findByText(/example.test.*不发原件/)).toHaveTextContent("发送后无法收回");
+      fireEvent.click(screen.getByRole("radio", { name: "仅文字" }));
+      fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+      await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("只看第 2 页", attachments,
+        { modelId: "chosen", revision: "r1", mode: "text" }));
+      expect(screen.getByRole("textbox")).toHaveValue("只看第 2 页");
+      expect(screen.getByText("报告.pptx")).toBeVisible();
+    } finally { probe.mockRestore(); }
+  });
+
   it("选择全文核对后按 Enter 提交正文和附件", async () => {
     const onSend = vi.fn(async () => true);
     const attachments = ["/tmp/样本.csv"];

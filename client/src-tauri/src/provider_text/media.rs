@@ -5,6 +5,16 @@ pub(crate) struct Image {
     pub data: String,
 }
 pub(crate) fn attach(body: &mut Value, backend: &str, user: &str, images: &[Image]) {
+    attach_labeled(body, backend, user, images, &[])
+}
+
+pub(super) fn attach_labeled(
+    body: &mut Value,
+    backend: &str,
+    user: &str,
+    images: &[Image],
+    labels: &[String],
+) {
     if images.is_empty() {
         return;
     }
@@ -14,7 +24,10 @@ pub(crate) fn attach(body: &mut Value, backend: &str, user: &str, images: &[Imag
         "text"
     };
     let mut parts = vec![json!({"type":text_type, "text":user})];
-    for image in images {
+    for (index, image) in images.iter().enumerate() {
+        if let Some(label) = labels.get(index) {
+            parts.push(json!({"type":text_type,"text":label}));
+        }
         let url = || format!("data:{};base64,{}", image.mime, image.data);
         parts.push(match backend {
             "responses" => json!({"type":"input_image","image_url":url()}),
@@ -58,6 +71,32 @@ mod tests {
                 ),
             }
             assert!(body["tools"].is_null());
+        }
+    }
+    #[test]
+    fn document_captions_stay_adjacent_on_each_transport() {
+        for backend in ["responses", "chat_completions", "messages"] {
+            let images = ["ONE", "TWO"].map(|s| Image {
+                mime: "image/png",
+                data: s.into(),
+            });
+            let mut body = json!({"messages":[{"role":"user","content":"check"}]});
+            attach_labeled(
+                &mut body,
+                backend,
+                "check",
+                &images,
+                &["D1-I1 第2页".into(), "D2-I1 第3页".into()],
+            );
+            let parts = if backend == "responses" {
+                &body["input"][0]["content"]
+            } else {
+                &body["messages"][0]["content"]
+            };
+            assert_eq!(parts[1]["text"], "D1-I1 第2页");
+            assert!(parts[2].to_string().contains("ONE"));
+            assert_eq!(parts[3]["text"], "D2-I1 第3页");
+            assert!(parts[4].to_string().contains("TWO"));
         }
     }
     #[test]

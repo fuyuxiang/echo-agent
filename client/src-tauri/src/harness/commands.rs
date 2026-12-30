@@ -1985,6 +1985,7 @@ pub async fn agent_send(
     reply_quotes: Option<Vec<String>>,
     side_chat_quote_indices: Option<Vec<usize>>,
     previous_prompt_id: Option<String>,
+    document_reading: Option<crate::document_turn::Request>,
 ) -> Result<(), String> {
     if prompt_id.as_deref().is_some_and(|id| !valid_session_id(id))
         || !valid_session_id(&session_id)
@@ -2030,6 +2031,7 @@ pub async fn agent_send(
         edit_target,
         reply_quotes,
         side_chat_quote_indices,
+        document_reading,
         None,
         admission.as_ref(),
     )
@@ -2064,6 +2066,7 @@ pub(crate) async fn agent_send_from_weixin(
         Some(attachments),
         None,
         Some(prompt_id),
+        None,
         None,
         None,
         None,
@@ -2163,6 +2166,7 @@ async fn agent_send_impl(
     edit_target: Option<HostPromptEdit>,
     reply_quotes: Option<Vec<String>>,
     side_chat_quote_indices: Option<Vec<usize>>,
+    document_reading: Option<crate::document_turn::Request>,
     weixin: Option<&crate::weixin::PromptAuthorization>,
     admission: Option<&HostPromptAdmission>,
 ) -> Result<(), String> {
@@ -2393,7 +2397,55 @@ async fn agent_send_impl(
             }
         }
     }
-    let assistant_context = if assistant_workspace && read_query.is_none() {
+    // A document question is a host reply, never an Agent tool turn. The
+    // original files stay available to the separate handoff confirmation.
+    let eligible = assistant_workspace
+        && !attachments.is_empty()
+        && attachments
+            .iter()
+            .all(|p| crate::document_turn::supported(Path::new(p)))
+        && !selected_command.starts_with('/')
+        && task_files.is_none()
+        && continuation_of.is_none()
+        && edit_target.is_none()
+        && reply_quotes.as_ref().is_none_or(Vec::is_empty);
+    let document_reading = if let Some(request) = document_reading {
+        if !eligible
+            || Some(&request.model_id) != assistant_model.as_ref()
+            || attachments.len() > 10
+        {
+            return Err("附件、模型或会话已变化，请重新确认文档阅读范围".into());
+        }
+        crate::providers::documents::bound(&request.model_id, &request.revision)?;
+        Some(request)
+    } else if eligible
+        && weixin.is_some()
+        && crate::providers::documents::enabled("ECHO_DOCUMENT_PLANNER")
+        && ![
+            "交办",
+            "派发",
+            "新建任务",
+            "继续任务",
+            "创建任务",
+            "修改文件",
+            "编辑文件",
+        ]
+        .iter()
+        .any(|word| display.contains(word))
+    {
+        // A channel binding does not grant document transmission to a model.
+        let model_id = assistant_model.clone().ok_or("无法确认助理模型")?;
+        Some(crate::document_turn::Request {
+            revision: crate::providers::documents::local_revision(&model_id)?,
+            model_id,
+            mode: crate::document_turn::Mode::Weixin,
+            full: false,
+        })
+    } else {
+        None
+    };
+    let host_reply = read_query.is_some() || document_reading.is_some();
+    let assistant_context = if assistant_workspace && !host_reply {
         Some(crate::assistant::prompt_context(&app, &session_id, weixin_audience.as_deref()).await?)
     } else {
         None
@@ -2403,7 +2455,7 @@ async fn agent_send_impl(
     ));
     let mut project_context = if team_context.is_some() {
         team_context
-    } else if read_query.is_some() {
+    } else if host_reply {
         None
     } else if assistant_workspace {
         // Use the request-local context rail for the old Echo journals so
@@ -2434,8 +2486,16 @@ async fn agent_send_impl(
     };
     let mut prepared_prompt = agent_runtime::prepare_mode_prompt(
         &session_id,
-        assistant_text.as_deref().unwrap_or(&text),
-        &attachments,
+        if document_reading.is_some() {
+            display
+        } else {
+            assistant_text.as_deref().unwrap_or(&text)
+        },
+        if document_reading.is_some() {
+            &[]
+        } else {
+            &attachments
+        },
         display_text
             .as_deref()
             .or_else(|| assistant_context.as_ref().map(|_| text.as_str())),
@@ -2470,13 +2530,20 @@ async fn agent_send_impl(
                 .unwrap_or(&block.text);
             block.text = format!("{instruction}\n\n{}", content.trim_start());
         }
-        block.meta.get_or_insert_with(Default::default).insert(
-            "echoDesktopAttachmentSnapshots".into(),
-            serde_json::json!(local_inputs
-                .as_ref()
-                .map(|inputs| inputs.snapshots())
-                .unwrap_or_default()),
-        );
+        if document_reading.is_some() {
+            block.meta.get_or_insert_with(Default::default).insert(
+                "echoAgentAttachments".into(),
+                serde_json::json!(attachments),
+            );
+        } else {
+            block.meta.get_or_insert_with(Default::default).insert(
+                "echoDesktopAttachmentSnapshots".into(),
+                serde_json::json!(local_inputs
+                    .as_ref()
+                    .map(|inputs| inputs.snapshots())
+                    .unwrap_or_default()),
+            );
+        }
         if exhaustive_attachments {
             block.meta.get_or_insert_with(Default::default).insert(
                 "echoDesktopFullCoverage".into(),
@@ -2583,6 +2650,54 @@ async fn agent_send_impl(
     let posting_ticket = admission.or(generated_ticket.as_ref());
     if let Some(ticket) = posting_ticket {
         ticket.attach(&mut prepared_prompt);
+        if let Some(request) = document_reading {
+            let app = app.clone();
+            let session = session_id.clone();
+            let prompt = admitted_prompt_id.clone().ok_or("消息 ID 无效或过长")?;
+            let files = input_snapshots.clone();
+            let workspace = workspace.clone();
+            let audience = weixin_audience.clone();
+            let auth = weixin.cloned();
+            let question = display.to_owned();
+            ticket.respond_with(
+                question.clone(),
+                async move {
+                    let check = || {
+                        if crate::assistant::live_prompt(&session).as_deref() != Some(&prompt)
+                            || crate::assistant::prompt_audience(&session) != audience
+                            || app.state::<HarnessState>().session_workspace(&session)? != workspace
+                        {
+                            return Err("文档会话已停止或切换".into());
+                        }
+                        if let Some(auth) = &auth {
+                            auth.check_task(&app, &session)?;
+                        }
+                        crate::assistant::check_read_access(&session, audience.as_deref())?;
+                        super::recovery::validate_goal_attachments(
+                            &app.state::<crate::shell_fs::FilesystemAccess>(),
+                            &workspace,
+                            &files,
+                        )
+                    };
+                    crate::assistant::check_send_access(&app, &session, audience.as_deref())
+                        .await?;
+                    let (answer, _) = request
+                        .answer(&app, &question, &files, Vec::new(), check, |usage| {
+                            let _ = app.emit("agent://turn-usage", serde_json::json!({
+                                "sessionId": session, "promptId": prompt, "eventId": uuid::Uuid::now_v7(),
+                                "occurredAt": chrono::Utc::now().timestamp_millis(),
+                                "usage": crate::document_turn::usage(usage)
+                            }));
+                        })
+                        .await?;
+                    crate::assistant::check_send_access(&app, &session, audience.as_deref())
+                        .await?;
+                    check()?;
+                    Ok(answer)
+                },
+                weixin.is_none(),
+            );
+        }
         if let (Some(query), Some(agent_client_protocol::ContentBlock::Text(block))) =
             (read_query, prepared_prompt.prompt.first())
         {

@@ -343,3 +343,40 @@ it("同一条来源消息的多个文件定位可分别打开，精确重复的�
   fireEvent.click(citations[1]);
   expect(screen.getByText("原始资料").closest("article")).toHaveFocus();
 });
+
+const docCaps = {
+  ...echo.echoCapabilities, documentPlanVersion:1 as const,
+  documentSettings: {revision:3,modelId:null,scopeOptions:[],modelOptions:[],scopeIds:[],activeModelId:"chat",canManage:false,
+    inputServices:{analysis:true,documents:true,chat:"main.org",vision:"vision.org"},
+    documentCapabilities:{status:"verified" as const,revision:"a".repeat(64),host:"main.org",model:"chat",mainImages:2,scopedPdf:false}},
+};
+it("按问题限定页码，侧栏收起后仍只允许正文，不能退回旧协议", async () => {
+  const onSend = vi.fn();
+  const props = {...echo,echoCapabilities:docCaps,draft:"@Echo 只看第2页",onSend};
+  const v = render(view(props));
+  paste(new File(["bytes"], "报告.pptx"));
+  fireEvent.click(await screen.findByRole("radio",{name:"仅文字"}));
+  expect(screen.getByText(/main.org/)).toHaveTextContent(/第 2 页/);
+  v.rerender(view({...echo,onSend}));
+  fireEvent.click(screen.getByRole("button",{name:"发送项目消息"}));
+  expect(await screen.findByText(/阅读授权已变化/)).toBeVisible();
+  expect(onSend).not.toHaveBeenCalled();
+  v.rerender(view(props));
+  fireEvent.click(screen.getByRole("button",{name:"发送项目消息"}));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][0].echoRequest).toMatchObject({version:2, documentMode:"text",
+    allowedTransfers:[{index:0,recipient:"main",forms:["text"],pages:[2]}]});
+});
+it("默认不向额外服务发图，变更接收模型须重新勾选", async () => {
+  const onSend = vi.fn();
+  const v = render(view({...echo, echoCapabilities:docCaps,onSend}));
+  paste(png);
+  const opt = await screen.findByRole("checkbox",{name:/vision.org/});
+  expect(opt).not.toBeChecked();
+  fireEvent.click(opt);
+  v.rerender(view({...echo,echoCapabilities:{...docCaps,documentSettings:{...docCaps.documentSettings,revision:4}},onSend}));
+  expect(screen.getByRole("checkbox",{name:/vision.org/})).not.toBeChecked();
+  fireEvent.click(screen.getByRole("button",{name:"发送项目消息"}));
+  await screen.findByText(/阅读授权已变化/);
+  expect(onSend).not.toHaveBeenCalled();
+});

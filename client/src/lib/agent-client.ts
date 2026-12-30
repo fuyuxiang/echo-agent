@@ -657,7 +657,14 @@ export async function agentPrepareSend(sessionId: string, cwd: string): Promise<
   }
 }
 
+export interface AssistantDocumentReading {
+  modelId: string;
+  revision: string;
+  mode: "auto" | "text" | "layout";
+}
+
 export interface AgentTurnOptions {
+  documentReading?: AssistantDocumentReading;
   /** Only Send Now may replace an outstanding native submission. */
   previousPromptId?: string;
   mode?: "ask" | "plan" | "agent";
@@ -742,7 +749,7 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
   const withdrawn = () => submission.phase === "withdrawn";
   try {
     const assertKnowledgeBoundary = guardKnowledgeSend(sessionId, promptId);
-    const privateLookup = await isPrivateMemoryLookup(displayText);
+    const privateLookup = options?.documentReading || await isPrivateMemoryLookup(displayText);
     if (withdrawn()) return;
     requireRuntimeGeneration(generation);
     if (!privateLookup) assertKnowledgeBoundary();
@@ -775,6 +782,7 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
         && pendingPromptSubmissions.get(`${sessionId}\0${options.previousPromptId}`)?.phase === "posted"
         ? { previousPromptId: options.previousPromptId } : {}),
       ...replyQuotePayload(options?.replyQuotes),
+      ...(options?.documentReading ? { documentReading: options.documentReading } : {}),
       ...(options?.mode ? { mode: options.mode } : {}),
       ...(options?.continuationOf ? { continuationOf: options.continuationOf } : {}),
       ...(options?.expectedGoalId ? { expectedGoalId: options.expectedGoalId } : {}),
@@ -1214,6 +1222,26 @@ export async function providersTestModelConnection(
 /** Test the saved connection of a canonical catalog model. */
 export async function providersTestSavedModelConnection(modelId: string): Promise<void> {
   await invoke<void>("providers_test_saved_model_connection", { modelId });
+}
+
+export interface DocumentCapabilities {
+  planner: boolean;
+  directVision: boolean;
+  revision: string;
+  recipient: string;
+  source: "gateway" | "local";
+  status: "unknown" | "verified" | "unsupported" | "temporary";
+  checkedAt?: number | null;
+  maxImages: number;
+  scopedPdf: boolean;
+}
+
+export function documentCapabilities(modelId: string) {
+  return invoke<DocumentCapabilities>("document_capabilities", { modelId });
+}
+
+export function probeDocumentModel(modelId: string, revision: string) {
+  return invoke<DocumentCapabilities>("probe_document_model", { modelId, revision });
 }
 
 // ---------- skills (echo.agent/skills/*) ----------

@@ -20,6 +20,7 @@ export interface ProviderCardProps {
   organizationExpired: boolean;
   registerRow: (modelId: string, element: HTMLLIElement | null) => void;
   onTest: (model: ModelEntry) => void;
+  onDocumentTest: (model: ModelEntry) => void;
   onEditModel: (model: ModelEntry) => void;
   onDeleteModel: (model: ModelEntry) => void;
 }
@@ -39,12 +40,12 @@ export function ProviderCard(props: ProviderCardProps) {
       {models.map(model => <ModelRow key={model.modelId} model={model} provider={provider} result={tests[model.modelId]}
         editable={!readOnly && !model.managed} blocked={blocked} busy={busy} missingKey={missingKey}
         isDefault={model.modelId === props.defaultId} isNew={props.addedIds.includes(model.modelId)}
-        registerRow={props.registerRow} onEditModel={props.onEditModel} onDeleteModel={props.onDeleteModel} onTest={props.onTest} />)}
+        registerRow={props.registerRow} onEditModel={props.onEditModel} onDeleteModel={props.onDeleteModel} onTest={props.onTest} onDocumentTest={props.onDocumentTest} />)}
     </ul>
   </section>;
 }
 
-interface ModelRowProps extends Pick<ProviderCardProps, "provider" | "busy" | "registerRow" | "onEditModel" | "onDeleteModel" | "onTest"> {
+interface ModelRowProps extends Pick<ProviderCardProps, "provider" | "busy" | "registerRow" | "onEditModel" | "onDeleteModel" | "onTest" | "onDocumentTest"> {
   model: ModelEntry;
   result?: ModelTestResult;
   editable: boolean;
@@ -56,7 +57,7 @@ interface ModelRowProps extends Pick<ProviderCardProps, "provider" | "busy" | "r
 
 function ModelRow({
   provider, model, result, editable, blocked, busy, missingKey, isDefault, isNew,
-  registerRow, onEditModel, onDeleteModel, onTest,
+  registerRow, onEditModel, onDeleteModel, onTest, onDocumentTest,
 }: ModelRowProps) {
   const [showError, setShowError] = useState(false);
   const name = providerDisplayName(provider);
@@ -105,10 +106,13 @@ function ModelRow({
       {result && !failed && <span className="provider-card__test sr-only" role="status">
         {testing ? "测试中" : `通过 · ${modelTestDuration(result.durationMs)}`}
       </span>}
+      {provider.source === "organization" && <Button variant="ghost" size="compact"
+        aria-label={`文档能力 ${label}`} disabled={busy || blocked} onClick={() => onDocumentTest(model)}>文档能力</Button>}
       {editable && <ActionMenu label={`模型操作 ${label}`} menuLabel={`${label} 操作`} busy={busy} resetKey={model.modelId}
         triggerClassName="echo-button echo-button--ghost echo-button--compact echo-button--icon-only" menuClassName={MENU_CLASS}
         menuZIndex="var(--echo-layer-dialog-popover)" trigger={<Ellipsis size={16} aria-hidden="true" />}>
         {({ close }) => <>
+          <ActionMenuItem type="button" role="menuitem" className={ITEM_CLASS} onClick={() => { close(); onDocumentTest(model); }}>验证文档识图</ActionMenuItem>
           <ActionMenuItem type="button" role="menuitem" className={ITEM_CLASS} onClick={() => { close(); onEditModel(model); }}>编辑</ActionMenuItem>
           <ActionMenuItem type="button" role="menuitem" className={`${ITEM_CLASS} provider-card__danger`} onClick={() => { close(); onDeleteModel(model); }}>删除</ActionMenuItem>
         </>}

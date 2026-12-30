@@ -18,6 +18,15 @@ await build({
   legalComments: "eof",
   banner: { js: 'import { createRequire as __echoCreateRequire } from "node:module"; const require = __echoCreateRequire(import.meta.url);' },
 });
+const { verifyCore, vendor } = await import('./import-document-core.mjs');
+await verifyCore(vendor);
+await build({
+  entryPoints: [resolve(root, "scripts/document-reader.mjs")],
+  outfile: resolve(root, "src-tauri/resources/office/reader.mjs"),
+  platform: "node", bundle: true, format: "esm", target: "node22",
+  legalComments: "eof",
+  banner: { js: 'import { createRequire as __echoCreateRequire } from "node:module"; const require = __echoCreateRequire(import.meta.url);' },
+});
 const licenseDirectory = resolve(root, "src-tauri/resources/office/licenses");
 await mkdir(licenseDirectory, { recursive: true });
 for (const [name, license] of [
@@ -27,10 +36,13 @@ for (const [name, license] of [
   ["pdf-lib", "LICENSE.md"],
   ["marked", "LICENSE"],
   ["jszip", "LICENSE.markdown"],
+  ["fast-csv", "LICENSE"],
+  ["@xmldom/xmldom", "LICENSE"],
+  ["pdfjs-dist", "LICENSE"],
 ]) {
   await copyFile(
     resolve(root, "node_modules", name, license),
-    resolve(licenseDirectory, `${name}-${license}`),
+    resolve(licenseDirectory, `${name.replaceAll("/", "-")}-${license}`),
   );
 }
 await copyFile(

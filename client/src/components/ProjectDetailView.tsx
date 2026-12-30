@@ -489,8 +489,14 @@ export function ProjectDetailView({
     let current = true;
     const identity = captureTeamProjectOperation();
     setConversationSupport({ scope: sharedChatScope });
-    void projectCollaborationCapabilities(identity).then(caps => {
+    void projectCollaborationCapabilities(identity).then(async caps => {
       if (!current) return;
+      if (caps.documentPlanVersion === 1 && caps.projectEchoAnalysis && caps.projectEchoDocuments) {
+        const documentSettings = await teamProjectRequest<import("@/lib/team-project-client").ProjectConversationSettings>(
+          "conversationSettings", sharedId, undefined, undefined, identity).catch(() => undefined);
+        if (!current) return;
+        caps = { ...caps, documentSettings };
+      }
       identity.assertCurrent();
       setConversationSupport({ scope: sharedChatScope, supported: caps.projectConversation === true, files: caps.projectChatFiles === true,
         taskFiles: caps.projectTaskChatFiles === true && caps.executionLeases === true && caps.assignmentBatches === true,
@@ -559,6 +565,8 @@ export function ProjectDetailView({
     if (previous.draft && previous.draft.text === draft.text && previous.draft.collaborate === draft.collaborate
       && JSON.stringify(previous.draft.mentionIds) === JSON.stringify(draft.mentionIds) && previous.draft.replyTo === draft.replyTo
       && JSON.stringify(previous.draft.pendingFileIds) === JSON.stringify(draft.pendingFileIds)
+      && JSON.stringify(previous.draft.localDocuments) === JSON.stringify(draft.localDocuments)
+      && JSON.stringify(previous.draft.localVision) === JSON.stringify(draft.localVision)
       && JSON.stringify(previous.draft.echoRequest) === JSON.stringify(draft.echoRequest)
       && JSON.stringify(previous.draft.attachmentIds) === JSON.stringify(draft.attachmentIds) && JSON.stringify(previous.draft.references) === JSON.stringify(draft.references) && previous.composition === composition) {
       draft = previous.draft;
@@ -1114,6 +1122,7 @@ export function ProjectDetailView({
       taskChatFilesEnabled={taskChatFilesEnabled}
       publicSearch={chatSharedId ? conversation.publicSearch : undefined}
       expertAnalysisReview={!!chatSharedId && conversation.expertAnalysisReview}
+      localDocumentModel={chatSharedId ? undefined : projectModelId}
       localVision={!chatSharedId && projectModelId && conversation.modelConfigRevision
         ? { modelId:projectModelId, revision:conversation.modelConfigRevision } : undefined}
       onRefreshEchoCapabilities={chatSharedId ? () => setSupportAttempt(attempt => attempt + 1) : undefined}

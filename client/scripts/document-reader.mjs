@@ -1,0 +1,199 @@
+// Byte frames only. Never resolve a user file name or accept an output path.
+import { extname } from 'node:path'
+import { Readable } from 'node:stream'
+import JSZip from 'jszip'
+import { CHAT_OFFICE_LIMIT, coverage, planReading, selection, visualPages, pageList } from './vendor/echo-document-core/index.ts'
+import { boundDocument } from './vendor/echo-document-core/segments.ts'
+import { prepareOfficeRender } from './vendor/echo-document-core/render-preflight.ts'
+import { readPresentation } from './vendor/echo-document-core/readers/pptx.ts'
+import { readWordBody } from './vendor/echo-document-core/readers/docx.ts'
+import { tableComparison } from './vendor/echo-document-core/readers/table-sums.ts'
+import { readWorkbook } from './vendor/echo-document-core/readers/xlsx.ts'
+import { readCsv, readLines } from './vendor/echo-document-core/readers/text.ts'
+
+const MiB = 1024 * 1024
+const decode = bytes => new TextDecoder('utf-8',{fatal:true}).decode(bytes)
+const check = () => {}
+const reject = reason => ({parts:[], images:[], renderPages:[], notices:[reason], allowTransfer:false})
+const invalid = () => { throw Error('invalid') }
+
+// Limit input before allocation, reject extra frames and partial frames.
+async function frames() {
+  const input = process.stdin.iterator()
+  let remaining = Buffer.alloc(0)
+  async function take(n) {
+    const out = Buffer.allocUnsafe(n)
+    for (let offset = 0; offset < n;) {
+      if (!remaining.length) {
+        const chunk = await input.next()
+        if (chunk.done) invalid()
+        remaining = chunk.value
+      }
+      const size = remaining.copy(out,offset,0,n-offset)
+      remaining = remaining.subarray(size)
+      offset += size
+    }
+    return out
+  }
+  async function frame(limit) {
+    const n = (await take(4)).readUInt32BE()
+    if (n < 1 || n > limit) invalid()
+    return take(n)
+  }
+  const meta = JSON.parse(decode(await frame(256*1024)))
+  const bytes = await frame(50*MiB)
+  if (remaining.length || !(await input.next()).done) invalid()
+  if (typeof meta.name !== 'string' || /[\\/\0]/.test(meta.name) || typeof meta.question !== 'string' ||
+      !Number.isSafeInteger(meta.maxImages) || meta.maxImages < 0 ||
+      !['auto','text','layout'].includes(meta.mode) ||
+      [meta.multiFile,meta.full,meta.render].some(x => typeof x !== 'boolean')) invalid()
+  return {meta,bytes}
+}
+
+async function preflight(bytes) {
+  if (bytes.readUInt32LE(0) !== 0x04034b50) invalid()
+  const zip = await JSZip.loadAsync(bytes)
+  let {bytes:available,parts} = CHAT_OFFICE_LIMIT
+  for (const part of Object.values(zip.files)) {
+    if (--parts < 0) invalid()
+    if (part.dir) continue
+    if (part.name !== part.unsafeOriginalName || /(?:^\/|\\|:|(?:^|\/)(?:embeddings|activeX|customUI|macrosheets)\/|vbaProject|oleObject)/i.test(part.name)) invalid()
+    const xml = /\.(?:xml|rels)$/i.test(part.name)
+    const chunks = []
+    let size = 0
+    for await (const chunk of new Readable().wrap(part.nodeStream('nodebuffer'))) {
+      available -= chunk.length
+      if (available < 0) invalid()
+      if (xml) {
+        size += chunk.length
+        if (size > 3 * MiB) invalid()
+        chunks.push(chunk)
+      }
+    }
+    if (xml && /<!DOCTYPE|<!ENTITY|\0/i.test(decode(Buffer.concat(chunks)))) invalid()
+  }
+  if (!zip.file('[Content_Types].xml')) invalid()
+}
+
+async function pdfText(bytes, plan, output, meta, maxImages) {
+  if (bytes.toString('ascii',0,5) !== '%PDF-') invalid()
+  // Package both modules in-process. Never start a worker from a URL.
+  // The packaged Node 22 runtime predates Promise.try used by PDF.js.
+  Promise.try ??= (fn,...args) => new Promise(resolve => resolve(fn(...args)))
+  globalThis.pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs')
+  const { getDocument } = await import('pdfjs-dist/build/pdf.mjs')
+  const task = getDocument({data:new Uint8Array(bytes),isEvalSupported:false,useWorkerFetch:false,
+    useSystemFonts:false,disableFontFace:true, enableXfa:false, maxImageSize:16000000, verbosity:0})
+  try {
+    const pdf = await task.promise
+    output.pageCount = pdf.numPages
+    const pages = plan.pages ?? Array.from({length:Math.min(100,pdf.numPages)},(_,i)=>i+1)
+    if (pages.some(n => n > pdf.numPages)) return reject('页码超出 PDF 范围。')
+    if (!plan.pages && pdf.numPages > pages.length) output.notices.push('PDF 仅检查前 100 页，其余未读。')
+    let left = 144000
+    for (const page of pages) {
+      if (left <= 0) { output.notices.push('达到文字上限，后续未读。'); break }
+      const source = await pdf.getPage(page)
+      const layer = await source.getTextContent()
+      const text = layer.items.map(i => (i.str ?? '') + (i.hasEOL ? '\n' : '')).join('').trim()
+      if (text) output.parts.push({text:text.slice(0,left),page})
+      else output.notices.push('第 ' + page + ' 页未取得文字层。')
+      left -= text.length
+      if (left < 0) output.notices.push('第 ' + page + ' 页文字已截断。')
+      source.cleanup()
+    }
+    if (plan.visual !== 'none' && meta.render) {
+      output.renderSafe = true
+      output.renderPages = pages.slice(0,maxImages)
+    }
+    if (pages.length > output.renderPages.length) output.notices.push(plan.visual === 'none'
+      ? '仅处理文字层，本轮未请求图像。' : '第 ' + pageList(pages.slice(output.renderPages.length)) + ' 页未核对图像。')
+    return output
+  } finally { await task.destroy() }
+}
+
+async function read({meta,bytes}) {
+  const plan = planReading(meta)
+  if (plan.blocked) return reject(plan.blocked)
+  const ext = extname(meta.name).toLowerCase()
+  const scope = selection(meta.question, ext)
+  if (scope.error) return reject(scope.error)
+  if (plan.pages && !['.pptx','.docx','.pdf'].includes(ext)) return reject('当前格式不支持分页，请指定行号或单元格。')
+  const out = {parts:[],notices:[],images:[],allowTransfer:plan.allowTransfer, renderPages:[],renderSafe:false}
+  const comparison = meta.multiFile && meta.tablePair && plan.allowTransfer && ['.csv','.xlsx'].includes(ext)
+    ? tableComparison(meta.question, meta.priorTotals ?? undefined) : undefined
+  const maxImages = plan.allowTransfer && plan.visual !== 'none' ? Math.min(12,meta.maxImages) : 0
+  let left = 10*MiB
+  const options = {check, documentMode:meta.mode, selection:scope, maxImages,
+    async capture(data,mime,page) {
+      if (out.images.length >= maxImages || data.length > left) return false
+      out.images.push({mime,base64:data.toString('base64'),page:page || undefined})
+      left -= data.length
+      return true
+    }}
+  if (['.pptx','.docx','.xlsx'].includes(ext)) await preflight(bytes)
+  if (ext === '.pptx') {
+    const initial = await readPresentation(bytes,{check,selection:scope})
+    const wanted = plan.pages
+    const visible = initial.pages.filter(p => !wanted || wanted.includes(p.page))
+    if (wanted && visible.length !== wanted.length) return reject('指定页不在可见范围内。')
+    out.pageCount = initial.pages.length
+    out.notices.push('可见 ' + out.pageCount + ' 页，跳过 ' + initial.hidden + ' 页隐藏页及讲者备注。')
+    if (initial.skipped) out.notices.push('第 200 页以后未检查。')
+    const selected = visualPages(plan,visible,meta.full)
+    out.notices.push(...coverage(visible.map(p => p.page),wanted,selected))
+    const render = meta.render && selected.length && maxImages && !initial.skipped &&
+      await prepareOfficeRender(bytes,'pptx')
+    if (render && !('error' in render)) {
+      out.renderSafe = true
+      out.renderPages = selected.slice(0,maxImages)
+    }
+    const structure = maxImages && !out.renderSafe && selected.length
+      ? await readPresentation(bytes,{...options,targetPages:selected}) : initial
+    out.parts = structure.units.filter(u => !wanted || wanted.includes(u.location.page))
+      .map(u => ({page:u.location.page,text:u.text}))
+    const missed = selected.filter(page => !out.renderPages.includes(page))
+    if (missed.length) out.notices.push('未核对整页版式的页码为 ' + pageList(missed) + '。')
+    const gaps = structure.pages.filter(p => missed.includes(p.page) && ['partial','failed'].includes(p.status))
+    if (gaps.length) out.notices.push('第 ' + pageList(gaps.map(p=>p.page)) + ' 页有未取得的图像或图表。')
+  } else if (ext === '.docx') {
+    const pagination = plan.pages || plan.visual === 'page'
+    const render = pagination && plan.allowTransfer && meta.render && maxImages && !scope.block && await prepareOfficeRender(bytes,'docx')
+    if (render && !('error' in render) && render.bytes.length <= left && !scope.rows) {
+      out.renderSafe = true
+      out.renderBytes = render.bytes.toString('base64')
+      out.renderText = render.text
+      out.renderPages = (plan.pages ?? Array.from({length:maxImages},(_,i) => i+1)).slice(0,maxImages)
+      out.notices.push(plan.pages ? '按转换结果分页，请求核对第 ' + pageList(out.renderPages) + ' 页。'
+        : '按转换结果分页，最多核对前 ' + maxImages + ' 页。')
+    } else if (plan.pages) return reject('Word 分页不可用，未扩读全文，请提供定稿 PDF。')
+    if (!plan.pages) {
+      Object.assign(out,await readWordBody(bytes,{...options,maxImages:out.renderSafe ? 0 : maxImages}))
+      if (pagination && !out.renderSafe) out.notices.push('未核对 Word 整页版式。')
+    }
+  } else if (ext === '.xlsx') {
+    Object.assign(out,await readWorkbook(bytes, check, meta.question, scope, comparison))
+  } else if (ext === '.pdf') {
+    const result = await pdfText(bytes,plan,out,meta,maxImages)
+    if (result !== out) return result
+  } else if (['.csv','.txt','.md'].includes(ext)) {
+    if (ext === '.csv' && bytes.length > 512*1024) return reject('CSV 超过 512 KiB，请拆分。')
+    const text = decode(bytes)
+    if (text.includes('\0')) invalid()
+    Object.assign(out,ext === '.csv' ? await readCsv(text,meta.question,scope,comparison) : readLines(text,scope))
+  } else return reject('不支持该格式。')
+  if (!plan.allowTransfer) out.notices.push('仅限本机处理，禁止外发。')
+  const bounded = await boundDocument(out.parts.filter(p=>p.text.trim()),out.notices,{check,question:meta.question,full:meta.full,budget:meta.full ? 144000 : 24000})
+  return {...out,...bounded,...(comparison && {totals:comparison.totals})}
+}
+
+const input = await frames().catch(() => process.exit(2))
+// Keep library diagnostics off the protocol stream.
+console.log = console.warn = console.info = () => {}
+const result = await read(input).catch(() => reject('无法安全读取文档，请检查文件格式、密码和内容上限。'))
+let json = Buffer.from(JSON.stringify(result))
+if (json.length > 16*MiB) json = Buffer.from(JSON.stringify(reject('文档读取结果过大，请缩小范围。')))
+const header = Buffer.alloc(4)
+header.writeUInt32BE(json.length)
+process.stdout.write(header)
+process.stdout.write(json)

@@ -416,6 +416,9 @@
 .project-chat-echo,
 .project-chat-draft label { display: flex; align-items: center; gap: 6px; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
 .project-chat-echo { flex-wrap: wrap; }
+.project-document-mode { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.project-document-mode input { margin: 0; accent-color: var(--echo-search-text); }
+.project-chat-echo > .project-document-recipient { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
 .project-chat-echo > span { flex: 1 1 12rem; }
 .project-chat-echo label { display: flex; align-items: center; gap: 6px; }
 :is(.project-chat-echo, .project-chat-draft) input[type="checkbox"] { flex: none; margin: 0; accent-color: var(--echo-search-text); }

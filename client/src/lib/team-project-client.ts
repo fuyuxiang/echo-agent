@@ -30,6 +30,10 @@ export const TEAM_TASK_LABELS: Record<TeamTaskStatus, string> = { pending: "å¾…å
 export interface ProjectReadState { unreadCount: number; lastReadSequence: number; latestSequence: number }
 export interface TeamProject extends Partial<ProjectReadState> { syncWarning?: string; id: string; name: string; goal: string; scopeId: string; ownerId: string; revision: number; updatedAt: number; role: ProjectRole }
 export interface ProjectConversationSettings {
+  documentCapabilities?: {
+    revision:string; model:string | null; host?:string; checkedAt?:number;
+    status:"unknown" | "verified" | "temporary" | "unsupported"; mainImages:number; scopedPdf:boolean;
+  };
   inputServices?: { chat?: string; vision?: string; ocr?: string; analysis: boolean; documents: boolean };
   publicSearch?: { host: string; revision: string };
   modelId: string | null;
@@ -51,6 +55,8 @@ export interface ProjectWorkflowFeatures {
   deliveryEvents?: boolean;
 }
 export interface ProjectEchoCapabilities {
+  documentPlanVersion?: 1;
+  documentSettings?: ProjectConversationSettings;
   projectEchoAnalysis?: boolean;
   projectEchoRevision?: number;
   projectEchoDocuments?: boolean;
@@ -118,6 +124,7 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectTaskChatFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
       if (value[feature] === true) capabilities[feature] = true;
     }
+    if (value.documentPlanVersion === 1) capabilities.documentPlanVersion = 1;
     const revision = value.projectEchoRevision;
     if (revision !== undefined && Number.isSafeInteger(revision) && revision > 0) capabilities.projectEchoRevision = revision;
     const host = value.projectEchoOcrFallback;

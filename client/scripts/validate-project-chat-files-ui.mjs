@@ -11,6 +11,7 @@ let browser;
 try {
   browser = await (await reviewChromium()).launch({ headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) });
   for (const [width, theme] of [[1440, 'light'], [1280, 'dark'], [420, 'light']]) {
+    const v2 = width !== 1440;
     const page = await browser.newPage({ viewport: { width, height: 850 } });
     page.setDefaultTimeout(10000);
     const errors = [];
@@ -19,7 +20,7 @@ try {
     const sendCount = () => page.evaluate(() => window.reviewCalls.filter(call => call.args?.action === 'sendConversationMessage').length);
     try {
       await page.goto('http://127.0.0.1:' + server.httpServer.address().port +
-        '/__ui-review?surface=project-task&linked=1&discussionScopes=1&groupSettings&chatFiles&echoAnalysis&theme=' + theme, {timeout:90000});
+        '/__ui-review?surface=project-task&linked=1&discussionScopes=1&groupSettings&chatFiles&echoAnalysis&theme=' + theme + (v2 ? '&documentPlan' : ''), {timeout:90000});
       const main = page.locator('.chatview__footer').getByRole('textbox', {name:'输入问题或任务'});
       await main.fill('再补上退款失败时的处理方式。');
       const png = await page.locator('.chatview__main table').first().screenshot();
@@ -97,12 +98,23 @@ try {
       const file = group.getByRole('checkbox', {name:/本次交给 Echo.*评审截图/});
       await file.waitFor();
       assert.ok(await file.isChecked());
+      const auxiliary = group.getByRole('checkbox',{name:/image.example/});
+      if (v2) {
+        await group.getByRole('radio',{name:'仅文字'}).check();
+        assert.equal(await auxiliary.count(),0);
+        await group.getByRole('radio',{name:'自动'}).check();
+        await auxiliary.check();
+      }
       const extra = group.getByRole('checkbox', {name:/ocr.example/});
       assert.ok(!await extra.isChecked());
       await extra.check();
       await file.uncheck();
       assert.equal(await extra.count(), 0);
       await file.check();
+      if (v2) {
+        assert.ok(!await auxiliary.isChecked());
+        await auxiliary.check();
+      }
       assert.ok(!await extra.isChecked());
       await extra.check();
       await shot('analysis');
@@ -113,6 +125,8 @@ try {
       assert.equal(sent.length, 2);
       assert.deepEqual(sent[1].inputs, [{source:'upload', index:0}]);
       assert.equal(sent[1].ocrFallbackHost, 'ocr.example');
+      assert.equal(sent[1].version, v2 ? 2 : 1);
+      if (v2) assert.deepEqual(sent[1].allowedTransfers.map(g => g.recipient), ['main','vision','ocr']);
       assert.equal(await main.inputValue(), '再补上退款失败时的处理方式。');
       assert.deepEqual(errors, []);
       console.log('PASS', width, theme, 'paste, preview, dialogs, drafts, share, analysis and OCR selection');

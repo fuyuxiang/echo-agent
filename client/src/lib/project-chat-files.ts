@@ -18,6 +18,8 @@ export interface LocalChatFile extends ChatFile { base64: string; echoSelected?:
 export interface ChatFileDraft {
   files: LocalChatFile[];
   gatewayRevision?: number;
+  documentBinding?: string;
+  documentMode?: import("./project-conversation").DocumentMode;
   reply?: { messageId: string; revision: number; fileIds: string[] };
   full?: boolean;
 }

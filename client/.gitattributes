@@ -15,3 +15,6 @@ third-party/rust/lru-0.16/src/lib.rs text eol=lf
 # Preserve bundled font binaries and the upstream license's original bytes.
 src/assets/fonts/noto-sans-sc/*.woff2 binary
 src/assets/fonts/noto-sans-sc/OFL.txt text eol=lf -whitespace
+
+# Preserve the pinned document reader source digest on Windows.
+scripts/vendor/echo-document-core/** text eol=lf

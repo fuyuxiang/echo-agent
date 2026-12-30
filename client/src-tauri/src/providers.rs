@@ -40,6 +40,8 @@ use echo_agent_runtime::agent::model_capabilities::model_capability_profile;
 use echo_agent_runtime::sampling::{ApiBackend, ReasoningEffort};
 use futures::StreamExt;
 
+pub(crate) mod documents;
+
 const ORGANIZATION_PROVIDER_ID: &str = "echoagent-organization";
 const ORGANIZATION_MODEL_PREFIX: &str = "organization/";
 // Upgrade-only identifiers: retired models are never configured or served.

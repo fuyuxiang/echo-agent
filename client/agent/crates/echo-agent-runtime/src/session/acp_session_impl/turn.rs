@@ -561,7 +561,7 @@ impl SessionActor {
         user_images
     }
     pub(super) fn persist_host_turn_user_echo(&self, text: &str, prompt_id: &str) {
-        if let Some(notification) = self.host_turn_user_echo(text, prompt_id) {
+        if let Some(notification) = self.host_turn_user_echo(text, prompt_id, None) {
             let _ = self
                 .notifications
                 .persistence_tx
@@ -570,7 +570,12 @@ impl SessionActor {
                 ));
         }
     }
-    fn host_turn_user_echo(&self, text: &str, prompt_id: &str) -> Option<acp::SessionNotification> {
+    fn host_turn_user_echo(
+        &self,
+        text: &str,
+        prompt_id: &str,
+        original: Option<&acp::Meta>,
+    ) -> Option<acp::SessionNotification> {
         let text = text.trim();
         if text.is_empty() {
             return None;
@@ -583,11 +588,17 @@ impl SessionActor {
         if super::super::PromptOrigin::from_prompt_id(prompt_id).hide_user_echo_from_scrollback() {
             chunk_meta.insert("hideFromScrollback".into(), serde_json::json!(true));
         }
+        // Replay only original user attachment references. Snapshots and any
+        // host-only evidence must never enter the model transcript.
+        let mut content = acp::TextContent::new(text.to_string());
+        if let Some(files) = original.and_then(|m| m.get("echoAgentAttachments")) {
+            content = content.meta(acp::Meta::from_iter([
+                ("echoAgentAttachments".into(), files.clone()),
+                ("displayText".into(), text.into()),
+            ]));
+        }
         let update = acp::SessionUpdate::UserMessageChunk(
-            acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(
-                text.to_string(),
-            )))
-            .meta(Some(chunk_meta)),
+            acp::ContentChunk::new(acp::ContentBlock::Text(content)).meta(Some(chunk_meta)),
         );
         let notification_meta =
             user_echo_notification_meta(self.build_notification_meta(), prompt_id);
@@ -916,10 +927,14 @@ impl SessionActor {
             let reply = reply
                 .await
                 .map_err(|error| acp::Error::internal_error().data(error))?;
-            if user_echo_mode(prompt_id, &input_origin) == UserEchoMode::PersistOnly {
-                self.persist_host_turn_user_echo(&text.text, prompt_id);
-            } else if let Some(notification) = self.host_turn_user_echo(&text.text, prompt_id) {
-                self.emit_notification_direct(notification).await;
+            if let Some(notification) = self.host_turn_user_echo(&text.text, prompt_id, text.meta.as_ref()) {
+                if user_echo_mode(prompt_id, &input_origin) == UserEchoMode::PersistOnly {
+                    let _ = self.notifications.persistence_tx.send(PersistenceMsg::Update(
+                        crate::session::storage::SessionUpdate::Acp(Box::new(notification)),
+                    ));
+                } else {
+                    self.emit_notification_direct(notification).await;
+                }
             }
             self.mark_front_message_committed().await;
             self.send_host_turn_output(&reply, desktop_only).await;

@@ -9,6 +9,9 @@ import { attachmentSizeLabel } from "@/lib/attachment-preview";
 import { readChatImage, removeChatFiles, saveChatFile, updateChatFileDraft, type ChatFileDraft, type ChatFile } from "@/lib/project-chat-files";
 import type { EchoInput, ProjectChatMessage } from "@/lib/project-conversation";
 import type { ProjectEchoCapabilities } from "@/lib/team-project-client";
+import { planReading } from "../../scripts/vendor/echo-document-core/plan";
+import { pageList } from "../../scripts/vendor/echo-document-core/scope";
+import { DocumentReadingMode } from "./DocumentReadingMode";
 import { InlineButton, IconButton } from "./Button";
 
 export function useProjectFileDrop(enabled: boolean, add: (sources: string[]) => void) {
@@ -51,10 +54,19 @@ export function ChatImageDialog({ name, src, onClose }: {name: string; src: stri
 type Preview = (file: ChatFile, src: string) => void;
 
 export function useChatEchoInputs(scope: string, draft: ChatFileDraft, addressed: boolean,
-  caps?: ProjectEchoCapabilities, reply?: ProjectChatMessage, currentUserId?: string) {
+  caps?: ProjectEchoCapabilities, reply?: ProjectChatMessage, currentUserId?: string, question = "") {
   const gatewayRevision = caps?.projectEchoAnalysis === true ? caps.projectEchoRevision : undefined;
   const enabled = addressed && gatewayRevision !== undefined;
-  const images = enabled && (caps?.projectEchoVision === "vision" || caps?.projectEchoVision === "ocr");
+  const v2 = caps?.documentPlanVersion === 1;
+  const settings = v2 ? caps.documentSettings : undefined;
+  const connection = settings?.documentCapabilities;
+  const direct = connection?.status === "verified" && connection.mainImages > 0;
+  const services = settings?.inputServices;
+  const mode = draft.documentMode ?? "auto";
+  const binding = v2 ? JSON.stringify([settings?.revision, connection?.revision, services?.chat, services?.vision, services?.ocr]) : undefined;
+  const hasSelection = !!draft.reply || draft.files.some(file => file.echoSelected);
+  const documentBinding = hasSelection ? draft.documentBinding : binding;
+  const images = enabled && (direct || caps?.projectEchoVision === "vision" || caps?.projectEchoVision === "ocr");
   const documents = enabled && caps?.projectEchoDocuments === true;
   const allowed = (file: ChatFile) => file.mime.startsWith("image/") ? images : documents;
   const source = reply?.author.kind === "human" && reply.author.id === currentUserId && !reply.retracted && reply.revision !== undefined
@@ -66,17 +78,17 @@ export function useChatEchoInputs(scope: string, draft: ChatFileDraft, addressed
   // Keep the displayed choices, including opt-outs, through drawer remounts and capability changes.
   useLayoutEffect(() => {
     if (draft.files.some(file => file.echoSelected === undefined && allowed(file))) {
-      updateChatFileDraft(scope, { gatewayRevision: selectedRevision, files: draft.files.map(file => file.echoSelected === undefined && allowed(file)
+      updateChatFileDraft(scope, { documentBinding, gatewayRevision: selectedRevision, files: draft.files.map(file => file.echoSelected === undefined && allowed(file)
         ? { ...file, echoSelected: true } : file) });
     }
-  }, [scope, draft.files, images, documents, selectedRevision]);
+  }, [scope, draft.files, images, documents, selectedRevision, documentBinding]);
 
   const inputs: EchoInput[] = [];
   const uploads = draft.files.map((file, index) => {
     const checked = addressed && (file.echoSelected ?? allowed(file));
     if (checked) inputs.push({ source: "upload", index });
     return { file, checked, quoted: false, change: (value: boolean) => updateChatFileDraft(scope, {
-      gatewayRevision: selectedRevision,
+      documentBinding, gatewayRevision: selectedRevision,
       files: draft.files.map(item => item.id === file.id ? { ...item, echoSelected: value } : item),
     }) };
   });
@@ -86,7 +98,7 @@ export function useChatEchoInputs(scope: string, draft: ChatFileDraft, addressed
     if (checked) inputs.push({ source: "reply", messageId, revision, fileId: file.id });
     return { file, checked, quoted: true, change: (value: boolean) => {
       const fileIds = value ? [...selectedReply, file.id] : selectedReply.filter(id => id !== file.id);
-      updateChatFileDraft(scope, { gatewayRevision: selectedRevision, reply: fileIds.length ? { messageId, revision, fileIds } : undefined });
+      updateChatFileDraft(scope, { documentBinding, gatewayRevision: selectedRevision, reply: fileIds.length ? { messageId, revision, fileIds } : undefined });
     } };
   }) : [];
   const rows = [...uploads, ...quotedFiles];
@@ -95,13 +107,21 @@ export function useChatEchoInputs(scope: string, draft: ChatFileDraft, addressed
   const error = staleReply ? "引用的附件已变化，请重新选择或取消引用。"
     : unavailable.length ? `目前无法分析 ${unavailable.map(row => row.file.name).join("、")}，请取消勾选或稍后重试。`
     : inputs.length && selectedRevision !== gatewayRevision ? "组织模型配置已变化，请刷新分析能力并重新确认附件。"
+    : inputs.length && documentBinding !== binding ? "阅读授权已变化，请取消勾选后重新选择附件。"
     : inputs.length > 10 ? "一次最多交给 Echo 分析 10 个附件，请取消部分勾选。" : undefined;
   const hasDocuments = rows.some(row => row.checked && !row.file.mime.startsWith("image/"));
-  const fallbackHost = inputs.length && caps?.projectEchoVision === "vision" ? caps.projectEchoOcrFallback : undefined;
-  const consentKey = fallbackHost && JSON.stringify([scope, gatewayRevision, fallbackHost, inputs, rows.filter(r => r.checked).map(r => r.file.id)]);
+  const plan = planReading({question,mode,full:draft.full,multiFile:inputs.length>1});
+  const auxiliaryHost = v2 && plan.visual !== "none" && (services?.vision || services?.ocr);
+  const [authorization, setAuthorization] = useState<string>();
+  const key = JSON.stringify([scope,gatewayRevision,binding,mode,plan.pages,plan.visual,draft.full,inputs,rows.filter(r=>r.checked).map(r=>r.file.id)]);
+  useLayoutEffect(() => setAuthorization(undefined), [key]);
+  const auxiliary = !!auxiliaryHost && key === authorization;
+  const fallbackHost = inputs.length && (!v2 || auxiliary) && caps?.projectEchoVision === "vision" ? caps.projectEchoOcrFallback : undefined;
+  const consentKey = fallbackHost && JSON.stringify([key, fallbackHost]);
   const [consent, setConsent] = useState<string>();
   useLayoutEffect(() => setConsent(undefined), [consentKey]);
-  return { fallbackHost, ocrFallbackHost: consent && consent === consentKey ? fallbackHost : undefined,
+  return { v2, connection, plan, direct, mode, auxiliary, auxiliaryHost, authorize:(value:boolean) => setAuthorization(value ? key : undefined),
+    fallbackHost, ocrFallbackHost: consent && consent === consentKey ? fallbackHost : undefined,
     allowFallback: (value: boolean) => setConsent(value ? consentKey : undefined),
     enabled, gatewayRevision, allowed, rows, inputs, error, vision: caps?.projectEchoVision, hasDocuments, full: hasDocuments && draft.full === true,
     restricted: enabled && !!reply?.files?.length && !source && !reply.retracted };
@@ -118,6 +138,17 @@ export function ChatFileDrafts({ selection, scope, pending, preview }: {
         {images && vision === "ocr" && "图片仅识别文字。"}
         {rows.some(row => row.checked && row.file.mime === "image/gif") && "GIF 仅读取首帧。"}
         {full && "仅分析可读部分，未读内容会单独说明。"}</span>
+      {selection.v2 && !!inputs.length && <>
+        <DocumentReadingMode mode={selection.mode} disabled={pending}
+          onChange={documentMode => updateChatFileDraft(scope, {documentMode})} />
+        <span className="project-document-recipient">{selection.connection
+          ? [selection.plan.pages ? "第 " + pageList(selection.plan.pages) + " 页" : full ? "逐项" : "按问题选取",
+            selection.connection.model, selection.connection.host, selection.plan.visual === "none" ? "仅读文字"
+              : selection.direct ? "已验证识图，按需发送图片" : "主模型仅接收文字"].join(" · ")
+          : "接收服务待确认，请刷新分析能力。"} 已外发的材料无法通过撤回收回。</span>
+        {selection.auxiliaryHost && <label><input type="checkbox" disabled={pending} checked={selection.auxiliary}
+          onChange={event => selection.authorize(event.target.checked)} />允许 {selection.auxiliaryHost} 辅助识图</label>}
+      </>}
       {selection.fallbackHost && <label><input type="checkbox" checked={!!selection.ocrFallbackHost} disabled={pending}
         onChange={event => selection.allowFallback(event.target.checked)} />识图结果为空时，允许 {selection.fallbackHost} 补充识别文字</label>}
       {hasDocuments && <label><input type="checkbox" checked={full} disabled={pending}

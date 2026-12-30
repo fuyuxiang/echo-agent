@@ -1,5 +1,6 @@
 //! Bounded, tool-free requests for features that consume model text.
 use futures::StreamExt;
+pub(crate) mod document_file;
 pub(crate) mod media;
 
 const MAX_API_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -56,6 +57,18 @@ pub(crate) async fn complete_with_images(
     images: &[media::Image],
     report_usage: impl FnOnce(&serde_json::Value),
 ) -> Result<String, String> {
+    complete_labeled(client, access, system, user, images, None, report_usage).await
+}
+
+pub(crate) async fn complete_labeled(
+    client: &reqwest::Client,
+    access: &crate::providers::ConfiguredModelAccess,
+    system: &str,
+    user: &str,
+    images: &[media::Image],
+    labels: Option<&[String]>,
+    report_usage: impl FnOnce(&serde_json::Value),
+) -> Result<String, String> {
     let mut body = match access.api_backend.as_str() {
         "responses" => serde_json::json!({
             "model": access.remote_model_id, "instructions": system, "input": user,
@@ -74,7 +87,30 @@ pub(crate) async fn complete_with_images(
             "stream": false,
         }),
     };
-    media::attach(&mut body, &access.api_backend, user, images);
+    if let Some(labels) = labels {
+        if images.len() != labels.len() {
+            return Err("图像与来源数量不一致".into());
+        }
+        media::attach_labeled(&mut body, &access.api_backend, user, images, labels);
+        let gateway = access
+            .extra_headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("x-echo-document-revision"));
+        let limit = if gateway {
+            2 * 1024 * 1024
+        } else {
+            8 * 1024 * 1024
+        };
+        if serde_json::to_vec(&body)
+            .map_err(|_| "无法核对文档请求")?
+            .len()
+            > limit
+        {
+            return Err("图文请求超过所选连接的传输上限，未发送".into());
+        }
+    } else {
+        media::attach(&mut body, &access.api_backend, user, images);
+    }
     let request = access.authorize(client.post(&access.endpoint).json(&body))?;
     crate::harness::policy::require_model_identity(access.catalog_model_id.as_deref())?;
     let response = request.send().await.map_err(|_| "无法连接所选模型")?;

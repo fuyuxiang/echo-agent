@@ -28,7 +28,10 @@ mod desktop_validation;
 mod desktop_window;
 mod dictation;
 mod document_export;
+mod document_reader;
+mod document_render;
 mod document_store;
+mod document_turn;
 mod document_verification;
 mod document_workspace;
 mod embedded_mcp;
@@ -1120,6 +1123,8 @@ pub fn run() {
             providers::providers_test_connection,
             providers::providers_test_model_connection,
             providers::providers_test_saved_model_connection,
+            providers::documents::document_capabilities,
+            providers::documents::probe_document_model,
             // default permission rules (~/.echo-agent/config.toml [permission])
             harness::permission_config::permission_list,
             harness::permission_config::permission_save,

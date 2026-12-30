@@ -42,6 +42,8 @@ import { atTokenAtCursor, hasRelativeWorkspaceMention, replaceAtToken } from "@/
 import { InputAddMenu } from "./InputAddMenu";
 import { ComposerCapabilityNavigation } from "@/lib/capability-navigation";
 import { AttachmentList } from "./AttachmentList";
+import { DocumentReadingMode } from "./DocumentReadingMode";
+import { planReading } from "../../scripts/vendor/echo-document-core/plan";
 import { ExpandedDraftEditor } from "./ExpandedDraftEditor";
 import { ComposerSkillEditor, skillReferences, type ComposerSkillEditorHandle } from "./ComposerSkillEditor";
 import type { AutomationMode } from "@/lib/automation-client";
@@ -60,6 +62,9 @@ import {
   saveAttachmentBlob,
   skillsList,
   type AttachmentFileStat,
+  documentCapabilities,
+  type DocumentCapabilities,
+  type AssistantDocumentReading,
 } from "@/lib/agent-client";
 import {
   extractFilesFromClipboard,
@@ -247,7 +252,7 @@ export function Composer({
   filePathsNotice?: string;
   mentionMembers?: { id: string; name: string; role?: string }[];
   onMentionMember?: (memberId: string) => void;
-  onSend: (text: string, attachments?: string[]) => boolean | void | Promise<boolean | void>;
+  onSend: (text: string, attachments?: string[], documentReading?: AssistantDocumentReading) => boolean | void | Promise<boolean | void>;
   onCancel: () => boolean | void | Promise<boolean | void>;
   /** Exact local pause/stop commands are handled without sending them to AI. */
   onControl?: (
@@ -406,6 +411,30 @@ export function Composer({
   const stopPendingRef = useRef<number | null>(null);
   const [attachments, setAttachments] = useState<string[]>([]);
   const [expandedDraft, setExpandedDraft] = useState<{ scope?: string; selection: [number, number] } | null>(null);
+  const documentKey = assistantChat && modelId && attachments.length
+    && attachments.every(path => /\.(pptx|docx|xlsx|csv|txt|md|pdf)$/i.test(path))
+    && !/^\s*\/|交办|派发|新建任务|继续任务|创建任务|修改文件|编辑文件/.test(text)
+    ? JSON.stringify([draftKey, modelId, attachments]) : "";
+  const [documentScope, setDocumentScope] = useState<{ key: string; caps?: DocumentCapabilities; error?: string }>();
+  const [readingMode, setReadingMode] = useState<AssistantDocumentReading["mode"]>("auto");
+  const [documentRetry, setDocumentRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setDocumentScope(undefined);
+    setReadingMode("auto");
+    if (documentKey && modelId) void documentCapabilities(modelId).then(caps => {
+      if (active) setDocumentScope({ key: documentKey, caps });
+    }).catch(() => {
+      if (active) setDocumentScope({ key: documentKey, error: "无法确认文档接收方，请重新核对。" });
+    });
+    return () => { active = false; };
+  }, [documentKey, modelId, documentRetry]);
+  const scope = documentScope?.key === documentKey ? documentScope : undefined;
+  const reading = scope?.caps?.planner && modelId
+    ? { modelId, revision: scope.caps.revision, mode: readingMode } : undefined;
+  const readingPlan = reading ? planReading({ question: text, mode: reading.mode, full: false, multiFile: attachments.length > 1 }) : undefined;
+  const documentBlock = documentKey && (!scope ? "正在核对文档接收方" : scope.error || readingPlan?.blocked
+    || (reading && attachments.length > 10 ? "一次最多选择 10 份文档。" : undefined));
   const attachmentsRef = useRef<string[]>([]);
   const attachmentSizesRef = useRef(new Map<string, number>());
   // Only clipboard blobs created by this Composer are disposable. Picker,
@@ -1285,6 +1314,7 @@ export function Composer({
       return;
     }
     if (streaming || !apiReady) return;
+    if (documentBlock) { onToast?.(documentBlock); return; }
 
     // Desktop-owned slash commands never enter the model transcript. The
     // Runtime receives the canonical Skill command through onSend/ACP.
@@ -1328,7 +1358,8 @@ export function Composer({
     const submission = captureSubmission();
     const pendingOwnedAttachments = beginAttachmentSubmission(submittedAttachments);
     try {
-      const result = onSend(body || (submittedAttachments.length ? "请分析附件。" : ""), submittedAttachments);
+      const message = body || (submittedAttachments.length ? "请分析附件。" : "");
+      const result = reading ? onSend(message, submittedAttachments, reading) : onSend(message, submittedAttachments);
       const accepted = result && typeof (result as PromiseLike<boolean | void>).then === "function"
         ? await result
         : result;
@@ -1349,6 +1380,7 @@ export function Composer({
 
   /** Preserve the draft until durable queue admission succeeds. */
   const enqueue = async () => {
+    if (reading || documentBlock) { onToast?.("请等当前回复结束再核对文档接收方并发送"); return; }
     const t = textRef.current.trim();
     if ((!t && attachmentsRef.current.length === 0 && !allowContextOnly) || sending || disabled || sendDisabled || cancelling || stopPendingRef.current !== null || workspacePickingRef.current || awaitingQuestion || submissionLock.current === scopeEpochRef.current) return;
     if (t && attachmentsRef.current.length === 0 && onControl && parseSessionControlCommand(t)) {
@@ -1726,6 +1758,13 @@ export function Composer({
             updateAttachments(prev => prev.filter(item => item !== path));
             if (attachments.length === 1) inputElement()?.focus({ preventScroll: true });
           }} />
+        {documentKey && (documentBlock || reading) && <div className="composer-blocks project-chat-echo">
+          {reading && <DocumentReadingMode mode={reading.mode} disabled={disabled || sending} onChange={setReadingMode} />}
+          <small className="project-document-recipient">{documentBlock || (!readingPlan?.allowTransfer
+            ? "仅在本机提取，不发给模型"
+            : `本机解析 · ${scope?.caps?.recipient} 可接收${readingPlan.visual === "none" || !scope?.caps?.maxImages ? "文字" : "文字和所选范围图像"} · 不发原件，发送后无法收回`)}</small>
+          {scope?.error && <Button type="button" size="compact" onClick={() => setDocumentRetry(n => n + 1)}>重新核对</Button>}
+        </div>}
         {slashCommandsEnabled && canReadAllAttachments(attachments) && (!text.trimStart().startsWith("/") ||
           parseSlashInvocation(text)?.name === "read-all") && <div className="composer-blocks composer-blocks--read-all">
           <Button type="button" size="compact" variant="secondary" disabled={disabled || sending}

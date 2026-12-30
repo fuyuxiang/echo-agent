@@ -2595,6 +2595,7 @@ async fn dispatch(
                 None,
                 None,
                 None,
+                None,
             )
             .await;
             if let Err(error) = result {
@@ -3843,7 +3844,7 @@ pub(crate) fn permits_requested_creation(app: &AppHandle, session_id: &str, form
     })
 }
 
-fn live_prompt(session_id: &str) -> Option<String> {
+pub(crate) fn live_prompt(session_id: &str) -> Option<String> {
     RUNNING
         .get_or_init(Default::default)
         .lock()

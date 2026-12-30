@@ -97,10 +97,12 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
    if(args.action==="list")return structuredClone([...(created?[shared]:[]),remote].filter(project=>!deletedProjects.has(project.id)));
    if(args.action==="capabilities")return {version:6,projectChatFiles:params.has("chatFiles"),
     ...(params.has("echoAnalysis") && {projectEchoAnalysis:true, projectEchoVision:"vision", projectEchoRevision:1, projectEchoOcrFallback:"ocr.example"}),
+    ...(params.has("documentPlan") && {documentPlanVersion:1,projectEchoDocuments:true}),
     projectConversationSettings:params.has("groupSettings"),assignmentBatches:!!assignment,taskDependencies:!!assignment,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
    if(args.action==="conversationSettings" && params.has("groupSettings"))return {
     revision:1, canManage:(args.projectId===remote.id?remote:shared).role==="admin", modelId:null, activeModelId:"organization/model",
-    ...(params.has("echoAnalysis") && {inputServices:{analysis:true,documents:false,chat:"chat.example",vision:"image.example",ocr:"ocr.example"}}),
+    ...(params.has("echoAnalysis") && {inputServices:{analysis:true,documents:params.has("documentPlan"),chat:"chat.example",vision:"image.example",ocr:"ocr.example"}}),
+    ...(params.has("documentPlan") && {documentCapabilities:{revision:"a".repeat(64),model:"organization/model",host:"chat.example",status:"verified",mainImages:2,scopedPdf:false}}),
     modelOptions:[{id:"organization/model",label:"组织推理模型"}],scopeOptions:[{id:"design", name:"团队设计规范"}],scopeIds:["design"],
    };
    if (assignment && args.projectId === shared.id) {

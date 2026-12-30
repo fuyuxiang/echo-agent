@@ -20,7 +20,7 @@ import { getInlineMessageDraft, getOpenSideChatThread, saveInlineMessageDraft, u
 import { useContinuationStore } from "@/stores/continuation-store";
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { createMarkdownHostConfig } from "@/lib/markdown-host";
-import { rewindExecute, rewindPoints, rewindUndoPreview, sessionContinue, type ContinuationRequest } from "@/lib/agent-client";
+import { rewindExecute, rewindPoints, rewindUndoPreview, sessionContinue, type AssistantDocumentReading, type ContinuationRequest } from "@/lib/agent-client";
 import { continuationTargets, inheritedMessageIds, continuationAnchor, latestContinuationTarget } from "@/lib/session-continuation";
 import { ConversationOrigin, ContinuationLinks } from "./ConversationContinuation";
 import {
@@ -202,6 +202,7 @@ export function ChatView({
     continuationOf?: string,
     expectedGoalId?: string,
     replyQuotes?: ReplyQuote[],
+    documentReading?: AssistantDocumentReading,
   ) => boolean | void | Promise<boolean | void>;
   /** Atomically replace the active turn with this user message. */
   onSendNow?: (
@@ -1014,7 +1015,14 @@ export function ChatView({
       setRewritingDocument(false);
     }
   };
-  const sendComposerMessage = async (text: string, attachments: string[] = [], replyQuotes?: ReplyQuote[]) => {
+  const sendComposerMessage = async (text: string, attachments: string[] = [], replyQuotes?: ReplyQuote[], documentReading?: AssistantDocumentReading) => {
+    if (documentReading && !activeDocumentEdit) {
+      if (replyQuotes?.length) {
+        onToast?.("阅读附件时请先移除其他会话引用，或将问题分开发送");
+        return false;
+      }
+      return sendAndFollow(onSend, text, attachments, undefined, undefined, undefined, undefined, undefined, documentReading);
+    }
     let promptText: string | undefined;
     if (activeDocumentEdit) {
       let context = activeDocumentEdit;
@@ -2033,7 +2041,7 @@ export function ChatView({
             setupHint={setupHint}
             allowDraftModelSetup={setupRequiresSettings}
             onOpenSettings={setupRequiresSettings ? onOpenSettings : undefined}
-            onSend={(text, attachments) => submitWithReplyQuotes(quotes => sendComposerMessage(text, attachments, quotes))}
+            onSend={(text, attachments, reading) => submitWithReplyQuotes(quotes => sendComposerMessage(text, attachments, quotes, reading))}
             sendNowPending={sendNowPending}
             goalActive={goal?.status === "active"}
             awaitingQuestion={awaitingQuestion || awaitingDecision || awaitingPlan}

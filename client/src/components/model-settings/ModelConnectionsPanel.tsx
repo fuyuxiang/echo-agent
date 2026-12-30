@@ -9,6 +9,9 @@ import {
   agentsDefaultsGet,
   agentsDefaultsSave,
   internalReload,
+  documentCapabilities,
+  probeDocumentModel,
+  type DocumentCapabilities,
   providersDeleteModel,
   providersDeleteProvider,
   providersList,
@@ -325,10 +328,43 @@ export function ModelConnectionsPanel({ onModelsChanged, initialModelId, onOpenO
 
   const defaultProvider = savedDefault && catalog.providers.find(provider => provider.id === savedDefault.providerId);
   const highlightAdded = message?.kind === "ok" && message.text === ADDED_MESSAGE;
+  const testDocuments = async (model: ModelEntry) => {
+    const boundary = currentOrganizationBoundary.current;
+    const report = (caps: DocumentCapabilities) => {
+      if (boundary !== currentOrganizationBoundary.current) return;
+      if (!caps.planner) return "尚未启用文档阅读";
+      const status = !caps.directVision ? "文档识图已关闭"
+        : caps.maxImages ? `已验证，单次最多 ${caps.maxImages} 张图`
+        : caps.status === "unsupported" ? "未通过图文验证" : caps.status === "temporary" ? "暂时无法验证" : "尚未验证";
+      const time = caps.checkedAt && caps.status !== "unknown" ? ` · ${new Date(caps.checkedAt).toLocaleString("zh-CN")}` : "";
+      return `${caps.recipient} · ${caps.source === "gateway" ? "组织网关" : "本机验证"} · ${status}${time}`;
+    };
+    try {
+      const caps = await documentCapabilities(model.modelId);
+      const location = report(caps);
+      if (!location) return;
+      if (!caps.planner || !caps.directVision || caps.source === "gateway") {
+        setMessage({ kind: "ok", text: location });
+        return;
+      }
+      requestConfirmation({
+        title: "验证文档识图",
+        description: `${location}。仅发送内置样本，单图和双图验证最多调用两次，可能产生费用。`,
+        confirmLabel: "开始验证",
+        action: () => runMutation(async () => {
+          const result = report(await probeDocumentModel(model.modelId, caps.revision));
+          if (result) setMessage({ kind: "ok", text: result });
+        }),
+        onError: error => setMessage({ kind: "err", text: String(error) }),
+      });
+    } catch (error) {
+      if (boundary === currentOrganizationBoundary.current) setMessage({ kind: "err", text: String(error) });
+    }
+  };
   const renderProvider = ({ provider, models }: typeof visibleGroups[number]) => <ProviderCard key={provider.id} provider={provider}
     defaultId={defaultUnavailable ? undefined : savedDefault?.modelId} addedIds={highlightAdded ? addedIds : []}
     models={models} tests={modelTests} busy={busy} organizationExpired={organizationExpired} registerRow={registerRow}
-    onTest={model => void testModel(model)} onEditModel={model => setModelEditor({ provider, model })}
+    onDocumentTest={model => void testDocuments(model)} onTest={model => void testModel(model)} onEditModel={model => setModelEditor({ provider, model })}
     onDeleteModel={handleDeleteModel} />;
   const countModels = (groups: typeof visibleGroups) => groups.reduce((count, group) => count + group.models.length, 0);
   const hasPersonalModels = personalProviders.some(provider => modelsByService.has(provider.id));

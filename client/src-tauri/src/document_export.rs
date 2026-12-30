@@ -82,7 +82,7 @@ pub struct DocumentExportReceipt {
 
 pub(crate) use echo_agent_tools::desktop_office::{is_text_export_format, safe_file_title};
 
-fn office_resource(app: &AppHandle, relative: &str) -> Result<PathBuf, String> {
+pub(crate) fn office_resource(app: &AppHandle, relative: &str) -> Result<PathBuf, String> {
     #[cfg(debug_assertions)]
     {
         let staged = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
