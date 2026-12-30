@@ -8,7 +8,51 @@
   backdrop-filter: none;
 }
 
+/* Match the neutral controls used by the expert, skill and connector directories. */
+.settings-modal,
+.work-backup,
+.model-connections,
+.model-connection-editor {
+  --echo-surface-content: var(--echo-search-surface);
+  --echo-surface-sidebar: var(--echo-search-subtle);
+  --echo-text-strong: var(--echo-search-text);
+  --echo-text-medium: var(--echo-search-secondary);
+  --echo-text-weak: var(--echo-search-muted);
+  --echo-button-primary-bg: var(--echo-button-management-bg);
+  --echo-button-primary-bg-hover: var(--echo-button-management-bg-hover);
+  --echo-button-primary-bg-active: var(--echo-button-management-bg-active);
+  --echo-button-primary-fg: var(--echo-button-management-fg);
+  --echo-button-secondary-border: var(--echo-search-border);
+  --echo-button-secondary-fg: var(--echo-text-strong);
+  --echo-button-ghost-fg: var(--echo-text-medium);
+  --echo-border-control: color-mix(in srgb, var(--echo-search-text) 52%, var(--echo-search-surface));
+  --echo-control-selected-bg: var(--echo-search-selected);
+  --echo-control-selected-bg-hover: color-mix(in srgb, var(--echo-search-selected) 95%, var(--echo-search-text));
+  --echo-control-selected-fg: var(--echo-text-strong);
+  --echo-control-accent: var(--echo-text-strong);
+  --echo-focus-ring: var(--echo-text-strong);
+  --echo-border-focus: var(--echo-text-strong);
+  --ui-line: var(--echo-search-border);
+}
+
 .settings-modal {
+  --echo-surface-raised: var(--echo-search-surface);
+  --echo-bg-primary: var(--echo-search-surface);
+  --echo-bg-secondary: var(--echo-search-subtle);
+  --echo-bg-tertiary: var(--echo-search-hover);
+  --echo-bg-hover: var(--echo-search-hover);
+  --echo-bg-input: var(--echo-search-surface);
+  --echo-border-default: var(--echo-search-border);
+  --echo-text-light: var(--echo-search-secondary);
+  --echo-button-secondary-bg: var(--echo-search-surface);
+  --echo-button-secondary-bg-hover: var(--echo-search-hover);
+  --echo-button-secondary-bg-active: var(--echo-search-selected);
+  --echo-control-disabled-bg: var(--echo-search-hover);
+  --echo-control-disabled-fg: var(--echo-search-muted);
+  --ui-surface: var(--echo-search-surface);
+  --ui-surface-muted: var(--echo-search-subtle);
+  --ui-line-strong: var(--echo-search-border);
+  color: var(--echo-text-strong);
   border-color: var(--ui-line-strong);
   background: var(--ui-surface);
   box-shadow: var(--echo-shadow-modal);
@@ -97,8 +141,8 @@
   margin: 0;
   padding: 0 10px;
   color: var(--echo-text-weak);
-  font-size: var(--echo-caption-compact-size);
-  font-weight: 500;
+  font-size: var(--echo-resource-meta-size);
+  font-weight: 400;
   line-height: 18px;
   letter-spacing: 0;
 }
@@ -118,8 +162,8 @@
   padding: 0 11px;
   gap: 10px;
   border-radius: var(--echo-radius-control);
-  font-size: var(--echo-ui-text-size);
-  font-weight: 500;
+  font-size: var(--echo-resource-title-size);
+  font-weight: 400;
 }
 
 .settings-navigation__item--active {
@@ -132,7 +176,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--echo-ui-text-size);
+  font-size: inherit;
 }
 
 .settings-navigation__badge {
@@ -141,7 +185,7 @@
   margin-left: auto;
   padding: 0 6px;
   border-radius: 10px;
-  background: var(--ui-surface-muted);
+  background: var(--echo-search-hover);
   color: var(--echo-text-medium);
   font-size: var(--echo-caption-compact-size);
   font-weight: 650;
@@ -192,13 +236,6 @@
   height: auto;
   min-height: 0;
   overflow: visible;
-}
-
-.settings-modal__page :is(.settings-section__header, .model-connections__header, .personal-memory__header) > .page-heading,
-.settings-modal__page .models-settings-panel__title {
-  --echo-page-title-size: 1.5rem;
-  --echo-page-title-weight: 650;
-  --echo-page-title-line-height: 1.3;
 }
 
 .settings-section,
@@ -308,7 +345,7 @@
   max-width: 650px;
   margin: 4px 0 0;
   color: var(--echo-text-medium);
-  font-size: var(--echo-caption-size);
+  font-size: var(--echo-resource-description-size);
   line-height: 1.6;
 }
 
@@ -360,8 +397,8 @@
   align-items: center;
   gap: 8px;
   color: var(--echo-text-strong);
-  font-size: var(--echo-body-size);
-  font-weight: 600;
+  font-size: var(--echo-resource-title-size);
+  font-weight: 500;
   line-height: 1.45;
 }
 
@@ -372,7 +409,7 @@
 
 .settings-row__description {
   color: var(--echo-text-medium);
-  font-size: var(--echo-caption-size);
+  font-size: var(--echo-resource-description-size);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -645,9 +682,6 @@
   display: flex;
   flex: 0 0 auto;
   gap: 3px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--ui-surface-muted);
 }
 
 .archived-settings__scope {
@@ -660,17 +694,6 @@
   cursor: pointer;
   font-size: var(--echo-caption-size);
   white-space: nowrap;
-}
-
-.archived-settings__scope:hover {
-  color: var(--echo-text-strong);
-}
-
-.archived-settings__scope--active {
-  background: var(--echo-bg-primary);
-  color: var(--echo-text-strong);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-  font-weight: 600;
 }
 
 .archived-settings__scope:focus-visible,
@@ -723,7 +746,8 @@
   display: flex;
   flex-direction: column;
   margin: 0;
-  padding: 0 16px;
+  padding: 0;
+  overflow: clip;
   border: 1px solid var(--ui-line);
   border-radius: var(--echo-radius-card);
   background: var(--ui-surface);
@@ -735,7 +759,7 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
-  padding: 14px 0;
+  padding: 14px 16px;
 }
 
 .archived-settings__item + .archived-settings__item {
@@ -743,11 +767,11 @@
 }
 
 .archived-settings__item--selected {
-  background: var(--echo-brand-soft);
+  background: var(--echo-control-selected-bg);
 }
 
 .archived-settings__item--selected:hover {
-  background: var(--echo-brand-soft-hover);
+  background: var(--echo-control-selected-bg-hover);
 }
 
 .archived-settings__item-select {
@@ -810,7 +834,7 @@
   white-space: nowrap;
 }
 
-.archived-settings__item-time {
+.archived-settings__item:not(.archived-settings__item--selected) .archived-settings__item-time {
   color: var(--echo-text-weak);
 }
 
@@ -902,12 +926,14 @@
   line-height: 1.6;
 }
 
-.theme-toggle {
+.theme-toggle,
+.settings-modal .quota-panel__period {
+  flex-shrink: 0;
   gap: 4px;
-  padding: 4px;
+  padding: 3px;
   border: 1px solid var(--ui-line);
-  border-radius: 11px;
-  background: var(--ui-surface-muted);
+  border-radius: var(--echo-radius-xl);
+  background: var(--ui-surface);
 }
 
 .theme-toggle__btn {
@@ -916,19 +942,15 @@
   white-space: nowrap;
 }
 
-.theme-toggle__btn:hover {
-  background: var(--echo-bg-hover);
-}
-
-.theme-toggle__btn[aria-pressed="true"] {
-  background: var(--ui-surface);
-  box-shadow: var(--ui-shadow-sm);
-}
-
 .settings-font-control [data-slot="slider"] {
   width: clamp(96px, 12vw, 144px);
   min-width: 0;
-  accent-color: var(--echo-brand);
+  accent-color: var(--echo-control-accent);
+}
+
+.settings-font-control [data-slot="slider-thumb"] {
+  background: var(--echo-search-surface);
+  border: 2px solid var(--echo-search-text);
 }
 
 .settings-font-control__value {
@@ -1077,10 +1099,25 @@ a.help-card:hover {
   cursor: pointer;
 }
 
-.notification-filter:hover { background: var(--echo-bg-hover); }
-.notification-filter.notification-filter--active {
-  background: var(--echo-brand-soft);
-  color: var(--echo-color-text-brand-default);
+.settings-modal :is(.settings-navigation__item, .theme-toggle__btn, .quota-panel__period-btn, .archived-settings__scope, .notification-filter) {
+  border-radius: var(--echo-radius-control);
+  transition: background-color var(--echo-motion-duration-sm), color var(--echo-motion-duration-sm);
+}
+
+.settings-modal :is(.theme-toggle__btn, .quota-panel__period-btn, .archived-settings__scope, .notification-filter):hover {
+  background: var(--echo-bg-hover);
+  color: var(--echo-text-strong);
+}
+
+.settings-modal :is(.theme-toggle__btn, .quota-panel__period-btn, .archived-settings__scope, .notification-filter)[aria-pressed="true"] {
+  background: var(--echo-control-selected-bg);
+  color: var(--echo-control-selected-fg);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-modal { --echo-motion-duration-sm: 0s; }
 }
 
 .notification-list {

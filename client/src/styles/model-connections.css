@@ -1,34 +1,5 @@
 @import "./model-catalog.css";
 
-/* Match the neutral controls used by the expert, skill and connector directories. */
-.settings-modal:has(.model-connections, .data-settings),
-.work-backup,
-.model-connections,
-.model-connection-editor {
-  --echo-surface-content: var(--echo-search-surface);
-  --echo-surface-sidebar: var(--echo-search-subtle);
-  --echo-text-strong: var(--echo-search-text);
-  --echo-text-medium: var(--echo-search-secondary);
-  --echo-text-weak: var(--echo-search-muted);
-  --echo-button-primary-bg: var(--echo-text-strong);
-  --echo-button-primary-bg-hover: color-mix(in srgb, var(--echo-text-strong) 88%, var(--echo-surface-content));
-  --echo-button-primary-bg-active: color-mix(in srgb, var(--echo-text-strong) 78%, var(--echo-surface-content));
-  --echo-button-primary-fg: var(--echo-surface-content);
-  --echo-button-secondary-border: var(--echo-search-border);
-  --echo-button-secondary-fg: var(--echo-text-strong);
-  --echo-button-ghost-fg: var(--echo-text-medium);
-  --echo-border-control: color-mix(in srgb, var(--echo-search-text) 52%, var(--echo-search-surface));
-  --echo-control-selected-bg: var(--echo-search-selected);
-  --echo-control-selected-bg-hover: var(--echo-search-selected);
-  --echo-control-selected-fg: var(--echo-text-strong);
-  --echo-control-accent: var(--echo-text-strong);
-  --echo-focus-ring: var(--echo-text-strong);
-  --echo-border-focus: var(--echo-text-strong);
-  --ui-line: var(--echo-search-border);
-}
-
-.settings-modal:has(.model-connections, .data-settings) .settings-navigation__group-label { color: var(--echo-text-medium); }
-
 .model-settings__hint {
   margin: 0;
   color: var(--echo-text-medium);

@@ -50,6 +50,7 @@ describe("theme token contract", () => {
     it(`${theme}: action, selection and status pairs remain readable on their own surfaces`, () => {
       const color = themeColors(theme);
       expect(color("button-primary-bg")).not.toBe(color("control-selected-bg"));
+      expect(color("switch-on")).toBe("#07C160");
       // Keep the retained line diff's text, line numbers and +/- marks readable.
       for (const [kind, background, prefix] of [
         ["add", "code-addition-bg", "status-success"],
@@ -131,10 +132,10 @@ describe("theme token contract", () => {
     expect([...references].filter((token) => !definitions.has(token)).sort()).toEqual([]);
   });
 
-  it("通知筛选的激活态在浅色背景上保持可见", () => {
+  it("通知筛选使用设置页统一的选中颜色和字重", () => {
     const baseRule = visualPolishCss.indexOf(".notification-filter {");
     const activeRule = visualPolishCss.indexOf(
-      ".notification-filter.notification-filter--active {",
+      '.notification-filter)[aria-pressed="true"] {',
     );
     const activeBlock = visualPolishCss.slice(
       activeRule,
@@ -143,8 +144,9 @@ describe("theme token contract", () => {
 
     expect(baseRule).toBeGreaterThanOrEqual(0);
     expect(activeRule).toBeGreaterThan(baseRule);
-    expect(activeBlock).toContain("background: var(--echo-brand-soft);");
-    expect(activeBlock).toContain("color: var(--echo-color-text-brand-default);");
+    expect(activeBlock).toContain("background: var(--echo-control-selected-bg);");
+    expect(activeBlock).toContain("color: var(--echo-control-selected-fg);");
+    expect(activeBlock).toContain("font-weight: 600;");
   });
 
 });

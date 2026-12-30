@@ -1,5 +1,6 @@
 .help-settings {
-  width: min(100%, 840px);
+  --settings-page-width: 840px;
+  width: min(100%, var(--settings-page-width));
   min-width: 0;
   color: var(--echo-text-strong);
 }

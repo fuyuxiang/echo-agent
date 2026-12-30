@@ -13,12 +13,12 @@ const pages = [
   ["organization-shell", { orgState: "many" }, [[".management-toolbar__title", 18], [".org-memory__nav button", 14]]],
   ["capabilities", { label: "技能" }, [[".resource-row__title", 14], [".resource-row__description", 13], [".resource-row__meta", 12]]],
   ["capabilities", { label: "插件" }, [[".resource-row__title", 14], [".resource-row__description", 13], [".resource-row__meta", 12]]],
-  ["assistant", {}, [[".settings-section__title", 24], [".settings-section__desc", 14], [".settings-group__title", 16]]],
-  ["help", {}, [[".settings-section__title", 24], [".help-settings__product h3", 16], [".help-settings__product > span", 12]]],
+  ["shortcuts", {}, [[".settings-section__title", 18], [".settings-section__desc", 14], [".settings-group__title", 16]]],
+  ["help", {}, [[".settings-section__title", 18], [".help-settings__product h3", 16], [".help-settings__product > span", 12]]],
 ];
 
-const settingsText = [[".settings-section__title", 24], [".settings-section__desc", 14],
-  [".settings-group__title", 16], ['[data-setting-id="font-size"] .settings-row__description', 12]];
+const settingsText = [[".settings-section__title", 18], [".settings-section__desc", 14],
+  [".settings-group__title", 16], ['[data-setting-id="font-size"] .settings-row__description', 13]];
 const server = await createUiReviewServer(0);
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 

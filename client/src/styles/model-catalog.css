@@ -18,14 +18,6 @@
   font-size: var(--echo-ui-text-size);
   font-weight: 500;
 }
-.settings-modal__page .model-connections .model-connections__header > .page-heading {
-  --echo-page-title-size: inherit;
-}
-.model-connections .model-connections__header .page-heading__title {
-  color: var(--echo-search-text);
-  font-size: var(--echo-page-title-size);
-  font-weight: 700;
-}
 
 .model-catalog,
 .model-catalog__default {

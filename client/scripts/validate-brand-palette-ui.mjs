@@ -28,6 +28,8 @@ async function inspectPalette(page) {
       probe.style.backgroundColor = `var(${name})`;
       return rgba(getComputedStyle(probe).backgroundColor);
     };
+    const switchTrack = token("--echo-switch-on");
+    const switchThumb = token("--echo-palette-white-100");
     const selected = token("--echo-control-selected-bg");
     const selectedFg = token("--echo-control-selected-fg");
     const primary = token("--echo-button-primary-bg");
@@ -73,8 +75,12 @@ async function inspectPalette(page) {
       .filter(el => el.checkVisibility()).map(el => {
         const thumb = el.querySelector("[data-slot=switch-thumb]");
         const trackColor = rgba(getComputedStyle(el).backgroundColor);
-        const thumbColor = rgba(getComputedStyle(thumb).backgroundColor);
-        return { className: el.className, trackColor, thumbColor, unified: close(trackColor, selected), contrast: contrast(trackColor, thumbColor) };
+        const thumbStyle = getComputedStyle(thumb);
+        const thumbColor = rgba(thumbStyle.backgroundColor);
+        const edge = thumbStyle.outlineStyle === "solid" && parseFloat(thumbStyle.outlineWidth) >= 1
+          ? rgba(thumbStyle.outlineColor) : trackColor;
+        const unified = close(trackColor, switchTrack) && close(thumbColor, switchThumb);
+        return { className: el.className, trackColor, thumbColor, unified, contrast: contrast(edge, thumbColor) };
       });
     return { selected, selectedFg, primary, primaryFg, distinct: !close(primary, selected), branded: branded.length, selectedCounts, drift, unreadable, switches };
   }, selectedProjectFilter);
@@ -144,8 +150,7 @@ try {
       writeFileSync(join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
       await page.screenshot({ path: join(output, `${surface}-${theme}.png`) });
     }
-    // Real switch interactions retain their state and share the selected
-    // schedule filter palette when the text size is enlarged.
+    // The schedule switch and selected filter have independent palettes.
     await page.goto(`${routes}/scheduled-tasks-review?theme=${theme}`, { waitUntil: "networkidle" });
     const toggle = page.getByRole("switch", { name: "启用定时任务「每日 AI 新闻简报」", exact: true });
     await toggle.waitFor();
@@ -155,7 +160,7 @@ try {
     await toggle.click();
     await page.waitForFunction(before => document.querySelector('[aria-label="启用定时任务「每日 AI 新闻简报」"]')?.getAttribute("aria-checked") === before, checked);
     const identical = await page.evaluate(() => getComputedStyle(document.querySelector('.atm-task-filter[aria-pressed="true"]')).backgroundColor === getComputedStyle(document.querySelector(".echo-switch[data-checked]")).backgroundColor);
-    assert(identical, "task filter and enabled switch must share exactly the same fill");
+    assert(!identical, "the selected task filter must stay distinct from the enabled switch");
     await checkSelectedStates(page, "schedule", '.atm-task-filter[aria-pressed="true"]', 1, theme);
     await page.evaluate(() => { document.documentElement.style.fontSize = `${16*18/13}px`; });
     await page.screenshot({ path: join(output, `schedules-large-text-${theme}.png`) });

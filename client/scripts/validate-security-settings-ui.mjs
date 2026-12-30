@@ -11,7 +11,13 @@ const layouts=[];let browser;
 const original=[{action:'deny',tool:'bash',pattern:'rm *'},{action:'ask',tool:'legacy-tool',pattern:'existing:*'}];
 async function capture(page,name){
   for(const selector of ['.settings-modal__panel','.security-settings']) assert.equal(await page.locator(selector).evaluate(el=>el.scrollWidth>el.clientWidth+1),false,`${name}: ${selector} overflow`);
-  const clipped=await page.locator('.security-settings button:visible').evaluateAll(elements=>elements.filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.textContent));
+  const clipped=await page.locator('.security-settings button:visible').evaluateAll(elements=>elements.filter(el=>{
+    // The switch extends its hit target beyond its track with a pseudo-element.
+    const thumb=el.querySelector('[data-slot="switch-thumb"]');
+    if(!thumb)return el.scrollWidth>el.clientWidth+1;
+    const track=el.getBoundingClientRect(), knob=thumb.getBoundingClientRect();
+    return knob.left<track.left || knob.right>track.right || knob.top<track.top || knob.bottom>track.bottom;
+  }).map(el=>el.getAttribute('aria-label')||el.textContent));
   assert.deepEqual(clipped,[],`${name}: clipped action`);
   await page.screenshot({path:join(output,name+'.png')});layouts.push(name);
 }
@@ -55,23 +61,23 @@ try{
   const page=await browser.newPage({viewport:{width:1280,height:850}});page.setDefaultTimeout(60000);page.setDefaultNavigationTimeout(120000);
   await page.goto(base+'&securityState=switch-off',{waitUntil:'domcontentloaded'});
   const control=page.getByRole('switch',{name:'允许电脑和浏览器操作'});
-  const readyControl=page.locator('input[aria-labelledby="automation-control-label"]:not(:disabled)');
+  const readyControl=page.locator('[role="switch"][aria-labelledby="automation-control-label"]:enabled');
   await readyControl.waitFor({state:'attached'});
   assert.equal(await control.isChecked(),false);
   assert.equal(await page.getByText('已停用',{exact:true}).count(),2);
   await capture(page,'operations-off');
   await control.press('Space');
-  await page.waitForFunction(()=>document.querySelector('input[aria-labelledby="automation-control-label"]:not(:disabled)')?.checked===true);
+  await readyControl.and(page.locator('[aria-checked="true"]')).waitFor();
   await capture(page,'operations-on');
   await control.press('Space');
-  await page.waitForFunction(()=>document.querySelector('input[aria-labelledby="automation-control-label"]:not(:disabled)')?.checked===false);
+  await readyControl.and(page.locator('[aria-checked="false"]')).waitFor();
   assert.deepEqual(await page.evaluate(()=>window.securitySettingsReviewCalls.operationChanges),[true,false]);
   assert.equal(await page.evaluate(()=>window.securitySettingsReviewCalls.requests),0);
   await page.setViewportSize({width:390,height:844});
   await page.goto(base+'&securityState=pause-unconfirmed',{waitUntil:'domcontentloaded'});
   await readyControl.waitFor({state:'attached'});
   await control.press('Space');
-  await page.waitForFunction(()=>document.querySelector('input[aria-labelledby="automation-control-label"]:not(:disabled)')?.checked===false);
+  await readyControl.and(page.locator('[aria-checked="false"]')).waitFor();
   await page.getByRole('list',{name:'暂停结果待核对的任务'}).getByText('模型暂停未确认').waitFor();
   await capture(page,'pause-unconfirmed');
   await page.setViewportSize({width:1280,height:850});

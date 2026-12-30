@@ -1,6 +1,4 @@
-.settings-modal__page .data-settings .settings-section__header > .page-heading { --echo-page-title-size: inherit; }
 .data-settings .settings-section__body { gap: 36px; }
-.data-settings .settings-group__title { font-size: .9375rem; }
 .data-settings .data-settings__migration > .settings-group__content {
   padding: 20px;
   border: none;

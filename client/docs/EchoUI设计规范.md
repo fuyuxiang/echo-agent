@@ -45,6 +45,8 @@
 | 分类、版本等辅助信息 | `--echo-search-muted` | `#737373` | `#969696` |
 | 悬停背景 | `--echo-search-hover` | `#F2F2F2` | `#303030` |
 | 筛选选中背景 | `--echo-search-selected` | `#E8E8E8` | `#303030` |
+| 滑块开关开启时的轨道 | `--echo-switch-on` | `#07C160` | `#07C160` |
+| 滑块开关开启时的滑块 | `--echo-palette-white-100` | `#FFFFFF` | `#FFFFFF` |
 | 细分割线 | `--echo-search-border` | `#E7E7E7` | `#393939` |
 
 ## 4. 文字层级
@@ -65,6 +67,7 @@
 
 - **卡片**默认与页面背景融合。悬停时用约 150ms 的背景色变化提示可点击范围，保持位置和尺寸稳定。键盘聚焦时显示清晰轮廓。
 - **按钮**优先突出一个主要动作，如「创建专家」「添加技能」「保存」。次要操作使用细描边或透明背景。仅图标按钮需提供可读名称和悬停提示。
+- **滑块开关**在桌面端各页面保持一致。开启时用微信亮绿轨道，白色滑块靠右。关闭时用灰色轨道，滑块靠左。保留键盘焦点和禁用态，确保仅凭滑块位置也能判断开关状态。页签、筛选和文字按钮沿用各自的选中样式。
 - **点击范围**条目主体打开详情，右侧按钮独立执行动作。点击安装、开关或更多菜单时，避免同时打开详情。
 - **弹窗**顶部放标题、必要的身份信息和关闭按钮。中间按任务分组，长内容在主体内滚动。底部右侧放取消和主操作，删除、解绑等高影响操作与主操作分开。用柔和阴影区分弹窗和底层页面。
 - **反馈**加载时说明正在做什么，搜索无结果时提供「清空搜索」，加载失败时提供「重试」。尽量保留用户已输入的内容和原有浏览位置。
@@ -75,6 +78,7 @@
 | --- | --- |
 | 导航、搜索与主要动作 | [CapabilitySection](../src/components/CapabilitySection.tsx)、[PageToolbar](../src/components/PageToolbar.tsx)、[CapabilityPage](../src/components/experts-panel/shared/CapabilityPage.tsx) |
 | 领域筛选 | [CatalogNavigation](../src/components/experts-panel/shared/CatalogNavigation.tsx) |
+| 滑块开关 | [Switch](../src/components/ui/switch.tsx) 和[共享开关样式](../src/styles/maia.css)，各页面直接复用，避免单独覆盖开启色 |
 | 卡片、列表、更多菜单 | [ResourceList](../src/components/ResourceList.tsx)、[通用列表样式](../src/styles/resource-collections.css)、[连接器布局](../src/styles/connectors.css) |
 | 按钮与弹窗 | [Button](../src/components/Button.tsx)、[专家详情](../src/components/AssistantsPanel.tsx)、[技能详情](../src/components/experts-panel/skills/SkillDetailsDialog.tsx) |
 

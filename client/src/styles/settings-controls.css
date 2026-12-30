@@ -1,18 +1,19 @@
-/* Settings use the same semantic action palette as the project workspace.
- * Features own layout; shared controls own button and field appearance. */
+/* Settings share the directory palette defined in settings-center.css. */
 .settings-modal {
   --echo-button-danger-border: var(--echo-button-secondary-border);
 }
 
 .settings-modal__content { background: var(--ui-surface); }
 .settings-preference-state { color: var(--echo-text-medium); font-size: var(--echo-caption-size); font-weight: 550; line-height: 1.5; }
-.settings-navigation-feedback { flex: none; margin: 0; padding: 10px 20px; color: var(--echo-text-strong); background: var(--echo-brand-soft); font-size: var(--echo-ui-text-size); }
+.settings-navigation-feedback { flex: none; margin: 0; padding: 10px 20px; color: var(--echo-text-strong); background: var(--echo-control-selected-bg); font-size: var(--echo-ui-text-size); }
 .settings-search { position: relative; display: flex; align-items: center; flex: 0 1 240px; min-width: 100px; color: var(--echo-text-medium); }
 .settings-search > svg { position: absolute; left: 10px; pointer-events: none; }
 .settings-search > input.form-control { width: 100%; min-width: 0; min-height: 2.25rem; padding-left: 34px; font-size: var(--echo-ui-text-size); }
 .settings-search__results { position: absolute; top: calc(100% + 8px); right: 0; z-index: 4; width: min(420px, calc(100vw - 64px)); max-height: min(380px, 55vh); overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--ui-line); border-radius: var(--echo-radius-dialog); background: var(--echo-surface-raised); box-shadow: var(--echo-shadow-popover); }
 .settings-search__results > button { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--echo-text-strong); text-align: left; font: inherit; font-size: var(--echo-ui-text-size); cursor: pointer; }
-.settings-search__results > button[aria-selected="true"], .settings-search__results > button:hover { background: var(--echo-bg-hover); }
+.settings-search__results > button:hover { background: var(--echo-bg-hover); }
+.settings-search__results > button[aria-selected="true"] { background: var(--echo-control-selected-bg); font-weight: 600; }
+.settings-search__results > button[aria-selected="true"] small { font-weight: 400; }
 .settings-search__results > button:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); outline-offset: -2px; }
 .settings-search__results small { flex-shrink: 0; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
 .settings-search__results > p { margin: 0; padding: 14px; color: var(--echo-text-medium); font-size: var(--echo-ui-text-size); line-height: 1.6; }
@@ -37,13 +38,26 @@
   background-color: var(--echo-bg-secondary);
   color: var(--echo-text-weak);
 }
-.settings-modal :is(input[type="checkbox"], input[type="radio"]) {
+.settings-modal :is(input[type="checkbox"], input[type="radio"], input[type="range"]) {
   accent-color: var(--echo-control-accent);
 }
-.settings-modal input[type="range"] { accent-color: var(--echo-brand); }
+.settings-modal [data-slot="switch"][data-unchecked] [data-slot="switch-thumb"] { background-color: var(--echo-search-surface); }
+.settings-modal .shortcut-editor__binding kbd { color: var(--echo-text-medium); }
+.settings-modal :is(.settings-btn, .echo-button)[aria-pressed="true"],
 .settings-modal .notify-panel__btn[role="switch"][aria-checked="true"] {
-  --button-bg: var(--echo-brand-soft);
-  --button-fg: var(--echo-color-text-brand-default);
+  --button-bg: var(--echo-control-selected-bg);
+  --button-hover: var(--echo-control-selected-bg-hover);
+  --button-fg: var(--echo-control-selected-fg);
+}
+
+/* Select renders its popup under body, outside the settings dialog. */
+body:has(.settings-modal select.echo-select[aria-expanded="true"]) > .echo-select-menu {
+  --echo-surface-raised: var(--echo-search-surface);
+  --echo-text-strong: var(--echo-search-text);
+  --echo-text-medium: var(--echo-search-secondary);
+  --echo-border-default: var(--echo-search-border);
+  --echo-brand: var(--echo-search-text);
+  --echo-bg-hover: var(--echo-search-hover);
 }
 
 /* Preserve field adornment and editor layout when using the common controls. */

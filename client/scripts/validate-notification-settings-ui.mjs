@@ -32,23 +32,20 @@ try {
       const desktop = page.getByRole("switch", { name: "桌面通知", exact: true });
       // IPC state resolves after the control first mounts. Assert the loaded
       // preference, not the temporary disabled/unchecked loading state.
-      await page.waitForFunction(() => {
-        const input = document.querySelector('input[role="switch"][aria-label="桌面通知"]');
-        return input && !input.disabled;
-      });
+      await page.locator('[role="switch"][aria-label="桌面通知"]:enabled').waitFor();
       assert(await desktop.isChecked());
       assert.equal(await page.getByText("收不到桌面通知？", { exact: true }).count(), 0);
       assert.equal(await page.getByRole("button", { name: "发送测试通知" }).count(), 0);
       assert.equal(await page.getByRole("textbox").count(), 0, "Webhook form should not dominate the initial settings view");
       const privacy = page.getByRole("switch", { name: "在通知中显示任务标题" });
       assert(!await privacy.isChecked());
-      await privacy.locator("..").click();
+      await privacy.click();
       assert(await privacy.isChecked(), "Privacy preference did not save");
       const addChannel = page.getByRole("button", { name: "添加渠道", exact: true });
       assert(await addChannel.isVisible());
       await verifyLayout(page, { width, height, font, theme, view: "preferences" });
       if (width === 1440 && font === 13 && theme === "light") {
-        await privacy.locator("..").click();
+        await privacy.click();
         assert(!await privacy.isChecked());
         await page.screenshot({ path: join(output, "notification-preferences.png") });
       }
@@ -150,7 +147,7 @@ try {
   assert.equal(await page.getByRole("option").count(), 0);
   await search.fill("桌面通知");
   await page.getByRole("option", { name: /^桌面通知/ }).click();
-  await page.waitForFunction(() => document.activeElement?.matches('input[role="switch"][aria-label="桌面通知"]'));
+  await page.waitForFunction(() => document.activeElement?.matches('[role="switch"][aria-label="桌面通知"]'));
 
   await page.goto(`${origin}/__ui-review?surface=shortcuts`, { waitUntil: "networkidle" });
   assert.equal(await page.getByText(/在输入框内使用/).count(), 0);

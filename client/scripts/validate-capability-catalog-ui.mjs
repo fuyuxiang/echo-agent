@@ -127,7 +127,7 @@ async function checkSkillCardInteraction(page, list) {
     return { red, green, blue, alpha, thumbX: thumb.getBoundingClientRect().x - node.getBoundingClientRect().x };
   });
   const on = await readSwitch();
-  assert(on.alpha === 255 && on.green > Math.max(on.red, on.blue), "the enabled track is green");
+  assert.deepEqual([on.red, on.green, on.blue, on.alpha], [7, 193, 96, 255], "skill switches use the shared #07C160 track");
   await card.getByRole("checkbox", { name: "停用本机文档撰写" }).uncheck();
   const unchecked = card.getByRole("checkbox", { name: "启用本机文档撰写" });
   await unchecked.waitFor();
@@ -579,6 +579,15 @@ try {
     await connectorList.getByRole("button", { name: "查看详情 项目文件", exact: true }).click();
     assert.equal(await page.getByRole("checkbox", { name: "停用 MCP 服务 项目文件", exact: true }).getAttribute("title"), "停用本机各任务中的此连接器");
     assert.equal(await page.getByRole("checkbox", { name: "停用工具 读取文件" }).getAttribute("title"), "仅影响当前会话");
+    const switches = connectorList.locator('[data-slot="switch"][data-checked]');
+    assert.equal(await switches.count(), 2);
+    assert(await switches.evaluateAll(nodes => nodes.every(node => {
+      const thumb = node.querySelector('[data-slot="switch-thumb"]');
+      const track = node.getBoundingClientRect(), knob = thumb.getBoundingClientRect();
+      return getComputedStyle(node).backgroundColor === "rgb(7, 193, 96)"
+        && getComputedStyle(thumb).backgroundColor === "rgb(255, 255, 255)"
+        && knob.left >= track.left && knob.right <= track.right && knob.top >= track.top && knob.bottom <= track.bottom;
+    })), "connector switches keep the white thumb inside the green track");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
     assert.deepEqual(errors, []);
     console.log(`Catalog verified at ${width}px in ${theme} mode`);

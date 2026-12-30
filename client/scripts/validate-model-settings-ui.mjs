@@ -102,7 +102,8 @@ try {
     await add.getByRole("button", { name: "自定义接口", exact: true }).click();
     assert.equal(await key.inputValue(), "", "Switching origin clears the previous credential");
     assert.equal(await modelId.inputValue(), "new-model");
-    assert.equal(await add.getByRole("button", { name: "展开模型列表", exact: true }).count(), 0);
+    // Changing providers clears the previous model list in an effect.
+    await add.getByRole("button", { name: "展开模型列表", exact: true }).waitFor({ state: "detached" });
     const protocol = add.locator("#model-api-backend");
     assert.equal(await protocol.inputValue(), "chat_completions");
     const address = add.getByLabel("接口地址", { exact: true });

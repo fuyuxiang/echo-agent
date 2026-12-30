@@ -696,6 +696,7 @@ body {
   --echo-radius-composer: 24px;
   --echo-control-line-height: 1.5;
   --echo-control-gap: 6px;
+  --echo-switch-on: #07C160;
   --echo-page-gutter: 32px;
   --echo-page-width: 1120px;
   --echo-section-gap: 24px;

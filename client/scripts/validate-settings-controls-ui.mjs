@@ -9,7 +9,7 @@ const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-settings-controls-"
 const server = await createUiReviewServer(0);
 const base = `http://127.0.0.1:${server.httpServer.address().port}`;
 const evidence = [];
-const surfaces = ["model", "notify-channels", "agent-mail", "weixin-unconnected", "weixin-connected", "general", "assistant", "personalize", "shortcuts", "memory", "personal-memory", "usage", "data", "archived", "security", "help"];
+const surfaces = ["model", "notify-channels", "agent-mail", "weixin-unconnected", "weixin-connected", "general", "personalize", "shortcuts", "memory", "personal-memory", "usage", "data", "archived", "security", "help"];
 const variants = [[1440,1000,"light",13], [1440,1000,"dark",13], [1024,680,"light",18], [1024,680,"dark",18]];
 let browser;
 function surfaceRoot(surface) {
@@ -30,13 +30,13 @@ async function inspect(page, context) {
       disabledForeground: token("color", "var(--echo-control-disabled-fg)"),
       disabledBorder: token("borderTopColor", "var(--echo-border-default)"),
       primary: token("backgroundColor", "var(--echo-button-primary-bg)"),
-      modelPrimary: token("backgroundColor", "var(--echo-search-text)"),
       secondary: token("backgroundColor", "var(--echo-button-secondary-bg)"),
       border: token("borderTopColor", "var(--echo-button-secondary-border)"),
       fieldBorder: token("borderTopColor", "var(--echo-border-control)"),
       foreground: token("color", "var(--echo-button-secondary-fg)"),
       danger: token("color", "var(--echo-button-danger-fg)"),
-      selected: token("backgroundColor", "var(--echo-brand-soft)"),
+      selectedSurface: token("backgroundColor", "var(--echo-search-selected)"),
+      selectedText: token("color", "var(--echo-search-text)"),
       actionRadius: token("borderTopLeftRadius", "var(--echo-radius-full)"),
       fieldRadius: token("borderTopLeftRadius", "var(--echo-radius-2xl)"),
       fontSize: token("fontSize", "var(--echo-control-font-size)"),
@@ -45,14 +45,17 @@ async function inspect(page, context) {
       fontFamily: getComputedStyle(root).fontFamily,
     };
     probe.remove();
+    const selections = [...root.querySelectorAll('.settings-navigation__item[aria-current],:is(.theme-toggle__btn,.notification-filter,.archived-settings__scope,.quota-panel__period-btn)[aria-pressed="true"]')].map(element => {
+      const css = getComputedStyle(element);
+      return { name: element.textContent.trim(), current: element.hasAttribute("aria-current"), background: css.backgroundColor, color: css.color, weight: Number(css.fontWeight) };
+    });
     const buttons = [...root.querySelectorAll("button:is(.settings-btn,.form-button,.echo-button,.btn)")].filter(visible).map(element => {
       const css = getComputedStyle(element);
       const ghost = /(?:settings-btn|form-button|echo-button|btn)--ghost/.test(element.className);
       const primary = /(?:settings-btn|form-button|echo-button|btn)--primary/.test(element.className);
       const danger = /(?:settings-btn|form-button|echo-button|btn)--danger(?:\s|$)/.test(element.className);
-      const selected = element.matches('.notify-panel__btn[aria-checked="true"]');
-      const primaryColor = element.closest(".model-connections,.model-connection-editor") ? palette.modelPrimary : palette.primary;
-      const expectedBackground = element.disabled ? palette.disabled : ghost ? "rgba(0, 0, 0, 0)" : primary ? primaryColor : selected ? palette.selected : palette.secondary;
+      const selected = element.matches('.notify-panel__btn[aria-checked="true"],[aria-pressed="true"]');
+      const expectedBackground = element.disabled ? palette.disabled : selected ? palette.selectedSurface : ghost ? "rgba(0, 0, 0, 0)" : primary ? palette.primary : palette.secondary;
       const expectedSize = element.matches(".provider-card__row-edit") ? palette.bodySize : element.matches(".provider-card__badge") ? palette.captionSize : palette.fontSize;
       return { name: (element.getAttribute("aria-label") || element.textContent).trim(), classes:element.className,
         background:css.backgroundColor, expectedBackground, border:css.borderTopColor,
@@ -74,12 +77,22 @@ async function inspect(page, context) {
       };
     });
     const overflow = root.scrollWidth > root.clientWidth + 1;
-    return {palette,buttons,fields,unmanaged,overflow};
+    return {palette,buttons,fields,selections,unmanaged,overflow};
   });
   evidence.push({context,...controls});
   writeFileSync(join(output,"controls.json"),JSON.stringify(evidence,null,2));
   assert.deepEqual(controls.unmanaged,[],`Unmanaged action: ${JSON.stringify(context)}`);
   assert(!controls.overflow, `Settings overflow: ${JSON.stringify(context)}`);
+  if (surfaceRoot(context.surface) === ".settings-modal") {
+    assert.equal(controls.selections.filter(item => item.current).length, 1, `Current settings category: ${context.surface}`);
+    assert.equal(controls.palette.primary, controls.palette.selectedText, `Primary settings action: ${context.surface}`);
+    for (const item of controls.selections) {
+      const label = `${context.surface}/${context.theme} ${item.name}`;
+      assert.equal(item.background, controls.palette.selectedSurface, `${label}: selected background`);
+      assert.equal(item.color, controls.palette.selectedText, `${label}: selected text`);
+      assert(item.weight >= 600, `${label}: selection needs a non-color cue`);
+    }
+  }
   for (const button of controls.buttons) {
     const label = `${JSON.stringify(context)} ${button.name}`;
     assert.equal(button.background,button.expectedBackground,`${label}: background`);
@@ -117,11 +130,11 @@ try {
       if (surface === "weixin-connected") await page.getByRole("region", { name: "Echo 欢迎消息" }).getByText("微信已连接", { exact: true }).waitFor();
       assert(Math.abs(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)) - 16*font/13) < .01,`${surface}: requested reading size was reset`);
       await inspect(page,{surface,width,height,theme,font});
-      if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","assistant","personalize","memory","usage","data","security","help","weixin-connected"].includes(surface)) {
+      if(width===1440 && ["model","agent-mail","weixin-unconnected","notify-channels","general","personalize","memory","usage","data","security","help","weixin-connected"].includes(surface)) {
         await page.evaluate(() => document.activeElement?.blur());
         await page.screenshot({path:join(output,`${surface}-${theme}.png`)});
       }
-      if (width === 1024 && ["general", "assistant", "usage", "security"].includes(surface)) await page.screenshot({path:join(output,`${surface}-${theme}-1024.png`)});
+      if (width === 1024 && ["general", "usage", "security"].includes(surface)) await page.screenshot({path:join(output,`${surface}-${theme}-1024.png`)});
       if (surface === "data") {
         await page.locator('[data-setting-id="data-directory"] > summary').click();
         await page.getByRole("button", { name: "打开文件夹", exact: true }).waitFor();
@@ -225,7 +238,7 @@ try {
     assert.equal(await field.evaluate(element=>getComputedStyle(element).outlineStyle),"none",`${theme}: duplicate input outline`);
     await page.close();
   }
-  // Settings and project actions share the same semantic primary pair.
+  // Settings overrides must not change the project palette.
   const page=await browser.newPage({viewport:{width:1440,height:1000}});
   await page.goto(`${base}/__ui-review?surface=projects`,{waitUntil:"networkidle"});
   assertButtonBackgrounds(await inspectButtonBackgrounds(page,"light"),"Project palette after settings changes");
