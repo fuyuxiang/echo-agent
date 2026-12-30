@@ -14,6 +14,7 @@ import { localTaskEvidence } from "@/lib/project-task-evidence";
 import { projectReviewOutputs, projectTaskRows, sameTaskOutput, taskDiscussionSource, taskIsWaiting, type UnifiedTask } from "@/lib/project-tasks";
 import { projectPublicationLinks } from "@/lib/project-sharing";
 import { requestUuid } from "@/lib/project-assignment-actions";
+import { assertTaskChatFiles, confirmTaskChatFiles } from "@/lib/project-task-inputs";
 import { canEditTeamProject, captureTeamProjectOperation, projectCollaborationCapabilities, TEAM_TASK_LABELS, type StartTeamWork, type OpenTeamExecution } from "@/lib/team-project-client";
 import { loadTeamProjectSnapshot, type ProjectWorkspace } from "@/lib/use-project-workspace";
 import { useModalFocus } from "@/lib/use-modal-focus";
@@ -46,7 +47,7 @@ export interface ProjectTasksProps {
   beforeReview?: (row: UnifiedTask, currentOutputs: TaskArtifact[], decision: "accepted" | "returned") => Promise<string[]>;
   project: ProjectMeta; account: string; sharedId?: string; workspace: ProjectWorkspace;
   models: ModelOption[]; defaultModelId?: string; runDisabled?: boolean;
-  executionCwd?: string; onSelectExecutionWorkspace?: () => Promise<void>;
+  executionCwd?: string; teamWorkspaceOverlap?: boolean; onSelectExecutionWorkspace?: () => Promise<void>;
   onRun?: (message: string, modelId: string, row: UnifiedTask) => Promise<string | undefined>;
   onStartTeamWork?: StartTeamWork; onOpenTeamExecution?: OpenTeamExecution;
   onOpenSession?: (sessionId: string) => void; onRenameSession?: (sessionId: string, title: string) => Promise<void>; onArchiveSession?: (sessionId: string, archived: boolean) => Promise<void>;
@@ -59,9 +60,11 @@ export interface ProjectTasksProps {
   onOpenSourceMessage?: (id: string, shared: boolean) => void;
   onPublishOutput?: (output: TaskArtifact, task: UnifiedTask) => void;
   sharedConversationEnabled?: boolean;
+  taskChatFilesEnabled?: boolean;
 }
 type Props = ProjectTasksProps;
 const dispatching = new Set<string>();
+const sharedWorkspaceWarning = "所选目录与其他项目的工作目录重叠，文件可能互相可见。本次将改用独立任务目录。";
 
 export function ProjectTasks(props: Props) {
   const { project, account, sharedId, workspace, models, defaultModelId, onRun, runDisabled, onStartTeamWork, onOpenTeamExecution, onOpenSession, onArchiveSession, onRenameSession } = props;
@@ -158,6 +161,10 @@ export function ProjectTasks(props: Props) {
       throw new Error("项目或编辑权限已变化，请返回原项目重试同步。");
     }
     if (!caps.taskIdentity) throw new Error("组织服务需升级后才能新建协作任务；已有任务和历史记录仍保留");
+    if (local.chatFileInputs?.length && (!caps.projectTaskChatFiles || !caps.executionLeases ||
+      !config.workspace.snapshot.projectTaskChatFiles || !local.assignmentSources)) {
+      throw new Error("组织服务已无法核对任务群附件，请刷新后重试。");
+    }
     const fields = { title: local.title, description: local.description ?? "", acceptance: local.acceptance ?? "" };
     let created: { id: string } | undefined;
     if (local.assignmentSources && !local.assignmentId) {
@@ -172,6 +179,7 @@ export function ProjectTasks(props: Props) {
       const result = await workspace.mutate<{ tasks: { itemId: string; id: string }[] }>("createAssignments", {
         mode: "single", clientRequestId: link.requestId, sources: local.assignmentSources,
         tasks: [{ ...fields, id: "1", dependencyIds, sourceMessageIds: local.sourceMessageIds ?? [],
+          ...(local.chatFileInputs?.length && {chatFileInputs:local.chatFileInputs}),
           inputResources: local.inputResources ?? [], expertIds: local.expertIds ?? [], collaboratorIds: local.collaboratorIds ?? [],
           assigneeId: local.assigneeId ?? "", reviewerId: local.reviewerId ?? "", dueAt: local.dueAt ?? "",
           expectedOutputs: local.expectedOutputs ?? "", executor: local.executor ?? "human" }],
@@ -199,17 +207,36 @@ export function ProjectTasks(props: Props) {
     const members = (workspace.snapshot?.members ?? []).filter(member => member.status === "active" && canEditTeamProject(member.role));
     const people = members.map(member => ({ value: member.userId, label: member.displayName + " · @" + member.username }));
     const structured = !!targetId && workspace.snapshot?.assignmentBatches === true;
+    const chatFiles = execute && structured && props.taskChatFilesEnabled && source?.author.kind === "human" && source.author.id === actor
+      ? source.files ?? [] : [];
+    const selectedFiles = new Set<string>();
     const mentioned = members.filter(member => source?.mentionIds?.includes(member.userId));
     let savedId: string | undefined;
     let savedExecution: string | undefined;
     return requestInput({ title: execute ? "交给 Echo 执行" : source ? "从讨论创建任务" : "新建任务",
     description: <>{targetId ? "新任务对项目成员可见。" : "新任务仅保存在本机。"}
+      {execute && <div className="project-task-context-form">
+        <small>工作目录 · {props.executionCwd || "新建独立任务目录"}</small>
+        {props.teamWorkspaceOverlap && <small>{sharedWorkspaceWarning}</small>}
+        <small>执行报告对项目成员可见。成果须送审，验收后再单独发布。</small>
+        {targetId && <small>团队任务可读取本轮附件并使用工作目录内的办公工具。需要终端、浏览器或外部连接器时，请通过个人助理另行交办。</small>}
+        {!!chatFiles.length && <details className="project-task-choices" open>
+          <summary>群附件 · 仅本次任务使用</summary>
+          <div>{chatFiles.map(file => <label key={file.id}>
+            <input type="checkbox" onChange={event => {
+              if (event.target.checked) selectedFiles.add(file.id);
+              else selectedFiles.delete(file.id);
+            }} />{file.name}
+          </label>)}</div>
+        </details>}
+      </div>}
       {execute ? <details><summary>核对引用资料</summary>{context.element}</details> : context.element}</>,
     fields: execute ? [
       { name: "description", label: "需要 Echo 完成什么？", required: true, multiline: true, maxLength: 12000,
         defaultValue: source?.text.replace(/^@Echo(?:[\s,，:：]+|(?=\p{Script=Han}))/iu, "").trim() },
       { name: "modelId", label: "任务执行模型", required: true,
         defaultValue: defaultModelId ?? models[0]?.id, options: models.map(model => ({ value: model.id, label: model.label || model.id })) },
+      ...(structured ? [{ name: "expectedOutputs", label: "预期成果", maxLength: 2000 }] : []),
     ] : [
       { name: "title", label: "任务名称", required: true, maxLength: 300, defaultValue: source?.text.trim().split("\n")[0].slice(0, 100) },
       { name: "description", label: "任务说明", multiline: true, maxLength: 12000, defaultValue: source?.text },
@@ -226,6 +253,8 @@ export function ProjectTasks(props: Props) {
           targetId && (targetId !== live.current.props.sharedId || useOrgSessionStore.getState().boundaryRevision !== boundary)) {
         throw new Error("项目或身份已变化，请重新打开任务。");
       }
+      if (execute && (live.current.props.teamWorkspaceOverlap !== props.teamWorkspaceOverlap ||
+        live.current.props.executionCwd !== props.executionCwd)) throw new Error("工作目录已变化，请重新打开任务确认。");
       const store = useProjectsStore.getState();
       if (source) {
         if (live.current.props.discussionShared !== undefined && from?.shared !== live.current.props.discussionShared)
@@ -248,8 +277,16 @@ export function ProjectTasks(props: Props) {
       }
       const title = values.title?.trim() || values.description.trim().split("\n")[0].slice(0, 100);
       const assigneeId = execute ? actor : values.assigneeId || undefined;
+      const chatFileInputs = selectedFiles.size && targetId && actor && source
+        ? await confirmTaskChatFiles(targetId, actor, source, new Set(selectedFiles)) : undefined;
+      if (chatFileInputs && (!mounted.current || !live.current.props.taskChatFilesEnabled ||
+        live.current.props.sharedId !== targetId || live.current.props.project.id !== project.id ||
+        boundary !== useOrgSessionStore.getState().boundaryRevision || live.current.props.executionCwd !== props.executionCwd)) {
+        throw new Error("项目、目录或群附件权限已变化，请重新打开任务。");
+      }
       const selectedContext = {
         ...context.read(scope(!!targetId)),
+        ...(chatFileInputs && {chatFileInputs}),
         ...(structured && {
           assignmentSources: source ? [{ id: source.id, revision: source.revision! }] : [],
           expectedOutputs: values.expectedOutputs, executor: execute || values.executor === "echo" ? "echo" as const : "human" as const,
@@ -284,6 +321,7 @@ export function ProjectTasks(props: Props) {
             const snapshot = await loadTeamProjectSnapshot(targetId, identity);
             const remote = snapshot.tasks.find(item => item.id === remoteId);
             if (!remote) throw new Error("任务已创建，暂时无法读取执行所需信息，请在任务详情继续。");
+            assertTaskChatFiles(chatFileInputs, remote.chatFileInputs);
             if (!mounted.current || live.current.props.sharedId !== targetId || live.current.props.project.id !== project.id) return;
             if (!canEditTeamProject(snapshot.role) || !["pending", "blocked"].includes(remote.status)
               || remote.assigneeId !== actor || taskExecutionReserved(snapshot, remote)) {
@@ -525,7 +563,9 @@ export function ProjectTasks(props: Props) {
     && (!current.remote.assignmentId || current.remote.assigneeId === actor || workspace.snapshot?.role === "admin");
   const canReview = current && !activeRun && (!reviewDocuments || legacyReview)
     && (current.private || !!current.remote && workspace.snapshot?.role === "admin");
-  const canLaunch = current && canManage && !archived(current) && (!current.private || !current.sessionId)
+  const taskFiles = current?.remote?.chatFileInputs;
+  const filesDisabled = !!taskFiles?.length && (!workspace.snapshot?.projectTaskChatFiles || !workspace.snapshot.executionLeases);
+  const canLaunch = current && canManage && !filesDisabled && !archived(current) && (!current.private || !current.sessionId)
     && !["review", "completed", "running", "attention"].includes(state(current)) && !activeRun && !assignedToOther;
   const previewId = deliveryPreview?.task === current?.id ? deliveryPreview?.id : undefined;
   const reviewPanel = reviewDocuments && current && <ProjectReviewDocuments
@@ -576,6 +616,14 @@ export function ProjectTasks(props: Props) {
       </div> : current.remote?.executionBusy && <div className="project-task-note">
         执行权已占用，请等待本轮执行结束后再接手或转交任务。
       </div>}
+      {!!taskFiles?.length && <section>
+        <h4>任务群附件 · {taskFiles.length}</h4>
+        {taskFiles.map(file => <InlineButton key={file.fileId} className="project-task-link" type="button"
+          disabled={!props.onOpenSourceMessage} onClick={() => props.onOpenSourceMessage?.(file.messageId, true)}>
+          <FileText size={15} />{file.name}<ArrowUpRight size={14} />
+        </InlineButton>)}
+        <small>{filesDisabled ? "任务群附件已停用，仅保留历史记录。" : "仅供本任务执行使用。长期复用请另存为项目资料。"}</small>
+      </section>}
       {waiting && trace}
       {current.remote && workspace.snapshot && canChangeTaskInputs(workspace.snapshot, current.remote, actor) &&
         <InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => editInputs(current)}>调整前置任务和资料</InlineButton>}
@@ -627,8 +675,10 @@ export function ProjectTasks(props: Props) {
           if (status === "accepted" || status === "completed") accept(current); else void run(save);
         }}>{current.remote ? Object.entries(TEAM_TASK_LABELS).map(([value,label]) => <option value={value} key={value} disabled={value === "in_progress" || workspace.snapshot?.role !== "admin" && (value === "accepted" || !!props.sharedConversationEnabled && ["review", "accepted"].includes(current.remote!.status) && ["pending", "blocked"].includes(value))}>{label}</option>) : <><option value="pending">待开始</option>{state(current) === "review" && <option value="review">待验收</option>}<option value="completed">已验收</option></>}</Select></label>}
       </div>
-      {canLaunch && <section><h4>交给 Agent</h4>{props.onSelectExecutionWorkspace && (!current.private || !current.sessionId) && <div className="project-task-actions"><span className="project-workspace-hint">执行目录：{props.executionCwd ? displayPath(props.executionCwd) : "自动分配独立任务目录"}</span><InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => void run(props.onSelectExecutionWorkspace!)}>选择执行目录</InlineButton></div>}<div className="project-task-actions"><ModelSelector models={models} modelId={modelOverride ?? current.local?.modelId ?? defaultModelId} onModelChange={setModelOverride} ariaLabel="任务执行模型" menuZIndex="var(--echo-layer-dialog-popover)" /><InlineButton className="pd-btn pd-btn--primary" disabled={busy || waiting || runDisabled || (current.remote ? !onStartTeamWork || current.remote.status === "accepted" : !onRun || !!current.sessionId)} onClick={() => requestStart(current)}>开始执行</InlineButton></div></section>}
-      {props.executionGrant?.(current)}
+      {canLaunch && <section><h4>交给 Agent</h4>
+        {current.remote && props.teamWorkspaceOverlap && <p className="project-task-note">{sharedWorkspaceWarning}</p>}
+        {props.onSelectExecutionWorkspace && (!current.private || !current.sessionId) && <div className="project-task-actions"><span className="project-workspace-hint">执行目录：{props.executionCwd && !(current.remote && props.teamWorkspaceOverlap) ? displayPath(props.executionCwd) : "自动分配独立任务目录"}</span><InlineButton type="button" className="pd-btn" disabled={busy} onClick={() => void run(props.onSelectExecutionWorkspace!)}>选择执行目录</InlineButton></div>}<div className="project-task-actions"><ModelSelector models={models} modelId={modelOverride ?? current.local?.modelId ?? defaultModelId} onModelChange={setModelOverride} ariaLabel="任务执行模型" menuZIndex="var(--echo-layer-dialog-popover)" /><InlineButton className="pd-btn pd-btn--primary" disabled={busy || waiting || runDisabled || (current.remote ? !onStartTeamWork || current.remote.status === "accepted" : !onRun || !!current.sessionId)} onClick={() => requestStart(current)}>开始执行</InlineButton></div></section>}
+      {(!filesDisabled || current.remote?.executionGrant) && props.executionGrant?.(current)}
       {!waiting && trace}
       {current.remote && <section><h4>执行记录与成果</h4>{!workspace.snapshot?.runs?.some(r => r.taskId === current.remote?.id) && <p className="project-collaboration-hint">执行后，进展和报告会显示在这里。</p>}{workspace.snapshot?.runs?.filter(r => r.taskId === current.remote?.id).map((execution, i) => <article className="project-task-run" key={execution.id}><strong>{({ running:"执行中",completed:"本轮已结束",failed:"执行失败",cancelled:"已取消" })[execution.status]}</strong><small>{workspace.snapshot?.members.find(m => m.userId === execution.actorId)?.displayName ?? "原项目成员"} · {new Date(execution.updatedAt).toLocaleString()}</small>{execution.summary && <details open={i === 0}><summary>执行报告</summary><Markdown complete>{execution.summary}</Markdown></details>}{onOpenTeamExecution && writable && execution.actorId === session?.user?.id && (execution.status === "running" || !activeRun && !waiting) && <InlineButton className="pd-btn" disabled={busy} onClick={() => void run(() => onOpenTeamExecution(workspace.snapshot!, execution))}>打开并继续任务</InlineButton>}</article>)}</section>}
       {canManage && (canEdit || state(current) === "completed" && (props.onDecision || props.onScheduleTask)

@@ -226,8 +226,8 @@ export const orgLogin = (serverUrl: string, username: string, password: string) 
   invoke<OrgSession>("org_login", { serverUrl, username, password });
 export const orgLogout = () => invoke<void>("org_logout");
 export const orgListScopes = () => invoke<OrgScope[]>("org_list_scopes");
-export const orgListDocuments = (scopeId?: string, query?: string, page = 1, size = 20) =>
-  invoke<DocumentPage>("org_list_documents", { scopeId: scopeId ?? null, query: query ?? null, page, size });
+export const orgListDocuments = (scopeId?: string, query?: string, page = 1, size = 20, expectedGeneration?: number) =>
+  invoke<DocumentPage>("org_list_documents", { scopeId: scopeId ?? null, query: query ?? null, page, size, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
 export const orgSubmitDocument = (filePath: string, scopeId: string, title?: string, tags?: string[], folderId?: string | null, expectedGeneration?: number) =>
   invoke<{ submissionId?: string | null; docId?: string | null; state: string; documentStatus?: string; dedup?: boolean }>(
     "org_submit_document",
@@ -235,10 +235,10 @@ export const orgSubmitDocument = (filePath: string, scopeId: string, title?: str
   );
 export const orgDocumentSubmissionsMine = () =>
   invoke<Submission[]>("org_document_submissions_mine");
-export const orgDocumentSubmissionsMinePage = (page = 1, size = 20) =>
-  invoke<{ items: Submission[]; total: number; page: number; size: number }>("org_document_submissions_mine_page", { page, size });
-export const orgRemoveOwnSubmission = (submissionId: string) =>
-  invoke<{ removed: boolean }>("org_remove_own_submission", { submissionId });
+export const orgDocumentSubmissionsMinePage = (page = 1, size = 20, expectedGeneration?: number) =>
+  invoke<{ items: Submission[]; total: number; page: number; size: number }>("org_document_submissions_mine_page", { page, size, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
+export const orgRemoveOwnSubmission = (submissionId: string, expectedGeneration?: number) =>
+  invoke<{ removed: boolean }>("org_remove_own_submission", { submissionId, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
 export const orgPreviewDocument = (resourceId: string, submission: boolean, sourceType: string, fileName: string, expectedGeneration?: number) =>
   invoke<{ kind: "text" | "binary"; content: string }>("org_preview_document", { resourceId, submission, sourceType, fileName, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
 export const orgDownloadDocument = (resourceId: string, submission: boolean, suggestedName: string, expectedGeneration?: number) =>
@@ -253,12 +253,12 @@ export const orgFetchDocument = (docId: string, page?: number | null, range?: st
     "org_fetch_document",
     { docId, page: page ?? null, range: range ?? null, ...(expectedGeneration === undefined ? {} : { expectedGeneration }), ...(expectedAccountId === undefined ? {} : { expectedAccountId }) },
   );
-export const orgArchiveDocument = (docId: string) =>
-  invoke<{ archived: boolean }>("org_archive_document", { docId });
+export const orgArchiveDocument = (docId: string, expectedGeneration?: number) =>
+  invoke<{ archived: boolean }>("org_archive_document", { docId, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
 export const orgNewDocumentVersion = (docId: string, filePath: string, expectedGeneration?: number) =>
   invoke<{ docId: string; version: number; status: string }>("org_new_document_version", { docId, filePath, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
-export const orgPublishDocument = (docId: string, targetScopeId: string) =>
-  invoke<{ submissionId?: string | null; docId?: string | null; state: string }>("org_publish_document", { docId, targetScopeId });
+export const orgPublishDocument = (docId: string, targetScopeId: string, expectedGeneration?: number) =>
+  invoke<{ submissionId?: string | null; docId?: string | null; state: string }>("org_publish_document", { docId, targetScopeId, ...(expectedGeneration === undefined ? {} : { expectedGeneration }) });
 export const orgListSkills = () => invoke<OrgSkill[]>("org_list_skills");
 export const orgSkillDetail = (skillId: string) => invoke<Record<string, unknown>>("org_skill_detail", { skillId });
 export const orgSetSkillPreference = (skillId: string, enabled: boolean) =>

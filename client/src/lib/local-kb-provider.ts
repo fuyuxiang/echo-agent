@@ -98,7 +98,7 @@ export function isAnyKnowledgeFile(name: string): boolean {
 /**
  * 从 OOXML 字节提取纯文本(复用 zip-reader + doc-preview),按扩展名分发:
  *  - .docx → extractDocxFromZip
- *  - .pptx → extractPptxFromZip(幻灯片文本,按数字序)
+ *  - .pptx → extractPptxFromZip(幻灯片文本,按可见放映顺序)
  *  - .xlsx → extractSheetTextFromZip(有界文本索引，不展开预览行列)
  * 无对应内容/解压失败/未知类型返回 null。纯函数,可测。
  *

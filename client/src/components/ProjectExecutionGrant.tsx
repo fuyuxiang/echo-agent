@@ -28,7 +28,8 @@ export function ProjectExecutionGrant({ projectId, localId, task, model, refresh
         有效至 {new Date(grant.expiresAt).toLocaleString()}。</p>
       <InlineButton className="pd-btn" disabled={busy} onClick={() => void run()}>取消执行授权</InlineButton>
     </> : confirm ? <>
-      <p>材料就绪后，Echo 将在本机独立目录用 {model} 执行一次。仅使用本任务引用的资料和前置任务已发布的成果，工具按「询问」模式运行。执行报告对项目成员可见，文件需单独发布。</p>
+      <p>材料就绪后，Echo 将在本机独立目录用 {model} 执行一次。使用本任务引用的资料和前置任务已发布的成果，工具按「询问」模式运行。执行报告对项目成员可见，文件需单独发布。</p>
+      {!!task.chatFileInputs?.length && <p>本次还会读取群附件「{task.chatFileInputs.map(file => file.name).join("」「")}」。来源变化后授权失效。</p>}
       <p>授权 24 小时内有效，任务变更后失效。桌面端关闭或离线时等待恢复。</p>
       <div className="project-task-actions">
         <InlineButton className="pd-btn" disabled={busy} onClick={() => setConfirm(false)}>取消</InlineButton>

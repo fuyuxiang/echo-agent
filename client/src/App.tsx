@@ -1,6 +1,7 @@
 import { Button as MaiaButton } from "@/components/ui/button";
 import { InlineButton } from "@/components/Button";
 import { useExecutionGrants } from "@/lib/project-execution-grants";
+import { assertTaskChatFiles, taskChatFileRefs } from "@/lib/project-task-inputs";
 import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
 import { useAssistantActions } from "@/components/AssistantActions";
 import { assistantChatUpdates, assistantChatVisible, assistantLegacyMessages, assistantOpen, assistantPreferences, assistantSessionScope, assistantUnreadCount, type AssistantChatUpdate, type AssistantLegacyMessage, type AssistantPreferences, type AssistantSessionScope } from "@/lib/assistant-client";
@@ -1794,6 +1795,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     currentAssistant?.name || "Echo",
     saved => setAssistantSession(previous => previous && { ...previous, name: saved.name || "Echo" }),
     showToast,
+    { settings: openSettings, navigate: label => handleNavigate(label), deleteSession: (id, cwd) => handleDeleteSession(id, cwd) },
   );
   const assistantSendBlocked = !!(assistantScope?.historyOnly || scopeError || (assistantWorkspaceCandidate && !currentAssistant));
   const streaming = sessionStore((s) => s.streaming);
@@ -3897,6 +3899,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const handleStartTeamWork: StartTeamWork = async (project, task, requestedModel, capability) => {
     if (!canEditTeamProject(project.role)) throw new Error(project.role === "viewer" ? "当前项目权限只允许查看，请使用项目问答" : projectRoleUnavailable);
     const identity = captureTeamProjectOperation();
+    const chatFileInputs = taskChatFileRefs(task);
+    if (chatFileInputs && (!project.projectTaskChatFiles || !project.executionLeases || capability?.team || capability?.expert ||
+      task.executor !== "echo" || task.assigneeId !== useOrgSessionStore.getState().session?.user?.id)) {
+      throw new Error("任务群附件仅能交给本人在当前设备启动的 Echo 会话，请重新核对。");
+    }
     const account = projectSharingAccount(useOrgSessionStore.getState().session);
     if (await isPrivateMemoryLookup(task.title) || await isPrivateMemoryLookup(task.description)
       || task.reviewNote && await isPrivateMemoryLookup(task.reviewNote)) {
@@ -3942,12 +3949,17 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const updated = await teamProjectRequest<TeamProjectSnapshot>("claimTask", project.id, {
         expectedRevision: task.revision,
         ...(project.executionLeases && { sessionId: sessionId ?? groupId }),
+        ...(chatFileInputs && {chatFileInputs}),
         ...(capability?.autoGrant && { grantId: capability.autoGrant.id, deviceId: capability.autoGrant.deviceId }),
       }, task.id, identity);
       identity.assertCurrent();
       claimed = true;
       const current = updated.tasks.find(item => item.id === task.id);
       if (!current) throw new Error("任务已不存在，请刷新项目");
+      assertTaskChatFiles(chatFileInputs,current.chatFileInputs);
+      if (chatFileInputs && (current.revision !== task.revision + 1 || !current.executionBusy || !updated.projectTaskChatFiles)) {
+        throw new Error("任务群附件的执行授权已变化，请重新核对。");
+      }
       executionMemory = memoryFor(updated);
       const feedback = (current.delivery?.status === "returned" ? current.delivery.reviewNote : current.reviewNote)?.trim();
       const goal = updated.goal?.trim();

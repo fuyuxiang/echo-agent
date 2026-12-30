@@ -286,9 +286,16 @@ fn context_at(
 /// run reports. They must not become a second, unversioned memory channel.
 pub(crate) fn citation_in_scope(c: &Value, task_id: Option<&str>) -> bool {
     match c["kind"].as_str() {
-        None | Some("project_run" | "project_decision" | "project_memory") => false,
-        Some("project_task") => task_id.is_some() && c["resourceId"].as_str() == task_id,
-        Some(_) => true,
+        Some("project") => true,
+        Some("project_task") => task_id.is_some_and(|id| !id.is_empty() && c["resourceId"] == id),
+        Some(
+            "pdf" | "docx" | "pptx" | "xlsx" | "md" | "txt" | "image" | "audio" | "video" | "web"
+            | "qa" | "meeting",
+        ) => c["resourceId"]
+            .as_str()
+            .is_some_and(|id| !id.trim().is_empty()),
+        // A future record type must be reviewed before it can enter a task.
+        _ => false,
     }
 }
 
@@ -410,7 +417,13 @@ mod tests {
 
     #[test]
     fn unrelated_board_records_cannot_bypass_memory_selection() {
-        for kind in ["project_run", "project_decision", "project_memory"] {
+        for kind in [
+            "project_run",
+            "project_decision",
+            "project_memory",
+            "private_note",
+            "new_unknown_kind",
+        ] {
             assert!(!citation_in_scope(
                 &json!({"kind":kind,"resourceId":"mine"}),
                 Some("mine")
@@ -421,5 +434,15 @@ mod tests {
         assert!(citation_in_scope(&c, Some("mine")));
         assert!(!citation_in_scope(&c, None));
         assert!(citation_in_scope(&json!({"kind":"project"}), None));
+        for kind in [
+            "pdf", "docx", "pptx", "xlsx", "md", "txt", "image", "audio", "video", "web", "qa",
+            "meeting",
+        ] {
+            assert!(citation_in_scope(
+                &json!({"kind":kind,"resourceId":"visible-doc"}),
+                Some("mine")
+            ));
+            assert!(!citation_in_scope(&json!({"kind":kind}), Some("mine")));
+        }
     }
 }

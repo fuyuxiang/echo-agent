@@ -37,6 +37,8 @@ export interface ProjectChatMessage {
   references?: ProjectChatReference[];
   attachments?: ProjectChatAttachment[];
   files?: ChatFile[];
+  attachmentAnalysis?: true;
+  echoCancelled?: boolean;
   missingDocuments?: boolean;
   revision?: number;
   retracted?: boolean;
@@ -57,7 +59,24 @@ export interface ProjectChatExpert {
   revision?: number;
 }
 
+export type EchoInput =
+  | { source: "upload"; index: number }
+  | { source: "reply"; messageId: string; revision: number; fileId: string };
+
 export interface ProjectChatDraft {
+  publicKeywords?: string;
+  localVision?: {modelId:string; revision:string; assetIds:string[]};
+  reviewInput?: { revision:number; gatewayRevision:number };
+  echoRequest?: {
+    version: 1;
+    gatewayRevision: number;
+    intent: "auto" | "answer";
+    inputs: EchoInput[];
+    ocrFallbackHost?: string;
+    coverage: "question" | "full";
+    publicSearch: "off" | "policy";
+    search?: { keywords: string; revision: string };
+  };
   collaborate?: boolean;
   text: string;
   mentionIds: string[];
@@ -102,6 +121,9 @@ export function sendLocalProjectConversation(projectId: string, message: Outgoin
 }
 
 export interface ProjectConversationPage extends Partial<ProjectReadState> {
+  publicSearch?: {host: string; revision: string};
+  expertAnalysisReview?: boolean;
+  modelConfigRevision?: string;
   messages: ProjectChatMessage[];
   experts: ProjectChatExpert[];
   pendingReplies?: number;

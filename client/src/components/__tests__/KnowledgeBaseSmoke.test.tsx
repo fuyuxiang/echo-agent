@@ -26,6 +26,7 @@ vi.mock("@/lib/tauri-kb-reader", () => ({
   createTauriDirectoryReader: () => mockReader,
 }));
 
+import { pptxParts } from "@/lib/__tests__/pptx-parts";
 import { Sidebar } from "../Sidebar";
 import { KnowledgeBasePanel } from "../KnowledgeBasePanel";
 import { resetKbRegistry, listKbProviders } from "@/lib/knowledge-base";
@@ -49,9 +50,7 @@ const DOCX_BYTES = buildSingleEntryZip(
   "word/document.xml",
   `<w:document><w:p><w:r><w:t>季度财务总结报告</w:t></w:r></w:p></w:document>`,
 );
-const PPTX_BYTES = Buffer.concat([
-  buildSingleEntryZip("ppt/slides/slide1.xml", `<a:p><a:t>产品路线图规划</a:t></a:p>`),
-]);
+const PPTX_BYTES = Buffer.concat(pptxParts("产品路线图规划").map(({ name, xml }) => buildSingleEntryZip(name, xml)));
 const XLSX_BYTES = Buffer.concat([
   buildSingleEntryZip("xl/sharedStrings.xml", `<sst><si><t>客户名单</t></si></sst>`),
   buildSingleEntryZip(

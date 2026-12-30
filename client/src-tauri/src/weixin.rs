@@ -791,6 +791,50 @@ pub(crate) fn assistant_sessions(
     assistant_authorization(audience)?.with_binding(|binding| Ok(accessible_sessions(app, binding)))
 }
 
+pub(crate) fn request_handoff(
+    audience: &str,
+    session: &str,
+    id: &str,
+    title: &str,
+    detail: &str,
+    files: &[String],
+) -> Result<(), String> {
+    let binding = load_binding()?.ok_or("微信已解除绑定")?;
+    if PromptAuthorization::from_binding(&binding).assistant_audience() != audience {
+        return Err("微信绑定或授权已变化".into());
+    }
+    if files.is_empty() {
+        let text = format!("{title}\n{detail}\n\n回复“确认助理 {id}”执行，或“拒绝助理 {id}”取消。");
+        return queue_text(&binding, &text, Some(session), None);
+    }
+    let list = files
+        .iter()
+        .enumerate()
+        .map(|(index, name)| format!("{}. {name}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!("{title}\n{detail}\n\n本轮附件\n{list}\n仅交给本人任务，不向团队发布。\n回复“确认助理 {id} 1”选择第 1 个，多个编号用逗号分隔。回复“拒绝助理 {id}”取消。");
+    queue_text(&binding, &text, Some(session), None)
+}
+
+fn handoff_reply(code: &str) -> Result<(&str, Option<Vec<usize>>), String> {
+    let Some((id, selection)) = code.trim().split_once(char::is_whitespace) else {
+        return Ok((code.trim(), None));
+    };
+    let indices = selection
+        .split([',', '，', '、'])
+        .map(|value| {
+            value
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|&index| (1..=crate::shell_fs::MAX_ATTACHMENT_COUNT).contains(&index))
+                .ok_or("请用逗号分隔本轮附件编号")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((id, Some(indices)))
+}
+
 struct WorkerGuard {
     app: AppHandle,
     generation: u64,
@@ -4140,15 +4184,20 @@ async fn route_message(
     if attachments.is_empty() {
         if let Some((verb, code)) = input.split_once(' ') {
             if matches!(verb, "确认助理" | "拒绝助理") {
+                let (id, indices) = handoff_reply(code)?;
                 let result = crate::assistant::resolve_action(
                     app,
                     None,
                     Some(&authorization.assistant_audience()),
-                    code.trim(),
+                    id,
                     verb == "确认助理",
+                    indices.as_deref(),
                 )
                 .await?;
-                return send_text(binding, &result, None).await;
+                let session =
+                    crate::assistant::current_session(&authorization.assistant_audience())?
+                        .ok_or("助理会话已变化")?;
+                return send_text(binding, &result, Some(&session)).await;
             }
         }
     }
@@ -5231,6 +5280,26 @@ async fn send_interaction_text(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn weixin_handoff_requires_explicit_file_numbers_not_paths() {
+        assert_eq!(
+            super::handoff_reply("ABC12345 2，1").unwrap(),
+            ("ABC12345", Some(vec![2, 1]))
+        );
+        assert_eq!(
+            super::handoff_reply("ABC12345").unwrap(),
+            ("ABC12345", None)
+        );
+        for input in [
+            "ABC12345 0",
+            "ABC12345 1,/tmp/private",
+            "ABC12345 全部",
+            "ABC12345 1,",
+        ] {
+            assert!(super::handoff_reply(input).is_err());
+        }
+    }
+
     #[test]
     fn project_reminder_opt_in_cannot_follow_an_account_switch() {
         let mut binding = super::Binding::default();

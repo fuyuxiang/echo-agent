@@ -4570,6 +4570,9 @@ impl MvpAgent {
         }
         let mut session_memory_config = self.memory_config.clone();
         if let Some(assistant) = session_meta.and_then(|meta| meta.get("echoagent.assistant")) {
+            if collaboration.is_some() {
+                return Err(acp::Error::invalid_params().data("A group cannot inherit personal assistant tools"));
+            }
             // The assistant's history can be exposed through a messaging channel.
             // Keep general filesystem, shell, memory and delegated tools out of it.
             agent_definition.memory = None;
@@ -4581,7 +4584,7 @@ impl MvpAgent {
                 .and_then(serde_json::Value::as_array)
                 .into_iter().flatten()
                 .filter_map(serde_json::Value::as_str)
-                .filter(|name| name.starts_with("echoagent-office__") || name.starts_with("echoagent-live-info__"))
+                .filter(|name| crate::assistant_tools::allowed(name))
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             agent_definition.session_tools_allowlist = Some(

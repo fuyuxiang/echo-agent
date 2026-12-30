@@ -93,6 +93,191 @@ fn chat_file_path(project: &str, file: &str) -> Result<String, String> {
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskFile {
+    file_id: String,
+    message_id: String,
+    revision: u64,
+    name: String,
+    size: u64,
+}
+
+pub(crate) struct TaskChatFiles {
+    binding: ProjectSessionBinding,
+    generation: u64,
+    directory: tempfile::TempDir,
+    pub(crate) paths: Vec<String>,
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+        && Path::new(name).file_name().and_then(|v| v.to_str()) == Some(name)
+}
+
+impl TaskChatFiles {
+    fn new(binding: &ProjectSessionBinding, generation: u64) -> Result<Self, String> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("echo-project-input-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let directory = builder.tempdir().map_err(|e| e.to_string())?;
+        Ok(Self {
+            binding: binding.clone(),
+            generation,
+            directory,
+            paths: vec![],
+        })
+    }
+
+    fn check_binding(
+        &self,
+        current: Option<&ProjectSessionBinding>,
+        expert: bool,
+    ) -> Result<(), String> {
+        if current != Some(&self.binding) || expert {
+            return Err("群附件仅授权给原任务的 Echo 会话，不能转交专家".into());
+        }
+        Ok(())
+    }
+
+    fn check_session(&self, session: &str) -> Result<(), String> {
+        self.check_binding(
+            project_binding(session)?.as_ref(),
+            crate::agents_store::session_profile(session)?.is_some(),
+        )
+    }
+
+    pub(crate) fn check_current(&self, app: &AppHandle, session: &str) -> Result<(), String> {
+        if app
+            .state::<OrgState>()
+            .inner
+            .account_generation
+            .load(Ordering::Acquire)
+            != self.generation
+        {
+            return Err("群附件的组织账号或任务会话已变化，请重新核对".into());
+        }
+        self.check_session(session)
+    }
+
+    fn write(&self, index: usize, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        if !safe_name(name) {
+            return Err("群附件名称无效".into());
+        }
+        let path = self.directory.path().join(format!("{index}-{name}"));
+        std::fs::File::create_new(&path)
+            .and_then(|mut file| file.write_all(bytes))
+            .map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+}
+
+fn task_files(task: &Value, actor: &str) -> Result<Vec<TaskFile>, String> {
+    // Later turns do not inherit the initial launch's one-use downloads.
+    if task["chatFileInputs"].is_null() || task["executionBusy"] != true {
+        return Ok(vec![]);
+    }
+    let error = "任务群附件来源、负责人或执行权限已变化";
+    if task["assigneeId"] != actor
+        || task["creatorId"] != actor
+        || task["executor"] != "echo"
+        || task["status"] != "in_progress"
+        || !task["dependencyIssue"].is_null()
+    {
+        return Err(error.into());
+    }
+    let files: Vec<TaskFile> =
+        serde_json::from_value(task["chatFileInputs"].clone()).map_err(|_| error)?;
+    let mut remaining = 5 * 1024 * 1024u64;
+    let mut seen = HashSet::new();
+    if files.is_empty() || files.len() > 10 {
+        return Err(error.into());
+    }
+    for file in &files {
+        if !safe_name(&file.name)
+            || file.size == 0
+            || file.size > remaining
+            || file.revision == 0
+            || !seen.insert(&file.file_id)
+            || Uuid::parse_str(&file.file_id).is_err()
+            || Uuid::parse_str(&file.message_id).is_err()
+        {
+            return Err(error.into());
+        }
+        remaining -= file.size;
+    }
+    Ok(files)
+}
+
+/// The native binding supplies the project and task. The server consumes each
+/// file reference under the active claim, then rechecks them all at run admission.
+pub(super) async fn stage_task_files(
+    state: &OrgState,
+    binding: &ProjectSessionBinding,
+    context: &AccountContext,
+    session: &str,
+    task: &Value,
+) -> Result<Option<TaskChatFiles>, String> {
+    let error = "任务会话、版本或群附件授权已变化";
+    let actor = {
+        let login = state.inner.session.lock().await;
+        require_account_context_locked(&state.inner, &login, context)?;
+        login.profile.as_ref().ok_or(error)?.user_id.clone()
+    };
+    let files = task_files(task, &actor)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let project_id = Uuid::parse_str(&binding.project_id).map_err(|_| error)?;
+    let task_id = Uuid::parse_str(binding.task_id.as_deref().ok_or(error)?).map_err(|_| error)?;
+    let revision = task["revision"].as_u64().filter(|v| *v > 0).ok_or(error)?;
+    if task["id"] != task_id.to_string() || binding.account_id != context.account_id {
+        return Err(error.into());
+    }
+    let mut inputs = TaskChatFiles::new(binding, context.generation)?;
+    for (position, file) in files.iter().enumerate() {
+        inputs.check_session(session)?;
+        let path = format!(
+            "/api/v1/projects/{project_id}/tasks/{task_id}/chat-files/{}",
+            file.file_id
+        );
+        let response = authenticated_response_for_context(
+            &state.inner,
+            Method::POST,
+            &path,
+            Some(json!({"sessionId":session,"expectedRevision":revision,
+                "messageId":file.message_id,"revision":file.revision})),
+            Some(context),
+        )
+        .await?
+        .response;
+        if !response.status().is_success() {
+            return Err(response_data(response)
+                .await
+                .err()
+                .unwrap_or_else(|| error.into()));
+        }
+        let bytes = read_response_bounded(response, file.size, "任务群附件").await?;
+        require_account_context(&state.inner, context).await?;
+        inputs.check_session(session)?;
+        if bytes.len() as u64 != file.size {
+            return Err(error.into());
+        }
+        let path = inputs.write(position + 1, &file.name, &bytes)?;
+        inputs
+            .paths
+            .push(path.to_str().ok_or("临时目录路径无效")?.to_owned());
+    }
+    Ok(Some(inputs))
+}
+
 #[tauri::command]
 pub async fn org_project_read_chat_image(
     state: State<'_, OrgState>,
@@ -233,6 +418,54 @@ fn check_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_chat_files_require_the_original_owner_and_current_lease() {
+        let file = json!({"fileId":Uuid::new_v4().to_string(), "messageId":Uuid::new_v4().to_string(),
+            "name":"简报.txt","mime":"text/plain","size":3,"revision":2});
+        let mut task = json!({"id":"task","assigneeId":"actor","creatorId":"actor","executor":"echo","revision":3,
+            "status":"in_progress","executionBusy":true,"chatFileInputs":[file]});
+        assert_eq!(task_files(&task, "actor").unwrap().len(), 1);
+        assert!(task_files(&task, "other").is_err());
+        task["chatFileInputs"][0]["name"] = json!("../移出.txt");
+        assert!(task_files(&task, "actor").is_err());
+        task["chatFileInputs"][0]["name"] = json!("简报.txt");
+        task["chatFileInputs"][0]["size"] = json!(5 * 1024 * 1024 + 1);
+        assert!(task_files(&task, "actor").is_err());
+        task["executionBusy"] = json!(false);
+        assert!(task_files(&task, "actor").unwrap().is_empty());
+    }
+
+    #[test]
+    fn task_chat_files_reject_expert_sessions_even_when_binding_matches() {
+        let binding = ProjectSessionBinding {
+            account_id: "account".into(),
+            project_id: "project".into(),
+            task_id: Some("task".into()),
+        };
+        let inputs = TaskChatFiles::new(&binding, 1).unwrap();
+        assert!(inputs.check_binding(Some(&binding), false).is_ok());
+        assert!(inputs.check_binding(Some(&binding), true).is_err());
+        assert!(inputs.check_binding(None, false).is_err());
+    }
+
+    #[test]
+    fn task_chat_files_use_distinct_temporary_paths_and_remove_them_on_drop() {
+        let binding = ProjectSessionBinding {
+            account_id: "account".into(),
+            project_id: "project".into(),
+            task_id: Some("task".into()),
+        };
+        let inputs = TaskChatFiles::new(&binding, 1).unwrap();
+        let path = inputs.write(1, "报告.txt", b"one").unwrap();
+        let other = inputs.write(2, "报告.txt", b"two").unwrap();
+        assert_ne!(path, other);
+        assert_eq!(std::fs::read(&path).unwrap(), b"one");
+        assert!(inputs.write(1, "报告.txt", b"replace").is_err());
+        assert!(inputs.write(3, "../other.txt", b"bad").is_err());
+        drop(inputs);
+        assert!(!path.exists());
+        assert!(!other.exists());
+    }
     #[test]
     fn chat_files_require_a_project_and_file_uuid() {
         let id = uuid::Uuid::new_v4().to_string();

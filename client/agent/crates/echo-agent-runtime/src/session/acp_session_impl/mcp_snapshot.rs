@@ -173,7 +173,9 @@ pub(super) async fn refresh_mcp_snapshot_and_schedule_reminder_with(
     // External harness: refresh the on-disk descriptor mirror for the current
     // clients, so a server that connected after the first-turn prefix was built
     // is still discoverable. Snapshot under the lock, then materialize outside.
-    if let Some(mcps_root) = mcps_root {
+    // A descriptor mirror is workspace-wide. It cannot represent a stricter
+    // per-session tool view when another session uses this same directory.
+    if let Some(mcps_root) = mcps_root.filter(|_| allowed.is_none()) {
         let clients: Vec<(String, Arc<crate::session::mcp_servers::McpClient>)> = {
             let state = mcp_state.lock().await;
             state

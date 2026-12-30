@@ -785,10 +785,135 @@ pub(crate) fn session_project_id(session_id: &str) -> Result<Option<String>, Str
     })
 }
 
-pub(crate) fn require_local_project(project_id: &str) -> Result<(), String> {
-    load_local_project(project_id)?
-        .map(|_| ())
-        .ok_or_else(|| "关联的本地项目已删除或尚未保存".into())
+// Project bindings include old task directories: changing the project default
+// does not move the files of a task that can still be resumed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum WorkspaceOwner<'a> {
+    Local(&'a str),
+    Remote { account: &'a str, project: &'a str },
+}
+
+impl<'a> WorkspaceOwner<'a> {
+    fn team(projects: &'a [Value], binding: &'a crate::org::ProjectSessionBinding) -> Self {
+        match crate::org::team_workspace_owner(projects, binding) {
+            "" => Self::Remote {
+                account: &binding.account_id,
+                project: &binding.project_id,
+            },
+            local => Self::Local(local),
+        }
+    }
+}
+
+fn workspace_bindings<'a>(
+    projects: &'a [Value],
+    metadata: &'a crate::meta::EchoAgentState,
+    teams: &'a [(crate::org::ProjectSessionBinding, &'a Path)],
+) -> HashSet<(WorkspaceOwner<'a>, &'a Path)> {
+    let mut bindings = HashSet::new();
+    let mut owners = project_memberships(projects);
+    let ids: HashSet<_> = projects.iter().filter_map(|p| p["id"].as_str()).collect();
+    for project in projects {
+        if let (Some(id), Some(path)) = (project["id"].as_str(), project["cwd"].as_str()) {
+            if Path::new(path).is_absolute() {
+                bindings.insert((WorkspaceOwner::Local(id), Path::new(path)));
+            }
+        }
+    }
+    for (session, owner) in &metadata.session_projects {
+        if ids.contains(owner.as_str()) {
+            owners.entry(session).or_insert(Some(owner));
+        }
+    }
+    for (session, owner) in owners {
+        if let Some(path) = metadata.session_workspaces.get(session) {
+            // Ambiguous legacy ownership grants neither project an exemption.
+            bindings.insert((
+                WorkspaceOwner::Local(owner.unwrap_or_default()),
+                Path::new(path),
+            ));
+        }
+    }
+    for (binding, cwd) in teams {
+        bindings.insert((WorkspaceOwner::team(projects, binding), *cwd));
+    }
+    bindings
+}
+
+fn check_directories<'a>(
+    bindings: &HashSet<(WorkspaceOwner<'a>, &'a Path)>,
+    requested: impl IntoIterator<Item = (WorkspaceOwner<'a>, &'a Path)>,
+) -> Result<(), String> {
+    let mut paths = HashMap::new();
+    for (project, cwd) in requested {
+        let root = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
+        for &(owner, path) in bindings {
+            if project == owner && project != WorkspaceOwner::Local("") {
+                continue;
+            }
+            let other = paths
+                .entry(path)
+                .or_insert_with(|| path.canonicalize().unwrap_or_else(|_| path.to_owned()));
+            if root.starts_with(&*other) || other.starts_with(&root) {
+                return Err(
+                    "此目录与另一个项目的工作目录重叠，文件可能互相可见。请改用独立的工作目录。"
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_task_workspace(local_project_id: &str, cwd: &Path) -> Result<(), String> {
+    with_task_workspace(local_project_id, cwd, || Ok(()))
+}
+
+pub(crate) fn with_task_workspace(
+    project: &str,
+    cwd: &Path,
+    reserve: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    with_project_workspace(project, None, cwd, reserve)
+}
+
+pub(crate) fn check_team_workspace(
+    binding: &crate::org::ProjectSessionBinding,
+    cwd: &Path,
+) -> Result<(), String> {
+    with_team_workspace(binding, cwd, || Ok(()))
+}
+
+pub(crate) fn with_team_workspace(
+    binding: &crate::org::ProjectSessionBinding,
+    cwd: &Path,
+    reserve: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    with_project_workspace("", Some(binding), cwd, reserve)
+}
+
+// A second creation must see the first one's reservation even when neither
+// session has appeared in the renderer's catalogue yet.
+fn with_project_workspace(
+    local: &str,
+    binding: Option<&crate::org::ProjectSessionBinding>,
+    cwd: &Path,
+    reserve: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _guard = access().lock().map_err(|_| "项目存储锁已损坏")?;
+    let projects = read_from(&store_path())?;
+    let owner = match binding {
+        Some(team) => WorkspaceOwner::team(&projects, team),
+        None if projects.iter().any(|p| p["id"] == local) => WorkspaceOwner::Local(local),
+        None => return Err("关联的本地项目已删除或尚未保存".into()),
+    };
+    let metadata = crate::meta::read_state();
+    let teams = crate::org::bound_project_sessions(&metadata)?;
+    check_directories(
+        &workspace_bindings(&projects, &metadata, &teams),
+        [(owner, cwd)],
+    )?;
+    reserve()
 }
 
 pub(crate) fn load_local_project(project_id: &str) -> Result<Option<Value>, String> {
@@ -854,7 +979,7 @@ fn resolve_execution_memory(project: &Value, selection: &Value, account: Option<
     json!({ "confirmedDecisions": decisions, "changedOrUnavailable": omitted })
 }
 
-fn maps_team_project(project: &Value, account: &str, project_id: &str) -> bool {
+pub(crate) fn maps_team_project(project: &Value, account: &str, project_id: &str) -> bool {
     let origin = &project["originShared"];
     project["sharedProjects"][account] == project_id
         && project["deletedSharedProjects"][account] != project_id
@@ -892,23 +1017,44 @@ pub(crate) fn team_execution_context(
     snapshot: &Value,
 ) -> Result<Option<(Value, String)>, String> {
     with_session_project(session, |local| {
-        let local = local?;
-        let row = session_conversation(local, session)?;
-        let origin = &row["originShared"];
-        if snapshot["id"] != binding.project_id
-            || origin["account"] != binding.account_id
-            || origin["projectId"] != binding.project_id
-            || origin["taskId"].as_str() != binding.task_id.as_deref()
-        {
-            return None;
-        }
-        let memory =
-            resolve_execution_memory(snapshot, &row["executionMemory"], Some(&binding.account_id));
-        let instructions = team_local_instructions(local, &binding.account_id, &binding.project_id)
-            .map(|text| format!("[本机项目指令]\n{text}\n"))
-            .unwrap_or_default();
-        Some((memory, instructions))
-    })
+        resolve_team_context(local, session, binding, snapshot)
+    })?
+}
+
+fn resolve_team_context(
+    local: Option<&Value>,
+    session: &str,
+    binding: &crate::org::ProjectSessionBinding,
+    snapshot: &Value,
+) -> Result<Option<(Value, String)>, String> {
+    // A team-only worker may have no local record. An invalidated binding must
+    // stop the caller before it also resolves automatic project memories.
+    if snapshot["id"] != binding.project_id
+        || binding.project_id.is_empty()
+        || binding.account_id.is_empty()
+    {
+        return Err("项目或账号身份已变化，请重新打开项目".into());
+    }
+    let Some(local) = local else { return Ok(None) };
+    if !maps_team_project(local, &binding.account_id, &binding.project_id) {
+        return Err("团队项目关联已变化，请重新打开项目".into());
+    }
+    let Some(row) = session_conversation(local, session) else {
+        return Ok(None);
+    };
+    let origin = &row["originShared"];
+    if origin["account"] != binding.account_id
+        || origin["projectId"] != binding.project_id
+        || origin["taskId"].as_str() != binding.task_id.as_deref()
+    {
+        return Err("项目会话归属已变化，请重新打开项目".into());
+    }
+    let memory =
+        resolve_execution_memory(snapshot, &row["executionMemory"], Some(&binding.account_id));
+    let instructions = team_local_instructions(local, &binding.account_id, &binding.project_id)
+        .map(|text| format!("[本机项目指令]\n{text}\n"))
+        .unwrap_or_default();
+    Ok(Some((memory, instructions)))
 }
 
 pub(crate) fn session_prompt_context(session_id: &str) -> Result<Option<String>, String> {
@@ -1296,9 +1442,6 @@ pub fn projects_save(
         if projects.iter().any(|row| row["id"].as_str() == Some(id)) {
             return Err("删除项目请求仍包含该项目".into());
         }
-        if previous.iter().any(|row| row["id"].as_str() == Some(id)) {
-            crate::paths::write_private_file(&project_removals_dir().join(id), b"")?;
-        }
     }
     merge_unseen_assistant_conversations(&previous, &mut projects, detached_session_id.as_deref());
     // A team shortcut can be created while an older renderer snapshot is
@@ -1312,6 +1455,23 @@ pub fn projects_save(
                 .any(|incoming| incoming["id"] == project["id"])
         {
             projects.push(project.clone());
+        }
+    }
+    // Reject new overlaps before writing removal markers. Existing catalogues
+    // remain editable so that conflicting roots can be moved independently.
+    let metadata = crate::meta::read_state();
+    let teams = crate::org::bound_project_sessions(&metadata)?;
+    // Removing a mirror only changes how we identify its existing remote
+    // sessions. It must not be treated as a new directory assignment.
+    let before = workspace_bindings(&previous, &metadata, &[]);
+    let after = workspace_bindings(&projects, &metadata, &[]);
+    check_directories(
+        &workspace_bindings(&projects, &metadata, &teams),
+        after.difference(&before).copied(),
+    )?;
+    for id in removals.iter().map(String::as_str) {
+        if previous.iter().any(|row| row["id"].as_str() == Some(id)) {
+            crate::paths::write_private_file(&project_removals_dir().join(id), b"")?;
         }
     }
     let next = project_memberships(&projects);
@@ -1835,6 +1995,15 @@ pub(crate) fn attach_independent_session(
     {
         return Err("只能移入独立且未归档的任务".into());
     }
+    let cwd = metadata
+        .session_workspaces
+        .get(&task.session_id)
+        .unwrap_or(&task.cwd);
+    let teams = crate::org::bound_project_sessions(&metadata)?;
+    check_directories(
+        &workspace_bindings(&projects, &metadata, &teams),
+        [(WorkspaceOwner::Local(project_id), Path::new(cwd))],
+    )?;
     let project = projects
         .iter_mut()
         .find(|row| row["id"].as_str() == Some(project_id))
@@ -1872,6 +2041,126 @@ mod tests {
         write_to(&path, &[]).unwrap();
         assert_eq!(super::read_catalog_file(&path).unwrap(), Some(Vec::new()));
         assert!(read_from(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn workspace_binding_rejects_new_overlaps_and_keeps_old_projects_editable() {
+        if std::env::var("ECHO_PROJECT_WORKSPACE_TEST").as_deref() != Ok("1") {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["projects::tests::workspace_binding_rejects_new_overlaps_and_keeps_old_projects_editable", "--exact", "--nocapture"])
+                .env("ECHO_PROJECT_WORKSPACE_TEST", "1")
+                .env("ECHO_AGENT_HOME", home.path())
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let home = crate::paths::echo_agent_home_dir();
+        let root = home.join("work");
+        let nested = root.join("reports");
+        let sibling = home.join("work-2");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        let first = json!({"id":"a","name":"甲","cwd":root});
+        let mut second = json!({"id":"b","name":"乙","cwd":root});
+        let save = |b: &serde_json::Value| {
+            super::projects_save(vec![first.clone(), b.clone()], None, None)
+        };
+        assert!(save(&second).unwrap_err().contains("独立"));
+        assert!(read_from(&super::store_path()).unwrap().is_empty());
+        second["cwd"] = json!(nested);
+        assert!(save(&second).is_err());
+        #[cfg(unix)]
+        {
+            let alias = home.join("alias");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            second["cwd"] = json!(alias);
+            assert!(save(&second).is_err());
+        }
+        write_to(&super::store_path(), &[first.clone(), second.clone()]).unwrap();
+        second["name"] = json!("改名");
+        save(&second).unwrap();
+        assert!(super::check_task_workspace("a", &root).is_err());
+        assert!(super::check_task_workspace("b", &nested).is_err());
+        assert!(super::check_task_workspace("b", &sibling).is_ok());
+        second["cwd"] = json!(sibling);
+        save(&second).unwrap();
+        assert!(super::check_task_workspace("a", &nested).is_ok());
+        assert!(super::check_task_workspace("b", &root).is_err());
+        let group = crate::org::ProjectSessionBinding {
+            account_id: "account".into(),
+            project_id: "other".into(),
+            task_id: None,
+        };
+        assert!(super::with_team_workspace(&group, &root, || panic!("不能写入冲突绑定")).is_err());
+        super::check_team_workspace(&group, &home.join("independent")).unwrap();
+        assert!(super::check_task_workspace("", &root).is_err());
+        assert!(super::check_task_workspace("missing", &sibling).is_err());
+    }
+
+    #[test]
+    fn workspace_checks_include_overrides_and_pending_project_sessions() {
+        let home = tempfile::tempdir().unwrap();
+        let projects = [
+            json!({"id":"a","tasks":[{"sessionId":"previous"}]}),
+            json!({"id":"b"}),
+        ];
+        let mut metadata = crate::meta::EchoAgentState::default();
+        metadata
+            .session_projects
+            .insert("pending".into(), "a".into());
+        for session in ["previous", "pending"] {
+            let dir = home.path().join(session);
+            std::fs::create_dir(&dir).unwrap();
+            metadata
+                .session_workspaces
+                .insert(session.into(), dir.to_string_lossy().into_owned());
+            let bindings = super::workspace_bindings(&projects, &metadata, &[]);
+            let check = |owner: &str, path: &std::path::Path| {
+                super::check_directories(&bindings, [(super::WorkspaceOwner::Local(owner), path)])
+            };
+            assert!(check("b", &dir).is_err());
+            assert!(check("a", &dir).is_ok());
+            assert!(check("b", home.path()).is_err());
+        }
+    }
+
+    #[test]
+    fn workspace_checks_separate_remote_only_teams_and_local_projects() {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = home.path();
+        let binding = crate::org::ProjectSessionBinding {
+            account_id: "account".into(),
+            project_id: "remote".into(),
+            task_id: Some("task".into()),
+        };
+        let teams = [(binding.clone(), workspace)];
+        let metadata = crate::meta::EchoAgentState::default();
+        let local = [json!({"id":"local"})];
+        let dirs = super::workspace_bindings(&local, &metadata, &teams);
+        let check = |account: &str, remote: &str| {
+            let other = crate::org::ProjectSessionBinding {
+                account_id: account.into(),
+                project_id: remote.into(),
+                task_id: None,
+            };
+            super::check_directories(
+                &dirs,
+                [(super::WorkspaceOwner::team(&local, &other), workspace)],
+            )
+        };
+        assert!(check("account", "remote").is_ok());
+        assert!(check("other", "remote").is_err());
+        assert!(check("account", "other").is_err());
+        let owner = super::WorkspaceOwner::Local("local");
+        assert!(super::check_directories(&dirs, [(owner, workspace)]).is_err());
+        let mapped = [json!({"id":"local","sharedProjects":{"account":"remote"}})];
+        let dirs = super::workspace_bindings(&mapped, &metadata, &teams);
+        assert!(super::check_directories(&dirs, [(owner, workspace)]).is_ok());
     }
 
     #[test]
@@ -2186,6 +2475,44 @@ mod tests {
         );
         project["deletedSharedProjects"] = json!({"a":"p"});
         assert_eq!(super::team_local_instructions(&project, "a", "p"), None);
+    }
+
+    #[test]
+    fn team_memory_rejects_replaced_or_removed_local_mapping() {
+        let binding = crate::org::ProjectSessionBinding {
+            account_id: "a".into(),
+            project_id: "team".into(),
+            task_id: None,
+        };
+        let snapshot = json!({"id":"team", "name":"123", "decisions":[
+            {"id":"d", "revision":1, "status":"active", "content":"TEAM_ONLY"}
+        ]});
+        let mut local = json!({
+            "id":"local", "name":"123", "cwd":"/workspace", "sharedProjects":{"a":"team"},
+            "conversations":[{"sessionId":"mine", "originShared":super::team_origin(&binding),
+                "executionMemory":{"account":"a", "projectId":"team", "decisions":[{"id":"d","revision":1}]}}]
+        });
+        let resolve = |project: Option<&serde_json::Value>| {
+            super::resolve_team_context(project, "mine", &binding, &snapshot)
+        };
+        assert_eq!(resolve(None).unwrap(), None);
+        assert!(
+            super::resolve_team_context(None, "mine", &binding, &json!({"id":"other"})).is_err()
+        );
+        let (memory, _) = resolve(Some(&local)).unwrap().unwrap();
+        assert_eq!(memory["confirmedDecisions"][0]["content"], "TEAM_ONLY");
+        local["sharedProjects"]["a"] = json!("other");
+        assert!(resolve(Some(&local)).is_err());
+        local["sharedProjects"] = json!({});
+        assert!(resolve(Some(&local)).is_err());
+        local["sharedProjects"]["a"] = json!("team");
+        local["deletedSharedProjects"] = json!({"a":"team"});
+        assert!(resolve(Some(&local)).is_err());
+        local["deletedSharedProjects"] = json!({});
+        local["conversations"][0]["originShared"]["account"] = json!("another");
+        assert!(resolve(Some(&local)).is_err());
+        local["conversations"] = json!([]);
+        assert_eq!(resolve(Some(&local)).unwrap(), None);
     }
 
     #[test]

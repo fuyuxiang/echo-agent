@@ -13,6 +13,7 @@
 | 办公文档、录音与语音推理 | `pnpm office:test`、`pnpm test:document-workspace`、`pnpm test:ui:office-workbench`、`pnpm test:ui:meetings`、`pnpm test:meeting-speech` |
 | 浏览器与电脑操作 | `pnpm test:desktop-browser`、`pnpm test:desktop-native`、`pnpm test:desktop-helper`、`pnpm test:ui:computer-task` |
 | 项目讨论、项目内专家协作与定时任务 | `pnpm test:ui:project-workspace`、`pnpm test:ui:expert-project`、`pnpm test:ui:scheduled-tasks` |
+| 项目 Echo 附件选择、范围和两仓协议 | `pnpm exec vitest run src/components/__tests__/ProjectChatFiles.test.tsx src/lib/__tests__/project-memory.test.ts`，再按[两仓联调说明](project-collaboration.md#可重复验证)运行带服务端构建的协议测试。另见[新旧版本联调、升级与回退](echo-rollout.md) |
 | 主聊天与侧边聊天 | `pnpm test:ui:side-chat`（输入区对齐、独立权限与用量、主题、窄窗口、大字号、恢复与滚动）、`node scripts/validate-workspace-presentation.mjs`（发送、停止、审批、引用、附件和会话隔离） |
 | 依赖与安装包 | `pnpm test:security`、`pnpm test:windows-packaging`、[三平台发行验收](desktop-release.md#构建与验收) |
 

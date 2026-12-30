@@ -315,7 +315,11 @@ async fn office_formats_use_the_shared_bounded_reader() {
     ];
     for (ext, entry, xml) in fixtures {
         let path = root.path().join(format!("large.{ext}"));
-        std::fs::write(&path, zip(&[(entry, xml)])).unwrap();
+        let mut entries = vec![(entry, xml)];
+        if ext == "pptx" {
+            entries.extend(presentation_manifest(&[1]));
+        }
+        std::fs::write(&path, zip(&entries)).unwrap();
         let fc = read(&res, &path, None, None).await;
         assert!(fc.content.len() < 20 * 1024);
         assert!(fc.document_progress.unwrap()["nextOffset"].is_number());
@@ -825,4 +829,68 @@ fn provider_context_overflow_is_recognized_without_model_metadata_and_is_not_bli
         error_code: None,
     };
     assert!(!other.is_context_length_error());
+}
+
+fn presentation_manifest(order: &[usize]) -> [(&'static str, String); 2] {
+    let ids = order
+        .iter()
+        .map(|n| format!(r#"<sldId id="{n}" r:id="s{n}"/>"#))
+        .collect::<String>();
+    let rels = order
+        .iter()
+        .map(|n| format!(r#"<Relationship Id="s{n}" Target="slides/slide{n}.xml"/>"#))
+        .collect::<String>();
+    [
+        (
+            "ppt/presentation.xml",
+            format!(r#"<presentation xmlns:r="r"><sldIdLst>{ids}</sldIdLst></presentation>"#),
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            format!("<Relationships>{rels}</Relationships>"),
+        ),
+    ]
+}
+
+fn mixed_presentation() -> Vec<u8> {
+    let mut entries = presentation_manifest(&[2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).to_vec();
+    entries.extend([
+        ("ppt/slides/slide1.xml", "<sld><p><t>实际第二页</t></p></sld>".into()),
+        ("ppt/slides/slide2.xml", r#"<sld><p><t>首页</t></p><sp><nvSpPr><cNvPr hidden="1"/></nvSpPr><p><t>PRIVATE</t></p></sp></sld>"#.into()),
+        ("ppt/slides/slide3.xml", "<sld><pic/></sld>".into()),
+        ("ppt/slides/slide4.xml", "<sld><p><t>正文</t></p></sld>".into()),
+        ("ppt/slides/slide5.xml", "<sld><tbl><tr><tc><p><t>销量</t></p></tc><tc><p><t>32 万</t></p></tc></tr></tbl></sld>".into()),
+        ("ppt/slides/slide6.xml", "<sld><p><t>正文</t></p></sld>".into()),
+        ("ppt/slides/slide7.xml", "<sld><p><t>正文</t></p></sld>".into()),
+        ("ppt/slides/slide8.xml", "<sld><chart/></sld>".into()),
+        ("ppt/slides/slide9.xml", "<sld><pic/></sld>".into()),
+        ("ppt/slides/slide10.xml", "<sld/>".into()),
+        ("ppt/slides/slide11.xml", r#"<sld show="0"><p><t>PRIVATE</t></p></sld>"#.into()),
+        ("ppt/slides/slide12.xml", "<sld><p><t>末页</t></p></sld>".into()),
+        ("ppt/slides/slide13.xml", "<sld><p><t>PRIVATE</t></p></sld>".into()),
+        ("ppt/notesSlides/notesSlide2.xml", "<notes><p><t>PRIVATE</t></p></notes>".into()),
+    ]);
+    zip(&entries)
+}
+
+#[tokio::test]
+async fn personal_and_team_file_reads_keep_the_same_visible_presentation_coverage() {
+    let root = tempfile::tempdir().unwrap();
+    let bytes = mixed_presentation();
+    for kind in ["personal", "team"] {
+        let workspace = root.path().join(kind);
+        std::fs::create_dir(&workspace).unwrap();
+        let path = workspace.join("deck.pptx");
+        std::fs::write(&path, &bytes).unwrap();
+        let res = resources(&workspace);
+        let fc = read(&res, &path, None, None).await;
+        assert_eq!(fc.content.matches("--- Slide ").count(), 11);
+        assert!(
+            fc.content.contains("首页")
+                && fc.content.contains("末页")
+                && fc.content.contains("32 万")
+        );
+        assert_eq!(fc.content.matches("[图片或图表未识别]").count(), 3);
+        assert!(!fc.content.contains("PRIVATE"));
+    }
 }

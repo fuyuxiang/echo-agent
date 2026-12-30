@@ -69,6 +69,7 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
     } finally { if (alive.current) setBusy(false); }
   };
 
+  const services = original?.inputServices;
   const toggleScope = (id: string) => setScopeIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
   const unavailable = scopeIds.filter(id => !original?.scopeOptions.some(option => option.id === id));
   return <><div className="modal-overlay" onClick={requestClose}>
@@ -117,6 +118,16 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
             {unavailable.map((id, index) => <InlineButton type="button" key={id} className="pd-btn pd-btn--ghost pd-btn--small" onClick={() => toggleScope(id)}>{`移除不可用范围${unavailable.length > 1 ? ` ${index + 1}` : ""}`}</InlineButton>)}
             {!group && <p className="project-workspace-hint">可以补充所有项目成员均有权阅读的组织知识；成员和资料权限变化后，服务会重新检查来源。</p>}
           </fieldset>
+          {services && <div className="project-settings-field">组织接收服务
+            <small>对话 {services.chat ?? "未配置"}。{services.analysis
+              ? `识图 ${services.vision ?? "未配置"}，独立 OCR ${services.ocr ?? "未配置"}，文档分析${services.documents ? "已开启" : "已关闭"}。`
+              : "组织已关闭附件分析。"}群内问答不会自动执行任务。以上为配置状态，未实测。</small>
+          </div>}
+          <div className="project-settings-field">公开搜索
+            <small>{original.publicSearch
+              ? `搜索服务由组织指定为 ${original.publicSearch.host}，仅发送你在群里单独填写的公开搜索词。`
+              : "组织未启用公开搜索。可在允许联网的个人任务中核实公开来源。"}</small>
+          </div>
           {!original.canManage && <p className="project-workspace-hint">只有项目管理员可以修改共享对话设置。</p>}
         </>}
         {error && <div className="project-inline-error" role="alert">{error}<InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => setLoadAttempt(attempt => attempt + 1)}>{dirty ? "放弃修改并重新读取" : "重新读取"}</InlineButton></div>}

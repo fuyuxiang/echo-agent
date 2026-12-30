@@ -3,7 +3,8 @@ import { ProjectFormDialog, useProjectForm } from "./ProjectFormDialog";
 import { ProjectConnectionNotice } from "./ProjectConnectionNotice";
 import { captureTeamProjectOperation, projectCollaborationCapabilities, projectCollaborationError, projectConnectionIssue, teamProjectRequest, type OpenTeamExecution, type StartTeamWork, type TeamProject } from "@/lib/team-project-client";
 import { loadTeamProjectSnapshot, type CheckedProjectSnapshot } from "@/lib/use-project-workspace";
-import { projectVisibleToAccount, recordSharedProjectDeletion, sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
+import { projectTaskRows } from "@/lib/project-tasks";
+import { projectPublicationLinks, projectVisibleToAccount, recordSharedProjectDeletion, sharedProjectId, useSharedProjectCatalog } from "@/lib/project-sharing";
 import { ManagementToolbar } from "./PageToolbar";
 import {
   useCallback,
@@ -89,7 +90,7 @@ export function ProjectsPanel({
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [checkedSnapshot, setCheckedSnapshot] = useState<CheckedProjectSnapshot>();
-  const [sharedAttempt, setSharedAttempt] = useState<{ id: string; boundary: number; focusDraft: boolean; tab: ProjectTab; opening: boolean; error?: string }>();
+  const [sharedAttempt, setSharedAttempt] = useState<{ id: string; boundary: number; focusDraft: boolean; tab: ProjectTab; taskId?: string; opening: boolean; error?: string }>();
   const [initialTab, setInitialTab] = useState<ProjectTab>("overview");
   const [initialTaskId, setInitialTaskId] = useState<string>();
   const [navigationRequest, setNavigationRequest] = useState(0);
@@ -137,9 +138,9 @@ export function ProjectsPanel({
     }
   };
 
-  const openSharedProject = async (id: string, focusDraft = false, tab: ProjectTab = "overview") => {
+  const openSharedProject = async (id: string, focusDraft = false, tab: ProjectTab = "overview", taskId?: string) => {
     const revision = ++navigationRevision.current;
-    const attempt = { id, boundary: sharedCatalog.boundary, focusDraft, tab, opening: true };
+    const attempt = { id, boundary: sharedCatalog.boundary, focusDraft, tab, taskId, opening: true };
     setSharedAttempt(previous => previous?.id === id && previous.boundary === attempt.boundary
       ? { ...attempt, error: previous.error } : attempt);
     try {
@@ -148,11 +149,16 @@ export function ProjectsPanel({
       const snapshot = await loadTeamProjectSnapshot(id, identity);
       if (revision !== navigationRevision.current) return;
       identity.assertCurrent();
+      if (taskId && !snapshot.tasks.some(row => row.id === taskId)) throw new Error("任务已移除或当前不可访问。");
       const store = useProjectsStore.getState();
       const existing = store.projects.find(project => projectVisibleToAccount(project, account) && sharedProjectId(project, sharedCatalog.account) === id);
       const local = existing ?? store.add({ name: snapshot.name, sharedProjects: { [sharedCatalog.account]: id }, originShared: { account: sharedCatalog.account, projectId: id } });
       const canEdit = snapshot.role === "admin" || snapshot.role === "collaborator";
-      navigateProject(local.id, focusDraft && canEdit, tab, { checked: { boundary: attempt.boundary, snapshot } });
+      const selected = taskId && projectTaskRows(local, snapshot, sharedCatalog.account,
+        projectPublicationLinks(local.id, sharedCatalog.account, id).tasks, useOrgSessionStore.getState().session?.user?.id)
+        .find(row => row.remote?.id === taskId);
+      if (taskId && !selected) throw new Error("无法核对共享任务，请从项目重新选择。");
+      navigateProject(local.id, focusDraft && canEdit, tab, { checked: { boundary: attempt.boundary, snapshot }, taskId: selected ? selected.id : undefined });
       if (focusDraft && !canEdit) onToast?.("当前账号只能查看此共享项目。");
     } catch (error) {
       if (revision !== navigationRevision.current || useOrgSessionStore.getState().boundaryRevision !== attempt.boundary) return;
@@ -301,6 +307,12 @@ export function ProjectsPanel({
       setCreating(true);
       return;
     }
+    if (panelRequest.kind === "shared-task") {
+      if (panelRequest.boundary === sharedCatalog.boundary && account) {
+        void openSharedProject(panelRequest.sharedProjectId, false, "task", panelRequest.taskId);
+      }
+      return;
+    }
     if (panelRequest.kind === "delete-shared") {
       if (panelRequest.boundary !== sharedCatalog.boundary) return;
       const shared = sharedById.get(panelRequest.sharedProjectId);
@@ -392,7 +404,7 @@ export function ProjectsPanel({
           </div>}
           {sharedAttempt?.opening && <p className="project-collaboration-status" role="status">正在连接共享项目…</p>}
           {sharedAttempt?.error ? <ProjectConnectionNotice error={sharedAttempt.error} openingProject loading={sharedAttempt.opening}
-            onRetry={() => void openSharedProject(sharedAttempt.id, sharedAttempt.focusDraft, sharedAttempt.tab)} onOpenOrganization={onOpenOrganization} />
+            onRetry={() => void openSharedProject(sharedAttempt.id, sharedAttempt.focusDraft, sharedAttempt.tab, sharedAttempt.taskId)} onOpenOrganization={onOpenOrganization} />
             : sharedCatalog.error && <ProjectConnectionNotice error={sharedCatalog.error} loading={sharedCatalog.loading}
               partialResults={sharedCatalog.projects.length > 0} onRetry={() => void sharedCatalog.reload()} onOpenOrganization={onOpenOrganization} />}
           <p className="project-management__hint" ref={projectListHintRef} tabIndex={-1}>从侧边栏打开或新建项目。</p>

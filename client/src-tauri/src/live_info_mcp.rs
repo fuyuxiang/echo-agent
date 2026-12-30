@@ -502,6 +502,23 @@ fn normalize_weather(
     }))
 }
 
+/// A project explicitly opts in for this turn. Keep caches private to this request.
+pub(crate) async fn project_search(query: &str) -> Result<Value, String> {
+    let state = ServerState {
+        authorization: String::new(),
+        expected_host: String::new(),
+        http: http_client_builder()
+            .build()
+            .map_err(|_| "搜索客户端不可用")?,
+        http_direct: http_client_builder()
+            .no_proxy()
+            .build()
+            .map_err(|_| "搜索客户端不可用")?,
+        cache: Arc::new(Mutex::new(HashMap::new())),
+    };
+    search_web(&state, validate_text(query, 100, "搜索词")?, 5).await
+}
+
 async fn search_web(state: &ServerState, query: &str, count: usize) -> Result<Value, String> {
     let mut errors = Vec::new();
     for provider in ["bing_rss", "bing_cn_rss", "duckduckgo_html"] {

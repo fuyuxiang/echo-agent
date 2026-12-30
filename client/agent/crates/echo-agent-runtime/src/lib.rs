@@ -12,6 +12,7 @@ static DHAT_ALLOC: dhat::Alloc = dhat::Alloc;
 pub(crate) use echo_agent_telemetry::unified_log;
 pub use echo_agent_tracing_macros::{teprintln, timed, tprintln};
 pub mod agent;
+pub mod assistant_tools;
 pub mod auth;
 pub mod builtin;
 pub use echo_agent_bundle as bundle;

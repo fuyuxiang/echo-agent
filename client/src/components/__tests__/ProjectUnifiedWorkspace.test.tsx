@@ -39,6 +39,194 @@ beforeEach(()=>{
  api.request.mockResolvedValue(structuredClone(snapshot));
 });
 
+it("群聊重试沿用原授权和请求标识，取消分析后保留群文件并换用新标识", async () => {
+  api.caps.mockResolvedValue({ version:6, projectConversation:true, projectChatFiles:true, projectEchoAnalysis:true,
+    projectEchoRevision:76, projectEchoDocuments:true, projectEchoVision:"vision" });
+  const sends: Record<string, unknown>[] = [];
+  api.request.mockImplementation(async (action, _id, body) => {
+    if (action === "list") return [snapshot];
+    if (action === "snapshot") return snapshot;
+    if (action === "conversation") return {messages:[], experts:[]};
+    if (action === "sendConversationMessage") {
+      sends.push(body);
+      if (sends.length < 3) throw new Error("连接中断 " + sends.length);
+      return {id:"msg", author:{id:"a",name:"我",kind:"human"}};
+    }
+    throw new Error("Unexpected action " + action);
+  });
+  render(<ProjectDetailView project={project} models={models} picker={picker} onBack={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", {name:"项目群"}));
+  const input = await screen.findByRole("textbox", {name:"项目消息"});
+  fireEvent.change(input, {target:{value:"@Echo 读文件"}});
+  fireEvent.drop(input, {dataTransfer:{files:[new File(["abc"], "资料.txt")]}});
+  await screen.findByText("资料.txt");
+  const send = screen.getByRole("button", {name:"发送项目消息"});
+  fireEvent.click(send);
+  await screen.findByText("连接中断 1");
+  expect(sends[0]).toMatchObject({echoRequest:{gatewayRevision:76,inputs:[{source:"upload",index:0}]},
+    files:[{name:"资料.txt",mime:"text/plain",base64:"YWJj"}]});
+  expect(sends[0]).not.toHaveProperty("pendingFileIds");
+  fireEvent.click(send);
+  await screen.findByText("连接中断 2");
+  expect(sends[1]).toEqual(sends[0]);
+  fireEvent.click(screen.getByRole("checkbox", {name:/资料.txt/}));
+  fireEvent.click(send);
+  await waitFor(() => expect(input).toHaveValue(""));
+  expect(sends[2]).toMatchObject({echoRequest:{gatewayRevision:76,inputs:[]}, files:sends[0].files});
+  expect(sends[2].clientRequestId).not.toBe(sends[0].clientRequestId);
+});
+
+it("模型配置变化后可刷新分析能力，保留附件并等用户重新勾选和发送", async () => {
+  const caps = { version:6, projectConversation:true, projectChatFiles:true, projectEchoAnalysis:true };
+  api.caps.mockResolvedValue({...caps, projectEchoRevision:4, projectEchoVision:"ocr"});
+  const sends: Record<string, unknown>[] = [];
+  api.request.mockImplementation(async (action, _id, body) => {
+    if (action === "list") return [snapshot];
+    if (action === "snapshot") return snapshot;
+    if (action === "conversation") return {messages:[], experts:[]};
+    if (action === "sendConversationMessage") {
+      sends.push(body);
+      if (sends.length === 1) throw new Error("组织模型配置已变化，请刷新分析能力并重新确认附件");
+      return {id:"msg", author:{id:"a",name:"我",kind:"human"}};
+    }
+    throw new Error("Unexpected action " + action);
+  });
+  render(<ProjectDetailView project={project} models={models} picker={picker} onBack={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", {name:"项目群"}));
+  const input = await screen.findByRole("textbox", {name:"项目消息"});
+  fireEvent.change(input, {target:{value:"@Echo 读图"}});
+  fireEvent.drop(input, {dataTransfer:{files:[new File(["abc"], "截图.png")]}});
+  await screen.findByText(/图片仅识别文字/);
+  fireEvent.click(screen.getByRole("button", {name:"发送项目消息"}));
+  const refresh = await screen.findByRole("button", {name:"刷新分析能力"});
+  expect(sends[0].echoRequest).toMatchObject({gatewayRevision:4, inputs:[{source:"upload",index:0}]});
+  api.caps.mockResolvedValue({...caps, projectEchoRevision:5, projectEchoVision:"vision"});
+  fireEvent.click(refresh);
+  const selected = await screen.findByRole("checkbox", {name:/截图.png/});
+  expect(selected).not.toBeChecked();
+  expect(screen.getByRole("textbox", {name:"项目消息"})).toHaveValue("@Echo 读图");
+  expect(sends).toHaveLength(1);
+  fireEvent.click(selected);
+  expect(screen.queryByText(/图片仅识别文字/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"发送项目消息"}));
+  await waitFor(() => expect(screen.queryByText("截图.png")).toBeNull());
+  expect(sends[1]).toMatchObject({echoRequest:{gatewayRevision:5, inputs:[{source:"upload",index:0}]}, files:sends[0].files});
+  expect(sends[1].clientRequestId).not.toBe(sends[0].clientRequestId);
+});
+
+it.each([false, true])("提取任务只在明确引用时使用临时附件分析回复，引用状态 %s", async quoted => {
+  api.caps.mockResolvedValue({version:6, projectConversation:true, taskIdentity:true, assignmentBatches:true});
+  const author = {id:"a", name:"我", kind:"human"};
+  const history = Array.from({length:13}, (_, i) => ({
+    id:"m" + i, sequence:i + 1, revision:1, text:"讨论 " + i, author, createdAt:100 + i,
+  }));
+  const analysis = {id:"analysis", sequence:14, revision:2, text:"附件识别摘录", attachmentAnalysis:true,
+    author:{id:"echo",name:"Echo",kind:"echo"}, createdAt:114};
+  const command = {id:"command", sequence:15, revision:1, text:"@Echo 提取任务", author, createdAt:115};
+  const messages = [...history, analysis];
+  const plans: unknown[] = [];
+  api.request.mockImplementation(async (action, _id, body) => {
+    if (action === "list") return [snapshot];
+    if (action === "snapshot") return snapshot;
+    if (action === "conversation") return {messages:messages.slice(), experts:[]};
+    if (action === "sendConversationMessage") { messages.push(command); return command; }
+    if (action === "planAssignments") { plans.push(body); return {tasks:[],projectRevision:1}; }
+    throw new Error("Unexpected action " + action);
+  });
+  render(<ProjectDetailView project={project} models={models} picker={picker} onBack={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", {name:"项目群"}));
+  await screen.findByText("附件识别摘录");
+  if (quoted) {
+    fireEvent.click(screen.getByRole("button", {name:"操作 Echo 的消息"}));
+    fireEvent.click(screen.getByRole("menuitem", {name:"引用回复"}));
+  }
+  fireEvent.change(screen.getByRole("textbox", {name:"项目消息"}), {target:{value:command.text}});
+  fireEvent.click(screen.getByRole("button", {name:"发送项目消息"}));
+  await waitFor(() => expect(plans).toHaveLength(1));
+  const expected = quoted ? [analysis] : [...history.slice(-12), command];
+  expect(plans[0]).toEqual({sources:expected.map(({id,revision}) => ({id,revision}))});
+});
+
+it.each(["confirmed","retracted","changed","missing","overlap","separate"])("群文件执行在确认卡锁定本人输入与交付范围 %s", async scenario => {
+  if (scenario === "overlap" || scenario === "separate") {
+    useProjectsStore.setState({projects:[{...project,cwd:"/workspace/a"},
+      {...project,id:"other",name:"其他项目",sharedProjects:{},cwd:scenario === "overlap"?"/workspace/a/private":"/workspace/ab"}]});
+  }
+  const caps = {version:6, projectConversation:true, projectChatFiles:true, taskIdentity:true,
+    assignmentBatches:true, executionLeases:true, projectTaskChatFiles:true};
+  api.caps.mockResolvedValue(caps);
+  const files = [{id:"f1",name:"报价.txt",mime:"text/plain",size:30},{id:"f2",name:"草稿.txt",mime:"text/plain",size:40}];
+  const source = {id:"source",sequence:1,revision:4,text:"@Echo 生成报告",files,
+    createdAt:100,author:{id:"a",name:"我",kind:"human"}};
+  const tasks: TeamProjectSnapshot["tasks"] = [];
+  const creates: unknown[] = [];
+  api.request.mockImplementation(async (action, _projectId, body) => {
+    if (action === "list") return [snapshot];
+    if (action === "snapshot") return {...snapshot,...caps,tasks:[...tasks]};
+    if (action === "conversation") return {messages:[source],experts:[]};
+    if (action === "createAssignments") {
+      creates.push(body);
+      if (creates.length === 1) throw new Error("创建回执丢失");
+      tasks.push({...body.tasks[0],id:"task",status:"pending",revision:1,assignmentId:"assignment",
+        chatFileInputs:scenario === "missing" ? [] : [{...body.tasks[0].chatFileInputs[0],name:"报价.txt",mime:"text/plain",size:30}]});
+      return {id:"assignment",tasks:[{id:"task",itemId:"1"}]};
+    }
+    throw new Error("Unexpected action " + action);
+  });
+  const start = vi.fn().mockResolvedValue("file-run");
+  render(<ProjectDetailView project={project} models={models} picker={picker} onBack={vi.fn()} onStartTeamWork={start} />);
+  fireEvent.click(screen.getByRole("button",{name:"项目群"}));
+  async function open() {
+    fireEvent.click(await screen.findByRole("button",{name:"操作 我 的消息"}));
+    fireEvent.click(screen.getByRole("menuitem",{name:/交给 Echo 执行.*下一步选择附件/}));
+    const dialog = within(await screen.findByRole("dialog",{name:"交给 Echo 执行"}));
+    expect(dialog.getByText(/仅本次任务/)).toBeVisible();
+    expect(dialog.getByText(/验收后.*发布/)).toBeVisible();
+    expect(dialog.getByText(/本轮附件.*办公工具.*个人助理/)).toBeVisible();
+    if (scenario === "overlap") expect(dialog.getByText(/与其他项目.*重叠.*独立任务目录/)).toBeVisible();
+    if (scenario === "separate") expect(dialog.queryByText(/与其他项目.*重叠/)).toBeNull();
+    expect(dialog.getByRole("checkbox",{name:/报价.txt/})).not.toBeChecked();
+    expect(dialog.getByRole("checkbox",{name:/草稿.txt/})).not.toBeChecked();
+    fireEvent.click(dialog.getByRole("checkbox",{name:/报价.txt/}));
+    return dialog;
+  }
+  const cancelled = await open();
+  fireEvent.click(cancelled.getByRole("button",{name:"取消"}));
+  expect(creates).toHaveLength(0);
+  expect(start).not.toHaveBeenCalled();
+  const dialog = await open();
+  const submit = dialog.getByRole("button",{name:"开始执行"});
+  if (scenario === "retracted" || scenario === "changed") {
+    if (scenario === "changed") source.files = [{...files[0],id:"replacement"},files[1]];
+    else Object.assign(source, { withdrawn:true });
+    fireEvent.click(submit);
+    expect(await dialog.findByRole("alert")).toHaveTextContent(/来源|群附件/);
+    expect(creates).toHaveLength(0);
+    expect(start).not.toHaveBeenCalled();
+    return;
+  }
+  fireEvent.click(submit);
+  fireEvent.click(submit);
+  expect(await dialog.findByRole("alert")).toHaveTextContent("创建回执丢失");
+  expect(creates).toHaveLength(1);
+  const refs = [{messageId:"source",revision:4,fileId:"f1"}];
+  expect(creates[0]).toMatchObject({mode:"single",sources:[{id:"source",revision:4}],
+    tasks:[{executor:"echo",assigneeId:"a",inputResources:[],chatFileInputs:refs}]});
+  expect(JSON.stringify(creates[0])).not.toMatch(/报价\.txt|草稿\.txt|"f2"/);
+  fireEvent.click(submit);
+  if (scenario === "missing") {
+    await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent(/群附件/));
+    expect(start).not.toHaveBeenCalled();
+  } else {
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    if (scenario === "overlap" || scenario === "separate") {
+      expect(start.mock.calls[0][3].options.cwd).toBe(scenario === "overlap" ? null : "/workspace/a");
+    }
+  }
+  expect(creates).toEqual([creates[0],creates[0]]);
+  expect(useProjectsStore.getState().projects[0].tasks).toHaveLength(1);
+});
+
 it.each(["existing message", "composer"])("starts one Echo task from the project group via %s", async entry => {
  const document = { id:"source-doc", familyId:"family", title:"原始报价.md", version:2, currentDocumentId:"source-doc",
    status:"ready" as const, ftsStatus:"ready" as const, byteSize:20, updatedAt:100 };
@@ -244,6 +432,27 @@ it("does not describe a native-bound shared execution as a former private conver
  const ws=workspace();ws.snapshot={...snapshot,tasks:[{id:"r",title:"共享执行",description:"",acceptance:"",status:"pending",revision:1,assigneeId:null,assigneeName:null,updatedAt:100}],runs:[{id:"run",taskId:"r",actorId:"a",sessionId:"shared-session",status:"completed",summary:"报告",modelId:"m",expertName:null,expertVersion:null,updatedAt:100}]};
  render(<ProjectTasks mode="detail" selectedTaskId="t" project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={vi.fn()} onOpenTeamExecution={vi.fn()}/>);
  expect(screen.queryByRole("button",{name:"打开本机原会话"})).toBeNull();expect(screen.getByRole("button",{name:"打开并继续任务"})).toBeInTheDocument();
+});
+it.each([true,false])("任务详情可回到所选附件，停用后仅保留历史 %s",enabled=>{
+ const ws=workspace(), open=vi.fn(), launch=vi.fn();
+ ws.snapshot={...snapshot,executionLeases:true,reviewDocuments:true,projectTaskChatFiles:enabled,tasks:[{
+   id:"r",title:"生成报告",description:"",acceptance:"",status:"pending",revision:1,assigneeId:"a",assigneeName:"本人",
+   updatedAt:100,executor:"echo",assignmentId:"batch",chatFileInputs:[
+     {fileId:"file",messageId:"source",revision:3,name:"报价.txt",size:15,mime:"text/plain"}],
+ }]};
+ render(<ProjectTasks mode="detail" selectedTaskId="shared:r" project={project} account="account" sharedId="shared"
+   workspace={ws} models={models} onOpenSourceMessage={open} onStartTeamWork={launch} executionGrant={()=>"授权入口"}/>);
+ fireEvent.click(screen.getByRole("button",{name:/报价.txt/}));
+ expect(open).toHaveBeenCalledWith("source",true);
+ expect(launch).not.toHaveBeenCalled();
+ if(enabled) {
+   expect(screen.getByRole("button",{name:"开始执行"})).toBeEnabled();
+   expect(screen.getByText("授权入口")).toBeVisible();
+ } else {
+   expect(screen.getByText(/任务群附件已停用/)).toBeVisible();
+   expect(screen.queryByRole("button",{name:"开始执行"})).toBeNull();
+   expect(screen.queryByText("授权入口")).toBeNull();
+ }
 });
 it("opens a restored organization session only from its authorized execution", async () => {
  const originShared = { account: "account", projectId: "shared", taskId: "r" };

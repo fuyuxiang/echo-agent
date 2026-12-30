@@ -1029,6 +1029,8 @@ pub fn run() {
             assistant::assistant_send_artifact,
             assistant::assistant_pick_and_send,
             assistant::assistant_restore_parts,
+            assistant::product::assistant_product_authorize,
+            assistant::product::assistant_product_reply,
             assistant::assistant_actions,
             assistant::assistant_resolve_action,
             weixin::weixin_disconnect,

@@ -116,7 +116,7 @@
   white-space: nowrap;
 }
 .project-group-members > button svg, .project-group-options > button svg { flex: none; color: var(--echo-text-medium); }
-.create-colleague-dialog.project-group-settings { width: 530px; height: 580px; }
+.create-colleague-dialog.project-group-settings { width: 530px; height: 740px; }
 .project-group-settings .create-colleague-body { display: flex; gap: 16px; padding-bottom: 0; }
 .project-group-skeleton {
   height: max(38px, calc(1lh + 14px));
@@ -148,7 +148,7 @@
 .project-group-options > button img { width: 20px; height: 20px; border-radius: 5px; }
 .project-group-settings .project-settings-field { min-width: 0; font-weight: 500; }
 .project-group-settings .project-settings-field select { min-height: 38px; padding-block: 6px; font-weight: 400; }
-.project-group-settings .project-settings-field small { font-weight: 400; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
+.project-group-settings .project-settings-field small { overflow-wrap: anywhere; font-weight: 400; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
 /* WebKit can count an in-flow legend twice on the first grid layout. */
 .project-group-settings .project-conversation-knowledge {
   position: relative;

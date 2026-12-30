@@ -4,13 +4,57 @@ import {
   Pencil, QrCode, RefreshCw, Settings, Unlink, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AssistantPreferences } from "@/lib/assistant-client";
+import { assistantHandoffs, resolveAssistantHandoff, resolveAssistantProduct, type AssistantHandoff, type AssistantPreferences } from "@/lib/assistant-client";
 import { weixinDisconnect, weixinStatus, type WeixinStatus } from "@/lib/weixin-client";
+import type { Navigation } from "@/lib/assistant-products";
 import { ActionMenu, ActionMenuItem } from "./ActionMenu";
 import { useAppDialog } from "./AppDialog";
 import { AssistantPreferencesDialog } from "./AssistantPreferencesDialog";
 import { AssistantWelcome, AssistantWeixinDialog, type AssistantWeixinMode } from "./AssistantWelcome";
-import { IconButton, InlineButton } from "./Button";
+import { Button, IconButton, InlineButton } from "./Button";
+import { Dialog, DialogContent, DialogFooter, DialogTitle } from "./ui/dialog";
+
+function HandoffDialog({ request, resolve }: {
+  request: AssistantHandoff;
+  resolve: (selection: number[] | boolean) => Promise<void>;
+}) {
+  const [selection, setSelection] = useState<number[]>([]);
+  const [busy, setBusy] = useState(false);
+  const submit = (indices: number[] | boolean) => {
+    if (busy) return;
+    setBusy(true);
+    void resolve(indices).finally(() => setBusy(false));
+  };
+  if (request.product) return <Dialog open onOpenChange={open => { if (!open) submit(false); }}>
+    <DialogContent showCloseButton={false} className="max-h-[85vh] overflow-auto">
+      <DialogTitle>{request.title}</DialogTitle>
+      <p className="whitespace-pre-wrap break-words">{request.detail}</p>
+      <DialogFooter>
+        <Button disabled={busy} onClick={() => submit(false)}>取消操作</Button>
+        <Button variant="primary" loading={busy} onClick={() => submit(true)}>确认操作</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+  return <Dialog open onOpenChange={open => { if (!open) submit([]); }}>
+    <DialogContent showCloseButton={false} className="max-h-[85vh] overflow-auto">
+      <DialogTitle>{request.title} · 选择交办附件</DialogTitle>
+      <p className="whitespace-pre-wrap break-words">{request.detail}</p>
+      <fieldset className="grid gap-2" disabled={busy}>
+        <legend className="mb-2">仅将勾选的附件副本交给本人任务，不向团队发布。</legend>
+        {request.files.map((name, index) => <label key={index} className="flex items-center gap-2 break-all">
+          <input type="checkbox" checked={selection.includes(index + 1)}
+            onChange={event => setSelection(event.target.checked
+              ? [...selection, index + 1] : selection.filter(value => value !== index + 1))} />
+          {index + 1}. {name}
+        </label>)}
+      </fieldset>
+      <DialogFooter>
+        <Button disabled={busy} onClick={() => submit([])}>取消交办</Button>
+        <Button variant="primary" loading={busy} disabled={!selection.length} onClick={() => submit(selection)}>确认交办</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
 
 const labels = {
   checking: "正在检查微信",
@@ -108,13 +152,46 @@ function WeixinNotice({ notice, open, dismiss }: {
 }
 
 export function useAssistantActions(scope: string | null, name: string,
-  onSaved: (preferences: AssistantPreferences) => void, showToast: (text: string) => void) {
+  onSaved: (preferences: AssistantPreferences) => void, showToast: (text: string) => void, navigation?: Navigation) {
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation && { ...navigation, connect: scope ? () => command("bind") : undefined };
+  useEffect(() => {
+    const listener = listen<string>("assistant://product", ({ payload }) => {
+      void import("@/lib/assistant-products").then(({ processTicket }) => processTicket(payload, navigationRef.current))
+        .catch(() => showToast("无法返回助理操作结果，请核对目标状态。"));
+    }).catch(() => undefined);
+    return () => { void listener.then(stop => stop?.()); };
+  }, [showToast]);
   const [status, setStatus] = useState<WeixinStatus | null>();
   const [mode, setMode] = useState<Mode>();
   const [notice, setNotice] = useState<Notice>();
   const previous = useRef<Phase>();
   const revision = useRef(0);
   const { requestConfirmation, dialog } = useAppDialog(scope);
+  const [handoffNotice, setHandoffNotice] = useState<{ session: string }>();
+  const [pending, setPending] = useState<{ session: string; request: AssistantHandoff }>();
+  const handoff = pending?.session === scope ? pending.request : undefined;
+  useEffect(() => {
+    let active = true;
+    const listener = listen<string>("assistant://handoff", ({ payload }) => {
+      if (active) setHandoffNotice({ session: payload });
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      void listener.then(stop => stop?.());
+    };
+  }, []);
+  useEffect(() => {
+    if (!scope || handoffNotice?.session !== scope) return;
+    let active = true;
+    void assistantHandoffs(scope).then(([request]) => {
+      if (active && request) setPending({ session: scope, request });
+    }).catch(error => { if (active) showToast(String(error)); });
+    return () => {
+      active = false;
+      setPending(undefined);
+    };
+  }, [handoffNotice, scope, showToast]);
   const phase = connectionPhase(status);
   const dismiss = () => setNotice(undefined);
   const open = (next: Mode) => { dismiss(); setMode(next); };
@@ -220,7 +297,7 @@ export function useAssistantActions(scope: string | null, name: string,
 
   return {
     command,
-    modalOpen: !!scope && !!(mode || dialog),
+    modalOpen: !!scope && !!(mode || dialog || handoff),
     header: scope && <>
       <WeixinAction phase={phase} session={status?.activeSessionTitle || (status?.activeSession ? "当前任务" : name)}
         open={open} disconnect={() => disconnect(phase)} refresh={refresh} dismiss={dismiss} />
@@ -236,7 +313,19 @@ export function useAssistantActions(scope: string | null, name: string,
         : mode && <AssistantWeixinDialog key={mode} mode={mode} onClose={close}
             onConnected={() => { setMode("activation"); void refresh(); }} />}
       {dialog}
-      {notice && !mode && !dialog && <WeixinNotice notice={notice} open={open} dismiss={dismiss} />}
+      {handoff && !mode && !dialog && <HandoffDialog key={handoff.id} request={handoff} resolve={async selection => {
+        try {
+          showToast(typeof selection === "boolean"
+            ? await resolveAssistantProduct(scope, handoff.id, selection)
+            : await resolveAssistantHandoff(scope, handoff.id, selection));
+        } catch (error) {
+          showToast(String(error));
+        } finally {
+          setPending(current => current?.request.id === handoff.id ? undefined : current);
+          setHandoffNotice(current => current === handoffNotice ? undefined : current);
+        }
+      }} />}
+      {notice && !mode && !dialog && !handoff && <WeixinNotice notice={notice} open={open} dismiss={dismiss} />}
     </>,
   };
 }

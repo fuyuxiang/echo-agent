@@ -21,7 +21,7 @@ import { useProjectWorkspace, type CheckedProjectSnapshot } from "@/lib/use-proj
 import { useSharedProjectCatalog, useSharedProjectId, projectSharingAccount } from "@/lib/project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { isPrivateMemoryLookup, privateMemoryInSharedProject } from "@/lib/private-memory-lookup";
-import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, type TeamProjectSnapshot, type StartTeamWork, type OpenTeamExecution } from "@/lib/team-project-client";
+import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable, projectCollaborationCapabilities, PROJECT_DELETED_MESSAGE, teamProjectRequest, type TeamProjectSnapshot, type StartTeamWork, type OpenTeamExecution, type ProjectEchoCapabilities } from "@/lib/team-project-client";
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { isConfiguredModelId, resolveConfiguredModelId } from "@/lib/model-selection";
 import { InlineButton, Button, IconButton } from "./Button";
@@ -59,6 +59,7 @@ import { friendlyError, isTaskWorkspaceError } from "@/lib/error-format";
 import { draftAttachments } from "@/lib/draft-attachments";
 import { draftRevision, touchDraft } from "@/lib/draft-lifecycle";
 import { displayPath } from "@/lib/display-path";
+import { relativeToWorkspace } from "@/lib/windows-path";
 import { hasRelativeWorkspaceMention } from "@/lib/at-commands";
 import type { StartProjectConversation } from "@/lib/project-context";
 import type { ProjectViewSelection } from "@/lib/project-view";
@@ -165,6 +166,11 @@ export function ProjectDetailView({
   const projectDraft = useSessionsStore((state) => state.drafts[draftKey] ?? "");
   const workspaceOverride = useSessionsStore((state) => state.drafts[workspaceDraftKey]);
   const taskCwd = workspaceOverride || live.cwd;
+  // This early hint handles visible path overlaps. The host also checks the
+  // physical directory before binding and again on every project turn.
+  const teamWorkspaceOverlap = useProjectsStore(state => !!sharedId && !!taskCwd && state.projects.some(item =>
+    item.id !== live.id && !!item.cwd && (relativeToWorkspace(item.cwd, taskCwd) !== null ||
+      relativeToWorkspace(taskCwd, item.cwd) !== null)));
   const selectedAssetDraft = useSessionsStore(state => state.drafts[assetDraftKey] ?? "[]");
   let selectedAssetIds: string[] = [];
   try { const parsed: unknown = JSON.parse(selectedAssetDraft); if (Array.isArray(parsed)) selectedAssetIds = parsed.filter((id): id is string => typeof id === "string"); } catch { /* An invalid optional selection never changes the text draft. */ }
@@ -211,7 +217,7 @@ export function ProjectDetailView({
   const [groupExpanded, setGroupExpanded] = useState(false);
   const [resourceExpanded, setResourceExpanded] = useState(false);
   const panelsFor = (tab: ProjectTab, taskId?: string): ProjectPanel[] => {
-    if (tab === "task" && taskId && !sharedId) return [{ type: "task", id: taskId }];
+    if (tab === "task" && taskId) return [{ type: "task", id: taskId }];
     if (tab === "activity" && sharedId) return [{ type: "activity" }];
     return tab === "asset" ? [{ type: "materials" }] : [];
   };
@@ -225,7 +231,7 @@ export function ProjectDetailView({
   const selectedTaskId = panel?.type === "task" ? panel.id : undefined;
   const tab: ProjectTab = panel?.type === "materials" ? "asset" : panel?.type === "activity" ? "activity"
     : groupOpen ? "conversation" : "overview";
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(initialTab === "settings");
   const [focusDirectory, setFocusDirectory] = useState(false);
   const [workspaceDialog, setWorkspaceDialog] = useState<string>();
   const [remindersOpen, setRemindersOpen] = useState(false);
@@ -241,6 +247,8 @@ export function ProjectDetailView({
   const closeGroupDialogs = () => setPanels(panels.slice(0, panelDepth));
   const changeView = (next: ProjectTab, taskId?: string) => {
     setPanels(panelsFor(next, taskId));
+    if (next === "settings") setSettingsOpen(true);
+    if (next === "schedule") { setScheduleSeed(undefined); setAutomationsOpen(true); }
     setTeamDraftScope(undefined);
     setGroupOpen(next === "conversation");
     setGroupExpanded(false);
@@ -263,7 +271,7 @@ export function ProjectDetailView({
   const [localDiscussion, setLocalDiscussion] = useState(false);
   const [focusMessage, setFocusMessage] = useState<string>();
   const [sourceRequest, setSourceRequest] = useState<{ id: string; scope: string }>();
-  const [automationsOpen, setAutomationsOpen] = useState(false);
+  const [automationsOpen, setAutomationsOpen] = useState(initialTab === "schedule");
   const [questionsOpen, setQuestionsOpen] = useState(false);
   const [localFocus, setLocalFocus] = useState(0);
   const organizationBoundary = useOrgSessionStore(state => state.boundaryRevision);
@@ -472,7 +480,7 @@ export function ProjectDetailView({
   } catch { /* A malformed cached attachment list does not change the text draft. */ }
   const useChatTab = groupOpen;
   const settingsProjectId = sharedId;
-  const [conversationSupport, setConversationSupport] = useState<{ scope: string; supported?: boolean; files?: boolean; settings?: boolean; unread?: boolean; automaticMemory?: boolean; error?: string }>();
+  const [conversationSupport, setConversationSupport] = useState<{ scope: string; supported?: boolean; files?: boolean; taskFiles?: boolean; echo?: ProjectEchoCapabilities; settings?: boolean; unread?: boolean; automaticMemory?: boolean; error?: string }>();
   const [sharedSettingsOpen, setSharedSettingsOpen] = useState<string>();
   const [supportAttempt, setSupportAttempt] = useState(0);
   const sharedSnapshotAvailable = Boolean(workspace.snapshot);
@@ -484,13 +492,16 @@ export function ProjectDetailView({
     void projectCollaborationCapabilities(identity).then(caps => {
       if (!current) return;
       identity.assertCurrent();
-      setConversationSupport({ scope: sharedChatScope, supported: caps.projectConversation === true, files: caps.projectChatFiles === true, settings: caps.projectConversationSettings === true, unread: caps.projectUnread === true, automaticMemory: caps.automaticProjectMemory === true });
+      setConversationSupport({ scope: sharedChatScope, supported: caps.projectConversation === true, files: caps.projectChatFiles === true,
+        taskFiles: caps.projectTaskChatFiles === true && caps.executionLeases === true && caps.assignmentBatches === true,
+        echo: caps, settings: caps.projectConversationSettings === true, unread: caps.projectUnread === true, automaticMemory: caps.automaticProjectMemory === true });
     }).catch(error => {
       if (current) setConversationSupport({ scope: sharedChatScope, error: String(error).replace(/^Error:\s*/, "") });
     });
     return () => { current = false; };
   }, [sharedId, sharedChatScope, sharedSnapshotAvailable, supportAttempt]);
   const capability = conversationSupport?.scope === sharedChatScope ? conversationSupport : undefined;
+  const taskChatFilesEnabled = !!chatSharedId && capability?.taskFiles === true && workspace.snapshot?.projectTaskChatFiles === true;
   const sharedSettingsEnabled = Boolean(sharedId && sharedSnapshotAvailable && capability?.settings);
   const openSharedSettings = sharedSettingsEnabled ? () => setSharedSettingsOpen(sharedChatScope) : undefined;
   const conversationEnabled = !chatSharedId || (sharedSnapshotAvailable && capability?.supported === true);
@@ -548,6 +559,7 @@ export function ProjectDetailView({
     if (previous.draft && previous.draft.text === draft.text && previous.draft.collaborate === draft.collaborate
       && JSON.stringify(previous.draft.mentionIds) === JSON.stringify(draft.mentionIds) && previous.draft.replyTo === draft.replyTo
       && JSON.stringify(previous.draft.pendingFileIds) === JSON.stringify(draft.pendingFileIds)
+      && JSON.stringify(previous.draft.echoRequest) === JSON.stringify(draft.echoRequest)
       && JSON.stringify(previous.draft.attachmentIds) === JSON.stringify(draft.attachmentIds) && JSON.stringify(previous.draft.references) === JSON.stringify(draft.references) && previous.composition === composition) {
       draft = previous.draft;
     }
@@ -674,6 +686,8 @@ export function ProjectDetailView({
     if (!draft) return assignment.extract(messages);
     const sent = await sendChat({ ...draft, mentionIds: draft.mentionIds.filter(id => chatSharedId && chatHumans.some(m => m.id === id)) }, true);
     if (scopeAtRender.current !== chatScope || !mounted.current) return;
+    // A quoted attachment analysis can be chosen on its own, never bundled with the command or other messages.
+    if (messages.length === 1 && messages[0].attachmentAnalysis && draft.replyTo === messages[0].id) return assignment.extract(messages);
     return sent?.id ? assignment.extract([...messages, sent]) : assignment.extract(messages, draft);
   };
   const mentionMember = (member: ProjectChatAuthor, text?: string) => {
@@ -932,8 +946,9 @@ export function ProjectDetailView({
     } : undefined,
     onDecision: row => { setLibrarySharedId(row.private && !row.local?.originShared ? undefined : sharedId); setLibraryTab("memory"); setDecisionTask(row); setDecisionsOpen(true); },
     sharedConversationEnabled: !!capability?.supported,
+    taskChatFilesEnabled,
     discussionShared: !!chatSharedId, chatExperts: conversation.experts, sourceMessages: conversation.messages,
-    executionCwd: taskCwd, onSelectExecutionWorkspace: async () => {
+    executionCwd: taskCwd, teamWorkspaceOverlap, onSelectExecutionWorkspace: async () => {
       const path = await filesystemPickDirectory();
       if (path && currentScope.current === scopeKey) selectWorkspace(path);
     },
@@ -946,7 +961,7 @@ export function ProjectDetailView({
       if (!row?.remote || row.remote.id !== task.id || !projectPermissionMode) throw new Error("任务或权限已变化，请刷新后重试");
       let executionInputs: TaskItem["executionInputs"];
       const sessionId = await onStartTeamWork(snapshot, task, modelId, { ...capability, localProjectId: live.id, options: {
-        cwd: taskCwd ?? null, expectedPermissionMode: projectPermissionMode, prepareAttachments: () => taskAttachments(row, files => { executionInputs = files; }),
+        cwd: teamWorkspaceOverlap ? null : taskCwd ?? null, expectedPermissionMode: projectPermissionMode, prepareAttachments: () => taskAttachments(row, files => { executionInputs = files; }),
       } });
       if (sessionId && executionInputs && row.local?.originShared && organizationBoundary === useOrgSessionStore.getState().boundaryRevision) {
         useProjectsStore.getState().updateTask(live.id, row.local.id, { executionInputs });
@@ -1095,6 +1110,13 @@ export function ProjectDetailView({
     {conversationEnabled && !!missed.length && <InlineButton className="pd-btn pd-btn--ghost project-unread-jump" onClick={() => openChatSource(missed[0].id)}>
       从上次已读位置继续 · 已加载 {missed.length} 条新消息</InlineButton>}
     {conversationEnabled && <ProjectConversation key={chatScope} scopeKey={chatScope} sharedProjectId={chatSharedId} chatFilesEnabled={capability?.files} messages={chatMessages} members={chatMembers} memberDetails={memberDetails} currentUserId={chatSharedId ? actorId : "self"}
+      echoCapabilities={chatSharedId ? capability?.echo : undefined}
+      taskChatFilesEnabled={taskChatFilesEnabled}
+      publicSearch={chatSharedId ? conversation.publicSearch : undefined}
+      expertAnalysisReview={!!chatSharedId && conversation.expertAnalysisReview}
+      localVision={!chatSharedId && projectModelId && conversation.modelConfigRevision
+        ? { modelId:projectModelId, revision:conversation.modelConfigRevision } : undefined}
+      onRefreshEchoCapabilities={chatSharedId ? () => setSupportAttempt(attempt => attempt + 1) : undefined}
       visibilityLabel={chatSharedId ? "消息对项目成员可见" : "消息仅自己可见"} canSend={canSendChat} draft={chatDraft}
       composition={readProjectChatComposition(composition, chatDraft)}
       onCompositionChange={value => useSessionsStore.getState().setDraft(compositionKey, value.text || value.replyTo || value.taskIds?.length ? JSON.stringify(value) : "")}

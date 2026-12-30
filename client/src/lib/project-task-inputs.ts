@@ -6,10 +6,39 @@ import { orgDownloadDocument } from "./org-client";
 import { isPersonalProjectDocument } from "./project-files";
 import { projectTaskRows, type UnifiedTask } from "./project-tasks";
 import { projectTaskState } from "./project-workspace-model";
-import { canEditTeamProject, captureTeamProjectOperation, type TeamProjectSnapshot } from "./team-project-client";
+import { canEditTeamProject, captureTeamProjectOperation, teamProjectRequest, type TeamProjectSnapshot, type TeamTask } from "./team-project-client";
 import { loadTeamProjectSnapshot } from "./use-project-workspace";
 import { projectPublicationLinks, sharedProjectId } from "./project-sharing";
-import type { ProjectChatAttachment } from "./project-conversation";
+import { sharedChatMessage, type ProjectChatAttachment, type ProjectChatMessage, type ProjectConversationPage } from "./project-conversation";
+
+/** Only an author's current selection on the execution card can create a task file reference. */
+export async function confirmTaskChatFiles(projectId: string, actor: string, source: ProjectChatMessage, selected: Set<string>) {
+  const identity = captureTeamProjectOperation();
+  const page = await teamProjectRequest<ProjectConversationPage>("conversation", projectId, { before: source.sequence + 1 }, undefined, identity);
+  identity.assertCurrent();
+  const current = page.messages.map(sharedChatMessage).find(message => message.id === source.id);
+  if (!current || current.retracted || !source.revision || current.revision !== source.revision ||
+    current.author.kind !== "human" || current.author.id !== actor || current.text !== source.text) {
+    throw new Error("来源消息已变化或不可访问，请重新选择群附件。");
+  }
+  const inputs = (source.files ?? []).filter(file => selected.has(file.id));
+  if (inputs.length !== selected.size || inputs.some(file => !current.files?.some(item =>
+    item.id === file.id && item.name === file.name && item.mime === file.mime && item.size === file.size))) {
+    throw new Error("群附件已移除或换版，请重新选择。");
+  }
+  return inputs.map(file => ({messageId:source.id, revision:source.revision!, fileId:file.id}));
+}
+
+export function assertTaskChatFiles(expected: TaskItem["chatFileInputs"], actual: TeamTask["chatFileInputs"]) {
+  if ((expected?.length ?? 0) !== (actual?.length ?? 0) || expected?.some((ref, i) =>
+    ref.messageId !== actual?.[i]?.messageId || ref.revision !== actual?.[i]?.revision || ref.fileId !== actual?.[i]?.fileId)) {
+    throw new Error("任务群附件清单已变化，执行未启动，请重新核对。");
+  }
+}
+
+export function taskChatFileRefs(task: TeamTask) {
+  return task.chatFileInputs?.map(({messageId,revision,fileId}) => ({messageId,revision,fileId}));
+}
 
 export function taskInputs(row: UnifiedTask, rows: UnifiedTask[], project: ProjectMeta) {
   const inputs = new Map<string, ProjectChatAttachment>();

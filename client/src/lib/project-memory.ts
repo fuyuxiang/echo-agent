@@ -81,10 +81,14 @@ function select(projectId: string, account: string | undefined, decisions: Decis
   return { projectId, account, decisions: ranked.slice(0, 8).map(({ id, revision }) => ({ id, revision })) };
 }
 
+function localDecisions(project: ProjectMeta) {
+  return (project.decisions ?? []).filter(d => !("originShared" in d && d.originShared));
+}
+
 export function localProjectMemory(project: ProjectMeta, message: string, task?: TaskItem, chosen?: Reference) {
   const refs = task?.sourceReferenceIds?.filter(r => r.kind === "decision").map(r => r.id);
   const query = task ? [task.title, task.description, task.expectedOutputs, task.acceptance].join(" ") : message;
-  return select(project.id, undefined, (project.decisions ?? []).filter(d => !("originShared" in d && d.originShared)), query, new Set(refs), chosen);
+  return select(project.id, undefined, localDecisions(project), query, new Set(refs), chosen);
 }
 
 export function teamProjectMemory(snapshot: TeamProjectSnapshot, account: string, query: string, task?: TaskItem, chosen?: Reference) {
@@ -103,10 +107,13 @@ export function projectTaskMemory(project: ProjectMeta, row: UnifiedTask, accoun
   if (!selection) return;
   const origin = conversation.originShared;
   if (origin) {
-    if (!account || account !== origin.account || sharedId !== origin.projectId || snapshot?.id !== sharedId ||
+    const mirror = project.originShared;
+    if (!account || account !== origin.account || !sharedId || sharedId !== origin.projectId || snapshot?.id !== sharedId ||
+        project.sharedProjects?.[account] !== sharedId || project.deletedSharedProjects?.[account] === sharedId ||
+        (mirror && (mirror.account !== account || mirror.projectId !== sharedId)) ||
         selection.account !== account || selection.projectId !== sharedId || origin.taskId !== row.remote?.id) return;
   } else if (selection.account !== undefined || selection.projectId !== project.id || !row.private) return;
-  const available: Decision[] = origin ? snapshot!.decisions : project.decisions ?? [];
+  const available: Decision[] = origin ? snapshot!.decisions : localDecisions(project);
   const decisions = selection.decisions.flatMap(ref => {
     const current = available.find(d => d.id === ref.id && d.status === "active");
     if (!current) return [];

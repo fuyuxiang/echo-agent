@@ -58,7 +58,7 @@ describe("project execution memory", () => {
     expect(executionMemory.decisions).toEqual([{ id: "shared-rule", revision: 4 }]);
     expect(JSON.stringify(executionMemory)).not.toContain("团队依据");
     expect(() => teamProjectMemory(snapshot, originShared.account, "", undefined, { id: "new", revision: 4 })).toThrow();
-    const project: ProjectMeta = JSON.parse(JSON.stringify({ ...personal, conversations: [
+    const project: ProjectMeta = JSON.parse(JSON.stringify({ ...personal, sharedProjects: { june: snapshot.id }, conversations: [
       { sessionId: "mine", title: "个人任务", originShared, createdAt: "2026-12-22", executionMemory },
     ] }));
     const [row] = projectTaskRows(project, snapshot, "june");
@@ -76,5 +76,40 @@ describe("project execution memory", () => {
     expect(resolve([updated])).toMatchObject({ decisions: [], omitted: 1 });
     const previous = { ...shared, updatedAt: 42 };
     expect(resolve([{ ...updated, history: [previous] }])?.decisions[0]).toMatchObject({ revision: 4, content: shared.content, changed: true });
+  });
+
+  it("keeps local references scoped to the project even when names, directories, decision IDs and revisions match", () => {
+    const first = { ...personal, name: "123", cwd: "/workspace", decisions: [local("same", "[约束] LOCAL_ONLY_A")] };
+    const second = { ...first, id: "another-project", decisions: [local("same", "[约束] LOCAL_ONLY_B")] };
+    const executionMemory = localProjectMemory(first, "日期");
+    const conversations = [{ sessionId: "local", title: "原任务", createdAt: first.createdAt, executionMemory }];
+    const [row] = projectTaskRows({ ...first, conversations }, null, "");
+    expect(projectTaskMemory({ ...first, conversations }, row, "")?.decisions[0].content).toBe(first.decisions[0].content);
+    expect(projectTaskMemory({ ...second, conversations }, row, "")).toBeUndefined();
+    const foreign = { ...first.decisions[0], content: "[约束] TEAM_ONLY", originShared: { account: "june", projectId: "team" } };
+    const restored = { ...first, conversations, decisions: [foreign] };
+    expect(localProjectMemory(restored, "日期").decisions).toEqual([]);
+    expect(projectTaskMemory(restored, row, "")).toMatchObject({ decisions: [], omitted: 1 });
+  });
+
+  it("rejects an old snapshot before reading decisions after a sign-in or local project link change", () => {
+    const originShared = { account: "june", projectId: snapshot.id };
+    const executionMemory = teamProjectMemory(snapshot, originShared.account, "日期");
+    const project = { ...personal, name: snapshot.name, cwd: "/workspace", sharedProjects: { june: snapshot.id },
+      conversations: [{ sessionId: "mine", title: "原任务", createdAt: personal.createdAt, originShared, executionMemory }] };
+    const [row] = projectTaskRows(project, snapshot, "june");
+    const oldSnapshot = { ...snapshot, get decisions(): ProjectDecision[] { throw new Error("read old team decisions"); } };
+    expect(projectTaskMemory(project, row, "may", snapshot.id, oldSnapshot)).toBeUndefined();
+    const replacement = { ...snapshot, id: "other-team", decisions: [{ ...shared, content: "[约束] TEAM_ONLY_B" }] };
+    const relinked = { ...project, sharedProjects: { june: replacement.id } };
+    expect(projectTaskMemory(relinked, row, "june", replacement.id, replacement)).toBeUndefined();
+    for (const changed of [
+      relinked,
+      { ...project, sharedProjects: {} },
+      { ...project, deletedSharedProjects: { june: snapshot.id } },
+      { ...project, originShared: { account: "may", projectId: snapshot.id } },
+      { ...project, originShared: { account: "june", projectId: replacement.id } },
+    ]) expect(projectTaskMemory(changed, row, "june", snapshot.id, oldSnapshot)).toBeUndefined();
+    expect(projectTaskMemory(project, row, "june", snapshot.id, snapshot)?.decisions[0].content).toBe(shared.content);
   });
 });

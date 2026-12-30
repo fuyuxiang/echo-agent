@@ -54,3 +54,17 @@ export const assistantSessionScope = (sessionId: string) =>
   invoke<AssistantSessionScope | null>("assistant_session_scope", { sessionId });
 export const assistantSendArtifact = (sessionId: string, path: string) => invoke<number>("assistant_send_artifact", { sessionId, path });
 export const meetingSendWeixin = (meetingId: string) => invoke<number>("meeting_send_weixin", { meetingId });
+
+export interface AssistantHandoff {
+  id: string;
+  title: string;
+  detail: string;
+  files: string[];
+  product?: boolean;
+}
+export const assistantHandoffs = async (sessionId: string) =>
+  (await invoke<AssistantHandoff[]>("assistant_actions", { sessionId })).filter(item => item.files?.length || item.product);
+export const resolveAssistantHandoff = (sessionId: string, id: string, attachmentIndices: number[]) =>
+  invoke<string>("assistant_resolve_action", { sessionId, id, approve: attachmentIndices.length > 0, attachmentIndices });
+export const resolveAssistantProduct = (sessionId: string, id: string, approve: boolean) =>
+  invoke<string>("assistant_resolve_action", { sessionId, id, approve });

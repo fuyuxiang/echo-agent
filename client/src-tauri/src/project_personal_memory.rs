@@ -78,12 +78,20 @@ impl Scope {
     }
 
     fn permits_session(&self, project: &Value, session: &str) -> bool {
-        let Some(row) = project["conversations"]
+        if session.is_empty() || !self.valid(project) {
+            return false;
+        }
+        let mut matches = project["conversations"]
             .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["sessionId"] == session))
-        else {
+            .into_iter()
+            .flatten()
+            .filter(|row| row["sessionId"] == session);
+        let Some(row) = matches.next() else {
             return false;
         };
+        if matches.next().is_some() {
+            return false;
+        }
         let origin = &row["originShared"];
         match &self.shared {
             None => origin.is_null(),
@@ -112,7 +120,7 @@ impl Scope {
             account,
             shared,
         };
-        (scope.permits_session(project, session) && scope.valid(project)).then_some(scope)
+        scope.permits_session(project, session).then_some(scope)
     }
 
     fn valid(&self, project: &Value) -> bool {
@@ -188,6 +196,9 @@ impl Note {
 }
 
 fn catalog(db: &Connection, project: &Value, scope: &Scope) -> rusqlite::Result<Vec<Note>> {
+    if !scope.valid(project) {
+        return Ok(Vec::new());
+    }
     let mut stmt = db.prepare(
         "SELECT id,kind,topic,module,quote,source FROM private_project_notes
          WHERE scope=?1 ORDER BY id DESC LIMIT 128",
@@ -424,6 +435,27 @@ pub(crate) async fn prepare(
         || config.revision != agent_config::memory_config_get().ok()?.revision
     {
         return None;
+    }
+    // Model resolution may have yielded while the account or project was being rebound.
+    if !private.is_empty() || prior.is_some() {
+        let latest = project_for(session)?;
+        if Scope::for_session(&latest, session, scope.account.clone()).as_ref() != Some(&scope) {
+            return None;
+        }
+        let (current_epoch, current_text) = snapshot(
+            &mut database(&scope.local)?,
+            &latest,
+            &scope,
+            session,
+            text,
+            config.initial_injection_enabled,
+        )?;
+        if current_epoch != epoch
+            || current_text != private
+            || org::knowledge_account_generation() != generation
+        {
+            return None;
+        }
     }
     if context.len() + private.len() <= MAX_CONTEXT_BYTES {
         context.push_str(&private);
@@ -782,6 +814,27 @@ mod tests {
             "action":"remember","kind":"fact","topic":"分页","module":"订单","quote":text,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn source_binding_rejects_replaced_mapping_and_ambiguous_private_owner() {
+        let scope = Scope {
+            local: "local".into(),
+            account: Some("me".into()),
+            shared: Some("team".into()),
+        };
+        let mut project = json!({"id":"local","sharedProjects":{"me":"team"},"conversations":[
+            {"sessionId":"s","originShared":{"account":"me","projectId":"team"}}
+        ]});
+        assert!(scope.permits_session(&project, "s"));
+        project["sharedProjects"]["me"] = json!("new");
+        assert!(!scope.permits_session(&project, "s"));
+        project["sharedProjects"]["me"] = json!("team");
+        project["conversations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"sessionId":"s","originShared":{"account":"other","projectId":"team"}}));
+        assert!(!scope.permits_session(&project, "s"));
     }
 
     #[test]

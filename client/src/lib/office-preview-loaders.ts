@@ -3,6 +3,7 @@ import type { Cell, CellValue, Color, Font, Borders, Fill, Style } from 'exceljs
 import { columnLabel, spreadsheetNumberFormat, officeArchive, officeBytes, officeKind, pdfRenderSize, throwIfAborted, xmlNodes, xmlPart } from './office-preview';
 import type { OfficePreview, OfficePage, SpreadsheetSheet, SheetCell, PageVisual } from './office-preview';
 import { spreadsheetPreviewBudget } from './spreadsheet-preview-budget';
+import { visiblePresentation } from './presentation-visible';
 import { readSlideText } from './presentation-preview-text';
 
 export const DOCUMENT_FRAME_CSP = "default-src 'none'; img-src data: blob:; font-src data: blob:; style-src 'unsafe-inline'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
@@ -27,35 +28,32 @@ export async function loadOfficePreview(filename: string, content: string, signa
 async function loadPresentation(bytes: Uint8Array, files: Record<string, Uint8Array>, signal: AbortSignal): Promise<OfficePreview> {
   const [pptx, renderer] = await Promise.all([import('@office-kit/pptx'), import('@office-kit/pptx-preview')]);
   throwIfAborted(signal);
-  const document = await pptx.loadPresentation(bytes);
-  throwIfAborted(signal);
-  const slides = pptx.getSlides(document);
-  if (!slides.length || slides.length > 300) throw new Error('演示文稿为空或超过 300 页预览上限');
-  const presentation = xmlPart(files, 'ppt/presentation.xml');
-  const size = presentation && xmlNodes(presentation, 'sldSz')[0];
+  const view = visiblePresentation(name => xmlPart(files, name));
+  const size = xmlNodes(view.presentation, 'sldSz')[0];
   const ratio = size ? Number(size.getAttribute('cx')) / Number(size.getAttribute('cy')) : 16 / 9;
   const width = 1280, height = width / (Number.isFinite(ratio) && ratio > 0.1 && ratio < 10 ? ratio : 16 / 9);
-  const rels = xmlPart(files, 'ppt/_rels/presentation.xml.rels');
-  const targets = new Map(rels ? xmlNodes(rels, 'Relationship').filter(r => r.getAttribute('TargetMode') !== 'External').map(r => [r.getAttribute('Id'), r.getAttribute('Target') ?? '']) : []);
-  const order = presentation ? xmlNodes(presentation, 'sldId').map(n => n.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ?? n.getAttribute('r:id')) : [];
-  const pages: OfficePage[] = slides.map((_, index) => {
-    const target = targets.get(order[index]) ?? `slides/slide${index + 1}.xml`;
-    const name = new URL(target, 'https://office.invalid/ppt/').pathname.slice(1);
-    const xml = xmlPart(files, name);
-    const lines = xml ? xmlNodes(xml, 'p').map(p => xmlNodes(p, 't').map(t => t.textContent ?? '').join('')).filter(Boolean) : [];
-    const slideText = xml ? readSlideText(xml, name) : [];
-    return { label: lines[0]?.slice(0, 60) || `幻灯片 ${index + 1}`, width, height, text: lines.join('\n'), slideText };
+  const replacements: Array<[string, string]> = [];
+  const pages: OfficePage[] = view.pages.map(({ name, xml, hidden, lines }, index) => {
+    const slideText = readSlideText(xml, name);
+    if (hidden.length) {
+      hidden.forEach(shape => shape.remove());
+      replacements.push([name, new XMLSerializer().serializeToString(xml)]);
+    }
+    return { label: lines[0]?.slice(0, 60) || '幻灯片 ' + (index + 1), width, height, text: lines.join('\n'), slideText };
   });
+  const document = await pptx.loadPresentation(await withoutExternalRelationships(bytes, files, replacements));
+  throwIfAborted(signal);
+  const slides = pptx.getSlides(document);
+  if (view.count !== slides.length) throw new Error('幻灯片页数与放映顺序不一致');
   const cache = new Map<number, PageVisual>();
   return { kind: 'pptx', pages, notes: [], async pageVisual(index) {
     throwIfAborted(signal);
-    if (!cache.has(index)) cache.set(index, { svg: renderer.renderSlideToSvg(document, slides[index]), width, height });
+    if (!cache.has(index)) cache.set(index, { svg: renderer.renderSlideToSvg(document, slides[view.pages[index].index]), width, height });
     return cache.get(index)!;
   }, async pageText(index) { return pages[index]?.text ?? ''; }, dispose() { cache.clear(); } };
 }
 
-async function withoutExternalRelationships(bytes: Uint8Array, files: Record<string, Uint8Array>): Promise<Uint8Array> {
-  const replacements: Array<[string, string]> = [];
+async function withoutExternalRelationships(bytes: Uint8Array, files: Record<string, Uint8Array>, replacements: Array<[string, string]> = []): Promise<Uint8Array> {
   for (const name of Object.keys(files).filter(name => name.endsWith('.rels'))) {
     const xml = xmlPart(files, name);
     if (!xml) continue;

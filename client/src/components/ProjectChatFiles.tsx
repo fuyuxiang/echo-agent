@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, Image as ImageIcon, X } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -6,7 +6,9 @@ import { nativeDropTarget } from "@/lib/drop-utils";
 import { useModalFocus } from "@/lib/use-modal-focus";
 import { FileTypeIcon } from "@/lib/file-type-icon";
 import { attachmentSizeLabel } from "@/lib/attachment-preview";
-import { readChatImage, removeChatFiles, saveChatFile, type ChatFile, type LocalChatFile } from "@/lib/project-chat-files";
+import { readChatImage, removeChatFiles, saveChatFile, updateChatFileDraft, type ChatFileDraft, type ChatFile } from "@/lib/project-chat-files";
+import type { EchoInput, ProjectChatMessage } from "@/lib/project-conversation";
+import type { ProjectEchoCapabilities } from "@/lib/team-project-client";
 import { InlineButton, IconButton } from "./Button";
 
 export function useProjectFileDrop(enabled: boolean, add: (sources: string[]) => void) {
@@ -47,22 +49,99 @@ export function ChatImageDialog({ name, src, onClose }: {name: string; src: stri
 }
 
 type Preview = (file: ChatFile, src: string) => void;
-export function ChatFileDrafts({ files, scope, pending, preview }: {
-  files: LocalChatFile[]; scope: string; pending: boolean; preview: Preview;
+
+export function useChatEchoInputs(scope: string, draft: ChatFileDraft, addressed: boolean,
+  caps?: ProjectEchoCapabilities, reply?: ProjectChatMessage, currentUserId?: string) {
+  const gatewayRevision = caps?.projectEchoAnalysis === true ? caps.projectEchoRevision : undefined;
+  const enabled = addressed && gatewayRevision !== undefined;
+  const images = enabled && (caps?.projectEchoVision === "vision" || caps?.projectEchoVision === "ocr");
+  const documents = enabled && caps?.projectEchoDocuments === true;
+  const allowed = (file: ChatFile) => file.mime.startsWith("image/") ? images : documents;
+  const source = reply?.author.kind === "human" && reply.author.id === currentUserId && !reply.retracted && reply.revision !== undefined
+    ? { messageId: reply.id, revision: reply.revision, files: reply.files ?? [] } : undefined;
+  const selectedReply = source && draft.reply?.messageId === source.messageId && draft.reply.revision === source.revision
+    ? draft.reply.fileIds : [];
+  const selectedRevision = draft.reply || draft.files.some(file => file.echoSelected) ? draft.gatewayRevision : gatewayRevision;
+
+  // Keep the displayed choices, including opt-outs, through drawer remounts and capability changes.
+  useLayoutEffect(() => {
+    if (draft.files.some(file => file.echoSelected === undefined && allowed(file))) {
+      updateChatFileDraft(scope, { gatewayRevision: selectedRevision, files: draft.files.map(file => file.echoSelected === undefined && allowed(file)
+        ? { ...file, echoSelected: true } : file) });
+    }
+  }, [scope, draft.files, images, documents, selectedRevision]);
+
+  const inputs: EchoInput[] = [];
+  const uploads = draft.files.map((file, index) => {
+    const checked = addressed && (file.echoSelected ?? allowed(file));
+    if (checked) inputs.push({ source: "upload", index });
+    return { file, checked, quoted: false, change: (value: boolean) => updateChatFileDraft(scope, {
+      gatewayRevision: selectedRevision,
+      files: draft.files.map(item => item.id === file.id ? { ...item, echoSelected: value } : item),
+    }) };
+  });
+  const quotedFiles = source && addressed && (enabled || selectedReply.length) ? source.files.map(file => {
+    const { messageId, revision } = source;
+    const checked = selectedReply.includes(file.id);
+    if (checked) inputs.push({ source: "reply", messageId, revision, fileId: file.id });
+    return { file, checked, quoted: true, change: (value: boolean) => {
+      const fileIds = value ? [...selectedReply, file.id] : selectedReply.filter(id => id !== file.id);
+      updateChatFileDraft(scope, { gatewayRevision: selectedRevision, reply: fileIds.length ? { messageId, revision, fileIds } : undefined });
+    } };
+  }) : [];
+  const rows = [...uploads, ...quotedFiles];
+  const unavailable = rows.filter(row => row.checked && !allowed(row.file));
+  const staleReply = addressed && draft.reply && draft.reply.fileIds.length !== quotedFiles.filter(row => row.checked).length;
+  const error = staleReply ? "引用的附件已变化，请重新选择或取消引用。"
+    : unavailable.length ? `目前无法分析 ${unavailable.map(row => row.file.name).join("、")}，请取消勾选或稍后重试。`
+    : inputs.length && selectedRevision !== gatewayRevision ? "组织模型配置已变化，请刷新分析能力并重新确认附件。"
+    : inputs.length > 10 ? "一次最多交给 Echo 分析 10 个附件，请取消部分勾选。" : undefined;
+  const hasDocuments = rows.some(row => row.checked && !row.file.mime.startsWith("image/"));
+  const fallbackHost = inputs.length && caps?.projectEchoVision === "vision" ? caps.projectEchoOcrFallback : undefined;
+  const consentKey = fallbackHost && JSON.stringify([scope, gatewayRevision, fallbackHost, inputs, rows.filter(r => r.checked).map(r => r.file.id)]);
+  const [consent, setConsent] = useState<string>();
+  useLayoutEffect(() => setConsent(undefined), [consentKey]);
+  return { fallbackHost, ocrFallbackHost: consent && consent === consentKey ? fallbackHost : undefined,
+    allowFallback: (value: boolean) => setConsent(value ? consentKey : undefined),
+    enabled, gatewayRevision, allowed, rows, inputs, error, vision: caps?.projectEchoVision, hasDocuments, full: hasDocuments && draft.full === true,
+    restricted: enabled && !!reply?.files?.length && !source && !reply.retracted };
+}
+
+export function ChatFileDrafts({ selection, scope, pending, preview }: {
+  selection: ReturnType<typeof useChatEchoInputs>; scope: string; pending: boolean; preview: Preview;
 }) {
-  return <div className="project-chat-drafts" aria-label="待发群附件">
-    {files.map(file => {
-      const src = file.mime.startsWith("image/") ? "data:" + file.mime + ";base64," + file.base64 : "";
-      return <div key={file.id} className="project-chat-draft">
-        <div>{src ? <InlineButton type="button" className="project-chat-thumbnail" aria-label={"预览" + file.name} onClick={() => preview(file, src)}>
-          <img src={src} alt="" />
-        </InlineButton> : <FileTypeIcon name={file.name} kind="file" size={34} />}
-          <IconButton label={"移除" + file.name} disabled={pending} onClick={() => removeChatFiles(scope, [file.id])}><X size={12} /></IconButton>
-        </div>
-        <span><strong>{file.name}</strong><small>仅自己可见，发送后共享</small></span>
-      </div>;
-    })}
-  </div>;
+  const { enabled, allowed, rows, inputs, vision, full, restricted, hasDocuments } = selection;
+  const images = rows.some(row => row.checked && row.file.mime.startsWith("image/"));
+  return <>
+    {enabled && rows.some(row => allowed(row.file)) && <div className="project-chat-echo">
+      <span role="status">{inputs.length ? `组织模型将分析 ${inputs.length} 项，可取消勾选。` : "勾选后交给组织模型分析。"}
+        {images && vision === "ocr" && "图片仅识别文字。"}
+        {rows.some(row => row.checked && row.file.mime === "image/gif") && "GIF 仅读取首帧。"}
+        {full && "仅分析可读部分，未读内容会单独说明。"}</span>
+      {selection.fallbackHost && <label><input type="checkbox" checked={!!selection.ocrFallbackHost} disabled={pending}
+        onChange={event => selection.allowFallback(event.target.checked)} />识图结果为空时，允许 {selection.fallbackHost} 补充识别文字</label>}
+      {hasDocuments && <label><input type="checkbox" checked={full} disabled={pending}
+        onChange={event => updateChatFileDraft(scope, { full: event.target.checked })} />逐项分析</label>}
+    </div>}
+    {restricted && <small className="project-conversation__status">仅能选择自己发送的附件交给 Echo。</small>}
+    {!!rows.length && <div className="project-chat-drafts" aria-label="待发群附件">
+      {rows.map(({ file, checked, quoted, change }) => {
+        const src = "base64" in file && file.mime.startsWith("image/") ? "data:" + file.mime + ";base64," + file.base64 : "";
+        return <div key={file.id} className="project-chat-draft">
+          <div>{src ? <InlineButton type="button" className="project-chat-thumbnail" aria-label={"预览" + file.name} onClick={() => preview(file, src)}>
+            <img src={src} alt="" />
+          </InlineButton> : <FileTypeIcon name={file.name} kind="file" size={34} />}
+            {!quoted && <IconButton label={"移除" + file.name} disabled={pending} onClick={() => removeChatFiles(scope, [file.id])}><X size={12} /></IconButton>}
+          </div>
+          <span><strong title={file.name}>{quoted && "引用 · "}{file.name}</strong>
+            {checked || allowed(file) ? <label><input type="checkbox" disabled={pending} checked={checked}
+              aria-label={`本次交给 Echo · ${quoted ? "引用 " : ""}${file.name}`}
+              onChange={event => change(event.target.checked)} />本次交给 Echo{!checked && <small>仅群内分享</small>}</label>
+            : <small>{enabled ? `仅群内分享 · 未启用${file.mime.startsWith("image/") ? "识图" : "文档分析"}` : "仅自己可见，发送后共享"}</small>}</span>
+        </div>;
+      })}
+    </div>}
+  </>;
 }
 
 export function ChatMessageFile({ projectId, file, preview }: {projectId: string; file: ChatFile; preview: Preview}) {

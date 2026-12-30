@@ -261,6 +261,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
   it.each(["group", "workbench"])("saves the shared model and scope through the %s entry", async entry => {
     login();
     let projectSettings: ProjectConversationSettings = {
+      inputServices: { analysis: true, chat: "chat.example", vision: "image.example", ocr: "ocr.example", documents: true },
       modelId: null, activeModelId: "default", modelOptions: [{ id: "default", label: "组织默认模型" }, { id: "review", label: "核验模型" }],
       scopeIds: [], scopeOptions: [{ id: "standards", name: "组织验收标准" }], revision: 1, canManage: true,
     };
@@ -293,6 +294,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     }
     const dialog = await screen.findByRole("dialog", { name: entry === "workbench" ? "共享对话设置" : "群设置" });
     const model = await within(dialog).findByRole("combobox", { name: "共享对话模型" });
+    expect(within(dialog).getByText(/chat.example.*image.example.*ocr.example.*未实测/)).toBeVisible();
     expect(within(dialog).getByRole("checkbox", { name: /项目文档/ })).toBeChecked();
     await user.click(model);
     const menu = await screen.findByRole("listbox", { name: "共享对话模型" });
@@ -497,6 +499,34 @@ describe("ProjectsPanel 项目操作菜单", () => {
     expect(screen.queryByRole("button", { name: "项目进展" })).toBeNull();
     expect(screen.queryByText(mirror.name)).toBeNull();
     expect(useProjectsStore.getState().projects).toHaveLength(1);
+  });
+
+  it("从助理定位同一组织边界的团队任务，仅打开当前有效记录", async () => {
+    login();
+    const task = { id:"remote", title:"团队待办", description:"", acceptance:"", assigneeId:null, assigneeName:null,
+      status:"pending", revision:2, updatedAt:1 } as const;
+    const saved = { ...linked, tasks:[{ id:"local", title:"本地关联", source:"manual", scope:"shared", status:"pending",
+      sharedTasks:{org:{projectId:shared.id,taskId:task.id}} } as const] };
+    useProjectsStore.setState({ projects:[saved] });
+    vi.mocked(teamProjectRequest).mockImplementation(async action => action === "snapshot" ? {...shared,tasks:[task]} : [shared]);
+    const run=vi.fn();
+    render(<ProjectsPanel onStartTeamWork={run} />);
+    const request={kind:"shared-task",sharedProjectId:shared.id,taskId:task.id,boundary:1} as const;
+    await act(async()=>useProjectsStore.getState().setPanelRequest({...request,boundary:0}));
+    expect(screen.queryByRole("region",{name:"任务：团队待办"})).toBeNull();
+    await act(async()=>useProjectsStore.getState().setPanelRequest(request));
+    expect(await screen.findByRole("region",{name:"任务：团队待办"})).toBeVisible();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("从助理直接打开本项目设置与定时工作",async()=>{
+    render(<ProjectsPanel />);
+    await openFromSidebar(project.id,false,"settings");
+    expect(await screen.findByRole("dialog",{name:"项目设置"})).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"关闭项目设置"}));
+    await openFromSidebar(project.id,false,"schedule");
+    expect(await screen.findByRole("dialog",{name:/定时工作/})).toBeVisible();
+    expect(screen.queryByRole("dialog",{name:"项目设置"})).toBeNull();
   });
 
   it("侧栏待办直接打开详情，支持切换任务、执行和从会话菜单重新查看详情", async () => {

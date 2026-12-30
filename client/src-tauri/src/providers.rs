@@ -707,8 +707,30 @@ fn resolved_provider_api_key(table: &Map<String, Value>) -> Option<String> {
 /// Prefer explicit image support, then a documented model and endpoint match.
 pub(crate) fn require_model_images_if_declared(model_id: &str) -> Result<(), String> {
     let config = read_config_checked()?;
-    let (model, provider) = model_and_provider_tables(&config, model_id);
-    let images = capabilities_from_tables(model, provider)
+    if project_images_supported(&config, model_id) == Some(false) {
+        return Err("当前模型明确不支持图片输入，请切换支持视觉输入的模型或移除图片".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn project_vision_access(
+    model_id: &str,
+    revision: &str,
+) -> Result<ConfiguredModelAccess, String> {
+    crate::harness::policy::require_model(model_id)?;
+    let config = read_config_checked()?;
+    if model_config_revision_of(&config) != revision {
+        return Err("模型配置已变化，请刷新后重新授权图片".into());
+    }
+    if project_images_supported(&config, model_id) != Some(true) {
+        return Err("尚未确认当前项目模型支持图片。请核对模型配置或切换已支持图片的模型。".into());
+    }
+    configured_model_access_from_config(&config, model_id)
+}
+
+fn project_images_supported(config: &Value, model_id: &str) -> Option<bool> {
+    let (model, provider) = model_and_provider_tables(config, model_id);
+    capabilities_from_tables(model, provider)
         .images
         .or_else(|| {
             let model = model?;
@@ -731,11 +753,7 @@ pub(crate) fn require_model_images_if_declared(model_id: &str) -> Result<(), Str
                 .unwrap_or(model_id);
             let base_url = inherited("api_base_url").or_else(|| inherited("base_url"))?;
             model_capability_profile(remote_id, base_url, &backend)?.images
-        });
-    if images == Some(false) {
-        return Err("当前模型明确不支持图片输入，请切换支持视觉输入的模型或移除图片".into());
-    }
-    Ok(())
+        })
 }
 
 fn declared_model_capabilities(config: &Value, model_id: &str) -> DeclaredModelCapabilities {

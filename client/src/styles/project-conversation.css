@@ -369,7 +369,7 @@
 .project-chat-drafts {
   display: grid;
   gap: 8px;
-  max-height: min(20vh, 172px);
+  max-height: min(24vh, 172px);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -413,6 +413,12 @@
 .project-chat-draft > span { display: grid; gap: 3px; min-width: 0; }
 .project-chat-draft strong { font-size: .8125rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-chat-draft small { color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
+.project-chat-echo,
+.project-chat-draft label { display: flex; align-items: center; gap: 6px; color: var(--echo-text-medium); font-size: var(--echo-caption-size); }
+.project-chat-echo { flex-wrap: wrap; }
+.project-chat-echo > span { flex: 1 1 12rem; }
+.project-chat-echo label { display: flex; align-items: center; gap: 6px; }
+:is(.project-chat-echo, .project-chat-draft) input[type="checkbox"] { flex: none; margin: 0; accent-color: var(--echo-search-text); }
 .project-chat-attachment { min-width: 0; max-width: 100%; }
 .project-chat-attachment .project-chat-thumbnail {
   width: fit-content;
@@ -440,3 +446,7 @@
 .project-chat-image-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .project-chat-image-dialog h3 { margin: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: var(--echo-body-size); }
 .project-chat-image-dialog img { display: block; width: 100%; max-height: calc(100vh - 140px); object-fit: contain; }
+
+.project-public-search { display: grid; gap: 4px; margin: 6px 0; min-width: 0; }
+.project-public-search input { min-width: 0; border: 1px solid var(--echo-border-weak); border-radius: 6px; padding: 5px 8px; color: inherit; font: inherit; background: transparent; }
+.project-public-search small { color: var(--echo-text-medium); overflow-wrap: anywhere; }

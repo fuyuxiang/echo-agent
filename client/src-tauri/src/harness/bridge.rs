@@ -3031,7 +3031,11 @@ fn echo_artifact_permission(
     session_id: &str,
     call: &acp::ToolCallUpdate,
 ) -> bool {
-    if !crate::assistant::is_assistant_session(session_id) {
+    if !crate::assistant::has_live_prompt(session_id)
+        || !state
+            .session_workspace(session_id)
+            .is_ok_and(|cwd| crate::assistant::tool_scope(session_id, &cwd))
+    {
         return false;
     }
     let Some(meta) = call

@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { useProjectsStore } from "@/stores/projects-store";
 import { projectSharingAccount, sharedProjectId } from "./project-sharing";
-import { prepareTaskInputs } from "./project-task-inputs";
+import { prepareTaskInputs, taskChatFileRefs } from "./project-task-inputs";
 import { projectTaskRows, taskIsWaiting } from "./project-tasks";
 import { captureTeamProjectOperation, canEditTeamProject, teamProjectRequest, type StartTeamWork, type TeamTask } from "./team-project-client";
 import { loadTeamProjectSnapshot } from "./use-project-workspace";
@@ -10,7 +10,7 @@ import { loadTeamProjectSnapshot } from "./use-project-workspace";
 // Only the local opt-in survives restart. A grant observed in a snapshot alone can
 // never initiate a turn. The authenticated /claim transaction arbitrates devices.
 type Grant = NonNullable<TeamTask["executionGrant"]>;
-type Approval = Grant & { projectId: string; localId: string; taskId: string; model: string; account: string; user: string; failed?: boolean };
+type Approval = Grant & { projectId: string; localId: string; taskId: string; model: string; account: string; user: string; failed?: boolean; chatFileInputs?: ReturnType<typeof taskChatFileRefs> };
 const storage = "echo.project.execution.v1:";
 const wake = "echo:execution-grants";
 const running = new Set<string>();
@@ -39,14 +39,16 @@ export async function authorizeExecution(projectId: string, localId: string, tas
   if (!model || !user || user !== task.assigneeId || task.executor !== "echo" || task.status !== "pending")
     throw new Error("请核对任务负责人、状态和执行模型");
   const id = crypto.randomUUID(), deviceId = crypto.randomUUID();
+  const chatFileInputs = taskChatFileRefs(task);
   const grant = await teamProjectRequest<Grant>("grantExecution", projectId, {
     clientRequestId: id, deviceId, expectedRevision: task.revision,
+    ...(chatFileInputs && {chatFileInputs}),
   }, task.id, identity);
   identity.assertCurrent();
   if (grant?.id !== id || grant.deviceId !== deviceId || grant.revision !== task.revision || !(grant.expiresAt > Date.now()))
     throw new Error("无法核对授权，请刷新后检查");
   try {
-    update(id, { ...grant, projectId, localId, taskId: task.id, account, model, user });
+    update(id, { ...grant, projectId, localId, taskId: task.id, account, model, user, chatFileInputs });
   } catch {
     await teamProjectRequest("revokeExecution", projectId, { grantId: id }, task.id, identity);
     throw new Error("本机无法保存执行授权，请改用手动启动");
@@ -80,6 +82,8 @@ export async function processExecutionGrant(id: string, start: StartTeamWork, ac
     const grant = task?.executionGrant;
     if (!snapshot.executionLeases || !snapshot.reviewDocuments || !canEditTeamProject(snapshot.role) ||
       !task || task.assigneeId !== user || task.executor !== "echo" || task.status !== "pending" ||
+      (approval.chatFileInputs && snapshot.projectTaskChatFiles !== true) ||
+      JSON.stringify(approval.chatFileInputs) !== JSON.stringify(taskChatFileRefs(task)) ||
       grant?.id !== id || grant.deviceId !== deviceId || grant.expiresAt <= Date.now() ||
       grant.revision !== task.revision || grant.revision !== approval.revision) {
       update(id);

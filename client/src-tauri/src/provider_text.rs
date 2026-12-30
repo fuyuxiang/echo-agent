@@ -1,5 +1,6 @@
 //! Bounded, tool-free requests for features that consume model text.
 use futures::StreamExt;
+pub(crate) mod media;
 
 const MAX_API_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -44,7 +45,18 @@ pub(crate) async fn complete_text_with_usage(
     user: &str,
     report_usage: impl FnOnce(&serde_json::Value),
 ) -> Result<String, String> {
-    let body = match access.api_backend.as_str() {
+    complete_with_images(client, access, system, user, &[], report_usage).await
+}
+
+pub(crate) async fn complete_with_images(
+    client: &reqwest::Client,
+    access: &crate::providers::ConfiguredModelAccess,
+    system: &str,
+    user: &str,
+    images: &[media::Image],
+    report_usage: impl FnOnce(&serde_json::Value),
+) -> Result<String, String> {
+    let mut body = match access.api_backend.as_str() {
         "responses" => serde_json::json!({
             "model": access.remote_model_id, "instructions": system, "input": user,
             "max_output_tokens": 4096, "stream": false,
@@ -62,6 +74,7 @@ pub(crate) async fn complete_text_with_usage(
             "stream": false,
         }),
     };
+    media::attach(&mut body, &access.api_backend, user, images);
     let request = access.authorize(client.post(&access.endpoint).json(&body))?;
     crate::harness::policy::require_model_identity(access.catalog_model_id.as_deref())?;
     let response = request.send().await.map_err(|_| "无法连接所选模型")?;

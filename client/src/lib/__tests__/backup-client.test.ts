@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-import { exportBackup, restoreUiBeforeBootstrap, BACKUP_UI_KEYS } from "../backup-client";
+import { restoredUiThisLaunch, exportBackup, restoreUiBeforeBootstrap, BACKUP_UI_KEYS } from "../backup-client";
 beforeEach(() => { localStorage.clear(); invoke.mockReset(); Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true }); });
 afterEach(() => { Reflect.deleteProperty(window, "__TAURI_INTERNALS__"); vi.restoreAllMocks(); });
 it("exports only the reviewed UI allowlist", async () => {
@@ -15,6 +15,10 @@ it("restores before stores hydrate and acknowledges only after success", async (
   await restoreUiBeforeBootstrap();
   expect(localStorage.getItem("echoagent.drafts.v1")).toBe("new");
   expect(invoke).toHaveBeenLastCalledWith("backup_acknowledge_ui");
+  expect(restoredUiThisLaunch()).toBe(true);
+  invoke.mockResolvedValueOnce(null);
+  await restoreUiBeforeBootstrap();
+  expect(restoredUiThisLaunch()).toBe(false);
 });
 it("defers the native recovery snapshot when storage is full and keeps the existing drafts", async () => {
   localStorage.setItem("echoagent.drafts.v1", "old");

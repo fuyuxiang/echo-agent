@@ -502,7 +502,7 @@ pub(crate) async fn new_desktop_session(
     );
     let meta = req.meta.get_or_insert_with(Default::default);
     meta.insert("sessionId".into(), session_id.into());
-    add_assistant_tool_metadata(cwd, meta);
+    add_assistant_tool_metadata(session_id, cwd, meta);
     if let Some(profile) = profile {
         meta.insert("agentProfile".into(), profile.clone());
     }
@@ -547,11 +547,18 @@ fn current_desktop_mcp_servers() -> Vec<acp::McpServer> {
     ])
 }
 
-fn add_assistant_tool_metadata(cwd: &Path, meta: &mut acp::Meta) {
+fn add_assistant_tool_metadata(session_id: &str, cwd: &Path, meta: &mut acp::Meta) {
     if crate::assistant::is_workspace(cwd) {
+        let tools = if crate::assistant::tool_scope(session_id, cwd) {
+            assistant_integration_tools()
+        } else {
+            // Retired sessions and unrelated tasks in a reserved directory
+            // must never fall back to the general filesystem and shell tools.
+            Vec::new()
+        };
         meta.insert(
             "echoagent.assistant".into(),
-            serde_json::json!({"tools": assistant_integration_tools()}),
+            serde_json::json!({"tools": tools}),
         );
     }
 }
@@ -701,7 +708,11 @@ async fn load_session_with_servers(
     )
     .mcp_servers(servers)
     .meta(Some(permission_mode_meta(permission_mode)));
-    add_assistant_tool_metadata(cwd, req.meta.get_or_insert_with(Default::default));
+    add_assistant_tool_metadata(
+        session_id,
+        cwd,
+        req.meta.get_or_insert_with(Default::default),
+    );
     if let Some(cursor) = cursor {
         let meta = req.meta.get_or_insert_with(Default::default);
         meta.insert("cursor".into(), serde_json::json!(cursor));
@@ -1974,9 +1985,9 @@ mod tests {
         ] {
             assert!(tools.iter().any(|name| name == tool), "missing {tool}");
         }
-        assert!(tools.iter().all(|name| {
-            name.starts_with("echoagent-office__") || name.starts_with("echoagent-live-info__")
-        }));
+        assert!(tools
+            .iter()
+            .all(|name| { echo_agent_runtime::assistant_tools::allowed(name) }));
     }
 
     #[test]

@@ -3251,11 +3251,19 @@ pub(crate) fn project_binding(session: &str) -> Result<Option<ProjectSessionBind
     if uuid::Uuid::parse_str(session).is_err() {
         return Ok(None);
     }
-    let path = project_binding_path(session)?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    read_project_binding(&project_binding_path(session)?)
+}
+
+fn read_project_binding(path: &Path) -> Result<Option<ProjectSessionBinding>, String> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut bytes = Vec::new();
+    file.take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     if bytes.len() > 4096 {
         return Err("项目会话绑定过大".into());
     }
@@ -3263,6 +3271,45 @@ pub(crate) fn project_binding(session: &str) -> Result<Option<ProjectSessionBind
         .map(Some)
         .map_err(|e| e.to_string())
 }
+
+pub(crate) fn bound_project_sessions(
+    metadata: &crate::meta::EchoAgentState,
+) -> Result<Vec<(ProjectSessionBinding, &Path)>, String> {
+    bound_project_sessions_in(
+        &crate::paths::echo_agent_home_dir().join("project-sessions"),
+        metadata,
+    )
+}
+
+fn bound_project_sessions_in<'a>(
+    directory: &Path,
+    metadata: &'a crate::meta::EchoAgentState,
+) -> Result<Vec<(ProjectSessionBinding, &'a Path)>, String> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut rows = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let Some(session) = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .and_then(|v| v.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let Some(cwd) = metadata.session_workspaces.get(session) else {
+            continue;
+        };
+        if let Some(binding) = read_project_binding(&path)? {
+            rows.push((binding, Path::new(cwd)));
+        }
+    }
+    Ok(rows)
+}
+
 pub(crate) async fn authorize_project(
     app: &AppHandle,
     project_id: &str,
@@ -3300,6 +3347,21 @@ pub(crate) fn copy_project_binding(source: &str, target: &str) -> Result<(), Str
     }
     Ok(())
 }
+// A remote-only or ambiguous project must be checked against every local root.
+pub(crate) fn team_workspace_owner<'a>(
+    projects: &'a [Value],
+    binding: &ProjectSessionBinding,
+) -> &'a str {
+    let mut matches = projects.iter().filter(|project| {
+        crate::projects::maps_team_project(project, &binding.account_id, &binding.project_id)
+    });
+    let first = matches.next().and_then(|p| p["id"].as_str());
+    if matches.next().is_some() {
+        return "";
+    }
+    first.unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn org_bind_project_session(
     app: AppHandle,
@@ -3317,12 +3379,15 @@ pub async fn org_bind_project_session(
         uuid::Uuid::parse_str(task).map_err(|_| "工作项 ID 无效")?;
     }
     binding.task_id = task_id;
-    if let Some(old) = project_binding(&session_id)? {
-        if old.project_id != binding.project_id || old.account_id != binding.account_id {
-            return Err("已有项目会话不能重新绑定其他项目".into());
+    let cwd = state.session_workspace(&session_id)?;
+    crate::projects::with_team_workspace(&binding, &cwd, || {
+        if let Some(old) = project_binding(&session_id)? {
+            if old.project_id != binding.project_id || old.account_id != binding.account_id {
+                return Err("已有项目会话不能重新绑定其他项目".into());
+            }
         }
-    }
-    save_project_binding(&session_id, &binding)
+        save_project_binding(&session_id, &binding)
+    })
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -4002,6 +4067,7 @@ pub(crate) async fn project_session_context(
     session: &str,
     question: &str,
     group: Option<(&str, Option<&str>)>,
+    staged: Option<&mut Option<project_workflow::TaskChatFiles>>,
 ) -> Result<Option<(String, String, u64)>, String> {
     if project_binding(session)?.is_some() {
         require_shared_project_prompt(question)?;
@@ -4012,6 +4078,10 @@ pub(crate) async fn project_session_context(
         return Ok(None);
     };
     require_shared_project_prompt(question)?;
+    let cwd = app
+        .state::<crate::harness::state::HarnessState>()
+        .session_workspace(session)?;
+    crate::projects::check_team_workspace(&binding, &cwd)?;
     use echo_agent_runtime::session::helpers::host_prompt_context::MAX_CONTEXT_BYTES;
     // The group owns the task. Its individual agent sessions deliberately
     // have no delivery binding, but must all see the same frozen references.
@@ -4106,6 +4176,26 @@ pub(crate) async fn project_session_context(
     if prompt.len() > MAX_CONTEXT_BYTES {
         return Err("项目依据过长，请精简后重试".into());
     }
+    if let Some(id) = task_id {
+        let task = snapshot["tasks"]
+            .as_array()
+            .and_then(|tasks| tasks.iter().find(|task| task["id"] == id))
+            .ok_or("任务或来源已失效，请刷新后重新核对")?;
+        if !task["chatFileInputs"].is_null() {
+            if group.is_some() || snapshot["projectTaskChatFiles"] != true {
+                return Err("群附件仅可用于负责人确认的 Echo 任务会话".into());
+            }
+            let output = staged.ok_or("无法准备本轮群附件")?;
+            *output = project_workflow::stage_task_files(
+                &state,
+                &binding,
+                &context,
+                session,
+                task,
+            )
+            .await?;
+        }
+    }
     Ok(Some((prompt, scope, context.generation)))
 }
 
@@ -4125,6 +4215,7 @@ pub async fn org_list_documents(
     query: Option<String>,
     page: Option<u32>,
     size: Option<u32>,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     if let Some(scope_id) = scope_id.as_deref() {
         validate_resource_id(scope_id, "organization scope id")?;
@@ -4149,7 +4240,16 @@ pub async fn org_list_documents(
         path.path(),
         path.query().map(|q| format!("?{q}")).unwrap_or_default()
     );
-    authenticated_json(&state.inner, Method::GET, &request_path, None).await
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
+        &state.inner,
+        Method::GET,
+        &request_path,
+        None,
+        context.as_ref(),
+    )
+    .await
+    .map(|reply| reply.0)
 }
 
 fn library_query_path(
@@ -4311,22 +4411,34 @@ pub async fn org_document_submissions_mine_page(
     state: State<'_, OrgState>,
     page: Option<u32>,
     size: Option<u32>,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     let path = format!(
         "/api/v1/document-submissions/mine/page?page={}&size={}",
         page.unwrap_or(1).max(1),
         size.unwrap_or(20).clamp(1, 100)
     );
-    authenticated_json(&state.inner, Method::GET, &path, None).await
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
+        &state.inner,
+        Method::GET,
+        &path,
+        None,
+        context.as_ref(),
+    )
+    .await
+    .map(|reply| reply.0)
 }
 
 #[tauri::command]
 pub async fn org_remove_own_submission(
     state: State<'_, OrgState>,
     submission_id: String,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     validate_resource_id(&submission_id, "organization submission id")?;
-    authenticated_json(
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
         &state.inner,
         Method::DELETE,
         &format!(
@@ -4334,8 +4446,10 @@ pub async fn org_remove_own_submission(
             urlencoding::encode(&submission_id)
         ),
         None,
+        context.as_ref(),
     )
     .await
+    .map(|reply| reply.0)
 }
 
 #[tauri::command]
@@ -4670,15 +4784,19 @@ fn scan_document_folder(root: std::path::PathBuf) -> Result<Value, String> {
 pub async fn org_archive_document(
     state: State<'_, OrgState>,
     doc_id: String,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     validate_resource_id(&doc_id, "organization document id")?;
-    authenticated_json(
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
         &state.inner,
         Method::DELETE,
         &format!("/api/v1/docs/{}", urlencoding::encode(&doc_id)),
         None,
+        context.as_ref(),
     )
     .await
+    .map(|reply| reply.0)
 }
 
 #[tauri::command]
@@ -4724,16 +4842,20 @@ pub async fn org_publish_document(
     state: State<'_, OrgState>,
     doc_id: String,
     target_scope_id: String,
+    expected_generation: Option<u64>,
 ) -> Result<Value, String> {
     validate_resource_id(&doc_id, "organization document id")?;
     validate_resource_id(&target_scope_id, "organization target scope id")?;
-    authenticated_json(
+    let context = optional_account_context(&state.inner, expected_generation).await?;
+    authenticated_json_with_expected_context(
         &state.inner,
         Method::POST,
         &format!("/api/v1/docs/{}/publish", urlencoding::encode(&doc_id)),
         Some(json!({ "targetScopeId": target_scope_id })),
+        context.as_ref(),
     )
     .await
+    .map(|reply| reply.0)
 }
 
 #[derive(Clone)]
@@ -7689,6 +7811,59 @@ mod tests {
         let signature = "kqAJqfDUyrhyDoILX2QlQKKye1QWUD-Ps3YiI-vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA";
         verify_signed_payload(&key, "r", signature, "fixture").unwrap();
         assert!(verify_signed_payload(&key, "s", signature, "fixture").is_err());
+    }
+
+    #[test]
+    fn project_workspace_reads_only_tracked_remote_session_bindings() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("project-sessions");
+        let mut metadata = crate::meta::EchoAgentState::default();
+        assert!(bound_project_sessions_in(&directory, &metadata)
+            .unwrap()
+            .is_empty());
+        std::fs::create_dir(&directory).unwrap();
+        let session = Uuid::new_v4().to_string();
+        let untracked = Uuid::new_v4().to_string();
+        let file = directory.join(format!("{session}.json"));
+        let binding = ProjectSessionBinding {
+            account_id: "owner".into(),
+            project_id: "remote".into(),
+            task_id: Some("work".into()),
+        };
+        std::fs::write(&file, serde_json::to_vec(&binding).unwrap()).unwrap();
+        std::fs::write(directory.join(format!("{untracked}.json")), b"invalid").unwrap();
+        let cwd = home.path().join("work");
+        metadata
+            .session_workspaces
+            .insert(session, cwd.to_string_lossy().into_owned());
+        let rows = bound_project_sessions_in(&directory, &metadata).unwrap();
+        assert_eq!(rows, vec![(binding, cwd.as_path())]);
+        std::fs::write(file, vec![0; 4097]).unwrap();
+        assert!(bound_project_sessions_in(&directory, &metadata).is_err());
+    }
+
+    #[test]
+    fn project_workspace_exempts_only_one_active_mapping_for_the_bound_account() {
+        let binding = ProjectSessionBinding {
+            account_id: "a".into(),
+            project_id: "team".into(),
+            task_id: None,
+        };
+        let mapped = json!({"id":"local","sharedProjects":{"a":"team"}});
+        let foreign = json!({"id":"other","sharedProjects":{"b":"team"}});
+        let deleted =
+            json!({"id":"old","sharedProjects":{"a":"team"},"deletedSharedProjects":{"a":"team"}});
+        assert_eq!(
+            team_workspace_owner(&[foreign.clone(), deleted.clone()], &binding),
+            ""
+        );
+        assert_eq!(
+            team_workspace_owner(&[foreign, deleted, mapped.clone()], &binding),
+            "local"
+        );
+        let duplicate = json!({"id":"second","sharedProjects":{"a":"team"}});
+        assert_eq!(team_workspace_owner(&[mapped, duplicate], &binding), "");
+        assert_eq!(team_workspace_owner(&[], &binding), "");
     }
 
     #[test]

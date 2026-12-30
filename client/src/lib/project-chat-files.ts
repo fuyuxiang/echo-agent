@@ -14,23 +14,33 @@ const formats: Record<string, string> = {
 export const chatFileAccept = Object.keys(formats).map(ext => "." + ext).join(",");
 const byteLimit = 5 * 1024 * 1024;
 export interface ChatFile { id: string; name: string; mime: string; size: number }
-export interface LocalChatFile extends ChatFile { base64: string }
+export interface LocalChatFile extends ChatFile { base64: string; echoSelected?: boolean }
+export interface ChatFileDraft {
+  files: LocalChatFile[];
+  gatewayRevision?: number;
+  reply?: { messageId: string; revision: number; fileIds: string[] };
+  full?: boolean;
+}
 
 // Only opaque IDs enter the persisted send receipt. File bytes belong to this
 // authenticated desktop session, even when the user closes the group drawer.
-const drafts = create<Record<string, LocalChatFile[]>>(() => ({}));
-const empty: LocalChatFile[] = [];
+const drafts = create<Record<string, ChatFileDraft>>(() => ({}));
+const empty: ChatFileDraft = { files: [] };
 useOrgSessionStore.subscribe((current, previous) => {
   if (current.boundaryRevision !== previous.boundaryRevision) drafts.setState({}, true);
 });
-export const useChatFiles = (scope: string) => drafts(state => state[scope] ?? empty);
+export const useChatFileDraft = (scope: string) => drafts(state => state[scope] ?? empty);
+export function updateChatFileDraft(scope: string, changes: Partial<ChatFileDraft>) {
+  drafts.setState(state => ({ [scope]: { ...(state[scope] ?? empty), ...changes } }));
+}
 export function removeChatFiles(scope: string, ids: string[]) {
-  drafts.setState(state => ({ [scope]: (state[scope] ?? []).filter(item => !ids.includes(item.id)) }));
+  const draft = drafts.getState()[scope];
+  if (draft) updateChatFileDraft(scope, { files: draft.files.filter(item => !ids.includes(item.id)) });
 }
 
 export function chatFilesForSend(scope: string, ids: string[]) {
   return ids.map(id => {
-    const file = drafts.getState()[scope]?.find(item => item.id === id);
+    const file = drafts.getState()[scope]?.files.find(item => item.id === id);
     if (!file) throw new Error("群附件已变化，请重新选择");
     return { name: file.name, mime: file.mime, base64: file.base64 };
   });
@@ -48,11 +58,12 @@ function readBase64(blob: Blob) {
 export async function stageChatFiles(scope: string, inputs: File[] | string[], documents: number) {
   const boundary = useOrgSessionStore.getState().boundaryRevision;
   const validate = (sizes: number[]) => {
-    const current = drafts.getState()[scope] ?? [];
+    const current = drafts.getState()[scope]?.files ?? [];
     if (documents + current.length + sizes.length > 10) throw new Error("一条消息最多添加 10 个附件");
     if (sizes.some(size => size <= 0)) throw new Error("无法发送空文件");
-    if (sizes.concat(current.map(f => f.size)).reduce((a, b) => a + b, 0) > byteLimit)
-      throw new Error("本次群附件合计不能超过 5 MB");
+    const total = sizes.concat(current.map(f => f.size)).reduce((a, b) => a + b, 0);
+    if (total > byteLimit)
+      throw new Error(`本次群附件共 ${total.toLocaleString("zh-CN")} 字节，超过 5 MB 上限。请分开发送或添加项目资料。`);
   };
   if (!inputs.length) return;
   if (inputs.length > 10) throw new Error("一条消息最多添加 10 个附件");
@@ -73,7 +84,7 @@ export async function stageChatFiles(scope: string, inputs: File[] | string[], d
   }));
   if (boundary !== useOrgSessionStore.getState().boundaryRevision) return;
   validate(files.map(file => file.size));
-  drafts.setState(state => ({ [scope]: [...(state[scope] ?? []), ...files] }));
+  updateChatFileDraft(scope, { files: [...(drafts.getState()[scope]?.files ?? []), ...files] });
 }
 
 export async function readChatImage(projectId: string, file: ChatFile) {

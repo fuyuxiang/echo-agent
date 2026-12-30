@@ -26,7 +26,7 @@ type Props = {
   previewId?: string;
   onPreview: (id?: string) => void;
 };
-function permissions(snapshot: TeamProjectSnapshot, task: TeamTask, actor?: string) {
+export function deliveryPermissions(snapshot: TeamProjectSnapshot, task: TeamTask, actor?: string) {
   const writer = !!actor && canEditTeamProject(snapshot.role);
   const owner = writer && actor === task.assigneeId;
   const reviewer = writer && (task.reviewerId ? actor === task.reviewerId : snapshot.role === "admin");
@@ -67,21 +67,21 @@ export function ProjectReviewDocuments(props: Props) {
   const { requestInput, requestConfirmation, dialog } = useAppDialog(scope);
   const [error, setError] = useState("");
   const [choosing, setChoosing] = useState(false);
-  const allowed = permissions(snapshot, task, actor);
+  const allowed = deliveryPermissions(snapshot, task, actor);
   const person = (id?: string | null) => snapshot.members.find(member => id === member.userId)?.displayName ?? "项目成员";
   const reviewer = task.reviewerId ? person(task.reviewerId) : "项目管理员";
   const waiting = taskIsWaiting(row);
   const history = [...(task.deliveries ?? [])].sort((a, b) => b.version - a.version);
   if (current && !history.some(file => file.id === current.id)) history.unshift(current);
 
-  function check(action: keyof ReturnType<typeof permissions>) {
+  function check(action: keyof ReturnType<typeof deliveryPermissions>) {
     const active = live.current.props;
     const latest = active.row.remote;
     const team = active.config.workspace.snapshot;
     const org = useOrgSessionStore.getState();
     if (!mounted.current || scope !== live.current.scope || org.boundaryRevision !== boundary || org.session?.user?.id !== actor
       || !team?.reviewDocuments || team.id !== config.sharedId || !latest || latest.revision !== task.revision
-      || latest.delivery?.id !== current?.id || !permissions(team, latest, actor)[action]) {
+      || latest.delivery?.id !== current?.id || !deliveryPermissions(team, latest, actor)[action]) {
       throw new Error("任务、审核权限或文件版本已变化，请刷新后重新核对。");
     }
     if (action !== "review" && taskIsWaiting(active.row)) throw new Error("前置任务尚未就绪，请核对输入资料。");

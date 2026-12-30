@@ -368,6 +368,7 @@ async fn execute(
     let permission_mode = super::permissions::effective_mode(&g);
     if let Some(binding) = &g.project_binding {
         crate::org::require_shared_project_prompt(&work.prompt)?;
+        crate::projects::check_team_workspace(binding, &root)?;
         crate::org::authorize_project_binding(app, binding).await?;
     }
     if let Some(binding) = &g.project_binding {
@@ -413,7 +414,9 @@ async fn execute(
     let project_context = if let Some(binding) = &latest.project_binding {
         let mut session_binding = binding.clone();
         session_binding.task_id = None; // The group request, rather than each member turn, owns delivery.
-        crate::org::save_project_binding(&sid, &session_binding)?;
+        crate::projects::with_team_workspace(&session_binding, &root, || {
+            crate::org::save_project_binding(&sid, &session_binding)
+        })?;
         // An open-ended project group can host independent requests. Its
         // workers share a pin per root request, not across unrelated work.
         let request = format!("{gid}/{}", work.root_id);
@@ -427,6 +430,7 @@ async fn execute(
             &sid,
             &work.prompt,
             Some((owner, binding.task_id.as_deref())),
+            None,
         )
         .await?;
         if let Some((_, scope, _)) = &context {

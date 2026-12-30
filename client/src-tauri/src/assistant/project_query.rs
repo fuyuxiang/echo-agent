@@ -46,7 +46,7 @@ impl ProjectQuery {
             regex::Regex::new(concat!(
                 r"^(?:请)?(?:(?:帮我)?(?:看一下|看看|查看|查一下|查查|查询一下|查询|列出|告诉我)\s*)?",
                 r"(?:(?:所有|全部|各|当前|哪些)?项目|项目《(?<named>[^《》\r\n]{1,120})》|《(?<quoted>[^《》\r\n]{1,120})》(?:项目)?)",
-                r"的?(?:有(?:哪些|什么)?)?(?<view>(?:(?:进度|进展)[、和])?待办(?:事项)?(?:[、和](?:阻塞(?:情况)?))?|进度|进展|阻塞(?:情况)?)",
+                r"的?(?:有(?:哪些|什么|多少(?:个|项)?(?:任务)?)?)?(?<view>(?:(?:进度|进展)[、和])?待办(?:事项)?(?:[、和](?:阻塞(?:情况)?))?|进度|进展|阻塞(?:情况)?)",
                 r"(?:怎么样|如何|有哪些|有什么|吗)?$"
             )).expect("valid project detail question pattern")
         });
@@ -91,6 +91,9 @@ impl ProjectQuery {
 
     fn matches(&self, project: &Value) -> bool {
         self.target.as_deref().is_none_or(|name| {
+            if let Some(id) = name.strip_prefix('#') {
+                return project["id"] == id;
+            }
             project["name"]
                 .as_str()
                 .is_some_and(|title| title.to_lowercase() == name.to_lowercase())
@@ -106,7 +109,8 @@ impl ProjectQuery {
     ) -> Result<String, String> {
         let scope = conversation_for_operation(session_id, audience)?;
         check_catalog_audience(&scope)?;
-        let (projects, incomplete) = self.catalog(app).await?;
+        let (projects, incomplete) = self.catalog(app, true).await?;
+        check_catalog_audience(&scope)?;
         let (reply, displayed) = self.format(&projects, incomplete);
         if scope.audience != "local" {
             let team_sources = projects[displayed]
@@ -125,7 +129,11 @@ impl ProjectQuery {
         Ok(reply)
     }
 
-    async fn catalog(&self, app: &AppHandle) -> Result<(Vec<ProjectOverview>, bool), String> {
+    async fn catalog(
+        &self,
+        app: &AppHandle,
+        details: bool,
+    ) -> Result<(Vec<ProjectOverview>, bool), String> {
         let local_tasks = list_local_tasks(app, true)?;
         let sessions: HashMap<_, _> = local_tasks
             .iter()
@@ -143,26 +151,53 @@ impl ProjectQuery {
         if let Some(reader) = reader {
             match reader.list().await {
                 Ok(list) => {
-                    let ids: Vec<_> = list
-                        .iter()
-                        .filter(|project| self.matches(project))
-                        .filter_map(|project| project["id"].as_str().map(str::to_owned))
+                    // The directory endpoint is capped at 500 visible projects.
+                    incomplete |= list.len() == 500 && self.target.is_none();
+                    let selected: Vec<_> = list
+                        .into_iter()
+                        .filter(|project| {
+                            self.matches(project)
+                                || projects.iter().any(|local| {
+                                    local
+                                        .team_id
+                                        .as_deref()
+                                        .is_some_and(|id| project["id"] == id)
+                                })
+                        })
                         .collect();
+                    let mut verified = Vec::new();
                     let reader = &reader;
-                    let mut snapshots = stream::iter(
-                        ids.into_iter()
-                            .map(|id| async move { reader.snapshot(&id).await }),
-                    )
-                    .buffered(4);
-                    while let Some(snapshot) = snapshots.next().await {
-                        match snapshot {
-                            Ok(snapshot) => {
-                                if let Some(project) = team_project(&snapshot, reader.account_id())
-                                {
-                                    merge_team_project(&mut projects, project);
-                                }
+                    if details && !selected.is_empty() {
+                        let ids: Vec<_> = selected
+                            .iter()
+                            .filter_map(|item| item["id"].as_str().map(str::to_owned))
+                            .collect();
+                        let mut snapshots = stream::iter(
+                            ids.into_iter()
+                                .map(|id| async move { reader.snapshot(&id).await }),
+                        )
+                        .buffered(4);
+                        while let Some(snapshot) = snapshots.next().await {
+                            match snapshot {
+                                Ok(snapshot) => verified.push(snapshot),
+                                Err(_) => incomplete = true,
                             }
-                            Err(_) => incomplete = true,
+                        }
+                        // A person can be removed from an early project while later reads are in flight.
+                        // Recheck the directory once, before adding any team work to the local rows.
+                        let current = reader.list().await.unwrap_or_default();
+                        incomplete |= retain_current_projects(&mut verified, &current);
+                    } else {
+                        for mut row in selected {
+                            row["tasks"] = serde_json::json!([]);
+                            verified.push(row);
+                        }
+                    }
+                    for snapshot in verified {
+                        if let Some(project) = team_project(&snapshot, reader.account_id()) {
+                            merge_team_project(&mut projects, project);
+                        } else {
+                            incomplete = true;
                         }
                     }
                 }
@@ -176,7 +211,7 @@ impl ProjectQuery {
                     .filter_map(|project| personal_project(&project, &sessions, None))
                     .collect();
                 incomplete = true;
-            } else {
+            } else if details {
                 // The server only lists shared work items. Include this account's
                 // private sessions without also counting those work items locally.
                 for task in local_tasks.iter().filter(|task| {
@@ -189,6 +224,19 @@ impl ProjectQuery {
                 }
             }
         }
+        projects.retain(|project| {
+            if project.team_id.is_some() && project.team_source.is_none() {
+                incomplete = true;
+                return false;
+            }
+            self.target.as_ref().is_none_or(|name| {
+                if let Some(id) = name.strip_prefix('#') {
+                    project.id.as_deref() == Some(id) || project.team_id.as_deref() == Some(id)
+                } else {
+                    name.to_lowercase() == project.name.to_lowercase()
+                }
+            })
+        });
         Ok((projects, incomplete))
     }
 
@@ -207,7 +255,38 @@ impl ProjectQuery {
             reply.push_str("当前没有符合条件、可查看的项目。");
             return (reply, 0..0);
         }
+        if self.target.is_some() && projects.len() > 1 {
+            reply.push_str("找到多个同名项目，请按编号查询，例如“查看《#编号》项目待办”。");
+            for (index, project) in projects.iter().enumerate() {
+                let row = format!(
+                    "\n- {}（{}） #{}",
+                    label(&project.name),
+                    project.scope,
+                    label(project.id.as_deref().unwrap_or("编号缺失"))
+                );
+                if reply.len() + row.len() > weixin::MAX_REPLY_BYTES - 128 {
+                    reply.push_str("\n其余项目请从项目列表核对。");
+                    return (reply, 0..index);
+                }
+                reply.push_str(&row);
+            }
+            return (reply, 0..projects.len());
+        }
         let _ = write!(reply, "可查看的项目共 {} 个。", projects.len());
+        if self.view != ProjectView::Overview && projects.len() > 1 {
+            let tasks = projects.iter().flat_map(|p| &p.tasks);
+            let total = tasks.clone().count();
+            let todo = tasks.clone().filter(|task| task.state.todo()).count();
+            let blocked = tasks.clone().filter(|task| task.state.blocker()).count();
+            let accepted = tasks
+                .clone()
+                .filter(|task| task.state == WorkState::Accepted)
+                .count();
+            let running = tasks
+                .filter(|task| task.state == WorkState::Running)
+                .count();
+            let _ = write!(reply, "\n合计 {total} 项 · 已验收 {accepted} 项 · 进行中 {running} 项 · 待办 {todo} 项 · 阻塞或等待处理 {blocked} 项");
+        }
         let header_len = reply.len();
         let mut page = 1;
         let mut start = 0;
@@ -258,7 +337,8 @@ impl ProjectQuery {
             if reply.len() + section.len() > weixin::MAX_REPLY_BYTES - 128 {
                 if self.view != ProjectView::Overview {
                     let _ = write!(reply, "\n\n本次显示前 {index} 个项目。");
-                    return (reply, 0..index);
+                    // The totals above include even those projects whose details did not fit.
+                    return (reply, 0..projects.len());
                 }
                 if page == self.page {
                     let _ = write!(reply, "\n\n下一页请发送“项目列表 {}”。", page + 1);
@@ -279,26 +359,46 @@ impl ProjectQuery {
     }
 }
 
+fn retain_current_projects(snapshots: &mut Vec<Value>, current: &[Value]) -> bool {
+    let before = snapshots.len();
+    snapshots.retain(|snapshot| {
+        current.iter().any(|project| {
+            project["id"] == snapshot["id"]
+                && project["role"] == snapshot["role"]
+                && project["name"] == snapshot["name"]
+                && project["revision"] == snapshot["revision"]
+        })
+    });
+    snapshots.len() < before
+}
+
 pub(super) async fn catalog_metadata(
     app: &AppHandle,
+    include_stats: bool,
 ) -> Result<(Value, Vec<super::project_dispatch::Destination>), String> {
     let query = ProjectQuery {
         target: None,
         view: ProjectView::Overview,
         page: 1,
     };
-    let (projects, incomplete) = query.catalog(app).await?;
+    let (projects, incomplete) = query.catalog(app, include_stats).await?;
     let targets = projects
         .iter()
         .filter_map(ProjectOverview::destination)
         .collect::<Vec<_>>();
-    let metadata = targets
+    let metadata = projects
         .iter()
-        .map(|target| {
-            serde_json::json!({
+        .filter(|project| project.id.is_some())
+        .zip(&targets)
+        .map(|(project, target)| {
+            let mut entry = serde_json::json!({
                 "id": target.id, "name": target.name, "canDispatch": target.writable,
                 "scope": if target.team.is_some() { "团队项目" } else { "个人项目" }
-            })
+            });
+            if include_stats {
+                entry["stats"] = project.stats();
+            }
+            entry
         })
         .collect::<Vec<_>>();
     Ok((
@@ -318,6 +418,16 @@ struct ProjectOverview {
 }
 
 impl ProjectOverview {
+    fn stats(&self) -> Value {
+        serde_json::json!({
+            "total":self.tasks.len(), "pending":self.count(WorkState::Pending),
+            "running":self.count(WorkState::Running), "blocked":self.count(WorkState::Blocked),
+            "review":self.count(WorkState::Review), "accepted":self.count(WorkState::Accepted),
+            "paused":self.count(WorkState::Paused), "attention":self.count(WorkState::Attention),
+            "unknown":self.count(WorkState::Unknown)
+        })
+    }
+
     fn destination(&self) -> Option<super::project_dispatch::Destination> {
         let id = self.id.clone()?;
         Some(super::project_dispatch::Destination {
@@ -589,6 +699,86 @@ fn merge_team_project(projects: &mut Vec<ProjectOverview>, team: ProjectOverview
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn named_query_clarifies_before_showing_either_projects_private_work() {
+        let projects: Vec<_> = ["first", "second"]
+            .into_iter()
+            .map(|id| {
+                team_project(
+                    &json!({"id":id, "name":"123", "tasks":[
+                        {"title":format!("SECRET_{id}"),"status":"pending"}
+                    ]}),
+                    "account",
+                )
+                .unwrap()
+            })
+            .collect();
+        let query = ProjectQuery::parse("查看《123》项目待办").unwrap();
+        let (text, shown) = query.format(&projects, false);
+        assert!(
+            text.contains("同名") && text.contains("#first") && text.contains("#second"),
+            "{text}"
+        );
+        assert!(!text.contains("SECRET_"));
+        assert_eq!(shown, 0..2);
+        let selected = ProjectQuery::parse("查看《#second》项目待办").unwrap();
+        assert!(selected.matches(&json!({"id":"second","name":"123"})));
+        assert!(!selected.matches(&json!({"id":"first","name":"#second"})));
+    }
+
+    #[test]
+    fn losing_membership_or_role_drops_only_affected_sources_before_aggregation() {
+        let mut snapshots: Vec<_> = ["revoked", "viewer", "renamed", "changed", "ok"]
+            .into_iter()
+            .map(|id| {
+                json!({"id":id, "name":"123","role":"admin","revision":1,"tasks":[
+                    {"title":format!("marker_{id}"),"status":"pending"}
+                ]})
+            })
+            .collect();
+        let mut latest = snapshots[1..].to_vec();
+        latest[0]["role"] = json!("viewer");
+        latest[1]["name"] = json!("456");
+        latest[2]["revision"] = json!(2);
+        assert!(retain_current_projects(&mut snapshots, &latest));
+        assert_eq!(snapshots, latest[3..]);
+        let project = team_project(&snapshots[0], "team").unwrap();
+        let (text, _) = ProjectQuery::parse("所有项目待办")
+            .unwrap()
+            .format(&[project], true);
+        assert!(text.contains("暂时无法核验") && text.contains("marker_ok"));
+        assert!(!text.contains("marker_revoked"));
+    }
+
+    #[test]
+    fn cross_project_totals_cover_every_verified_project_even_when_details_are_cut() {
+        let projects: Vec<_> = (0..300)
+            .map(|n| {
+                team_project(
+                    &json!({"id":n.to_string(), "name":format!("项目{n}"), "tasks":[
+                        {"title":"待确认","status":"pending"},
+                        {"title":"等待发布","status":"blocked"}
+                    ]}),
+                    "account",
+                )
+                .unwrap()
+            })
+            .collect();
+        let query = ProjectQuery::parse("所有项目的进度").unwrap();
+        let (text, _) = query.format(&projects, false);
+        assert!(
+            text.contains("合计 600 项")
+                && text.contains("待办 300 项")
+                && text.contains("阻塞或等待处理 300 项")
+        );
+        assert!(text.len() <= weixin::MAX_REPLY_BYTES);
+        assert!(ProjectQuery::parse("所有项目有多少任务阻塞？").is_some());
+        let stats = projects[0].stats();
+        assert_eq!(stats["total"], 2);
+        assert_eq!(stats["blocked"], 1);
+        assert!(!stats.to_string().contains("等待发布"));
+    }
 
     #[test]
     fn project_lists_accept_common_questions_but_not_instructions() {

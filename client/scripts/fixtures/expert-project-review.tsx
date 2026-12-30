@@ -95,9 +95,12 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
    if(organizationOffline)throw new Error("refresh organization session: error sending request for url (https://isolated.example/api/v1/auth/refresh)");
    if(params.get("service")==="unsupported")throw new Error("接口不存在");
    if(args.action==="list")return structuredClone([...(created?[shared]:[]),remote].filter(project=>!deletedProjects.has(project.id)));
-   if(args.action==="capabilities")return {version:6,projectChatFiles:params.has("chatFiles"),projectConversationSettings:params.has("groupSettings"),assignmentBatches:!!assignment,taskDependencies:!!assignment,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
+   if(args.action==="capabilities")return {version:6,projectChatFiles:params.has("chatFiles"),
+    ...(params.has("echoAnalysis") && {projectEchoAnalysis:true, projectEchoVision:"vision", projectEchoRevision:1, projectEchoOcrFallback:"ocr.example"}),
+    projectConversationSettings:params.has("groupSettings"),assignmentBatches:!!assignment,taskDependencies:!!assignment,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
    if(args.action==="conversationSettings" && params.has("groupSettings"))return {
     revision:1, canManage:(args.projectId===remote.id?remote:shared).role==="admin", modelId:null, activeModelId:"organization/model",
+    ...(params.has("echoAnalysis") && {inputServices:{analysis:true,documents:false,chat:"chat.example",vision:"image.example",ocr:"ocr.example"}}),
     modelOptions:[{id:"organization/model",label:"组织推理模型"}],scopeOptions:[{id:"design", name:"团队设计规范"}],scopeIds:["design"],
    };
    if (assignment && args.projectId === shared.id) {

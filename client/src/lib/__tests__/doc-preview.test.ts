@@ -153,12 +153,17 @@ describe("extractXxxFromZip (高层 + 注入 ZipReader)", () => {
     expect(extractDocxFromZip(makeZip({}))).toBeNull();
   });
 
-  it("pptx:有 slide xml → 提取(数字序)", () => {
+  it("pptx:只索引放映顺序中的可见页，保留图像占位", () => {
     const zip = makeZip({
-      "ppt/slides/slide2.xml": `<a:p><a:t>B</a:t></a:p>`,
-      "ppt/slides/slide1.xml": `<a:p><a:t>A</a:t></a:p>`,
+      "ppt/presentation.xml": '<presentation xmlns:r="r"><sldIdLst><sldId r:id="s2"/><sldId r:id="s3"/><sldId r:id="s1"/></sldIdLst></presentation>',
+      "ppt/_rels/presentation.xml.rels": '<Relationships>' + [1, 2, 3].map(i => '<Relationship Id="s' + i + '" Target="slides/slide' + i + '.xml"/>').join("") + '</Relationships>',
+      "ppt/slides/slide2.xml": '<sld><p><t>B</t></p><sp><nvSpPr><cNvPr hidden="1"/></nvSpPr><p><t>PRIVATE</t></p></sp></sld>',
+      "ppt/slides/slide1.xml": '<sld><pic/></sld>',
+      "ppt/slides/slide3.xml": '<sld show="false"><p><t>PRIVATE</t></p></sld>',
+      "ppt/slides/slide4.xml": '<sld><p><t>PRIVATE</t></p></sld>',
     });
-    expect(extractPptxFromZip(zip)?.slides.map((s) => s[0])).toEqual(["A", "B"]);
+    expect(extractPptxFromZip(zip)?.slides).toEqual([["B"], ["[图片或图表未识别]"]]);
+    expect(extractPptxFromZip(makeZip({ "ppt/slides/slide1.xml": "<sld/>" }))).toBeNull();
   });
   it("pptx:无 slide → null", () => {
     expect(extractPptxFromZip(makeZip({}))).toBeNull();

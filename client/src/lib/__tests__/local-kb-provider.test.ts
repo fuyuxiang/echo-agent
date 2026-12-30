@@ -1,3 +1,4 @@
+import { pptxParts } from "./pptx-parts";
 import { describe, it, expect, beforeEach } from "vitest";
 import { Buffer } from "node:buffer";
 import { deflateRawSync } from "node:zlib";
@@ -126,11 +127,8 @@ describe("extractDocxText", () => {
 });
 
 describe("extractPptxText / extractSheetText / extractOfficeText", () => {
-  it("extractPptxText 提取幻灯片文本(按数字序)", () => {
-    const zip = buildMultiEntryZip([
-      { name: "ppt/slides/slide2.xml", xml: `<a:p><a:t>第二页</a:t></a:p>` },
-      { name: "ppt/slides/slide1.xml", xml: `<a:p><a:t>第一页</a:t></a:p>` },
-    ]);
+  it("extractPptxText 提取幻灯片文本(按放映顺序)", () => {
+    const zip = buildMultiEntryZip(pptxParts("第一页", "第二页"));
     const text = extractPptxText(zip);
     expect(text).toContain("第一页");
     expect(text).toContain("第二页");
@@ -176,9 +174,7 @@ describe("extractPptxText / extractSheetText / extractOfficeText", () => {
       "word/document.xml",
       `<w:p><w:r><w:t>doc</w:t></w:r></w:p>`,
     );
-    const pptx = buildMultiEntryZip([
-      { name: "ppt/slides/slide1.xml", xml: `<a:p><a:t>slide</a:t></a:p>` },
-    ]);
+    const pptx = buildMultiEntryZip(pptxParts("slide"));
     const xlsx = buildMultiEntryZip([
       { name: "xl/worksheets/sheet1.xml", xml: `<worksheet><row><c><v>cell</v></c></row></worksheet>` },
     ]);
@@ -534,9 +530,7 @@ describe("createLocalKbProvider", () => {
   });
 
   it("pptx 索引:经 readBytes 提取幻灯片文本并命中 query", async () => {
-    const pptxBytes = buildMultiEntryZip([
-      { name: "ppt/slides/slide1.xml", xml: `<a:p><a:t>本页讲 React 性能优化</a:t></a:p>` },
-    ]);
+    const pptxBytes = buildMultiEntryZip(pptxParts("本页讲 React 性能优化"));
     const reader: DirectoryReader = {
       listDir: async () => [{ name: "deck.pptx", path: "/kb/deck.pptx", isDir: false }],
       readText: async () => null,

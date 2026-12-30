@@ -7,6 +7,8 @@
  * 运行时可注入任意 zip 实现(如 fflate/jszip),或由后端解压后只传 XML 文本。
  */
 
+import { visiblePresentation } from "./presentation-visible";
+
 /** 解压接口:按 entry 路径返回文本内容(缺省返回 null)。 */
 export interface ZipReader {
   /** 读取某个 entry 的文本内容;不存在返回 null。 */
@@ -203,15 +205,24 @@ export function extractDocxFromZip(zip: ZipReader): DocxExtract | null {
   return extractDocxParagraphs(xml);
 }
 
-/** 高层:从 ZipReader 提取 pptx(读所有 ppt/slides/slideN.xml)。 */
+/** 预览和本地索引都按放映关系过滤，清单损坏时不猜页序。 */
 export function extractPptxFromZip(zip: ZipReader): PptxExtract | null {
-  const names = zip.listEntries().filter((n) => /ppt\/slides\/slide\d+\.xml$/i.test(n));
-  if (names.length === 0) return null;
-  const slideXmls = names
-    .map((name) => ({ name, xml: zip.readText(name) ?? "" }))
-    .filter((s) => s.xml);
-  if (slideXmls.length === 0) return null;
-  return extractPptxSlides(slideXmls);
+  try {
+    const view = visiblePresentation(path => {
+      const text = zip.readText(path);
+      if (!text) return null;
+      const xml = new DOMParser().parseFromString(text, "application/xml");
+      return xml.querySelector("parsererror") ? null : xml;
+    });
+    const slides = view.pages.map(({ lines, hidden, xml }) => {
+      hidden.forEach(shape => shape.remove());
+      if (["pic", "blip", "chart"].some(tag => xml.getElementsByTagNameNS("*", tag).length)) lines.push("[图片或图表未识别]");
+      return lines;
+    });
+    return { slides, text: slides.map(lines => lines.join("\n")).join("\n\n") };
+  } catch {
+    return null;
+  }
 }
 
 /** 高层:从 ZipReader 提取 xlsx(读 xl/worksheets/sheetN.xml + 共享字符串)。 */

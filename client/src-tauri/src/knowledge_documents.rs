@@ -561,11 +561,13 @@ fn presentation(parts: &[(String, String)]) -> Result<String, String> {
                     return Err("PPT 幻灯片路径无效".into());
                 }
                 let content = find(path).ok_or("PPT 幻灯片内容缺失，无法生成完整索引")?;
-                slides.push(format!(
-                    "## 第 {} 页\n\n{}",
-                    slides.len() + 1,
-                    paragraphs(content)?
-                ));
+                if let Some(body) =
+                    echo_agent_tools::implementations::read_file::pptx::visible_slide_text(
+                        content, paragraphs,
+                    )?
+                {
+                    slides.push(format!("## 第 {} 页\n\n{}", slides.len() + 1, body));
+                }
             }
             Event::Eof => break,
             _ => {}
@@ -669,6 +671,17 @@ mod tests {
     fn presentation_pages_follow_relationship_order_and_exclude_unreferenced_slides() {
         let text = extract("pptx", reordered_slides()).unwrap();
         assert_eq!(text, "## 第 1 页\n\n实际第一页\n\n## 第 2 页\n\n实际第二页");
+    }
+
+    #[test]
+    fn presentation_skips_hidden_slides_and_marks_unread_visuals() {
+        let mut parts = reordered_slides();
+        parts[3].1 = r#"<sld show="false"><p><t>隐藏</t></p></sld>"#.into();
+        parts[2].1 = r#"<sld><sp><nvSpPr><cNvPr hidden="true"/></nvSpPr><p><t>隐藏形状</t></p></sp><pic/></sld>"#.into();
+        assert_eq!(
+            extract("pptx", parts).unwrap(),
+            "## 第 1 页\n\n[图片或图表未识别]"
+        );
     }
 
     #[test]

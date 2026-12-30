@@ -1,3 +1,4 @@
+import { pptxParts } from "@/lib/__tests__/pptx-parts";
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { FilePreview } from "../FilePreview";
@@ -163,9 +164,10 @@ describe("FilePreview", () => {
   });
 
   it("pptx 有 docExtractor 时渲染幻灯片文本", () => {
+    const parts = pptxParts("幻灯片标题");
     const zip = {
-      readText: () => `<a:p><a:t>幻灯片标题</a:t></a:p>`,
-      listEntries: () => ["ppt/slides/slide1.xml"],
+      readText: (path: string) => parts.find(p => p.name === path)?.xml ?? null,
+      listEntries: () => parts.map(p => p.name),
     };
     render(
       <FilePreview

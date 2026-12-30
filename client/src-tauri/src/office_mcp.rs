@@ -288,9 +288,8 @@ async fn handle_post(
         }),
         "ping" => json!({}),
         "tools/list" => {
-            if crate::assistant::is_assistant_session(&session_id)
-                || crate::meta::session_workspace(&session_id)
-                    .is_some_and(|cwd| crate::assistant::is_workspace(&cwd))
+            if crate::meta::session_workspace(&session_id)
+                .is_some_and(|cwd| crate::assistant::tool_scope(&session_id, &cwd))
             {
                 assistant_tools()
             } else {

@@ -75,9 +75,15 @@ async function deferUiRestore(): Promise<"deferred"> {
   return "deferred";
 }
 
+// This only records an acknowledged UI snapshot in this launch. It is not
+// a reusable approval or proof that a particular archive was applied.
+let acknowledgedUi = false;
+export const restoredUiThisLaunch = () => acknowledgedUi;
+
 /** Must run before importing stores: module initialization reads persisted drafts. */
 export async function restoreUiBeforeBootstrap(): Promise<"deferred" | void> {
   if (!("__TAURI_INTERNALS__" in window)) return;
+  acknowledgedUi = false;
   deferredProjectCatalog = false;
   earlierDeferredUiArchive = false;
   const restored = await invoke<Record<string, string> | null>("backup_restored_ui");
@@ -119,6 +125,7 @@ export async function restoreUiBeforeBootstrap(): Promise<"deferred" | void> {
       localStorage.setItem(RESTORED_PROJECT_CATALOG_KEY, "applied");
     }
     await invoke("backup_acknowledge_ui");
+    acknowledgedUi = true;
   } catch (error) {
     for (const key of keys) localStorage.removeItem(key);
     for (const [key, value] of previous) {
