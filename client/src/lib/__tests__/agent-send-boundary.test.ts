@@ -4,6 +4,7 @@ import { agentCancel, agentInit, agentSend, agentSendNow, agentSetKnowledgeSourc
 import { useKnowledgeStore } from "@/stores/knowledge-store";
 import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-store";
 import type { OrgSession } from "../org-client";
+import { bindQueueRecipients } from "../queue-recipient";
 
 const preparation = vi.hoisted(() => ({
   prompt: vi.fn(async (_session: string, text: string) => ({ promptText: text, resultCount: 0, sourceCount: 0 })),
@@ -36,6 +37,26 @@ beforeEach(() => {
   resetOrgSessionMirror();
   useOrgSessionStore.getState().setSession(account());
   useKnowledgeStore.setState({ defaultSources: [], sessionSources: { task: ["organization"] }, sessionOrganizationScopeIds: {}, turnTraces: {} });
+});
+
+it.each([agentSend, agentSendNow])("知识准备后复核队列接收方，并将期望值传给原生", async send => {
+  const expectedRecipient = {modelId:"model-a",authority:"auth-1",boundary:1};
+  let current = expectedRecipient;
+  const unbind = bindQueueRecipients(() => current);
+  try {
+    await send("task", "已确认", ["/a"], "已确认", "same", {expectedRecipient});
+    expect(invoke).toHaveBeenCalledWith("agent_send", expect.objectContaining({
+      expectedRecipient:{modelId:"model-a",authority:"auth-1"},
+    }));
+    const retrieval = deferred<Awaited<ReturnType<typeof preparation.prompt>>>();
+    preparation.prompt.mockReturnValueOnce(retrieval.promise);
+    const pending = send("task", "待发", ["/b"], "待发", "changed", {expectedRecipient});
+    await vi.waitFor(() => expect(preparation.prompt).toHaveBeenCalledTimes(2));
+    current = {...current, authority:"auth-2"};
+    retrieval.resolve({promptText:"待发",resultCount:0,sourceCount:0});
+    await expect(pending).rejects.toThrow("已暂停自动续发");
+    expect(invoke).not.toHaveBeenCalledWith("agent_send",expect.objectContaining({promptId:"changed"}));
+  } finally { unbind(); }
 });
 
 it.each([agentSend, agentSendNow])("混合引用按原顺序发送，来源和原文均不写入输入正文", async send => {

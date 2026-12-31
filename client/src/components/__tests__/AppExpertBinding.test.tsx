@@ -69,7 +69,8 @@ import { resetOrgSessionMirror, useOrgSessionStore } from "@/stores/org-session-
 
 
 import { usePendingExpertStore } from "@/stores/pending-expert-store";
-const auth = { ready:true,runtimeReady:true,synchronized:true,providers:["model-a"],runtimeModels:["model-a"],defaultModelId:"model-a" };
+const auth = { ready:true,runtimeReady:true,synchronized:true,providers:["model-a"],runtimeModels:["model-a"],defaultModelId:"model-a",queueAuthority:"auth-v1" };
+const grantRecipient = { modelId: "model-a", authority: "auth-v1", boundary: 1 };
 beforeEach(() => {
   usePermissionModeStore.setState(usePermissionModeStore.getInitialState());
   vi.clearAllMocks(); localStorage.clear();
@@ -417,6 +418,92 @@ describe("team project start admission", () => {
     expect(claimIndex).toBeGreaterThanOrEqual(0);
     expect(vi.mocked(invoke).mock.invocationCallOrder[claimIndex]).toBeGreaterThan(vi.mocked(client.agentNewSession).mock.invocationCallOrder[0]);
     await waitFor(() => expect(client.agentSend).toHaveBeenCalled());
+  });
+  it.each(["manual", "title", "automatic", "automatic-full", "image"])("preflights a one-time task before claim and sends only an explicit full-read command (%s)", async mode => {
+    await openTeam();
+    const session = useOrgSessionStore.getState().session!;
+    act(() => useOrgSessionStore.setState({ hydrated: true, session: { ...session,
+      serverUrl: "https://example.invalid", organizationMemoryEnabled: true,
+      bootstrap: { apiVersion: 1, user: session.user!, scopes: [{ id: "scope", kind: "team", name: "团队" }], policy: {}, serverTime: 1 },
+    } }));
+    const fullTaskDocuments = mode === "manual" || mode === "image" || mode === "automatic-full";
+    const ref = { messageId: "m", revision: 3, fileId: "f" };
+    const task = { ...teamProject.tasks[0], title: mode === "manual" ? "/json 核对" : "/read-all 核对",
+      assigneeId: "c", executor: "echo", chatFileInputs: [{ ...ref, name: mode === "image" ? "图.png" : "表.txt",
+        size: 3, mime: mode === "image" ? "image/png" : "text/plain" }] };
+    const project = { ...teamProject, tasks: [task], executionLeases: true, projectTaskChatFiles: true };
+    const capability = { background: true, fullTaskDocuments, ...(mode.startsWith("automatic") && {
+      autoGrant: { id: "grant", deviceId: "device", assertCurrent: vi.fn(),
+        recipient: { ...grantRecipient }, verifyRecipient: vi.fn(async () => {}) },
+    }) };
+    vi.mocked(invoke).mockImplementation(async (command, args: any) => {
+      if (command === "agent_set_knowledge_sources") return { personalSelected: false, personalAttached: false,
+        organizationSelected: true, organizationAttached: true };
+      if (command === "org_project_request" && args?.action === "claimTask") return { ...project,
+        tasks: [{ ...task, revision: 2, status: "in_progress", executionBusy: true }] };
+      return command === "notification_take_pending_opens" ? [] : null;
+    });
+    const launch = () => teamEntry.start!(project, task, "model-a", capability);
+    const calls = vi.mocked(invoke).mock.calls;
+    if (mode === "automatic-full" || mode === "image") {
+      await act(async () => { await expect(launch()).rejects.toThrow(mode === "image" ? "仅支持" : "自动执行"); });
+      expect(client.agentNewSession).not.toHaveBeenCalled();
+      expect(calls.some(([cmd, args]) => cmd === "agent_send" || (args as any)?.action === "claimTask")).toBe(false);
+      return;
+    }
+    const realClient = await vi.importActual<typeof client>("@/lib/agent-client");
+    realClient.invalidateAgentKnowledgeSourceSync();
+    vi.mocked(client.agentSend).mockImplementationOnce(realClient.agentSend);
+    await act(async () => { await expect(launch()).resolves.toBe("new-session"); });
+    const preflight = calls.findIndex(([cmd]) => cmd === "org_preflight_task_documents");
+    const claim = calls.findIndex(([cmd, args]) => cmd === "org_project_request" && (args as any)?.action === "claimTask");
+    const send = calls.findIndex(([cmd]) => cmd === "agent_send");
+    expect(preflight).toBeGreaterThanOrEqual(0);
+    expect(calls[preflight][1]).toEqual({ expectedGeneration: 7, sessionId: "new-session", names: ["表.txt"], full: fullTaskDocuments });
+    expect(claim).toBeGreaterThan(preflight);
+    expect((calls[claim][1] as any).body).toEqual({ expectedRevision: 1, sessionId: "new-session", chatFileInputs: [ref],
+      ...(mode === "automatic" && { grantId: "grant", deviceId: "device" }) });
+    expect(send).toBeGreaterThan(claim);
+    if (mode === "automatic") expect(calls[send][1]).toMatchObject({ expectedRecipient: { modelId: "model-a", authority: "auth-v1" } });
+    if (fullTaskDocuments) expect(calls[send][1]).toMatchObject({ promptCommand: "/read-all", displayText: "/read-all 项目任务「/json 核对」" });
+    else expect(calls[send][1]).not.toHaveProperty("promptCommand");
+  });
+  it.each(["revoke", "unlink", "after-claim", "redirect", "redirect-after-claim", "session-model"])("rechecks local execution authority on %s", async reason => {
+    await openTeam();
+    const account = JSON.stringify([null, "c"]);
+    const local = { id: "local", sharedProjects: { [account]: teamProject.id }, tasks: [], conversations: [], assets: [] };
+    act(() => useProjectsStore.setState({ projects: [local as never] }));
+    let approved = true;
+    let claims = 0;
+    if (reason === "session-model") vi.mocked(client.agentSessionInfo).mockResolvedValueOnce({ model: "model-b" } as never);
+    const verifyRecipient = async () => {
+      if (reason === "redirect" || (reason === "redirect-after-claim" && claims)) throw new Error("模型连接已变化");
+    };
+    const assertCurrent = () => { if (!approved) throw new Error("执行授权已变化"); };
+    vi.mocked(invoke).mockImplementation(async (command, args: any) => {
+      if (command === "org_preflight_task_documents") {
+        expect(args).toMatchObject({ names: ["input.txt"], full: false });
+        if (reason === "revoke") approved = false;
+        if (reason === "unlink") useProjectsStore.setState({ projects: [] });
+      }
+      if (command === "org_project_request" && args?.action === "claimTask") {
+        claims++;
+        if (reason === "after-claim") approved = false;
+        return teamProject;
+      }
+      return command === "notification_take_pending_opens" ? [] : null;
+    });
+    await act(async () => {
+      await expect(teamEntry.start!(teamProject, teamProject.tasks[0], "model-a", {
+        localProjectId: "local", autoGrant: { id: "approval", deviceId: "device", assertCurrent,
+          recipient: { ...grantRecipient }, verifyRecipient },
+        options: { cwd: null, expectedPermissionMode: "ask", prepareAttachments: async () => ["/data/input.txt"] },
+      })).rejects.toThrow(/已变化/);
+    });
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "org_preflight_task_documents")).toHaveLength(reason === "session-model" ? 0 : 1);
+    expect(claims).toBe(reason.endsWith("after-claim") ? 1 : 0);
+    expect(client.agentSend).not.toHaveBeenCalled();
+    if (reason.endsWith("after-claim")) expect(client.agentDeleteSession).not.toHaveBeenCalled();
   });
   it("reports an uncertain claim without pretending responsibility was unchanged or sending a duplicate", async () => {
     await openTeam();

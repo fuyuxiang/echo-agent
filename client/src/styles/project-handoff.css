@@ -55,13 +55,27 @@
   display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px;
 }
 .project-handoff-files { margin-top: 10px; }
+label.project-task-full-read {
+  display: flex; align-items: flex-start; gap: 8px; margin: 12px 0;
+  font-size: var(--echo-body-size); font-weight: 500; line-height: 1.5;
+}
+.project-task-full-read:has(input:enabled) { cursor: pointer; }
+.project-task-full-read input { margin: 2px 0 0; }
+.project-task-full-read span {
+  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0;
+}
+.project-task-full-read small {
+  font-size: var(--echo-caption-size); font-weight: 400; color: var(--echo-search-secondary);
+}
 .project-handoff-files label, .project-handoff-settings {
   margin: 0; padding: 10px 14px; gap: 10px; border: 1px solid var(--echo-search-border);
   border-radius: 12px; font-size: var(--echo-body-size);
 }
 .project-handoff-files label { cursor: pointer; }
 .project-handoff-files label:has(:checked) { border-color: var(--echo-search-text); background: var(--echo-search-hover); }
-.project-handoff-files input { width: 18px; height: 18px; flex: none; accent-color: var(--echo-search-text); }
+.project-handoff-files input, .project-task-full-read input {
+  width: 18px; height: 18px; flex: none; accent-color: var(--echo-search-text);
+}
 .project-handoff-files label span { min-width: 0; }
 .project-handoff-files strong { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .project-handoff-context { margin-top: 10px; }

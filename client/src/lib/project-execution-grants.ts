@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { useProjectsStore } from "@/stores/projects-store";
+import { executionRecipientStatus } from "./agent-client";
 import { projectSharingAccount, sharedProjectId } from "./project-sharing";
 import { prepareTaskInputs, taskChatFileRefs } from "./project-task-inputs";
 import { projectTaskRows, taskIsWaiting } from "./project-tasks";
@@ -10,7 +11,8 @@ import { loadTeamProjectSnapshot } from "./use-project-workspace";
 // Only the local opt-in survives restart. A grant observed in a snapshot alone can
 // never initiate a turn. The authenticated /claim transaction arbitrates devices.
 type Grant = NonNullable<TeamTask["executionGrant"]>;
-type Approval = Grant & { projectId: string; localId: string; taskId: string; model: string; account: string; user: string; failed?: boolean; chatFileInputs?: ReturnType<typeof taskChatFileRefs> };
+type Approval = Grant & { projectId: string; localId: string; taskId: string; model: string; account: string; user: string; failed?: boolean; recipientProof?: string; recipientChanged?: boolean; chatFileInputs?: ReturnType<typeof taskChatFileRefs> };
+const changedRecipient = "模型连接已变化或无法核实，请取消原授权后重新核对接收方。";
 const storage = "echo.project.execution.v1:";
 const wake = "echo:execution-grants";
 const running = new Set<string>();
@@ -40,6 +42,10 @@ export async function authorizeExecution(projectId: string, localId: string, tas
     throw new Error("请核对任务负责人、状态和执行模型");
   const id = crypto.randomUUID(), deviceId = crypto.randomUUID();
   const chatFileInputs = taskChatFileRefs(task);
+  const status = await executionRecipientStatus(id, model);
+  identity.assertCurrent();
+  if (!status.ready || !status.queueAuthority || !status.executionRecipient)
+    throw new Error("无法核实模型连接，请刷新模型后重新授权");
   const grant = await teamProjectRequest<Grant>("grantExecution", projectId, {
     clientRequestId: id, deviceId, expectedRevision: task.revision,
     ...(chatFileInputs && {chatFileInputs}),
@@ -48,7 +54,8 @@ export async function authorizeExecution(projectId: string, localId: string, tas
   if (grant?.id !== id || grant.deviceId !== deviceId || grant.revision !== task.revision || !(grant.expiresAt > Date.now()))
     throw new Error("无法核对授权，请刷新后检查");
   try {
-    update(id, { ...grant, projectId, localId, taskId: task.id, account, model, user, chatFileInputs });
+    update(id, { ...grant, projectId, localId, taskId: task.id, account, model, user,
+      recipientProof: status.executionRecipient, chatFileInputs });
   } catch {
     await teamProjectRequest("revokeExecution", projectId, { grantId: id }, task.id, identity);
     throw new Error("本机无法保存执行授权，请改用手动启动");
@@ -68,12 +75,14 @@ export async function processExecutionGrant(id: string, start: StartTeamWork, ac
     identity.assertCurrent();
     const project = useProjectsStore.getState().projects.find(p => p.id === localId);
     if (!active() || !project || sharedProjectId(project, account) !== projectId ||
-      useOrgSessionStore.getState().session?.user?.id !== user || localApproval(id)?.deviceId !== deviceId)
+      useOrgSessionStore.getState().session?.user?.id !== user ||
+      JSON.stringify(localApproval(id)) !== JSON.stringify(approval))
       throw new Error("项目、账户或执行授权已变化");
     return project;
   }
   running.add(id);
   let attempted = false;
+  let recipientChanged = false;
   try {
     current();
     const snapshot = await loadTeamProjectSnapshot(projectId, identity);
@@ -91,9 +100,28 @@ export async function processExecutionGrant(id: string, start: StartTeamWork, ac
     }
     const row = projectTaskRows(project, snapshot, account, {}, user).find(r => r.remoteId === task.id);
     if (!row || task.executionBusy || taskIsWaiting(row)) return;
+    // A renderer restart changes queueAuthority. Reacquire it only after
+    // matching the approved connection and the exact account and task.
+    const status = await executionRecipientStatus(id, model);
+    current();
+    if (!status.ready) return;
+    if (!approval.recipientProof || approval.recipientProof !== status.executionRecipient || !status.queueAuthority) {
+      recipientChanged = true;
+      throw new Error(changedRecipient);
+    }
+    const recipient = { modelId: model, authority: status.queueAuthority, boundary: useOrgSessionStore.getState().boundaryRevision };
+    const verifyRecipient = async () => {
+      current();
+      const latest = await executionRecipientStatus(id, model);
+      current();
+      if (!latest.ready || latest.executionRecipient !== approval.recipientProof || latest.queueAuthority !== recipient.authority) {
+        recipientChanged = true;
+        throw new Error(changedRecipient);
+      }
+    };
     attempted = true;
     await start(snapshot, task, model, {
-      localProjectId: localId, autoGrant: { id, deviceId, assertCurrent: current },
+      localProjectId: localId, autoGrant: { id, deviceId, assertCurrent: current, recipient, verifyRecipient },
       options: {
         cwd: null, expectedPermissionMode: "ask", requestedPermissionMode: "ask",
         prepareAttachments: () => prepareTaskInputs(row, localId, account, projectId, user, current),
@@ -102,8 +130,10 @@ export async function processExecutionGrant(id: string, start: StartTeamWork, ac
     update(id);
   } catch (error) {
     // Fail closed on an ambiguous start. Reconnecting may retry a read, never a turn.
-    if (attempted && read(id)?.deviceId === deviceId) update(id, { ...approval, failed: true });
-    if (attempted) throw error;
+    if (attempted || recipientChanged) {
+      if (read(id)?.deviceId === deviceId) update(id, { ...approval, failed: true, recipientChanged });
+      throw error;
+    }
   } finally {
     running.delete(id);
   }

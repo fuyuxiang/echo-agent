@@ -201,12 +201,14 @@ Object.assign(window, {
           return [];
         case "automations_save": {
           const current = tasks.find((task) => task.id === args.automation.id);
+          const submitted = current ? { ...current, ...args.automation.changes } : args.automation;
           const saved: Automation = {
-            ...args.automation,
+            ...submitted,
+            editRevision: (current?.editRevision ?? 0) + 1,
             id: current?.id || "new-task",
             createdAt: current?.createdAt || new Date().toISOString(),
             nextRunAt:
-              args.automation.status === "ACTIVE"
+              submitted.status === "ACTIVE"
                 ? tomorrow.toISOString()
                 : undefined,
             contextGeneration: current?.contextGeneration || 0,

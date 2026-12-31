@@ -69,6 +69,10 @@ export class DocumentSession {
   private state: DocumentSnapshot = {opened:null,record:null,draft:null,hasUnsavedChanges:false,phase:'loading',message:'',publishing:false,syncError:'',operation:null,failure:null};
   private listeners = new Set<() => void>();
   private dirty = false;
+  // A recovered draft may predate the native record. A read failure or a
+  // temporarily missing original must never rebase it onto a newer revision.
+  private draftRevision?: number;
+  private conflict = '';
   private saveTimer?: ReturnType<typeof setTimeout>;
   private publishTimer?: ReturnType<typeof setTimeout>;
   private inflight: Promise<void> | null = null;
@@ -87,7 +91,7 @@ export class DocumentSession {
   private update(patch: Partial<DocumentSnapshot>) {if(this.disposed)return;this.state={...this.state,...patch,hasUnsavedChanges:this.dirty,...(patch.phase && patch.phase!=='error'?{failure:null}:{})};this.listeners.forEach(listener=>listener());}
   private retainRecovery() {
     if (this.disposed || !this.state.record || !this.state.draft) return;
-    try { localStorage.setItem(this.recoveryKey,JSON.stringify({revision:this.state.record.revision,document:this.state.draft})); }
+    try { localStorage.setItem(this.recoveryKey,JSON.stringify({revision:this.draftRevision,document:this.state.draft})); }
     catch { /* Native saves are still queued; failed saves stay visible in the panel. */ }
   }
   private clearRecovery() {try {localStorage.removeItem(this.recoveryKey);} catch { /* optional crash recovery */ }}
@@ -99,13 +103,21 @@ export class DocumentSession {
     this.assertAvailable();
     if (this.recoverMissingOnly || this.state.opened?.sourceMissing) throw new Error('原件缺失，可导出已保存的编辑稿');
   }
+  private markConflict(message: string, opened = this.state.opened) {
+    this.clearTimers();
+    this.conflict = message;
+    this.update({phase:'conflict',message,opened});
+  }
+  private assertResolved() {
+    if (this.conflict) throw new Error(this.conflict);
+  }
   private clearTimers() {
     clearTimeout(this.saveTimer);this.saveTimer=undefined;
     clearTimeout(this.publishTimer);this.publishTimer=undefined;
   }
   private schedulePublish() {
     const record=this.state.record;
-    if (this.disposed || this.state.opened?.sourceMissing || this.dirty || this.state.operation || this.state.phase==='conflict'
+    if (this.disposed || this.state.opened?.sourceMissing || this.dirty || this.state.operation || this.conflict
       || this.publication || this.publishTimer || this.publishFailures>=3
       || !record || record.externalChange || record.revision<=record.exportedRevision) return;
     const delay=this.publishFailures ? [0,2000,5000][this.publishFailures] : 1200;
@@ -135,17 +147,19 @@ export class DocumentSession {
         // original. Keep newer in-memory edits parked until it returns.
         this.clearTimers();
         this.update({opened, record:this.dirty?this.state.record:record,
-          draft:this.dirty?this.state.draft:record?.document ?? null, phase:'ready', message:'', syncError:''});
+          draft:this.dirty?this.state.draft:record?.document ?? null, phase:this.conflict?'conflict':'ready', message:this.conflict, syncError:''});
         return;
       }
       if (this.dirty && (!discardLocal || epoch!==this.editEpoch)) {
-        if (record?.revision!==this.state.record?.revision || discardLocal) this.update({phase:'conflict',message:'文档已有新修改，你的编辑已保留。可以读取最新稿，或将你的修改另存为副本。',opened});
+        if (this.conflict || record?.revision!==this.draftRevision || discardLocal) this.markConflict(this.conflict || '文档已有新修改，你的编辑已保留。可以读取最新稿，或将你的修改另存为副本。',opened);
         else if(this.state.opened?.sourceMissing) this.update({opened,phase:'dirty'});
         return;
       }
+      if (discardLocal && this.dirty && !record) throw new Error('未能读取最新稿，已保留本地修改。');
       this.dirty=false;
+      this.draftRevision=record?.revision;
+      this.conflict='';
       let draft=record?.document ?? null;
-      let conflict=false;
       if (!discardLocal && record) {
         try {
           const raw=localStorage.getItem(this.recoveryKey);
@@ -153,7 +167,8 @@ export class DocumentSession {
             const recovery=JSON.parse(raw) as {revision:number;document:unknown};
             const recovered=normalizeDocument(recovery.document);
             if (JSON.stringify(recovered)!==JSON.stringify(record.document)) {
-              draft=recovered;this.dirty=true;conflict=recovery.revision!==record.revision;
+              draft=recovered;this.dirty=true;this.draftRevision=recovery.revision;
+              if (recovery.revision!==record.revision) this.conflict='已恢复上次未保存的编辑，但文档已有更新。请另存副本或读取最新稿。';
             } else this.clearRecovery();
           }
         } catch { /* A corrupt recovery never replaces the verified native source. */ }
@@ -161,12 +176,16 @@ export class DocumentSession {
       if (discardLocal) this.clearRecovery();
       const synchronized=record && record.exportedRevision>=record.revision;
       if(synchronized)this.publishFailures=0;
-      this.update({opened,record,draft,phase:conflict?'conflict':this.dirty?'dirty':'ready',message:conflict?'已恢复上次未保存的编辑，但文档已有更新。请另存副本或读取最新稿。':'',syncError:synchronized?'':this.state.syncError});
-    } catch(error) {this.update({phase:'error',failure:'read',message:String(error).replace(/^Error:\s*/,'')});}
+      this.update({opened,record,draft,phase:this.conflict?'conflict':this.dirty?'dirty':'ready',message:this.conflict,syncError:synchronized?'':this.state.syncError});
+    } catch(error) {
+      const message=String(error).replace(/^Error:\s*/,'');
+      if (this.conflict) this.update({failure:'read',message:this.conflict+' 读取失败：'+message});
+      else this.update({phase:'error',failure:'read',message});
+    }
     finally {
       this.refreshing=false;
       if(discardLocal)this.update({operation:null});
-      if(this.dirty && this.state.phase!=='conflict')this.scheduleSave();
+      if(this.dirty)this.scheduleSave();
       else this.schedulePublish();
     }
   }
@@ -175,14 +194,15 @@ export class DocumentSession {
     const draft=normalizeDocument(document);
     this.editEpoch+=1;
     this.publishFailures=0;
+    if (!this.dirty) this.draftRevision=this.state.record?.revision;
     this.dirty=true;
-    this.update({draft,phase:this.state.phase==='conflict'?'conflict':'dirty',message:this.state.phase==='conflict'?this.state.message:''});
+    this.update({draft,phase:this.conflict?'conflict':'dirty',message:this.conflict});
     this.retainRecovery();
-    if (this.state.phase!=='conflict') this.scheduleSave();
+    this.scheduleSave();
   }
   private scheduleSave() {
     this.clearTimers();
-    if(this.disposed || this.state.opened?.sourceMissing || this.state.operation)return;
+    if(this.disposed || this.state.opened?.sourceMissing || this.state.operation || this.conflict)return;
     this.saveTimer=setTimeout(()=>{this.saveTimer=undefined;void this.flush().catch(()=>{});},500);
   }
   async flush(): Promise<void> {
@@ -193,24 +213,27 @@ export class DocumentSession {
     clearTimeout(this.saveTimer);
     this.saveTimer=undefined;
     if(this.disposed)throw new Error("任务已删除");
-    if (this.state.phase==='conflict') throw new Error(this.state.message);
+    this.assertResolved();
     if (this.inflight) {await this.inflight;if(this.dirty)return this.savePending();return;}
     this.inflight=(async()=>{
       try {
         while(this.dirty && this.state.record && this.state.draft) {
-          const draft=this.state.draft, expectedRevision=this.state.record.revision;
+          const draft=this.state.draft, expectedRevision=this.draftRevision;
+          if (expectedRevision!==this.state.record.revision) throw new Error('DOCUMENT_CONFLICT:草稿与文档版本不一致，请另存副本或读取最新稿。');
           this.update({phase:'saving'});
           const record=await invoke<EditableDocument>('document_workspace_save',{sessionId:this.sessionId,path:this.state.record.path,expectedRevision,document:draft});
           if(this.disposed)throw new Error('任务已删除');
           if (!record?.revision) throw new Error('编辑稿未得到保存确认');
           this.dirty=this.state.draft!==draft;
+          this.draftRevision=record.revision;
           this.update({record,phase:this.dirty?'dirty':'ready',message:''});
           if (this.dirty) this.retainRecovery();else this.clearRecovery();
         }
         this.schedulePublish();
       } catch(error) {
         const message=String(error).replace(/^Error:\s*/,'');
-        this.update({phase:message.includes('DOCUMENT_CONFLICT:')?'conflict':'error',failure:'save',message:message.replace('DOCUMENT_CONFLICT:','')});
+        if(message.includes('DOCUMENT_CONFLICT:'))this.markConflict(message.replace('DOCUMENT_CONFLICT:',''));
+        else this.update({phase:'error',failure:'save',message});
         this.retainRecovery();throw error;
       }
     })();
@@ -221,6 +244,7 @@ export class DocumentSession {
     if(!automatic)this.publishFailures=0;
     await this.flush();clearTimeout(this.publishTimer);this.publishTimer=undefined;
     this.assertWritable();
+    this.assertResolved();
     if (this.publication) {await this.publication;if(this.state.record && this.state.record.revision>this.state.record.exportedRevision)return this.publish(automatic);return;}
     const record=this.state.record;if(!record)throw new Error('请先创建可编辑副本');
     if(record.externalChange)throw new Error('Word 文件已在其他位置修改，请将编辑稿另存为副本');
@@ -258,10 +282,10 @@ export class DocumentSession {
       if(this.disposed)throw new Error('任务已删除');
       if(epoch!==this.editEpoch){
         const message='历史版本已恢复，恢复期间的新输入已保留。请读取最新稿核对，或将你的修改另存为副本。';
-        this.update({phase:'conflict',message});this.retainRecovery();throw new Error(message);
+        this.markConflict(message);this.retainRecovery();throw new Error(message);
       }
       this.dirty=false;this.clearRecovery();this.update({record,draft:record.document,phase:'ready',message:'',syncError:''});
-    } finally {this.update({operation:null});if(this.dirty && this.state.phase!=='conflict')this.scheduleSave();}
+    } finally {this.update({operation:null});if(this.dirty)this.scheduleSave();}
     await this.publish();
   }
   async export(format:'docx'|'pdf', savedRevision?:number) {
@@ -294,8 +318,14 @@ export class DocumentSession {
       if(this.disposed)throw new Error('任务已删除');
       changed(this.sessionId);
       if(epoch!==this.editEpoch)throw new Error(`副本已保存到 ${record.path}。创建期间的新输入仍保留在当前文档中，请核对后继续。`);
-      this.dirty=false;this.clearRecovery();return record;
-    } finally {this.update({operation:null});if(this.dirty && this.state.phase!=='conflict')this.scheduleSave();else this.schedulePublish();}
+      this.dirty=false;this.clearRecovery();
+      if (this.conflict) {
+        this.conflict='';
+        this.draftRevision=this.state.record?.revision;
+        this.update({phase:'ready',draft:this.state.record?.document ?? null,message:''});
+      }
+      return record;
+    } finally {this.update({operation:null});if(this.dirty)this.scheduleSave();else this.schedulePublish();}
   }
 }
 export function documentSession(sessionId:string,path:string,recoverMissingOnly=false) {

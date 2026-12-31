@@ -1,3 +1,4 @@
+import { officeEntries } from "./lib/office-entries.mjs";
 import { cleanNativeReviewEnvironment } from "./lib/native-review-isolation.mjs";
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -6,7 +7,7 @@ import { constants, copyFileSync, createReadStream, existsSync, readFileSync, wr
 import { resolve, join } from 'node:path';
 
 // A reversible verification wrapper, run only after Cargo and staging finish.
-// Hide exactly the four development entry files to exercise bundle fallbacks.
+// Hide development entry files to exercise bundle fallbacks.
 const repository = process.cwd();
 const executable = resolve(process.argv[2]);
 const resources = resolve(executable, '../../Resources');
@@ -14,6 +15,7 @@ assert.ok(process.env.PACKAGE_REVIEW_OUTPUT, 'Set PACKAGE_REVIEW_OUTPUT to the e
 const output = resolve(process.env.PACKAGE_REVIEW_OUTPUT);
 assert.ok(existsSync(executable));
 mkdirSync(output, { recursive: true });
+const entries = officeEntries("darwin").map(path => "office/" + path);
 const journal = [];
 const id = `echo-review-${Date.now()}`;
 const digest = async (path) => {
@@ -42,7 +44,7 @@ const run = (command, args, env, timeout) => new Promise((accept, reject) => {
 });
 const result = { executable, binarySha256: await digest(executable), resources, checks: [], stagedFiles: journal, errors: [] };
 try {
-  for (const relative of ['office/node/bin/node', 'office/node/LICENSE', 'office/worker.mjs', 'office/fonts/NotoSansCJKsc-Regular.otf']) {
+  for (const relative of entries) {
     assert.equal(interrupted, false, 'Package validation interrupted');
     const source = join(repository, 'src-tauri/resources', relative);
     const bundled = join(resources, relative);
@@ -96,7 +98,7 @@ try {
     }
   }
   result.passed = result.errors.length === 0 && result.checks.length === 2 && result.checks.every((check) => check.passed)
-    && journal.length === 4 && journal.every((entry) => entry.restored);
+    && journal.length === entries.length && journal.every((entry) => entry.restored);
   writeFileSync(join(output, 'package-resource-review.json'), JSON.stringify(result, null, 2));
   console.log(JSON.stringify({ passed: result.passed, checks: result.checks, errors: result.errors,
     stagedRestored: journal.every((entry) => entry.restored), journal: join(output, 'package-resource-review.json') }));

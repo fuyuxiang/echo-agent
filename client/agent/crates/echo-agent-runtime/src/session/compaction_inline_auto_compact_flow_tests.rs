@@ -1179,6 +1179,38 @@ fn switch_target_config(model: &str, base_url: String) -> echo_agent_sampler::Sa
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn closed_persistence_rejects_desktop_switch_before_changing_sampler() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, persistence_rx) = mpsc::unbounded_channel();
+            let mut actor =
+                create_test_actor(10_000, 200_000, 85, gateway_tx, persistence_tx).await;
+            actor.client_identifier = Some("echo-agent-desktop".into());
+            let actor = Arc::new(actor);
+            let before = actor.chat_state_handle.get_sampling_config().await.unwrap();
+            drop(persistence_rx);
+            let result = actor
+                .handle_set_session_model(
+                    None,
+                    acp::ModelId::new("other"),
+                    switch_target_config("other", "https://other.example/v1".into()),
+                    false,
+                    false,
+                    false,
+                    true,
+                    85,
+                )
+                .await;
+            assert!(result.is_err());
+            let after = actor.chat_state_handle.get_sampling_config().await.unwrap();
+            assert_eq!(after.model, before.model);
+            assert_eq!(after.base_url, before.base_url);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn model_switch_preserves_catalog_identity_separately_from_wire_model() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -1204,6 +1236,7 @@ async fn model_switch_preserves_catalog_identity_separately_from_wire_model() {
                 );
                 let actual = actor
                     .handle_set_session_model(
+                        None,
                         catalog_id.clone(),
                         config,
                         false,
@@ -1286,6 +1319,7 @@ async fn family_switch_compacts_lossy_with_new_model() {
                 .expect("mock inference server");
             actor
                 .handle_set_session_model(
+                    None,
                     acp::ModelId::new("new-model"),
                     switch_target_config("new-model", server.url()),
                     false,

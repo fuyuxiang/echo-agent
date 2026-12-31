@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueuePanel } from "../QueuePanel";
-import { useMessageQueueStore } from "@/stores/message-queue-store";
+import { bindQueueRecipients } from "@/lib/queue-recipient";
+import { pauseChangedQueueRecipients, useMessageQueueStore } from "@/stores/message-queue-store";
 
 const resetStore = () => useMessageQueueStore.setState({ queues: {} });
 
@@ -112,6 +113,49 @@ describe("QueuePanel", () => {
     // 切换后按钮文案变为「恢复」。
     fireEvent.click(screen.getByRole("button", { name: "恢复" }));
     expect(useMessageQueueStore.getState().getQueue("s1")[0].status).toBe("queued");
+  });
+
+  it("同一批暂停消息只提示一次接收方，删除附件行后只提示核对模型", () => {
+    const model = { id: "organization/route-1", label: "通用模型", source: "organization" } as const;
+    let authority = "initial";
+    const unbind = bindQueueRecipients(() => ({ modelId: model.id, authority, boundary: 1 }));
+    try {
+      const queue = useMessageQueueStore.getState();
+      queue.enqueue("s1", "核对附件", ["/tmp/报告.xlsx"]);
+      queue.enqueue("s1", "整理摘要");
+      authority = "updated";
+      pauseChangedQueueRecipients();
+      render(<QueuePanel sessionId="s1" modelId={model.id} models={[model]} />);
+      expect(screen.getByRole("status")).toHaveTextContent("请核对「通用模型 · 组织」和附件后恢复");
+      expect(screen.queryByText(/organization\/route-1|已暂停自动续发/)).toBeNull();
+      fireEvent.click(screen.getAllByRole("button", { name: "删除" })[0]);
+      expect(screen.getByRole("status")).toHaveTextContent("请核对「通用模型 · 组织」后恢复");
+      expect(screen.queryByText(/附件/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "恢复" }));
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(queue.getQueue("s1")[0].recipient?.authority).toBe("updated");
+    } finally { unbind(); }
+  });
+
+  it("手动暂停时不重复提示，模型不可用时不显示旧连接且不允许恢复", () => {
+    const model = { id: "organization/route-2", label: "通用模型" };
+    let available = true;
+    const unbind = bindQueueRecipients(() => available ? { modelId: model.id, authority: "a", boundary: 1 } : undefined);
+    try {
+      const queue = useMessageQueueStore.getState();
+      queue.enqueue("s1", "普通消息");
+      queue.enqueue("s1", "后续消息");
+      render(<QueuePanel sessionId="s1" modelId={model.id} models={[model]} />);
+      fireEvent.click(screen.getAllByRole("button", { name: "暂停" })[0]);
+      expect(screen.queryByText(/核对|通用模型|organization\//)).toBeNull();
+      available = false;
+      act(() => pauseChangedQueueRecipients());
+      expect(screen.getByRole("status")).toHaveTextContent("暂时无法确认接收方");
+      expect(screen.queryByText(/通用模型|organization\//)).toBeNull();
+      fireEvent.click(screen.getAllByRole("button", { name: "恢复" })[1]);
+      expect(screen.getAllByText(/暂时无法确认接收方/)).toHaveLength(1);
+      expect(queue.getQueue("s1").every(item => item.status === "paused")).toBe(true);
+    } finally { unbind(); }
   });
 
   it("上移/下移调整顺序", () => {

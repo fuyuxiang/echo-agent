@@ -60,6 +60,12 @@ const projectContract = (name, check, config = {}) => it.skipIf(!dist)(name, asy
 
     bridge.mockImplementation(async (command, args) => {
       if (command === "projects_save") return;
+      // Model connection proofs are local to Tauri. Exercise the new IPC
+      // contract while keeping grant creation and consumption on Fastify.
+      if (command === "agent_auth_status") {
+        expect(args).toEqual({ execution: { grantId:expect.any(String), modelId:"test-model" } });
+        return { ready:true, queueAuthority:"test-runtime", executionRecipient:"test-route-" + args.execution.grantId };
+      }
       if (command === "org_project_read_chat_image") {
         expect(args).toMatchObject({ projectId: id, expectedGeneration: 1 });
         const res = await app.inject({ method: "GET", url: base + "/conversation/files/" + args.fileId,
@@ -143,6 +149,9 @@ projectContract("connects real desktop assignment, authorization and task projec
     const sessionId = randomUUID();
     const start = vi.fn(async (snapshot, task, _model, capability) => {
       capability.autoGrant.assertCurrent();
+      await capability.autoGrant.verifyRecipient();
+      expect(capability.autoGrant.recipient).toMatchObject({ modelId:"test-model", authority:"test-runtime" });
+      expect(capability.autoGrant.id).toBe(grant.id);
       const rows = projectTaskRows(project, snapshot, "account", {}, users.owner.id);
       expect(taskInputs(rows.find(r => r.remoteId === task.id), rows, project)).toMatchObject([{ title: "source.txt", version: 1 }]);
       await teamProjectRequest("claimTask", id, { expectedRevision: task.revision, sessionId, grantId: capability.autoGrant.id,
@@ -167,6 +176,18 @@ projectContract("connects real desktop assignment, authorization and task projec
     await processExecutionGrant(grant.id, start);
     expect(start).toHaveBeenCalledOnce();
     expect((await read()).tasks.find(t => t.id === brief.id)).toMatchObject({ executionBusy: true, status: "in_progress" });
+    // The server uses JS UTF-16 code units, including for a recovered outbox row.
+    const run = { runId: randomUUID(), taskId: brief.id, sessionId };
+    await request("POST", base + "/runs", { ...run, status: "running" });
+    const over = "中".repeat(11999) + "📌";
+    const rejected = await app.inject({ method: "POST", url: base + "/runs",
+      headers: { authorization: users.owner.authorization }, payload: { ...run, status: "completed", summary: over } });
+    expect(rejected.statusCode).toBe(400);
+    expect((await read()).runs.find(row => row.id === run.runId)?.status).toBe("running");
+    await request("POST", base + "/runs", { ...run, status: "completed", summary: over.slice(1) });
+    const settled = await read();
+    expect(settled.runs.find(row => row.id === run.runId)?.status).toBe("completed");
+    expect(settled.tasks.find(row => row.id === brief.id)?.status).toBe("review");
     // Verify the desktop's revision-checked confirmation against the actual service.
     const initial = await request("POST", base + "/decisions", {
       content: "[范围:批量查询] [约束] 单次批量查询最多 500 条", clientRequestId: randomUUID(),
@@ -447,21 +468,23 @@ projectContract("confines search keywords and expert review to their separate au
   }, {projectEchoAnalysis:true, documentPlanner:true, chatModel:"test", chatBaseUrl:"https://test.invalid/v1", chatKey:"test-key",
     projectSearchUrl:"https://public.invalid/search"});
 
-projectContract("keeps execution files separate from chat analysis and rechecks withdrawal after a single download",
+projectContract("renews a lost execution download only after lease expiry and rechecks withdrawal",
   async ({ id, app, base, request, users, read }) => {
     const { teamProjectRequest, projectCollaborationCapabilities } = await import("../src/lib/team-project-client");
     const { confirmTaskChatFiles, assertTaskChatFiles, taskChatFileRefs } = await import("../src/lib/project-task-inputs");
     const { sharedChatMessage } = await import("../src/lib/project-conversation");
     expect((await projectCollaborationCapabilities()).projectTaskChatFiles).toBe(true);
-    const files = ["PRIVATE_OTHER","APPROVED_TASK_FILE"].map(text =>
+    const files = ["PRIVATE_OTHER","APPROVED_TASK_FILE","SECOND_TASK_FILE"].map(text =>
       ({name:"输入.txt",mime:"text/plain",base64:Buffer.from(text).toString("base64")}));
     const message = sharedChatMessage(await teamProjectRequest("sendConversationMessage",id,{
       clientRequestId:randomUUID(),text:"准备报告",files,mentionIds:[],
     }));
     const actor = users.owner.id;
-    const selected = new Set([message.files[1].id]);
+    const selected = new Set(message.files.slice(1).map(file => file.id));
     const chatFileInputs = await confirmTaskChatFiles(id,actor,message,selected);
-    expect(chatFileInputs).toEqual([{messageId:message.id,revision:message.revision,fileId:message.files[1].id}]);
+    expect(chatFileInputs).toEqual(message.files.slice(1).map(file => ({
+      messageId:message.id, revision:message.revision, fileId:file.id,
+    })));
     const body = {clientRequestId:randomUUID(),mode:"single",sources:[{id:message.id,revision:message.revision}],
       tasks:[{id:"report",title:"准备报告",executor:"echo",sourceMessageIds:[message.id],assigneeId:actor,chatFileInputs}]};
     expect((await read()).tasks).toHaveLength(0);
@@ -472,15 +495,42 @@ projectContract("keeps execution files separate from chat analysis and rechecks 
     expect(tasks).toHaveLength(1);
     const task = tasks[0];
     assertTaskChatFiles(chatFileInputs,task.chatFileInputs);
-    const sessionId = randomUUID();
-    await teamProjectRequest("claimTask",id,{sessionId,expectedRevision:task.revision,chatFileInputs:taskChatFileRefs(task)},task.id);
-    const download = fileId => app.inject({method:"POST", url:base+"/tasks/"+task.id+"/chat-files/"+fileId,
-      headers:{authorization:users.owner.authorization},payload:{sessionId,expectedRevision:task.revision+1,
-        messageId:message.id,revision:message.revision}});
+    const firstSession = randomUUID();
+    const claim = (sessionId, expectedRevision) => teamProjectRequest("claimTask",id,{
+      sessionId,expectedRevision,chatFileInputs:taskChatFileRefs(task),
+    },task.id);
+    await claim(firstSession, task.revision);
+    const download = (fileId, sessionId = firstSession, expectedRevision = task.revision + 1) =>
+      app.inject({method:"POST", url:base+"/tasks/"+task.id+"/chat-files/"+fileId,
+        headers:{authorization:users.owner.authorization},payload:{sessionId,expectedRevision,
+          messageId:message.id,revision:message.revision}});
     expect((await download(message.files[0].id)).statusCode).toBe(409);
     const file = await download(message.files[1].id);
     expect(file.rawPayload.toString()).toBe("APPROVED_TASK_FILE");
     expect((await download(message.files[1].id)).statusCode).toBe(409);
+
+    // Simulate losing the second response after the one-use server receipt.
+    expect((await download(message.files[2].id)).statusCode).toBe(200);
+    expect((await download(message.files[2].id)).statusCode).toBe(409);
+    expect((await read()).runs).toEqual([]);
+    const first = (await read()).tasks[0];
+    const sessionId = randomUUID();
+    const clock = vi.spyOn(Date,"now").mockReturnValue(first.activeExecution.expiresAt + 1);
+    try {
+      const expired = (await read()).tasks[0];
+      expect(expired.executionBusy).toBeFalsy();
+      await claim(sessionId, expired.revision);
+      const next = (await read()).tasks[0];
+      expect(next.activeExecution.sessionId).toBe(sessionId);
+      expect(next.revision).toBeGreaterThan(first.revision);
+      expect((await download(message.files[2].id)).statusCode).toBe(409);
+      expect((await download(message.files[1].id,sessionId,first.revision)).statusCode).toBe(409);
+      for (const entry of message.files.slice(1)) {
+        expect((await download(entry.id,sessionId,next.revision)).statusCode).toBe(200);
+      }
+    } finally {
+      clock.mockRestore();
+    }
     await request("DELETE",base+"/conversation/"+message.id+"?expectedRevision="+message.revision);
     await expect(confirmTaskChatFiles(id,actor,message,selected)).rejects.toThrow(/来源/);
     const result = await app.inject({method:"POST",url:base+"/runs",headers:{authorization:users.owner.authorization},

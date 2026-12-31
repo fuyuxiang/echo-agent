@@ -16,6 +16,7 @@ export interface AppUpdateCheck {
 }
 
 export interface AppUpdateProgress {
+  downloadId?: string;
   event: "started" | "progress";
   downloaded: number;
   total?: number | null;
@@ -50,18 +51,71 @@ export async function checkAppUpdate(): Promise<AppUpdateCheck> {
 export async function downloadAppUpdate(
   expectedVersion: string,
   onProgress?: (progress: AppUpdateProgress) => void,
+  signal?: AbortSignal,
+  onCancelError?: (message: string, retry: () => void) => void,
 ): Promise<number> {
   if (!appUpdaterAvailable()) {
     throw new Error("下载更新仅在 EchoPilot 桌面应用中可用");
   }
 
-  const unlisten = await listen<AppUpdateProgress>("app-update-progress", (event) => {
-    onProgress?.(event.payload);
-  });
+  if (signal?.aborted) throw new Error("已取消下载");
+  let downloadId: string | undefined;
+  let unlisten: (() => void) | undefined;
+  let stopWaiting!: (error: Error) => void;
+  const stopped = new Promise<never>((_, reject) => { stopWaiting = reject; });
+  let cancellation: Promise<boolean | undefined> | undefined;
+  let finished = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    if (finished || timer !== undefined) return;
+    if (!downloadId) {
+      // Nothing was dispatched. A late reservation has no subscriber and
+      // can never start a download without its original ID.
+      stopWaiting(new Error("已取消下载"));
+      return;
+    }
+    // Start the deadline at the click. The native download and the cancellation
+    // IPC can both be outstanding. A retry must reuse this same download ID.
+    cancellation = Promise.race([
+      invoke<boolean>("app_update_cancel_download", { downloadId }).catch(() => undefined),
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 3000); }),
+    ]).then(accepted => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (!finished && accepted === undefined) {
+        onCancelError?.("取消请求未送达或未确认，下载可能仍在继续。可以重试取消。", cancel);
+      } else if (!finished) {
+        // Normally the native terminal result arrives immediately. If that
+        // reply is lost, rely on the ticket acknowledgement, never infer success.
+        timer = setTimeout(() => stopWaiting(new Error(accepted
+          ? "已取消下载" : "未收到下载完成结果，请重新检查更新。")), 3000);
+      }
+      return accepted;
+    });
+  };
   try {
-    return await invoke<number>("app_update_download", { expectedVersion });
+    signal?.addEventListener("abort", cancel, { once: true });
+    await Promise.race([stopped, listen<AppUpdateProgress>("app-update-progress", (event) => {
+      if (!finished && downloadId && event.payload.downloadId === downloadId) onProgress?.(event.payload);
+    }).then(remove => {
+      if (finished) remove();
+      else unlisten = remove;
+    })]);
+    if (signal?.aborted) throw new Error("已取消下载");
+    downloadId = await Promise.race([stopped, invoke<string>("app_update_reserve_download")]);
+    if (signal?.aborted) throw new Error("已取消下载");
+    const size = await Promise.race([stopped, invoke<number>("app_update_download", { expectedVersion, downloadId })]);
+    if (cancellation) {
+      const accepted = await cancellation;
+      if (accepted === undefined) throw new Error("取消请求未送达或未确认。下载已结束，请重新检查更新。");
+      if (accepted) throw new Error("已取消下载");
+    }
+    return size;
   } finally {
-    unlisten();
+    finished = true;
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+    unlisten?.();
   }
 }
 
@@ -77,5 +131,5 @@ export function friendlyUpdateError(error: unknown): string {
     ? error.message : String(error);
   return raw
     .replace(/^Error:\s*/i, "")
-    .replace(/^Command app_update_(?:check|download|install) not found$/i, "当前安装包不支持在线更新");
+    .replace(/^Command app_update_(?:check|reserve_download|download|install) not found$/i, "当前安装包不支持在线更新");
 }

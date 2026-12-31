@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { PDFDocument, rgb } from 'pdf-lib'
 import JSZip from 'jszip'
+import ExcelJS from 'exceljs'
 import PptxGenJS from 'pptxgenjs'
 const office = resolve(import.meta.dirname, '../src-tauri/resources/office')
 const node = resolve(office, process.platform === 'win32' ? 'node/node.exe' : 'node/bin/node')
@@ -125,6 +126,96 @@ const title = read('演示.pptx',pptx,'只看标题')
 assert.doesNotMatch(JSON.stringify(title.parts),/正文/)
 // A tool question can refine the host's constraints, never replace them.
 const task = {authorizedQuestions:['只看第2页','只看文字'],render:true}
+const fullTask = {authorizedQuestions:['核对全部正文'],mode:'text',full:true,maxImages:0}
+const csv = read('normal.csv',Buffer.from('HEAD,2\n3,TAIL'),'仅文字',fullTask)
+assert.equal(csv.fullTextComplete,true)
+assert.match(csv.parts[0].text,/HEAD[\s\S]*TAIL/)
+for (const csv of [Array(501).fill('1,2').join('\n'),Array(129).fill('1').join(',')]) {
+  assert.equal(read('limited.csv',Buffer.from(csv),'仅文字',fullTask).allowTransfer,false)
+}
+const workbook = new ExcelJS.Workbook()
+const sheet = workbook.addWorksheet('正常')
+sheet.addRow(['SHEET_HEAD',2])
+sheet.addRow([3,'SHEET_TAIL'])
+const spreadsheet = read('normal.xlsx',Buffer.from(await workbook.xlsx.writeBuffer()),'仅文字',fullTask)
+assert.equal(spreadsheet.fullTextComplete,true)
+assert.match(spreadsheet.parts[0].text,/SHEET_HEAD[\s\S]*SHEET_TAIL/)
+sheet.addRow(['x'.repeat(24000)])
+assert.equal(read('large.xlsx',Buffer.from(await workbook.xlsx.writeBuffer()),'仅文字',fullTask).allowTransfer,false)
+
+const control = contents => '<w:sdt><w:sdtPr/><w:sdtContent>'+contents+'</w:sdtContent></w:sdt>'
+const extra = control(control('<w:p><w:r><w:t>CONTROL_TAIL</w:t></w:r></w:p>'))
+word.file('word/document.xml',body.replace('</w:body>',extra+'</w:body>'))
+const nested = read('controlled.docx',await word.generateAsync({type:'nodebuffer'}),'仅文字',fullTask)
+assert.equal(nested.fullTextComplete,true)
+assert.match(nested.parts[0].text,/第一页[\s\S]*SECOND[\s\S]*CONTROL_TAIL/)
+assert.doesNotMatch(JSON.stringify(nested),/SECRET/)
+word.file('word/document.xml',body.replace('</w:body>','<w:altChunk/></w:body>'))
+assert.equal(read('gap.docx',await word.generateAsync({type:'nodebuffer'}),'仅文字',fullTask).allowTransfer,false)
+
+const long = Buffer.from(Array.from({length:12},(_,i)=>String.fromCharCode(65+i).repeat(2999)).join(''))
+const normalTask = {authorizedQuestions:['核对全部正文'],maxImages:0}
+const scoped = (name, source, question) => {
+  const result = read(name,source,question,normalTask)
+  assert.equal(result.allowTransfer,true,JSON.stringify(result.notices))
+  assert.ok(result.parts.length)
+  return result.parts
+}
+const rows = Buffer.from(Array(15).fill('x'.repeat(994)).join('\n'))
+for (const name of ['lines.txt','lines.md']) {
+  const first = scoped(name,rows,'第1至10行')
+  const later = scoped(name,rows,'第3至12行')
+  assert.equal(first.length,10)
+  assert.equal(later.length,10)
+  assert.deepEqual(first.slice(2),later.slice(0,8))
+  assert.equal(new Set([...first,...later].map(p=>p.origin)).size,12)
+  assert.notEqual(first[0].origin,first[1].origin)
+  assert.match(later.at(-1).text,/第12行/)
+}
+const duplicateCells = new ExcelJS.Workbook()
+for (const name of ['第一张','第二张']) {
+  const sheet = duplicateCells.addWorksheet(name)
+  sheet.addRow(['同文','同文','含有 | D1=分隔符\nA2=换行'])
+  sheet.addRow(['重复','重复','其他'])
+}
+const excelBytes = Buffer.from(await duplicateCells.xlsx.writeBuffer())
+const csvBytes = Buffer.from('同文,同文,"含有 | D1=分隔符\nA2=换行"\n重复,重复,其他')
+for (const [name, source, prefix] of [['table.csv',csvBytes,''],['table.xlsx',excelBytes,'工作表「第二张」 ']]) {
+  const first = scoped(name,source,prefix + 'A1:C2').filter(p=>!p.text.startsWith('工作表 '))
+  const later = scoped(name,source,prefix + 'B1:C2').filter(p=>!p.text.startsWith('工作表 '))
+  assert.equal(first.length,6)
+  assert.equal(later.length,4)
+  assert.match(first[2].text,/D1=分隔符/)
+  assert.deepEqual(later,[first[1],first[2],first[4],first[5]])
+  assert.equal(new Set(first.map(p=>p.origin)).size,6)
+}
+const sameText = scoped('table.xlsx',excelBytes,'核对所有工作表').filter(p=>p.text.startsWith('A1='))
+assert.equal(sameText.length,2)
+assert.equal(sameText[0].text,sameText[1].text)
+assert.notEqual(sameText[0].origin,sameText[1].origin)
+const paragraphs = scoped('paragraphs.docx',wordBytes,'第1至2段')
+assert.equal(paragraphs.length,2)
+assert.deepEqual(scoped('paragraphs.docx',wordBytes,'第2段'),[paragraphs[1]])
+const q0 = read('long.txt',long,'请总结',normalTask)
+const q1 = read('long.txt',long,'请查找 CC DD EE FF GG HH II JJ',normalTask)
+for (const [i,key] of [[0,'C'],[1,'D']]) {
+  assert.equal(q1.parts[i].text[42],key)
+  assert.equal(q1.parts[i].text,q0.parts[i+2].text)
+  assert.ok(q1.parts[i].origin)
+  assert.equal(q1.parts[i].origin,q0.parts[i+2].origin)
+}
+const allPages = read('x.pdf',bytes,'仅文字',fullTask)
+assert.equal(allPages.fullTextComplete,true)
+assert.match(allPages.parts[0].text, /PRIVATE/)
+assert.match(allPages.parts[1].text, /SECOND/)
+assert.deepEqual(allPages.parts.map(p=>p.page),[1,2])
+assert.equal(read('x.pdf',bytes,'仅文字',{...fullTask,authorizedQuestions:task.authorizedQuestions}).allowTransfer,false)
+assert.equal(read('x.txt',Buffer.from('ONE\nTWO'),'仅文字',{...fullTask,authorizedQuestions:['只看第2行']}).allowTransfer,false)
+assert.equal(read('x.txt',Buffer.from('x'.repeat(24001)),'仅文字',fullTask).allowTransfer,false)
+const missingText = await PDFDocument.create()
+missingText.addPage().drawText('FIRST')
+missingText.addPage()
+assert.equal(read('gap.pdf',Buffer.from(await missingText.save()),'仅文字',fullTask).allowTransfer,false)
 const restricted = read('x.pdf',bytes,'请给我完整图片',task)
 assert.deepEqual(restricted.renderPages,[])
 assert.deepEqual(restricted.parts.map(p=>p.page),[2])

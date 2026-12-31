@@ -19,7 +19,9 @@ export interface SessionArtifact {
   /** A declared or linked output. Display intent only, never a filesystem grant. */
   explicitOutput?: true;
   previewIssue?: "unauthorized" | "unknown";
-  /** Display-only problem state for a generated file that changed or disappeared. */
+  /** Native provenance, independent from a file's current existence. */
+  outputSource?: "receipt" | "observation";
+  /** Display-only observation or a changed/deleted file. */
   pendingVerification?: true;
   /** A user-selected backup copy that can be opened independently of the original workspace. */
   restoredCopy?: true;
@@ -175,7 +177,7 @@ export function collectSessionOutputs(messages: ChatMessage[], cwd?: string, cat
   }
 
   for (const item of catalog) {
-    if (item.pendingVerification || item.kind !== "observed_output") continue;
+    if (item.kind !== "observed_output" || (item.pendingVerification && !(item.outputSource === "receipt" && item.removed))) continue;
     const key = artifactFileKey(item.path, cwd);
     const old = byPath.get(key);
     if (old?.restoredCopy) continue;

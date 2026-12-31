@@ -331,3 +331,192 @@ async fn chat_appends_cannot_overtake_a_failed_history_rewrite() {
     );
     actor.stop().await;
 }
+
+#[tokio::test]
+async fn failed_model_and_goal_writes_keep_only_latest_state_across_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let info = test_info(directory.path(), "state-retry");
+    let storage = Arc::new(JsonlStorageAdapter::with_explicit_session_dir(
+        directory.path().to_owned(),
+    ));
+    storage
+        .init_session(&info, default_model_id())
+        .await
+        .unwrap();
+    let actor = test_actor(info.clone(), storage.clone());
+    let summary = directory.path().join("summary.json");
+    let saved = directory.path().join("original");
+    let goal = directory
+        .path()
+        .join(crate::session::storage::GOAL_STATE_FILE);
+    std::fs::rename(&summary, &saved).unwrap();
+    std::fs::create_dir(&summary).unwrap();
+    std::fs::create_dir_all(&goal).unwrap();
+    for id in ["first", "latest"] {
+        actor
+            .handle
+            .tx
+            .send(PersistenceMsg::CurrentModel {
+                model_id: acp::ModelId::new(id),
+                agent_name: Some(id.into()),
+                reasoning_effort: None,
+            })
+            .unwrap();
+        let mut snapshot = crate::session::goal_tracker::make_base_orchestration();
+        snapshot.goal_id = id.into();
+        actor
+            .handle
+            .tx
+            .send(PersistenceMsg::GoalModeState(snapshot))
+            .unwrap();
+        assert!(flush_ack(&actor.handle).await.is_err());
+    }
+    std::fs::remove_dir(&summary).unwrap();
+    std::fs::rename(&saved, &summary).unwrap();
+    assert!(checked_flush_ack(&actor.handle).await.is_err());
+    std::fs::remove_dir(&goal).unwrap();
+    checked_flush_ack(&actor.handle).await.unwrap();
+    let tx = actor.handle.tx.clone();
+    actor.stop().await;
+    assert!(tx.send(PersistenceMsg::Flush).is_err());
+    let restored = storage.load_session(&info).await.unwrap();
+    assert_eq!(
+        restored.summary.current_model_id,
+        acp::ModelId::new("latest")
+    );
+    assert_eq!(restored.goal_mode_state.unwrap().goal_id, "latest");
+}
+
+#[tokio::test]
+async fn clearing_a_goal_fences_a_failed_snapshot_before_the_next_flush() {
+    let directory = tempfile::tempdir().unwrap();
+    let info = test_info(directory.path(), "goal-delete-fence");
+    let storage = Arc::new(JsonlStorageAdapter::with_explicit_session_dir(
+        directory.path().to_owned(),
+    ));
+    storage
+        .init_session(&info, default_model_id())
+        .await
+        .unwrap();
+    let actor = test_actor(info.clone(), storage.clone());
+    let goal = directory
+        .path()
+        .join(crate::session::storage::GOAL_STATE_FILE);
+    std::fs::create_dir_all(&goal).unwrap();
+    actor
+        .handle
+        .tx
+        .send(PersistenceMsg::GoalModeState(
+            crate::session::goal_tracker::make_base_orchestration(),
+        ))
+        .unwrap();
+    assert!(flush_ack(&actor.handle).await.is_err());
+    std::fs::remove_dir(&goal).unwrap();
+    let (respond_to, result) = tokio::sync::oneshot::channel();
+    actor
+        .handle
+        .tx
+        .send(PersistenceMsg::DeleteGoalModeState { respond_to })
+        .unwrap();
+    result.await.unwrap().unwrap();
+    checked_flush_ack(&actor.handle).await.unwrap();
+    actor.stop().await;
+    assert!(
+        storage
+            .load_session(&info)
+            .await
+            .unwrap()
+            .goal_mode_state
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn rejected_model_switch_never_becomes_active_on_later_flush() {
+    let directory = tempfile::tempdir().unwrap();
+    let info = test_info(directory.path(), "rejected-switch");
+    let storage = Arc::new(JsonlStorageAdapter::with_explicit_session_dir(
+        directory.path().to_owned(),
+    ));
+    storage
+        .init_session(&info, default_model_id())
+        .await
+        .unwrap();
+    let actor = test_actor(info.clone(), storage.clone());
+    let path = directory.path().join("summary.json");
+    let old = directory.path().join("old");
+    std::fs::rename(&path, &old).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let (respond_to, result) = tokio::sync::oneshot::channel();
+    actor
+        .handle
+        .tx
+        .send(PersistenceMsg::CommitCurrentModel {
+            model_id: acp::ModelId::new("rejected"),
+            agent_name: "agent".into(),
+            reasoning_effort: None,
+            respond_to,
+        })
+        .unwrap();
+    assert!(result.await.unwrap().is_err());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&old, &path).unwrap();
+    checked_flush_ack(&actor.handle).await.unwrap();
+    actor.stop().await;
+    assert_eq!(
+        storage
+            .load_session(&info)
+            .await
+            .unwrap()
+            .summary
+            .current_model_id,
+        default_model_id()
+    );
+}
+
+#[tokio::test]
+async fn plan_mode_write_retries_after_idle_without_another_user_action() {
+    let directory = tempfile::tempdir().unwrap();
+    let info = test_info(directory.path(), "plan-idle-retry");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let probe = attempts.clone();
+    let storage = Arc::new(JsonlStorageAdapter::with_plan_mode_write_probe(
+        directory.path().to_owned(),
+        move || {
+            if probe.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(io::Error::other("temporary failure"))
+            } else {
+                Ok(())
+            }
+        },
+    ));
+    storage
+        .init_session(&info, default_model_id())
+        .await
+        .unwrap();
+    let actor = test_actor(info.clone(), storage.clone());
+    actor
+        .handle
+        .tx
+        .send(PersistenceMsg::PlanModeState(plan_snapshot(7, true)))
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        while !directory.path().join("plan_mode.json").is_file() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("must retry the last write even without a flush");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    actor.stop().await;
+    assert_eq!(
+        storage
+            .load_session(&info)
+            .await
+            .unwrap()
+            .plan_mode_state
+            .unwrap()
+            .reminder_count,
+        7
+    );
+}

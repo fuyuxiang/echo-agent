@@ -680,10 +680,21 @@ async fn handle_notification_checked(
                 *config.current_prompt_mode.lock() = crate::session::plan_mode::PromptMode::Plan;
                 *config.turn_prompt_mode.lock() = crate::session::plan_mode::PromptMode::Plan;
                 let snapshot = config.plan_mode.lock().snapshot();
-                let _ = config
-                    .persistence
-                    .tx
-                    .send(PersistenceMsg::PlanModeState(snapshot));
+                if !config.persistence.is_noop()
+                    && config
+                        .persistence
+                        .tx
+                        .send(PersistenceMsg::PlanModeState(snapshot))
+                        .is_err()
+                    && config
+                        .gateway_enabled
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    crate::session::persistence::report_unsaved_plan_mode(
+                        &config.gateway,
+                        &config.session_id,
+                    );
+                }
                 emit_current_mode_update(config, echo_agent_tools::types::SessionMode::Plan).await;
             }
             tracing::info!(
@@ -709,10 +720,21 @@ async fn handle_notification_checked(
                 *config.current_prompt_mode.lock() = crate::session::plan_mode::PromptMode::Agent;
                 *config.turn_prompt_mode.lock() = crate::session::plan_mode::PromptMode::Agent;
                 let snapshot = config.plan_mode.lock().snapshot();
-                let _ = config
-                    .persistence
-                    .tx
-                    .send(PersistenceMsg::PlanModeState(snapshot));
+                if !config.persistence.is_noop()
+                    && config
+                        .persistence
+                        .tx
+                        .send(PersistenceMsg::PlanModeState(snapshot))
+                        .is_err()
+                    && config
+                        .gateway_enabled
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    crate::session::persistence::report_unsaved_plan_mode(
+                        &config.gateway,
+                        &config.session_id,
+                    );
+                }
                 emit_current_mode_update(config, echo_agent_tools::types::SessionMode::Default)
                     .await;
             }

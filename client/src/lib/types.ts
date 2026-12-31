@@ -1049,6 +1049,8 @@ export interface Automation {
   reviewPublication?: boolean;
   /** Legacy tasks default to independent conversations. */
   newSessionEachRun?: boolean;
+  /** Configuration version assigned by the native scheduler. */
+  editRevision?: number;
   contextGeneration?: number;
   dedicatedSessionId?: string;
   lastRunAt?: string;

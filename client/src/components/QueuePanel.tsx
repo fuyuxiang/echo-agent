@@ -13,6 +13,8 @@ import { useAppDialog } from "./AppDialog";
 import { ReplyQuotes } from "./ReplyQuotes";
 import { useMessageQueueStore, type FinishQueueEdit, type QueueItem } from "@/stores/message-queue-store";
 import { attachmentBasename } from "@/lib/user-message";
+import { QUEUE_RECIPIENT_CHANGED, queueRecipient, queueRecipientUnavailable, recipientMatches } from "@/lib/queue-recipient";
+import { modelChoiceLabel, type PresentableModel } from "@/lib/model-presentation";
 import { duplicateFileNames } from "@/lib/file-utils";
 import {
   ChevronLeftIcon,
@@ -24,6 +26,8 @@ import {
 
 interface QueuePanelProps {
   sessionId: string;
+  modelId?: string;
+  models?: readonly PresentableModel[];
   hint?: string;
   blockedReason?: string;
   collapsible?: boolean;
@@ -45,8 +49,32 @@ function isConversationEdit(item: QueueItem): boolean {
   return Boolean(item.editTarget || item.pendingConversationEdit);
 }
 
+const recipientUnavailable = "暂时无法确认接收方，请检查模型和授权。";
+
+// A recipient change can pause a whole batch. Show its destination once, even
+// after the first row (which carries the pause reason) has been removed.
+function recipientReviewHint(queue: QueueItem[], sessionId: string, modelId?: string, models?: readonly PresentableModel[]) {
+  const paused = queue.filter(item => item.status === "paused" && !isConversationEdit(item));
+  if (!paused.length) return;
+  const current = queueRecipient(sessionId);
+  if (!current && queueRecipientUnavailable(sessionId)) return recipientUnavailable;
+  const affected = paused.filter(({ recipient, sendError }) => {
+    if (sendError === QUEUE_RECIPIENT_CHANGED) return true;
+    // recipientMatches revokes stale bindings. Rendering must only read them.
+    return current && (!recipient || recipient.modelId !== current.modelId
+      || recipient.authority !== current.authority || recipient.boundary !== current.boundary);
+  });
+  if (!affected.length) return;
+  const model = models?.find(entry => entry.id === modelId);
+  if (!model || (current && current.modelId !== modelId)) return recipientUnavailable;
+  const attachments = affected.some(item => item.attachments?.length);
+  return `接收方有变化，请核对「${modelChoiceLabel(model, models)}」${attachments ? "和附件" : ""}后恢复。`;
+}
+
 export function QueuePanel({
   sessionId,
+  modelId,
+  models,
   hint,
   blockedReason,
   collapsible = false,
@@ -84,7 +112,8 @@ export function QueuePanel({
   }
 
   const paused = waiting.every(({ item }) => item.status === "paused");
-  const needsReview = waiting.some(({ item }) => item.recovery || isConversationEdit(item));
+  const recipientHint = recipientReviewHint(queue, sessionId, modelId, models);
+  const needsReview = !!recipientHint || waiting.some(({ item }) => item.recovery || isConversationEdit(item));
   const onlyConversationEdits = waiting.every(({ item }) => isConversationEdit(item));
   const immediateSendHintId = streaming && !paused ? `${bodyId}-send-now` : undefined;
   return (
@@ -102,7 +131,7 @@ export function QueuePanel({
       <div id={bodyId} className="queue-panel" role="list" aria-label="待发送队列" hidden={!expanded}>
         <div className="queue-panel__head">
           {!collapsible && <span className="queue-panel__title">待发送队列({waiting.length})</span>}
-          <span className="queue-panel__hint">{hint ?? (onlyConversationEdits
+          <span className="queue-panel__hint" role={recipientHint ? "status" : undefined}>{recipientHint ?? hint ?? (onlyConversationEdits
             ? "编辑稿需要逐条发送"
             : paused
             ? "队列已暂停，恢复条目后可发送"
@@ -127,11 +156,20 @@ export function QueuePanel({
             onUp={() => mutate(() => reorder(sessionId, index, waiting[idx - 1]?.index ?? index))}
             onDown={() => mutate(() => reorder(sessionId, index, waiting[idx + 1]?.index ?? index))}
             onTogglePause={() => {
+              const target = queueRecipient(sessionId);
+              const toggle = () => {
+                if (item.status === "paused" && (queueRecipientUnavailable(sessionId)
+                  || (target && (!recipientMatches(sessionId, target) || (modelId && target.modelId !== modelId))))) {
+                  if (recipientHint !== recipientUnavailable) setSaveError({ sessionId, message: recipientUnavailable });
+                  return;
+                }
+                mutate(() => setStatus(sessionId, item.id, item.status === "paused" ? "queued" : "paused"));
+              };
               if (item.recovery === "uncertain" || item.recovery === "failed") {
                 requestConfirmation({ title: "重新发送这条消息？", description: item.recovery === "failed"
                   ? "上次执行失败，部分操作可能已完成。请先检查任务记录，避免重复执行。"
-                  : "上次执行结果未知。请先检查任务记录，避免重复执行。", confirmLabel: "重新发送", action: async () => { mutate(() => setStatus(sessionId, item.id, "queued")); } });
-              } else { mutate(() => setStatus(sessionId, item.id, item.status === "paused" ? "queued" : "paused")); }
+                  : "上次执行结果未知。请先检查任务记录，避免重复执行。", confirmLabel: "重新发送", action: async () => toggle() });
+              } else toggle();
             }}
             onCommitEdit={(text) => mutate(() => update(sessionId, item.id, text))}
             onBeginEdit={() => beginEdit(sessionId, item.id)}
@@ -222,6 +260,7 @@ function QueueRow({
   const finish = useRef<FinishQueueEdit>();
   const dirty = useRef(false);
   const paused = item.status === "paused";
+  const sendError = paused && !conversationEdit && item.sendError === QUEUE_RECIPIENT_CHANGED ? undefined : item.sendError;
   const sending = item.status === "sending" || sendingEdit;
   const duplicates = item.attachments && duplicateFileNames(item.attachments.map(attachmentBasename));
 
@@ -295,8 +334,8 @@ function QueueRow({
           {item.documentEdit && <span className="queue-row__attachment">文档：{item.documentEdit.title}</span>}
           {conversationEdit && <span className="queue-row__attachment">{item.pendingConversationEdit ? "接续对话的编辑稿" : "编辑历史消息"}</span>}
           {item.recovery === "uncertain" && <span className="queue-panel__hint">发送结果待确认</span>}
-          {item.recovery === "failed" && !item.sendError && <span className="queue-panel__hint">执行失败，等待确认</span>}
-          {item.sendError && <span className="queue-panel__hint" role="status">{item.sendError}</span>}
+          {item.recovery === "failed" && !sendError && <span className="queue-panel__hint">执行失败，等待确认</span>}
+          {sendError && <span className="queue-panel__hint" role="status">{sendError}</span>}
           {(item.attachments?.length ?? 0) > 0 && (
             <span className="queue-row__attachments" aria-label="队列附件">
               {item.attachments!.map(path => {

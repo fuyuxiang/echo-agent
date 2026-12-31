@@ -33,6 +33,18 @@ describe("native meeting recorder", () => {
     });
   });
 
+  it("暂停刷盘失败立即进入待保存状态，禁止继续采集并允许重试停止", async () => {
+    const { meetingRecorder } = await import("../meeting-minutes");
+    await meetingRecorder.start(record.title, "both");
+    mocks.invoke.mockRejectedValueOnce(new Error("磁盘已满")).mockResolvedValueOnce({
+      meetingId: record.id, active:false, paused:true, pendingSave:true, error:"磁盘已满", level:0,
+    });
+    await expect(meetingRecorder.setPaused(true)).rejects.toThrow("磁盘已满");
+    expect(meetingRecorder.current()).toMatchObject({paused:true,pendingSave:true,error:"磁盘已满"});
+    await expect(meetingRecorder.setPaused(false)).rejects.toThrow("重试保存");
+    await expect(meetingRecorder.stop()).resolves.toMatchObject({status:"recorded"});
+  });
+
   it("starts, pauses and saves a mixed system and microphone recording", async () => {
     const { meetingRecorder } = await import("../meeting-minutes");
     await meetingRecorder.start(record.title, "both");

@@ -24,24 +24,32 @@ pub fn register(
 #[derive(Clone)]
 pub struct TaskEvidence {
     pub id: String,
+    /// Trusted host references. Never follow IDs copied from model/tool text.
+    pub dependencies: Vec<String>,
     pub text: std::sync::Arc<str>,
     pub images: Vec<std::sync::Arc<str>>,
 }
 
-type EvidenceReply = Pin<Box<dyn Future<Output = Vec<TaskEvidence>> + Send>>;
-type EvidenceReader = dyn Fn(String, String) -> EvidenceReply + Send + Sync;
+type EvidenceResult = Result<Vec<TaskEvidence>, &'static str>;
+type EvidenceReply = Pin<Box<dyn Future<Output = EvidenceResult> + Send>>;
+type EvidenceReader = dyn Fn(String, String, String, bool) -> EvidenceReply + Send + Sync;
 static TASK_EVIDENCE: OnceLock<Box<EvidenceReader>> = OnceLock::new();
 
 pub fn register_task_evidence(
-    handler: impl Fn(String, String) -> EvidenceReply + Send + Sync + 'static,
+    handler: impl Fn(String, String, String, bool) -> EvidenceReply + Send + Sync + 'static,
 ) -> Result<(), String> {
     TASK_EVIDENCE.set(Box::new(handler)).map_err(|_| "任务阅读器已注册".into())
 }
 
-pub async fn task_evidence(session: String, model: String) -> Vec<TaskEvidence> {
+pub async fn task_evidence(
+    session: String,
+    run: String,
+    model: String,
+    full: bool,
+) -> EvidenceResult {
     match TASK_EVIDENCE.get() {
-        Some(handler) => handler(session, model).await,
-        None => vec![],
+        Some(handler) => handler(session, run, model, full).await,
+        None => Err("无法核验任务附件，本次未发送，请重新确认"),
     }
 }
 

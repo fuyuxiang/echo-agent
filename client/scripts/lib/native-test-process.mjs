@@ -1,12 +1,27 @@
 import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { finished } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
+import { requireActive, requireExecuted } from "./required-rust-tests.mjs";
+
+function verifyRequiredTests(check, env) {
+  try {
+    check();
+  } catch (error) {
+    reportNativeTestFailure(1, ["", error.message], env, "Required Rust tests missing");
+    throw error;
+  }
+}
+
+export function requireActiveNativeTests(discovery, required, env = process.env) {
+  verifyRequiredTests(() => requireActive(discovery, required), env);
+}
 
 // Keep compiler/test progress live, and expose the actual failure in public
 // check annotations even when downloading the complete job log needs login.
-export async function runNativeTestProcess(command, args, { failureTitle, ...options } = {}) {
+export async function runNativeTestProcess(command, args, { failureTitle, requiredTests, ...options } = {}) {
   const env = options.env ?? process.env;
   let directory;
   if (env.NATIVE_TEST_OUTPUT) {
@@ -16,6 +31,14 @@ export async function runNativeTestProcess(command, args, { failureTitle, ...opt
   const child = spawn(command, args, { ...options, env, stdio: ["inherit", "pipe", "pipe"] });
   const tails = ["", ""];
   const logs = [];
+  // Record only matching libtest lines even for large Runtime suites.
+  const passed = new Set();
+  if (requiredTests) {
+    const expected = new Set(requiredTests.map(name => `test ${name} ... ok`));
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", line => {
+      if (expected.has(line)) passed.add(line);
+    });
+  }
   for (const [index, [stream, output]] of [[child.stdout, process.stdout], [child.stderr, process.stderr]].entries()) {
     const decoder = new StringDecoder("utf8");
     const retain = (text) => { tails[index] = (tails[index] + text).slice(-12_000); };
@@ -38,6 +61,7 @@ export async function runNativeTestProcess(command, args, { failureTitle, ...opt
   if (status !== 0 && env.GITHUB_ACTIONS === "true") {
     reportNativeTestFailure(status, tails, env, failureTitle);
   }
+  if (status === 0 && requiredTests) verifyRequiredTests(() => requireExecuted(passed, requiredTests), env);
   return status;
 }
 
@@ -51,8 +75,18 @@ export function reportNativeTestFailure(status, tails, env = process.env, title 
   console.error();
   for (const [index, tail] of tails.entries()) {
     if (!tail && (index !== 0 || tails[1])) continue;
-    const text = tail.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").slice(-2800);
-    const message = text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+    const text = tail.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
+    // Count bytes after command escaping. Keep the tail intact at both
+    // Unicode code-point and workflow escape boundaries.
+    let remaining = 2800;
+    const suffix = [];
+    for (const char of Array.from(text.slice(-2802)).reverse()) {
+      const token = char === "%" ? "%25" : char === "\r" ? "%0D" : char === "\n" ? "%0A" : char;
+      remaining -= Buffer.byteLength(token);
+      if (remaining < 0) break;
+      suffix.push(token);
+    }
+    const message = suffix.reverse().join("");
     console.error(`::error title=${title}::Exit code ${status}%0A${index === 0 ? "stdout" : "stderr"}%0A${message}`);
   }
 }

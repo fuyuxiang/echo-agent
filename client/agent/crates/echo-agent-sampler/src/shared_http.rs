@@ -56,8 +56,20 @@ fn shared(
     Ok(cell.get_or_init(|| built).clone())
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    // Use prior knowledge on the local wire fixture to exercise HTTP/2 without TLS.
+    pub(crate) static LOOPBACK_HTTP2: ();
+}
+
 /// Shared HTTP/2 sampling client (connection pooling + h2 keepalive).
 pub(crate) fn client() -> Result<reqwest::Client, reqwest::Error> {
+    #[cfg(test)]
+    if LOOPBACK_HTTP2.try_with(|_| ()).is_ok() {
+        return echo_agent_extra_ca::build_reqwest_client(|builder| {
+            single_attempt(builder.no_proxy().http2_prior_knowledge())
+        });
+    }
     shared(&SHARED_H2, build_http_client, sharing_disabled())
 }
 
@@ -65,6 +77,14 @@ pub(crate) fn client() -> Result<reqwest::Client, reqwest::Error> {
 /// is behaviorally identical to building a fresh one.
 pub(crate) fn client_http1() -> Result<reqwest::Client, reqwest::Error> {
     shared(&SHARED_HTTP1, build_http_client_http1, sharing_disabled())
+}
+
+/// Each wire attempt must return through the actor's live authorization
+/// check, including HTTP/2 REFUSED_STREAM and graceful GOAWAY responses.
+pub(crate) fn single_attempt(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    builder
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
 }
 
 /// Build a `reqwest::Client` for sampling with HTTP/2 + connection pooling.
@@ -84,10 +104,7 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
         .unwrap_or(10);
 
     echo_agent_extra_ca::build_reqwest_client(|builder| {
-        builder
-            // Sampling endpoints are explicit credential-bearing origins.
-            // Never replay their requests through an implicit redirect.
-            .redirect(reqwest::redirect::Policy::none())
+        single_attempt(builder)
             .pool_max_idle_per_host(pool_max_idle)
             .pool_idle_timeout(Duration::from_secs(pool_idle_timeout_secs))
             .connect_timeout(Duration::from_secs(connect_timeout_secs))
@@ -107,8 +124,7 @@ fn build_http_client_http1() -> Result<reqwest::Client, reqwest::Error> {
         .unwrap_or(10);
 
     echo_agent_extra_ca::build_reqwest_client(|builder| {
-        builder
-            .redirect(reqwest::redirect::Policy::none())
+        single_attempt(builder)
             .http1_only()
             .pool_max_idle_per_host(0)
             .pool_idle_timeout(Duration::from_secs(0))

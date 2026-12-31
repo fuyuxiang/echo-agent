@@ -47,6 +47,7 @@ __pycache__/
 /src-tauri/resources/office/node/*
 /src-tauri/resources/office/worker.mjs
 /src-tauri/resources/office/reader.mjs
+/src-tauri/resources/office/manifest.json
 /src-tauri/resources/office/licenses/
 /src-tauri/resources/retrieval-models/*
 !/src-tauri/resources/retrieval-models/.keep

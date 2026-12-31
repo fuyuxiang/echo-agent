@@ -27,6 +27,7 @@ import { canEditTeamProject, captureTeamProjectOperation, projectRoleUnavailable
 import { findModelDisplayName } from "@/lib/model-presentation";
 import { isConfiguredModelId, resolveConfiguredModelId } from "@/lib/model-selection";
 import { InlineButton, Button, IconButton } from "./Button";
+import { ProjectCatalogNotice } from "./ProjectCatalogNotice";
 import { ActionMenuItem, ActionMenu } from "./ActionMenu";
 import { useSessionsStore } from "@/stores/sessions-store";
 
@@ -70,7 +71,7 @@ import { flushProjectPersistence } from "@/stores/projects-store";
 import { ProjectConversation } from "./ProjectConversation";
 import { WorkFolderNotice } from "./WorkFolderNotice";
 import { ProjectConversationDetails, ProjectGroupDirectoryDialog } from "./ProjectConversationDetails";
-import { echoProjectMember, readProjectChatComposition, sendLocalProjectConversation, useProjectConversation, type ProjectChatAttachment, type ProjectChatAuthor, type ProjectChatDraft, type ProjectChatMessage, type ProjectChatReference } from "@/lib/project-conversation";
+import { echoProjectMember, isProjectChatDeliveryUncertain, prepareProjectChatRequest, projectChatReceipt, readProjectChatComposition, sendLocalProjectConversation, useProjectConversation, type ProjectChatAttachment, type ProjectChatAuthor, type ProjectChatDraft, type ProjectChatMessage, type ProjectChatReference } from "@/lib/project-conversation";
 import { requirePrivateProjectReview } from "@/lib/project-delivery";
 import { isQuotaBlocking, loadQuotaConfig, loadUsage } from "@/lib/usage-quota";
 import "@/styles/project-context.css";
@@ -372,7 +373,6 @@ export function ProjectDetailView({
     return () => { active = false; };
   }, [projectSessionIds, scopeKey, sessionStatusAttempt]);
   const persisting = useProjectsStore(state => state.persisting);
-  const persistError = useProjectsStore(state => state.persistError);
   const toggleContext = () => setPanels(panel?.type === "overview" ? [] : [{ type: "overview" }]);
   const startTeamDraft = () => { changeView(groupVisible && chatSharedId ? "conversation" : "task"); setTeamDraftScope(projectScope); setLocalFocus(n => n + 1); };
   const openTask = (id: string) => {
@@ -541,6 +541,8 @@ export function ProjectDetailView({
   const chatDecisions = chatSharedId ? workspace.snapshot?.decisions ?? [] : live.decisions ?? [];
   const scopeAtRender = useRef(chatScope);
   scopeAtRender.current = chatScope;
+  const reviewedSend = useRef<{ scope: string; previous: string; fingerprint: string }>();
+  useEffect(() => { reviewedSend.current = undefined; }, [chatScope, useChatTab]);
   const setChatAttachments = (attachments: ProjectChatAttachment[]) => {
     touchDraft(chatAttachmentsKey);
     useSessionsStore.getState().setDraft(chatAttachmentsKey, attachments.length ? JSON.stringify(attachments) : "");
@@ -567,29 +569,66 @@ export function ProjectDetailView({
     const textRevision = draftRevision(chatDraftKey);
     const compositionRevision = draftRevision(compositionKey);
     const attachmentRevision = draftRevision(chatAttachmentsKey);
-    let previous: { fingerprint?: string; id?: string; draft?: ProjectChatDraft; composition?: string } = {};
-    try { previous = JSON.parse(store.drafts[key] ?? "{}"); } catch { /* Replace invalid cached request data. */ }
-    if (previous.draft && previous.draft.text === draft.text && previous.draft.collaborate === draft.collaborate
-      && JSON.stringify(previous.draft.mentionIds) === JSON.stringify(draft.mentionIds) && previous.draft.replyTo === draft.replyTo
-      && JSON.stringify(previous.draft.pendingFileIds) === JSON.stringify(draft.pendingFileIds)
-      && JSON.stringify(previous.draft.localDocuments) === JSON.stringify(draft.localDocuments)
-      && JSON.stringify(previous.draft.localVision) === JSON.stringify(draft.localVision)
-      && JSON.stringify(previous.draft.echoRequest) === JSON.stringify(draft.echoRequest)
-      && JSON.stringify(previous.draft.attachmentIds) === JSON.stringify(draft.attachmentIds) && JSON.stringify(previous.draft.references) === JSON.stringify(draft.references) && previous.composition === composition) {
-      draft = previous.draft;
+    const previous = store.drafts[key];
+    const {previousId, retry, uncertain, fingerprint, message, receipt, pendingReceipt} =
+      prepareProjectChatRequest(draft, previous, chatSharedId ? undefined : projectModelId, planning);
+    const assertSharedScope = () => {
+      if (!mounted.current || scopeAtRender.current !== chatScope || organizationBoundary !== useOrgSessionStore.getState().boundaryRevision) {
+        throw new Error("组织身份或项目已切换，本次修改尚未发送。");
+      }
+    };
+    if (chatSharedId) {
+      assertSharedScope();
+      // Team history does not expose request IDs. Never replay the old
+      // payload to find out whether a lost acknowledgement meant success.
+      const checked = reviewedSend.current;
+      if (previous && uncertain && !retry &&
+        (checked?.scope !== chatScope || checked.previous !== previous || checked.fingerprint !== fingerprint)) {
+        reviewedSend.current = undefined;
+        const refreshed = await conversation.refresh(true);
+        assertSharedScope();
+        if (!refreshed || useSessionsStore.getState().drafts[key] !== previous) {
+          throw new Error("暂时无法核对上次消息。本次修改尚未发送，请刷新历史记录后重试。");
+        }
+        reviewedSend.current = {scope:chatScope, previous, fingerprint};
+        throw new Error("上次消息可能已送达，已刷新历史记录。本次修改尚未发送，请核对记录，确认后再次点击发送。");
+      }
+      reviewedSend.current = undefined;
     }
-    const fingerprint = JSON.stringify(draft);
+    if (!chatSharedId) await flushProjectPersistence();
+    // The team endpoint performs its own transactional lookup by request ID.
+    // The local lookup must never resend an old search just to check its status.
+    const committed = !chatSharedId && previousId ? await projectChatReceipt(live.id, previousId) : null;
+    if (useSessionsStore.getState().drafts[key] !== previous) throw new Error("项目消息已变化，请核对后重试。");
+    if (committed && (!retry || committed.retracted || committed.text !== draft.text)) {
+      store.setDraft(key, "");
+      await conversation.refresh(true);
+      throw new Error("上次消息已保存。当前修改尚未发送，请核对历史记录后再发送。");
+    }
     const allowReplies = !planning && (Boolean(chatSharedId) || !isQuotaBlocking(loadUsage(), loadQuotaConfig()));
-    if (!planning && !allowReplies && draft.mentionIds.length && previous.fingerprint !== fingerprint) {
+    if (!committed && !planning && !allowReplies && draft.mentionIds.length && !retry) {
       throw new Error("已达到本机 Token 限额。请在「用量统计」调整限额，或取消提及后发送消息。");
     }
-    const id = previous.fingerprint === fingerprint && previous.id ? previous.id : crypto.randomUUID();
-    const receipt = JSON.stringify({ fingerprint, id, draft, composition });
-    if (!chatSharedId) await flushProjectPersistence();
-    store.setDraft(key, receipt);
-    const sent = await conversation.send({ ...draft, clientRequestId: id }, allowReplies);
+    // Persist uncertain status before dispatch so a restart cannot silently
+    // turn an interrupted team request into a new send.
+    const inFlight = chatSharedId ? pendingReceipt : receipt;
+    if (!store.persistSendReceipt(key, inFlight)) {
+      throw new Error("发送记录未能保存，消息尚未发送。草稿已保留，请检查本机存储空间后重试。");
+    }
+    let sent: ProjectChatMessage | undefined;
+    try {
+      sent = committed ?? await conversation.send(message, allowReplies);
+    } catch (error) {
+      if (chatSharedId && !(uncertain && retry) && !isProjectChatDeliveryUncertain(error)
+        && organizationBoundary === useOrgSessionStore.getState().boundaryRevision
+        && useSessionsStore.getState().drafts[key] === inFlight) {
+        store.setDraft(key, receipt);
+      }
+      throw error;
+    }
+    if (committed) await conversation.refresh(true);
     const latest = useSessionsStore.getState();
-    if (latest.drafts[key] !== receipt) return sent;
+    if (latest.drafts[key] !== inFlight) return sent;
     // A tab switch can unmount the composer before a reply or a task-only
     // message is acknowledged. Consume the persisted composition here, too.
     if (draftRevision(chatDraftKey) === textRevision && (latest.drafts[chatDraftKey] ?? "").trim() === draft.text
@@ -1213,13 +1252,14 @@ export function ProjectDetailView({
         <InlineButton type="button" className="pd-btn" onClick={() => setSessionStatusAttempt(attempt => attempt + 1)}>重试读取状态</InlineButton>
       </p>
     )}
-    {persistError && <p className="project-inline-error" role="alert">保存失败：{persistError}<InlineButton className="pd-btn" disabled={persisting} onClick={() => void useProjectsStore.getState().retryPersist().catch(() => {})}>重试保存</InlineButton></p>}
+    <ProjectCatalogNotice />
     {sharingDeleted && <ProjectConnectionNotice error={PROJECT_DELETED_MESSAGE} localRecord />}
     {live.needsWorkspaceLink && <WorkFolderNotice project={live} />}
     {sharedId && workspace.error && <ProjectConnectionNotice error={workspace.error} loading={workspace.loading} localRecord openingProject onRetry={() => void workspace.refresh()} onOpenOrganization={onOpenOrganization} />}
     {sharedId && capability?.supported === false && <p className="project-workspace-hint">
       组织服务尚未启用项目对话。 <InlineButton type="button" className="pd-btn pd-btn--small" onClick={() => setSupportAttempt(attempt => attempt + 1)}>重新检查</InlineButton>
     </p>}
+    {workspace.snapshot?.syncChecking && !workspace.snapshot.syncWarning && <p className="project-workspace-hint" role="status">执行记录尚未核对完毕，下次刷新会继续核对。</p>}
     {workspace.snapshot?.syncWarning && <p className="project-inline-error" role="alert">{workspace.snapshot.syncWarning}</p>}
     {workspace.snapshot && !canEditTeamProject(workspace.snapshot.role) && workspace.snapshot.role !== "viewer" && <p className="project-inline-error" role="status">{projectRoleUnavailable}</p>}
   </>;

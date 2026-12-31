@@ -217,6 +217,15 @@ const DELETIONS_KEY = "echoagent.projects.pending-deletions";
 const HYDRATION_BASE_KEY = "echoagent.projects.hydration-base";
 let persistChain: Promise<void> = Promise.resolve();
 let lastSaved: { revision: number; projects: ProjectMeta[] } | undefined;
+let catalogSnapshot: { revision:string; projects:ProjectMeta[] } | undefined;
+type ConflictChoice = "local" | "disk";
+const conflictChoices = new Map<string, ConflictChoice>();
+class ProjectMergeConflict extends Error {
+  constructor(readonly key:string, readonly project:ProjectMeta, readonly label:string,
+    readonly local:string, readonly disk:string, readonly accounts:string[], readonly deletedSide?:ConflictChoice) {
+    super("项目目录有并发修改，请核对后选择保留的版本。");
+  }
+}
 let persistRevision = 0;
 let catalogRead: { base?: ProjectMeta[]; ready: Promise<void> } | undefined;
 let catalogReadFailure: { base?: ProjectMeta[]; pending: boolean; error: unknown } | undefined;
@@ -225,6 +234,12 @@ let pendingProjectDeletions = new Set<string>();
 
 /** Await the current native catalogue before granting newly imported assets. */
 export function flushProjectPersistence(): Promise<void> { return persistChain; }
+
+export async function resolveProjectMerge(conflict: ProjectMergeConflict, choice:ConflictChoice) {
+  if (useProjectsStore.getState().mergeConflict !== conflict) return;
+  conflictChoices.set(conflict.key, choice);
+  await hydrateProjectsFromBackend();
+}
 
 /** Deterministic, lossless migration: identical ids in the two old lists stay distinct. */
 export function migrateProjectWorkItems(project: Pick<ProjectMeta, "tasks" | "plans">): TaskItem[] {
@@ -259,6 +274,9 @@ function rebaseProjectIdsByAccount(base?: Record<string, string>, local?: Record
   return merged;
 }
 
+// A legacy record without a timestamp must compare identically when the
+// catalogue is re-read to validate the user's conflict decision.
+const legacyCreatedAt = new Date().toISOString();
 /** 旧数据/外部数据补齐缺省详情字段，保证组件可直接读数组。 */
 function normalize(x: unknown): ProjectMeta | null {
   if (!x || typeof x !== "object") return null;
@@ -275,7 +293,7 @@ function normalize(x: unknown): ProjectMeta | null {
     needsWorkspaceLink: o.needsWorkspaceLink === true || undefined,
     instructions: o.instructions,
     defaultModelId: typeof o.defaultModelId === "string" && !isRemovedModelId(o.defaultModelId) ? o.defaultModelId : undefined,
-    createdAt: o.createdAt ?? new Date().toISOString(),
+    createdAt: o.createdAt ?? legacyCreatedAt,
     connectors: Array.isArray(o.connectors) ? o.connectors : [],
     experts: Array.isArray(o.experts) ? o.experts : [],
     skills: Array.isArray(o.skills) ? o.skills : [],
@@ -362,7 +380,7 @@ function saveProjectDeletions(ids: Set<string>) {
 function persist(list: ProjectMeta[], detachedSessionId?: string, removedProjectId?: string): Promise<void> {
   const read = catalogRead;
   const readFailure = catalogReadFailure;
-  const rebaseSource = (read ?? readFailure)?.base;
+  const rebaseSource = (read ?? readFailure)?.base ?? catalogSnapshot?.projects;
   if (readFailure) readFailure.pending = true;
   if (removedProjectId) {
     const deletions = rememberedProjectDeletions();
@@ -389,9 +407,25 @@ function persist(list: ProjectMeta[], detachedSessionId?: string, removedProject
       // Writes waiting for hydration can include later edits. Use the deletion
       // intents that go with that snapshot so its first write journals cleanup.
       removals = [...rememberedProjectDeletions()].filter(id => !snapshot.some(project => project.id === id));
-      if (removals.length) await projectsSave(snapshot, detachedSessionId, removals);
-      else if (detachedSessionId) await projectsSave(snapshot, detachedSessionId);
-      else await projectsSave(snapshot);
+      const saved = catalogSnapshot;
+      try {
+        if (saved) {
+          const version = await projectsSave(snapshot, detachedSessionId, removals, saved.revision);
+          if (!version) throw new Error("未收到项目目录版本，请重试保存。");
+          catalogSnapshot = { revision:version, projects:snapshot };
+        } else {
+          const version = removals.length ? await projectsSave(snapshot, detachedSessionId, removals)
+            : detachedSessionId ? await projectsSave(snapshot, detachedSessionId) : await projectsSave(snapshot);
+          if (version) catalogSnapshot = { revision:version, projects:snapshot };
+        }
+      } catch (error) {
+        if (String(error).includes("PROJECT_CATALOG_CHANGED:")) {
+          const detail = new Error(String(error).split("PROJECT_CATALOG_CHANGED:").pop());
+          catalogReadFailure = {base:saved?.projects ?? rebaseSource, pending:true, error:detail};
+          throw detail;
+        }
+        throw error;
+      }
       lastSaved = { revision, projects: snapshot };
     });
   void persistChain.then(() => {
@@ -430,6 +464,7 @@ interface ProjectsState {
   projects: ProjectMeta[];
   persisting: boolean;
   persistError: string | null;
+  mergeConflict?: ProjectMergeConflict;
   retryPersist: () => Promise<void>;
   /** Sidebar → ProjectsPanel communication: when set, the panel auto-opens this project. */
   activeProjectId: string | null;
@@ -458,7 +493,7 @@ interface ProjectsState {
   rename: (id: string, name: string) => void;
   linkSharedProject: (id: string, account: string, sharedId: string) => Promise<void>;
   detachDeletedSharedProject: (localIds: ReadonlySet<string>, account: string, sharedId: string) => void;
-  remove: (id: string) => Promise<void>;
+  remove: (id: string, confirmed?: ProjectMeta) => Promise<void>;
   updateConfig: (
     id: string,
     patch: Partial<Pick<ProjectMeta, "name" | "description" | "cwd" | "instructions" | "defaultModelId" | "connectors" | "experts" | "skills" | "automationIds">>,
@@ -518,7 +553,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
     } catch (error) {
       // A later edit may already contain this move. Only roll back the exact
       // snapshot we submitted; otherwise keep the dirty cache for retry.
-      if (get().projects === next) {
+      if (get().projects === next && !(removedProjectId && error instanceof ProjectMergeConflict)) {
         set({ projects: previous });
         saveLocal(previous);
         if (removedProjectId) {
@@ -608,7 +643,10 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
       set({ projects: next });
       void persist(next);
     },
-    remove: async (id) => {
+    remove: async (id, confirmed) => {
+      if (confirmed && rowValue(confirmed) !== rowValue(get().projects.find(project => project.id === id))) {
+        throw new Error("确认期间项目已更新，请核对最新资料后重新确认删除。");
+      }
       await commitMembership(get().projects.filter(project => project.id !== id), undefined, id);
       set(state => {
         const draftPermissions = { ...state.draftPermissions };
@@ -994,6 +1032,12 @@ export const useProjectsStore = create<ProjectsState>((set, get) => {
   };
 });
 
+// Native JSON maps may have different key order from the renderer cache.
+function rowValue(row: unknown) {
+  return JSON.stringify(row, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+}
+
 /** Replay only the fields edited since the cache was read, keeping newer disk values. */
 function rebaseFields<T extends object>(base: T, local: T, stored: T, skip: (keyof T)[] = []): T {
   const result = { ...stored };
@@ -1007,22 +1051,66 @@ function rebaseFields<T extends object>(base: T, local: T, stored: T, skip: (key
 }
 
 function rebaseRows<T extends object>(
-  base: T[], local: T[], stored: T[], key: (row: T) => string, insert: "start" | "end",
+  project:ProjectMeta, label:string, base: T[], local: T[], stored: T[],
+  key: (row: T) => string, insert: "start" | "end", mergeFields = false,
 ): T[] {
   if (base === local) return stored;
   const initial = new Map(base.map(row => [key(row), row]));
   const current = new Map(local.map(row => [key(row), row]));
   const saved = new Set(stored.map(key));
-  const rows: T[] = [];
-  for (const row of stored) {
-    const before = initial.get(key(row));
-    const after = current.get(key(row));
-    // Only a row present in the base can have been deleted locally.
-    if (!before) rows.push(row);
-    else if (after) rows.push(rebaseFields(before, after, row));
-  }
-  const added = local.filter(row => !initial.has(key(row)) && !saved.has(key(row)));
+  const merge = (id:string, disk?:T): T[] => {
+    const before = initial.get(id), after = current.get(id);
+    if (before === after || rowValue(before) === rowValue(after)) return disk ? [disk] : [];
+    if (rowValue(before) === rowValue(disk) || rowValue(after) === rowValue(disk)) return after ? [after] : [];
+    if (mergeFields && before && after && disk) {
+      const keys = new Set([...Object.keys(before), ...Object.keys(after)] as (keyof T)[]);
+      const incompatible = [...keys].some(field => rowValue(before[field]) !== rowValue(after[field])
+        && rowValue(before[field]) !== rowValue(disk[field]) && rowValue(after[field]) !== rowValue(disk[field]));
+      if (!incompatible) return [rebaseFields(before, after, disk)];
+    }
+    // Keep both originals untouched until the user selects one. A decision
+    // applies only to these exact versions, even when retrying several conflicts.
+    const token = rowValue([project.id,label,id,before,after,disk]);
+    const choice = conflictChoices.get(token);
+    if (!choice) {
+      const accounts = [before,after,disk].flatMap(row => {
+        const owner = (row as {originShared?:ProjectOrganizationOrigin} | undefined)?.originShared;
+        return owner ? [owner.account] : [];
+      });
+      const display = (row?:T) => row ? JSON.stringify(row,(name,value) =>
+        ["sharedAssets","sharedTasks","originShared"].includes(name) ? undefined : value,2) : "已删除";
+      throw new ProjectMergeConflict(token, project, label, display(after), display(disk), accounts,
+        !after ? "local" : !disk ? "disk" : undefined);
+    }
+    const selected = choice === "local" ? after : disk;
+    return selected ? [selected] : [];
+  };
+  const rows = stored.flatMap(row => merge(key(row),row));
+  const added = local.flatMap(row => saved.has(key(row)) ? [] : merge(key(row)));
   return insert === "start" ? [...added, ...rows] : [...rows, ...added];
+}
+
+function rebaseIds(base: string[], local: string[], disk:string[]) {
+  const before = new Set(base), after = new Set(local), stored = new Set(disk);
+  return [...disk.filter(id => !before.has(id) || after.has(id)),
+    ...local.filter(id => !before.has(id) && !stored.has(id))];
+}
+
+// A missing project is an edit too. A fresh catalogue revision authorizes
+// comparing the two versions, never deleting a project the user hasn't seen.
+function chooseProject(base:ProjectMeta | undefined, local:ProjectMeta | undefined, disk:ProjectMeta | undefined) {
+  const project = local ?? disk!;
+  const token = rowValue(["project", project.id, base, local, disk]);
+  const choice = conflictChoices.get(token);
+  if (choice) return choice === "local" ? local : disk;
+  const accounts = new Set<string>();
+  const display = (value?:ProjectMeta) => value ? JSON.stringify(value, (key, field) => {
+    if (key === "originShared" && field?.account) accounts.add(field.account);
+    if (["originShared","sharedAssets","sharedTasks","sharedProjects","deletedSharedProjects"].includes(key)) return;
+    return field;
+  }, 2) : "已删除";
+  throw new ProjectMergeConflict(token, project, "项目记录", display(local), display(disk),
+    [...accounts], !local ? "local" : !disk ? "disk" : undefined);
 }
 
 function rebaseProjects(
@@ -1035,14 +1123,33 @@ function rebaseProjects(
   for (const local of latest) {
     const base = baseById.get(local.id);
     const stored = backendById.get(local.id);
-    if (!base) { merged.push(local); continue; }
-    if (!stored) {
-      if (JSON.stringify(base) !== JSON.stringify(local) || allowMigration) merged.push(local);
+    if (!base) {
+      const selected = stored && rowValue(normalize(local)) !== rowValue(stored)
+        ? chooseProject(undefined,local,stored) : local;
+      if (selected) merged.push(selected);
       continue;
     }
-    const result = rebaseFields(base, local, stored, ["sharedProjects", "deletedSharedProjects", "tasks", "conversations"]);
-    result.conversations = rebaseRows(base.conversations, local.conversations, stored.conversations, row => row.sessionId, "start");
-    result.tasks = rebaseRows(base.tasks, local.tasks, stored.tasks, row => row.id, "end");
+    if (!stored) {
+      if (allowMigration || (rowValue(normalize(base)) !== rowValue(normalize(local))
+        && chooseProject(base,local,undefined))) merged.push(local);
+      continue;
+    }
+    const result = rebaseFields(base, local, stored, ["sharedProjects", "deletedSharedProjects", "tasks", "conversations",
+      "assets", "decisions", "activity", "automationIds", "connectors", "experts", "skills", "members", "plans", "legacyPlans"]);
+    result.conversations = rebaseRows(local,"会话",base.conversations,local.conversations,stored.conversations,row => row.sessionId,"start",true);
+    result.tasks = rebaseRows(local,"任务",base.tasks,local.tasks,stored.tasks,row => row.id,"end",true);
+    result.assets = rebaseRows(local,"资料",base.assets,local.assets,stored.assets,row => row.id,"end");
+    result.decisions = rebaseRows(local,"决策",base.decisions ?? [],local.decisions ?? [],stored.decisions ?? [],row => row.id,"start");
+    result.activity = rebaseRows(local,"活动",base.activity ?? [],local.activity ?? [],stored.activity ?? [],row => row.id,"start");
+    const names = {connectors:"连接器",experts:"专家",skills:"技能"};
+    for (const collection of ["connectors","experts","skills"] as const) {
+      result[collection] = rebaseRows(local,names[collection],base[collection],local[collection],stored[collection],row => row.id,"end");
+    }
+    result.plans = rebaseRows(local,"计划",base.plans,local.plans,stored.plans,row => row.id,"end");
+    if (local.legacyPlans || stored.legacyPlans) result.legacyPlans = rebaseRows(local,"历史计划",base.legacyPlans ?? [],
+      local.legacyPlans ?? [],stored.legacyPlans ?? [],row => row.id,"end");
+    result.automationIds = rebaseIds(base.automationIds ?? [],local.automationIds ?? [],stored.automationIds ?? []);
+    result.members = rebaseIds(base.members,local.members,stored.members);
     const sharedProjects = rebaseProjectIdsByAccount(base.sharedProjects, local.sharedProjects, stored.sharedProjects);
     const deletedSharedProjects = rebaseProjectIdsByAccount(base.deletedSharedProjects, local.deletedSharedProjects, stored.deletedSharedProjects);
     for (const [account, deleted] of Object.entries(deletedSharedProjects ?? {})) {
@@ -1050,8 +1157,16 @@ function rebaseProjects(
     }
     merged.push({ ...result, sharedProjects, deletedSharedProjects });
   }
+  const deletions = rememberedProjectDeletions();
   for (const stored of backend) {
-    if (!localById.has(stored.id) && !baseById.has(stored.id)) merged.push(stored);
+    if (localById.has(stored.id)) continue;
+    const base = baseById.get(stored.id);
+    if (!deletions.has(stored.id)) {
+      merged.push(stored);
+    } else if ((!base || rowValue(normalize(base)) !== rowValue(stored))
+      && chooseProject(base,undefined,stored)) {
+      merged.push(stored);
+    }
   }
   return merged;
 }
@@ -1070,19 +1185,25 @@ export function hydrateProjectsFromBackend(): Promise<void> {
   const rebaseSource = hasPendingSync ? recoveredBase : base;
   let needsWrite = false;
   const ready = (async () => {
-    const backend = await projectsLoad<ProjectMeta>();
+    const catalog = await projectsLoad<ProjectMeta>();
+    const versioned = catalog !== null && !Array.isArray(catalog);
+    const backend = versioned ? catalog.projects : catalog;
+    if (versioned && !catalog.revision) throw new Error("本机项目目录缺少版本信息");
     if (backend !== null && !Array.isArray(backend)) throw new Error("本机项目目录返回的数据无效");
     const normalized = (backend ?? []).map(normalize).filter(Boolean) as ProjectMeta[];
     const latest = useProjectsStore.getState().projects;
-    const allowMigration = backend === null && !restored && !hasEarlierDeferredUiArchive();
+    // Once a versioned catalogue existed, its disappearance is a concurrent
+    // deletion. Do not repopulate it as if this were the first migration.
+    const hadCatalog = !!catalogSnapshot && catalogSnapshot.revision !== "missing";
+    const allowMigration = backend === null && !hadCatalog && !restored && !hasEarlierDeferredUiArchive();
     const changedWhileReading = latest !== cached || revision !== persistRevision;
     let projects = normalized;
     if (hasPendingSync && !recoveredBase) {
-      // Older dirty snapshots have no edit base. Preserve the explicit
-      // deletions and keep backend projects the cache never saw.
-      const deleted = rememberedProjectDeletions();
-      const localIds = new Set(latest.map(project => project.id));
-      projects = [...latest, ...normalized.filter(project => !localIds.has(project.id) && !deleted.has(project.id))];
+      // A legacy deletion marker lacks evidence of which version was approved.
+      const baseline = normalized.filter(item => latest.some(local => local.id === item.id))
+        .map(item => ({...item, assets:[],decisions:[],activity:[],automationIds:[],connectors:[],experts:[],
+          skills:[],members:[],plans:[],legacyPlans:[],tasks:[],conversations:[]}));
+      projects = rebaseProjects(baseline, latest, normalized, true);
       needsWrite = true;
     } else if (recoveredBase || changedWhileReading) {
       projects = rebaseProjects(base, latest, normalized, allowMigration);
@@ -1091,7 +1212,14 @@ export function hydrateProjectsFromBackend(): Promise<void> {
       projects = cached;
       needsWrite = true;
     }
-    useProjectsStore.setState({ projects });
+    const pending = rememberedProjectDeletions();
+    if (projects.some(project => pending.has(project.id))) {
+      for (const project of projects) pending.delete(project.id);
+      saveProjectDeletions(pending);
+    }
+    catalogSnapshot = versioned ? {revision:catalog.revision, projects:normalized} : undefined;
+    conflictChoices.clear();
+    useProjectsStore.setState({ projects, mergeConflict:undefined, persistError:null });
     if (!needsWrite && revision === persistRevision) clearProjectRecoveryKeys(saveLocal(projects));
   })();
   catalogRead = { base: rebaseSource, ready };
@@ -1103,6 +1231,8 @@ export function hydrateProjectsFromBackend(): Promise<void> {
   }, (error: unknown) => {
     catalogRead = undefined;
     catalogReadFailure = { base: rebaseSource, pending: hasPendingSync || revision !== persistRevision, error };
+    useProjectsStore.setState({ mergeConflict:error instanceof ProjectMergeConflict ? error : undefined,
+      persistError:String(error).replace(/^Error:\s*/, ""), persisting:false });
     throw error;
   }).finally(() => {
     hydration = undefined;

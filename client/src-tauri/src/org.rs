@@ -2568,7 +2568,7 @@ pub async fn org_project_request(
     resource_id: Option<String>,
     body: Option<Value>,
     expected_generation: u64,
-) -> Result<Value, String> {
+) -> Result<Value, ProjectRequestError> {
     let context = project_operation_context(&state.inner, expected_generation).await?;
     let limit = if action == "sendConversationMessage"
         && body.as_ref().is_some_and(|v| v["files"].is_array())
@@ -2648,14 +2648,15 @@ pub async fn org_project_request(
             Ok(Ok(remaining)) => remaining,
             Ok(Err(error)) => {
                 tracing::warn!(%error, "project execution synchronization could not finish");
-                1
+                ProjectSyncProgress::checking()
             }
-            Err(_) => 1,
+            Err(_) => ProjectSyncProgress::checking(),
         }
     } else {
-        0
+        ProjectSyncProgress::default()
     };
-    let response = project_response(&state.inner, method, &path, body, &context).await;
+    let response =
+        classified_project_response(&state.inner, method, &path, body, &context, &action).await;
     let confirmed_deletion = action == "delete"
         && project_id.as_deref().is_some_and(|id| {
             response
@@ -2677,12 +2678,24 @@ pub async fn org_project_request(
             }
         }
     }
-    let mut value = value.ok_or(PROJECT_DELETED_MESSAGE)?;
-    if pending > 0 {
+    let mut value = value.ok_or_else(|| ProjectRequestError {
+        kind: "deleted",
+        message: PROJECT_DELETED_MESSAGE.into(),
+    })?;
+    if pending.checking {
+        if let Some(snapshot) = value.as_object_mut() {
+            snapshot.insert("syncChecking".into(), json!(true));
+        }
+    }
+    if pending.remaining > 0 || pending.rejected {
         if let Some(snapshot) = value.as_object_mut() {
             snapshot.insert(
                 "syncWarning".into(),
-                json!("本机仍有执行记录待核对或同步，共享进展可能不完整。刷新项目可继续核对。"),
+                if pending.rejected {
+                    json!("部分执行记录的格式被组织服务拒绝，已保留在本机并暂停重试。请联系管理员核对客户端与服务版本。")
+                } else {
+                    json!("本机仍有执行记录待核对或同步，共享进展可能不完整。刷新项目可继续核对。")
+                },
             );
         }
     }
@@ -2698,6 +2711,13 @@ pub(crate) struct AssistantProjectReader {
 }
 
 impl AssistantProjectReader {
+    #[cfg(test)]
+    pub(crate) async fn for_delivery_test(origin: &str) -> Self {
+        let inner = tests::test_org_inner(origin);
+        let context = active_account_context(&inner).await.unwrap();
+        Self { inner, context }
+    }
+
     pub(crate) async fn current(app: &AppHandle) -> Option<Self> {
         let inner = app.state::<OrgState>().inner.clone();
         let context = active_account_context(&inner).await.ok()?;
@@ -2728,7 +2748,29 @@ impl AssistantProjectReader {
     }
 
     pub(crate) async fn snapshot(&self, id: &str) -> Result<Value, String> {
-        let project = self.read("snapshot", Some(id)).await?;
+        self.available_snapshot(id)
+            .await?
+            .ok_or_else(|| "共享项目不存在或已无权访问".into())
+    }
+    pub(crate) async fn available_snapshot(&self, id: &str) -> Result<Option<Value>, String> {
+        let (method, path) = project_request_route("snapshot", Some(id), None)?;
+        let result = authenticated_response_for_context(
+            &self.inner,
+            method,
+            &path,
+            None,
+            Some(&self.context),
+        )
+        .await?;
+        if matches!(
+            result.response.status(),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::GONE
+        ) {
+            self.check_current().await?;
+            return Ok(None);
+        }
+        let project = response_data(result.response).await?;
+        self.check_current().await?;
         if project["id"] != id
             || !project["tasks"].is_array()
             || !matches!(
@@ -2738,7 +2780,7 @@ impl AssistantProjectReader {
         {
             return Err("无法确认团队项目的访问权限".into());
         }
-        Ok(project)
+        Ok(Some(project))
     }
 
     pub(crate) async fn can_read(
@@ -2746,16 +2788,24 @@ impl AssistantProjectReader {
         binding: &ProjectSessionBinding,
         snapshots: &mut std::collections::HashMap<String, Option<Value>>,
     ) -> bool {
+        self.check_read(binding, snapshots).await.unwrap_or(false)
+    }
+
+    pub(crate) async fn check_read(
+        &self,
+        binding: &ProjectSessionBinding,
+        snapshots: &mut HashMap<String, Option<Value>>,
+    ) -> Result<bool, String> {
         if binding.account_id != self.account_id() {
-            return false;
+            return Ok(false);
         }
         if !snapshots.contains_key(&binding.project_id) {
             snapshots.insert(
                 binding.project_id.clone(),
-                self.snapshot(&binding.project_id).await.ok(),
+                self.available_snapshot(&binding.project_id).await?,
             );
         }
-        snapshots[&binding.project_id]
+        Ok(snapshots[&binding.project_id]
             .as_ref()
             .is_some_and(|project| {
                 binding.task_id.as_ref().is_none_or(|id| {
@@ -2763,7 +2813,27 @@ impl AssistantProjectReader {
                         .as_array()
                         .is_some_and(|tasks| tasks.iter().any(|task| task["id"] == *id))
                 })
-            })
+            }))
+    }
+
+    pub(crate) async fn check_task_delivery(
+        &self,
+        binding: &ProjectSessionBinding,
+    ) -> Result<bool, String> {
+        let mut snapshots = HashMap::new();
+        if !self.check_read(binding, &mut snapshots).await? {
+            return Ok(false);
+        }
+        let project = snapshots[&binding.project_id]
+            .as_ref()
+            .ok_or("无法确认任务所属项目")?;
+        if project["role"] == "viewer" {
+            return Ok(false);
+        }
+        require_project_execution_role(project)?;
+        project["scopeId"].as_str().ok_or("项目知识范围缺失")?;
+        self.check_current().await?;
+        Ok(true)
     }
 
     async fn read(&self, action: &str, id: Option<&str>) -> Result<Value, String> {
@@ -2771,6 +2841,61 @@ impl AssistantProjectReader {
         project_response(&self.inner, method, &path, None, &self.context)
             .await?
             .ok_or_else(|| PROJECT_DELETED_MESSAGE.into())
+    }
+}
+
+/// Only locally rejected requests and explicit HTTP rejections prove that
+/// a mutation was not committed. Unknown transport outcomes retain their ID.
+#[derive(Debug, Serialize)]
+pub struct ProjectRequestError {
+    kind: &'static str,
+    message: String,
+}
+
+impl From<String> for ProjectRequestError {
+    fn from(message: String) -> Self {
+        Self {
+            kind: "rejected",
+            message,
+        }
+    }
+}
+
+impl From<&str> for ProjectRequestError {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_owned())
+    }
+}
+
+impl ProjectRequestError {
+    fn unknown(message: String) -> Self {
+        Self {
+            kind: "unknown",
+            message,
+        }
+    }
+
+    fn response(action: &str, status: StatusCode, message: String) -> Self {
+        let read = matches!(action, "snapshot" | "projectEvents");
+        let membership = [
+            "项目不存在",
+            "失去成员权限",
+            "失去项目成员权限",
+            "无权访问该项目",
+            "无权访问此项目",
+            "不是项目成员",
+        ]
+        .iter()
+        .any(|phrase| message.contains(phrase));
+        let kind = match status.as_u16() {
+            401 => "sign-in",
+            403 | 404 if read || membership => "access",
+            403 => "forbidden",
+            400 | 404 | 405 | 413 | 415 | 422 => "rejected",
+            500..=599 | 408 => "connection",
+            _ => "unknown",
+        };
+        Self { kind, message }
     }
 }
 
@@ -2782,14 +2907,34 @@ async fn project_response(
     body: Option<Value>,
     context: &AccountContext,
 ) -> Result<Option<Value>, String> {
+    classified_project_response(inner, method, path, body, context, "")
+        .await
+        .map_err(|error| error.message)
+}
+
+async fn classified_project_response(
+    inner: &Arc<OrgInner>,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+    context: &AccountContext,
+    action: &str,
+) -> Result<Option<Value>, ProjectRequestError> {
     let authenticated =
-        authenticated_response_for_context(inner, method, path, body, Some(context)).await?;
-    let gone = authenticated.response.status() == StatusCode::GONE;
+        authenticated_response_for_context(inner, method, path, body, Some(context))
+            .await
+            .map_err(ProjectRequestError::unknown)?;
+    let status = authenticated.response.status();
     let data = response_data(authenticated.response).await;
-    require_account_context(inner, &authenticated.context).await?;
+    require_account_context(inner, &authenticated.context)
+        .await
+        .map_err(ProjectRequestError::unknown)?;
     match data {
-        Err(message) if gone && message == PROJECT_DELETED_MESSAGE => Ok(None),
-        result => result.map(Some),
+        Err(message) if status == StatusCode::GONE && message == PROJECT_DELETED_MESSAGE => {
+            Ok(None)
+        }
+        Err(message) => Err(ProjectRequestError::response(action, status, message)),
+        Ok(value) => Ok(Some(value)),
     }
 }
 
@@ -3452,8 +3597,40 @@ struct PendingProjectRun {
     local_run: Option<String>,
     #[serde(default)]
     admitted: bool,
+    // A definitive validation rejection applies only to this exact wire body.
+    // Keep the original journal available for inspection and later migrations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rejected_body: Option<String>,
     binding: ProjectSessionBinding,
     body: Value,
+}
+
+impl PendingProjectRun {
+    fn wire_body(&self) -> Value {
+        let mut body = self.body.clone();
+        if let Some(summary) = body["summary"].as_str() {
+            body["summary"] = json!(crate::project_output::summary_tail(summary));
+        }
+        body
+    }
+
+    fn format_rejected(&self) -> bool {
+        self.rejected_body.as_ref().is_some_and(|digest| {
+            *digest == hex::encode(Sha256::digest(self.wire_body().to_string()))
+        })
+    }
+
+    fn mark_format_rejected(&self, body: &Value) -> Result<(), String> {
+        let path = project_outbox_path(body["runId"].as_str().ok_or("项目执行 ID 缺失")?)?;
+        // Caller holds the run lock. Never tag a replaced row or manufacture one.
+        if let Some(mut stored) = read_project_run(&path)? {
+            if stored.binding == self.binding && stored.body == self.body {
+                stored.rejected_body = Some(hex::encode(Sha256::digest(body.to_string())));
+                write_project_run(&path, &stored)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn project_outbox_path(run: &str) -> Result<PathBuf, String> {
@@ -3482,11 +3659,10 @@ fn read_project_run(path: &Path) -> Result<Option<PendingProjectRun>, String> {
         Err(error) => Err(error.to_string()),
     }
 }
+mod run_sync;
 fn write_project_run(path: &Path, record: &PendingProjectRun) -> Result<(), String> {
-    crate::paths::write_private_file(
-        path,
-        &serde_json::to_vec(record).map_err(|e| e.to_string())?,
-    )
+    let bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+    run_sync::write(path, record, &bytes)
 }
 fn project_run_lock(run: &str) -> Arc<AsyncMutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, std::sync::Weak<AsyncMutex<()>>>>> =
@@ -3540,18 +3716,34 @@ async fn send_project_run(
             return Ok(());
         }
     }
-    let result = project_response(
+    let body = pending.wire_body();
+    let authenticated = authenticated_response_for_context(
         inner,
         Method::POST,
         &format!("/api/v1/projects/{}/runs", pending.binding.project_id),
-        Some(pending.body.clone()),
-        &context,
+        Some(body.clone()),
+        Some(&context),
     )
     .await?;
-    if running && result.is_none() {
-        return Err(PROJECT_DELETED_MESSAGE.into());
+    let status = authenticated.response.status();
+    let result = response_data(authenticated.response).await;
+    require_account_context(inner, &authenticated.context).await?;
+    if !running
+        && matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        )
+    {
+        pending.mark_format_rejected(&body)?;
     }
-    Ok(())
+    match result {
+        Err(error)
+            if !running && status == StatusCode::GONE && error == PROJECT_DELETED_MESSAGE =>
+        {
+            Ok(())
+        }
+        result => result.map(|_| ()),
+    }
 }
 
 pub(crate) async fn record_project_run(
@@ -3567,7 +3759,6 @@ pub(crate) async fn record_project_run(
         };
         binding
     } else {
-        crate::project_output::finish(session, run);
         // A late completion belongs to the admitted task even after rebinding.
         if Uuid::parse_str(run).is_err() {
             return Ok(());
@@ -3626,6 +3817,7 @@ fn project_run_transition(
         PendingProjectRun {
             local_run: Some(run.into()),
             admitted: false,
+            rejected_body: None,
             binding: binding.clone(),
             body: json!({"runId":remote_run,"taskId":task_id,"sessionId":session,"status":status,"summary":""}),
         }
@@ -3638,11 +3830,10 @@ fn project_run_transition(
         }
         previous.local_run = Some(run.into());
         previous.body["status"] = json!(status);
-        previous.body["summary"] = json!(summary
-            .unwrap_or("")
-            .chars()
-            .take(12000)
-            .collect::<String>());
+        let summary = summary
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or("未取得可核实的公开摘要，请执行者核对本轮结果。");
+        previous.body["summary"] = json!(crate::project_output::summary_tail(summary));
         previous
     };
     Ok(Some(pending))
@@ -3663,6 +3854,12 @@ pub(crate) async fn record_project_run_binding(
     let _guard = lock.lock().await;
     let journal_path = project_run_journal_path(run)?;
     let previous = read_project_run(&journal_path)?;
+    // Keep the collector active until this run is locked. Recovery cannot race
+    // a completion into the outbox with an empty or internal error summary.
+    let public = (status != "running")
+        .then(|| crate::project_output::finish(session, run))
+        .flatten();
+    let summary = public.as_deref().or(summary);
     let state = app.state::<OrgState>();
     let Some(mut pending) =
         project_run_transition(previous, binding, session, run, status, summary)?
@@ -3722,6 +3919,7 @@ fn recover_project_terminal(
     session: &str,
     run: &str,
     event: &crate::harness::bridge::CompleteEvent,
+    public: Option<&str>,
 ) -> Result<Option<PendingProjectRun>, String> {
     use crate::harness::bridge::{completion_disposition, CompletionDisposition};
     // Reusing a local id for a retry allocates a different remote id.
@@ -3745,7 +3943,7 @@ fn recover_project_terminal(
         session,
         run,
         status,
-        event.agent_result.as_deref(),
+        public,
     )
 }
 
@@ -3760,6 +3958,14 @@ struct ProjectRecoveryCursor {
 }
 
 impl ProjectRecoveryCursor {
+    fn progress(&self) -> ProjectSyncProgress {
+        ProjectSyncProgress {
+            remaining: usize::from(self.unresolved),
+            checking: self.after < self.through,
+            rejected: false,
+        }
+    }
+
     fn page(&mut self, mut runs: Vec<String>) -> Vec<String> {
         runs.sort_unstable();
         if self.through.is_empty() {
@@ -3771,11 +3977,27 @@ impl ProjectRecoveryCursor {
     }
 }
 
+#[derive(Default)]
+struct ProjectSyncProgress {
+    remaining: usize,
+    checking: bool,
+    rejected: bool,
+}
+
+impl ProjectSyncProgress {
+    fn checking() -> Self {
+        Self {
+            checking: true,
+            ..Default::default()
+        }
+    }
+}
+
 async fn recover_project_journals(
     inner: &Arc<OrgInner>,
     project_id: &str,
     context: &AccountContext,
-) -> Result<usize, String> {
+) -> Result<ProjectSyncProgress, String> {
     let home = crate::paths::echo_agent_home_dir();
     let dir = home.join("project-run-admissions");
     let key = hex::encode(Sha256::digest(
@@ -3788,28 +4010,11 @@ async fn recover_project_journals(
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let runs = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-            Err(error) => return Err(error.to_string()),
-        };
-        let mut runs = vec![];
-        for entry in entries {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let name = entry.file_name();
-            if let Some(run) = name
-                .to_str()
-                .and_then(|name| name.strip_suffix(".json"))
-                .filter(|run| uuid::Uuid::parse_str(run).is_ok())
-            {
-                runs.push(run.to_owned());
-            }
-        }
-        Ok(runs)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let account = context.account_id.clone();
+    let project = project_id.to_string();
+    let runs = tokio::task::spawn_blocking(move || run_sync::open_runs(&dir, &account, &project))
+        .await
+        .map_err(|e| e.to_string())??;
     let page = cursor.page(runs);
     let mut budget = 16;
     if page.is_empty() {
@@ -3897,7 +4102,10 @@ async fn recover_project_journals(
             cursor.unresolved = true;
             continue;
         };
-        if let Some(terminal) = recover_project_terminal(&previous, session, run, &event)? {
+        let public = crate::project_output::recover(directory, session, run);
+        if let Some(terminal) =
+            recover_project_terminal(&previous, session, run, &event, public.as_deref())?
+        {
             write_project_run(&outbox, &terminal)?;
             write_project_run(&path, &terminal)?;
         } else {
@@ -3909,11 +4117,10 @@ async fn recover_project_journals(
             &checkpoint,
             &serde_json::to_vec(&cursor).map_err(|e| e.to_string())?,
         )?;
-        Ok(1)
     } else {
         remove_project_outbox(&checkpoint)?;
-        Ok(usize::from(cursor.unresolved))
     }
+    Ok(cursor.progress())
 }
 
 async fn reconcile_project_runs(
@@ -3921,21 +4128,21 @@ async fn reconcile_project_runs(
     project_id: &str,
     context: &AccountContext,
     deleted: bool,
-) -> Result<usize, String> {
+) -> Result<ProjectSyncProgress, String> {
     require_account_context(inner, context).await?;
-    let mut remaining = if deleted {
-        0
+    let mut progress = if deleted {
+        ProjectSyncProgress::default()
     } else {
         recover_project_journals(inner, project_id, context).await?
     };
     let dir = crate::paths::echo_agent_home_dir().join("project-run-outbox");
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(remaining),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(progress),
         Err(error) => return Err(error.to_string()),
     };
     require_account_context(inner, context).await?;
-    let mut attempted = 0;
+    let mut deliveries = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
@@ -3961,40 +4168,103 @@ async fn reconcile_project_runs(
         if project_outbox_path(remote).ok().as_ref() != Some(&path) {
             continue;
         }
-        let run = pending.local_run.as_deref().unwrap_or(remote);
-        let lock = project_run_lock(run);
-        let _guard = lock.lock().await;
-        let Some(confirmed) = read_project_run(&path)? else {
-            continue;
-        };
-        if confirmed.binding != pending.binding || confirmed.body != pending.body {
-            remaining += 1;
-            continue;
-        }
-        if deleted {
-            remove_project_outbox(&path)?;
-            continue;
-        }
-        let journal = project_run_journal_path(run)?;
-        if let Some(previous) = read_project_run(&journal)? {
-            if previous.binding == pending.binding
-                && previous.body["sessionId"] == pending.body["sessionId"]
-                && previous.body["runId"] == remote
-                && previous.body["status"] == "running"
-            {
-                write_project_run(&journal, &pending)?;
-            }
-        }
-        if attempted >= 128 {
-            remaining += 1;
-            continue;
-        }
-        attempted += 1;
-        if send_project_run(inner, &pending).await.is_ok() {
-            remove_project_outbox(&path)?;
+        if !deleted && pending.format_rejected() {
+            progress.rejected = true;
         } else {
-            remaining += 1;
+            deliveries.push(path);
         }
+    }
+    if !deleted {
+        let cursor = run_sync::DeliveryCursor::new(&context.account_id, project_id);
+        progress.remaining += cursor.order(&mut deliveries)?;
+        if deliveries.len() > 128 {
+            progress.remaining += deliveries.len() - 128;
+            deliveries.truncate(128);
+        }
+    }
+    progress.remaining +=
+        drain_project_deliveries(inner, context, project_id, deliveries, deleted).await?;
+    Ok(progress)
+}
+
+async fn drain_project_deliveries(
+    inner: &Arc<OrgInner>,
+    context: &AccountContext,
+    project_id: &str,
+    paths: Vec<PathBuf>,
+    deleted: bool,
+) -> Result<usize, String> {
+    // Independent runs may progress concurrently. A single unresponsive entry
+    // must not consume the refresh budget of every subsequent run.
+    let cursor = run_sync::DeliveryCursor::new(&context.account_id, project_id);
+    let cursor = &cursor;
+    let mut deliveries = futures::stream::iter(paths)
+        .map(|path| async move {
+            let Some(pending) = read_project_run(&path)? else {
+                return Ok::<_, String>(0usize);
+            };
+            let remote = pending.body["runId"].as_str().ok_or("项目执行 ID 缺失")?;
+            if pending.binding.account_id != context.account_id
+                || pending.binding.project_id != project_id
+                || project_outbox_path(remote)? != path
+            {
+                return Ok(0);
+            }
+            let run = pending.local_run.as_deref().unwrap_or(remote);
+            let lock = project_run_lock(run);
+            let Ok(_guard) = lock.try_lock() else {
+                return Ok(1);
+            };
+            let Some(confirmed) = read_project_run(&path)? else {
+                return Ok(0);
+            };
+            if confirmed.binding != pending.binding
+                || confirmed.body != pending.body
+                || confirmed.local_run != pending.local_run
+                || confirmed.rejected_body != pending.rejected_body
+            {
+                return Ok(1);
+            }
+            require_account_context(inner, context).await?;
+            if deleted {
+                remove_project_outbox(&path)?;
+                run_sync::forget(&path);
+                return Ok(0);
+            }
+            let journal = project_run_journal_path(run)?;
+            if let Some(previous) = read_project_run(&journal)? {
+                if previous.binding == pending.binding
+                    && previous.body["sessionId"] == pending.body["sessionId"]
+                    && previous.body["runId"] == remote
+                    && previous.body["status"] == "running"
+                {
+                    write_project_run(&journal, &pending)?;
+                }
+            }
+            if pending.format_rejected() || !run_sync::reserve(&path) {
+                return Ok(1);
+            }
+            // Reserve before awaiting. Even cancellation by the overall snapshot
+            // timeout moves this entry behind unattempted deliveries.
+            cursor.advance(&path)?;
+            if tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                send_project_run(inner, &pending),
+            )
+            .await
+            .is_ok_and(|v| v.is_ok())
+            {
+                remove_project_outbox(&path)?;
+                run_sync::forget(&path);
+                Ok(0)
+            } else {
+                Ok(1)
+            }
+        })
+        .buffer_unordered(4);
+    let mut remaining = 0;
+    while let Some(result) = deliveries.next().await {
+        remaining += result?;
     }
     Ok(remaining)
 }
@@ -4101,7 +4371,7 @@ pub(crate) async fn assistant_project_source_access(
     .await?;
     if matches!(
         authenticated.response.status(),
-        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
+        reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE
     ) {
         require_account_context(&state.inner, &authenticated.context).await?;
         return Ok(false);
@@ -4123,7 +4393,7 @@ pub(crate) async fn project_session_context(
     session: &str,
     question: &str,
     group: Option<(&str, Option<&str>)>,
-    staged: Option<&mut Option<project_workflow::TaskChatFiles>>,
+    staged: Option<project_workflow::TaskFileRequest<'_>>,
 ) -> Result<Option<(String, String, u64)>, String> {
     if project_binding(session)?.is_some() {
         require_shared_project_prompt(question)?;
@@ -4241,9 +4511,20 @@ pub(crate) async fn project_session_context(
             if group.is_some() || snapshot["projectTaskChatFiles"] != true {
                 return Err("群附件仅可用于负责人确认的 Echo 任务会话".into());
             }
-            let output = staged.ok_or("无法准备本轮群附件")?;
-            *output = project_workflow::stage_task_files(&state, &binding, &context, session, task)
-                .await?;
+            let request = staged.ok_or("无法准备本轮群附件")?;
+            *request.output = project_workflow::stage_task_files(
+                app,
+                &binding,
+                &context,
+                session,
+                task,
+                request.local,
+                request.full,
+            )
+            .await
+            .map_err(|error| {
+                format!("{error}。如附件领取中断，请等待本轮执行权到期，刷新任务后重新接手。")
+            })?;
         }
     }
     Ok(Some((prompt, scope, context.generation)))
@@ -7776,6 +8057,69 @@ pub(crate) async fn backup_test_org(url: &str) -> (OrgState, String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_request_failures_preserve_delivery_and_access_semantics() {
+        let classify = |action, status, message: &str| {
+            ProjectRequestError::response(action, status, message.to_owned()).kind
+        };
+        let send = "sendConversationMessage";
+        assert_eq!(
+            classify(send, StatusCode::BAD_GATEWAY, "unauthorized"),
+            "connection"
+        );
+        assert_eq!(
+            classify(send, StatusCode::OK, "response exceeds limit"),
+            "unknown"
+        );
+        assert_eq!(
+            classify(send, StatusCode::BAD_REQUEST, "invalid input"),
+            "rejected"
+        );
+        assert_eq!(
+            classify(send, StatusCode::FORBIDDEN, "只读成员"),
+            "forbidden"
+        );
+        assert_eq!(
+            classify(send, StatusCode::FORBIDDEN, "已失去项目成员权限"),
+            "access"
+        );
+        assert_eq!(
+            classify("snapshot", StatusCode::FORBIDDEN, "denied"),
+            "access"
+        );
+    }
+
+    #[tokio::test]
+    async fn project_delivery_retries_unavailable_but_drops_verified_revocations() {
+        use axum::{routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let inner = test_org_inner(&format!("http://{}", listener.local_addr().unwrap()));
+        let context = active_account_context(&inner).await.unwrap();
+        let reader = AssistantProjectReader { inner, context };
+        let binding = project_run_fixture(reader.account_id().into());
+        let remote = binding.clone();
+        let n = Arc::new(AtomicU64::new(0));
+        let route=Router::new().route(&format!("/api/v1/projects/{}",binding.project_id),get(move|| {
+            let count=n.fetch_add(1,Ordering::Relaxed);
+            let record=remote.clone();
+            async move {
+                let status=match count {0=>StatusCode::SERVICE_UNAVAILABLE,1=>StatusCode::OK,_=>StatusCode::FORBIDDEN};
+                (status,Json(json!({"code":if count==1 {0}else{1},"data":{"id":record.project_id,"tasks":[{"id":record.task_id}],"role":"viewer"}})))
+            }
+        }));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, route).await.unwrap();
+        });
+        let mut cache = HashMap::new();
+        assert!(reader.check_read(&binding, &mut cache).await.is_err());
+        assert!(cache.is_empty());
+        assert!(reader.check_read(&binding, &mut cache).await.unwrap());
+        assert!(!reader
+            .check_read(&binding, &mut HashMap::new())
+            .await
+            .unwrap());
+        server.abort();
+    }
     #[tokio::test]
     async fn echo_catalog_skips_revoked_projects_and_tasks_without_affecting_other_projects() {
         let reader = AssistantProjectReader {
@@ -8846,6 +9190,8 @@ mod tests {
         let first = cursor.page(runs.clone());
         assert_eq!(first.len(), 2048);
         cursor.after = first[2047].clone();
+        assert_eq!(cursor.progress().remaining, 0);
+        assert!(cursor.progress().checking);
         let pending = cursor.page(runs.clone());
         assert_eq!(pending.len(), 17);
         cursor.after = pending[15].clone();
@@ -8854,6 +9200,8 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&cursor).unwrap()).unwrap();
         assert_eq!(restored.page(runs), ["2064"]);
         assert!(restored.unresolved);
+        restored.after.clone_from(&restored.through);
+        assert!(!restored.progress().checking);
     }
 
     #[tokio::test]
@@ -8910,7 +9258,8 @@ mod tests {
         assert_eq!(
             recover_project_journals(&inner, &binding.project_id, &context)
                 .await
-                .unwrap(),
+                .unwrap()
+                .remaining,
             1
         );
         assert_eq!(
@@ -8949,16 +9298,71 @@ mod tests {
         let event = crate::harness::bridge::parse_complete_event(&json!({
             "sessionId":session, "promptId":request, "stopReason":"end_turn"
         }));
-        let terminal = recover_project_terminal(&running, &session, &request, &event)
-            .unwrap()
-            .unwrap();
+        let terminal =
+            recover_project_terminal(&running, &session, &request, &event, Some("公开结果"))
+                .unwrap()
+                .unwrap();
         assert_eq!(terminal.body["status"], "completed");
         assert_eq!(terminal.body["runId"], request);
+        assert_eq!(terminal.body["summary"], "公开结果");
+        for text in [
+            "中".repeat(12_000),
+            "中".repeat(11_998) + "📌",
+            "中".repeat(11_999) + "📌",
+            "📌".repeat(12_000),
+        ] {
+            let completed = project_run_transition(
+                Some(running.clone()),
+                &binding,
+                &session,
+                &request,
+                "completed",
+                Some(&text),
+            )
+            .unwrap()
+            .unwrap();
+            let restored =
+                recover_project_terminal(&running, &session, &request, &event, Some(&text))
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(completed.body, restored.body);
+            assert_eq!(
+                completed.body["summary"]
+                    .as_str()
+                    .unwrap()
+                    .encode_utf16()
+                    .count(),
+                12_000
+            );
+            let mut legacy = completed.clone();
+            legacy.body["summary"] = json!(text);
+            assert_eq!(legacy.wire_body(), restored.body);
+        }
+        let mut error_event = event.clone();
+        error_event.agent_result = Some("内部错误信息".into());
+        let recovered = recover_project_terminal(&running, &session, &request, &error_event, None)
+            .unwrap()
+            .unwrap();
+        assert!(recovered.body["summary"].as_str().unwrap().contains("核对"));
+        assert!(!recovered.body.to_string().contains("内部错误信息"));
+        let blank = project_run_transition(
+            Some(running.clone()),
+            &binding,
+            &session,
+            &request,
+            "completed",
+            Some("  "),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(blank.body["summary"], recovered.body["summary"]);
         let mut retry = running.clone();
         retry.body["runId"] = json!(Uuid::now_v7());
-        assert!(recover_project_terminal(&retry, &session, &request, &event)
-            .unwrap()
-            .is_none());
+        assert!(
+            recover_project_terminal(&retry, &session, &request, &event, None)
+                .unwrap()
+                .is_none()
+        );
         assert!(project_run_transition(
             Some(running.clone()),
             &binding,
@@ -9005,6 +9409,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_outbox_retains_format_failures_and_retries_only_temporary_errors() {
+        use axum::{routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let inner = test_org_inner(&format!("http://{}", listener.local_addr().unwrap()));
+        let context = active_account_context(&inner).await.unwrap();
+        let binding = project_run_fixture(context.account_id.clone());
+        let mut paths = vec![];
+        for code in [400, 422, 503] {
+            let run = Uuid::now_v7().to_string();
+            let path = project_outbox_path(&run).unwrap();
+            write_project_run(&path, &PendingProjectRun {
+                local_run: None, admitted: true, rejected_body: None, binding: binding.clone(),
+                body: json!({"runId":run,"sessionId":"s","status":"completed","summary":"中".repeat(11999)+"📌","code":code}),
+            }).unwrap();
+            paths.push(path);
+        }
+        let calls = Arc::new(Mutex::new(vec![]));
+        let observed = calls.clone();
+        let router = Router::new().route(
+            &format!("/api/v1/projects/{}/runs", binding.project_id),
+            post(move |Json(body): Json<Value>| {
+                let observed = observed.clone();
+                async move {
+                    let code = body["code"].as_u64().unwrap() as u16;
+                    assert_eq!(
+                        body["summary"].as_str().unwrap().encode_utf16().count(),
+                        12000
+                    );
+                    observed.lock().unwrap().push(code);
+                    (
+                        axum::http::StatusCode::from_u16(code).unwrap(),
+                        Json(json!({"code":code})),
+                    )
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        for _ in 0..2 {
+            drain_project_deliveries(&inner, &context, &binding.project_id, paths.clone(), false)
+                .await
+                .unwrap();
+            for path in &paths {
+                assert!(path.exists());
+                run_sync::forget(path);
+            }
+        }
+        server.abort();
+        let mut codes = calls.lock().unwrap().clone();
+        codes.sort_unstable();
+        assert_eq!(codes, [400, 422, 503, 503]);
+        let mut fixed = read_project_run(&paths[0]).unwrap().unwrap();
+        assert!(fixed.format_rejected());
+        fixed.body["summary"] = json!("已修正");
+        assert!(!fixed.format_rejected());
+        for path in paths {
+            remove_project_outbox(&path).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn project_outbox_delivers_the_second_run_while_the_first_response_stalls() {
+        use axum::{routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let inner = test_org_inner(&format!("http://{}", listener.local_addr().unwrap()));
+        let context = active_account_context(&inner).await.unwrap();
+        let binding = project_run_fixture(context.account_id.clone());
+        let mut paths = vec![];
+        let first = Uuid::now_v7().to_string();
+        let second = Uuid::now_v7().to_string();
+        for run in [&first, &second] {
+            let path = project_outbox_path(run).unwrap();
+            let row = PendingProjectRun {
+                local_run: None,
+                rejected_body: None,
+                admitted: true,
+                binding: binding.clone(),
+                body: json!({"runId":run,"sessionId":"s","status":"completed","summary":"ok"}),
+            };
+            write_project_run(&path, &row).unwrap();
+            paths.push(path);
+        }
+        let router = Router::new().route(
+            &format!("/api/v1/projects/{}/runs", binding.project_id),
+            post(move |Json(payload): Json<Value>| {
+                let stalled = payload["runId"] == first;
+                async move {
+                    if stalled {
+                        std::future::pending::<()>().await;
+                    }
+                    Json(json!({"code":0,"data":{"recorded":true}}))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let remaining =
+            drain_project_deliveries(&inner, &context, &binding.project_id, paths.clone(), false)
+                .await
+                .unwrap();
+        server.abort();
+        assert_eq!(remaining, 1);
+        assert!(paths[0].exists());
+        assert!(!paths[1].exists());
+        remove_project_outbox(&paths[0]).unwrap();
+        run_sync::forget(&paths[0]);
+    }
+
+    #[tokio::test]
     async fn project_sync_discards_unregistered_terminals_but_delivers_uncertain_admissions() {
         use axum::{
             routing::{get, post},
@@ -9047,6 +9562,7 @@ mod tests {
             });
             let pending = PendingProjectRun {
                 local_run: None,
+                rejected_body: None,
                 admitted: false,
                 binding,
                 body: json!({"runId":run,"sessionId":session,"status":"failed"}),
@@ -9092,6 +9608,7 @@ mod tests {
         });
         let mut pending = PendingProjectRun {
             local_run: None,
+            rejected_body: None,
             admitted: false,
             binding,
             body: json!({"runId":Uuid::now_v7(),"sessionId":Uuid::now_v7(),"status":"completed"}),

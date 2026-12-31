@@ -206,7 +206,7 @@ fn image_part_bytes(part: &ContentPart) -> usize {
 /// The copy blanks image URLs before serialization, then adds back each URL's
 /// exact escaped contribution. For a base64 data URI, only the caller-supplied
 /// header is escape-scanned; the base64 tail cannot require JSON escaping.
-fn conversation_body_bytes(conversation: &[ConversationItem]) -> usize {
+pub fn conversation_body_bytes(conversation: &[ConversationItem]) -> usize {
     let mut blanked = conversation.to_vec();
     let mut image_url_bytes = 0usize;
     for item in &mut blanked {

@@ -403,6 +403,8 @@ pub enum SessionCommand {
         responds_to: oneshot::Sender<Result<(), acp::Error>>,
     },
     SetSessionModel {
+        /// Stage this optional profile before committing the model selection.
+        rebuild_definition: Option<echo_agent_core::AgentDefinition>,
         /// Configured catalog identity, distinct from the upstream wire name.
         model_id: acp::ModelId,
         sampling_config: echo_agent_sampler::SamplerConfig,
@@ -415,8 +417,7 @@ pub enum SessionCommand {
         apply_prompt_override: bool,
         /// When `true`, suppress the system prompt rewrite even though
         /// `apply_prompt_override` may be `true`. Set by the model-switch
-        /// orchestrator immediately after a successful
-        /// `RebuildAgentForDefinition` so the fresh harness's prompt
+        /// orchestrator when staging a replacement profile so its prompt
         /// (already installed by the rebuild handler) is not clobbered by
         /// the concise/default swap below.
         skip_prompt_rewrite: bool,

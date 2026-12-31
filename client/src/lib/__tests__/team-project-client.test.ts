@@ -2,7 +2,8 @@ import { act } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { captureTeamProjectOperation, projectCollaborationCapabilities, teamProjectRequest, teamProjectUpload } from "../team-project-client";
+import { captureTeamProjectOperation, projectCollaborationCapabilities, projectConnectionIssue, teamProjectRequest, teamProjectUpload } from "../team-project-client";
+import { isProjectChatDeliveryUncertain } from "../project-conversation";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
 vi.mock("@/lib/org-client", () => ({ orgSession: vi.fn() }));
 beforeEach(() => {
@@ -23,6 +24,19 @@ it("rejects an old multi-step operation before sending any request under a new i
  act(() => useOrgSessionStore.getState().clearSession());
  expect(() => teamProjectUpload("project", "/authorized/file.md", undefined, operation)).toThrow("组织身份或权限已变化");
  expect(invoke).not.toHaveBeenCalled();
+});
+it.each([
+  ["connection","HTTP 502: unauthorized","connection",true],
+  ["unknown","organization response exceeds the response safety limit","connection",true],
+  ["rejected","invalid request",undefined,false],
+  ["forbidden","403 无权操作",undefined,false],
+  ["access","已失去项目成员权限","access",false],
+] as const)("保留原生项目失败类型与提交状态 · %s",async (kind,message,issue,uncertain) => {
+  vi.mocked(invoke).mockRejectedValueOnce({kind,message});
+  const error = await teamProjectRequest("sendConversationMessage","p").catch(error => error);
+  expect(error).toMatchObject({kind,message});
+  expect(projectConnectionIssue(error)).toBe(issue);
+  expect(isProjectChatDeliveryUncertain(error)).toBe(uncertain);
 });
 
 it("publishes a discussion output with its source and retry identity in the authorized request", async () => {

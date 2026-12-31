@@ -75,6 +75,7 @@ fn read_snapshot(input: &AttachmentSnapshot) -> Result<Vec<u8>, String> {
 #[derive(Deserialize)]
 struct Part {
     text: String,
+    origin: Option<String>,
     page: Option<u32>,
 }
 #[derive(Deserialize)]
@@ -87,6 +88,8 @@ struct Embedded {
 #[serde(rename_all = "camelCase")]
 struct Reading {
     allow_transfer: bool,
+    #[serde(default)]
+    full_text_complete: bool,
     parts: Vec<Part>,
     notices: Vec<String>,
     images: Vec<Embedded>,
@@ -251,6 +254,7 @@ impl Materials {
                             .parts
                             .extend(result.text.into_iter().map(|(page, text)| Part {
                                 page: Some(page),
+                                origin: None,
                                 text,
                             }));
                     }
@@ -294,8 +298,11 @@ impl Materials {
                 if let Some(page) = part.page {
                     pages.insert(page);
                 }
-                self.parts
-                    .push(json!({"id":format!("D{index}-T{n}"),"page":part.page,"text":text}));
+                let mut item = json!({"id":format!("D{index}-T{n}"),"page":part.page,"text":text});
+                if let Some(origin) = part.origin {
+                    item["origin"] = origin.into();
+                }
+                self.parts.push(item);
             }
             if text.len() < part.text.len() {
                 notices.push("超出本轮文字上限，已截断。".into());

@@ -46,6 +46,29 @@ describe("UpdateDialog", () => {
     expect(await screen.findByRole("heading", { name: "EchoPilot v0.3.11 已是最新版本" })).toBeInTheDocument();
   });
 
+  it("完成先于取消时必须显示实际结果且不自动安装", async () => {
+    mocks.download.mockImplementationOnce((_v,_p,signal:AbortSignal)=>new Promise(resolve=>{
+      signal.addEventListener("abort",()=>resolve(5678));
+    }));
+    render(<UpdateDialog open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "在后台下载" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消下载" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("取消前已完成");
+    expect(mocks.install).not.toHaveBeenCalled();
+  });
+
+  it("取消下载必须等到原生确认，再允许重试", async () => {
+    mocks.download.mockImplementationOnce((_v, _p, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject({stage:"download", message:"已取消下载"}));
+    }));
+    render(<UpdateDialog open onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "在后台下载" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消下载" }));
+    expect(await screen.findByRole("button", { name: "在后台下载" })).toBeEnabled();
+    expect(mocks.install).not.toHaveBeenCalled();
+    expect(useUpdateStore.getState().downloaded).toBe(0);
+  });
+
   it("最新版本仅需确认即可关闭更新窗口", () => {
     const onClose = vi.fn();
     useUpdateStore.setState({ status: "up-to-date" });

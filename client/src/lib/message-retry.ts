@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@/stores/session-store";
 import type { ReplyQuote } from "./user-message";
+import type { QueueRecipient } from "./queue-recipient";
 import { partitionAssistantParts } from "@/lib/execution-process";
 
 /**
@@ -18,6 +19,7 @@ export interface ConversationEditTarget {
 export type MessageRetrySendRequest = {
   kind: "retryQueued";
   sessionId: string;
+  expectedRecipient: QueueRecipient;
   failedPromptId: string;
   recoveryQueueItemId: string;
 } | {

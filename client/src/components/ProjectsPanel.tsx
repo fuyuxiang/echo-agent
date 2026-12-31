@@ -1,4 +1,4 @@
-import { InlineButton } from "@/components/Button";
+import { ProjectCatalogNotice } from "./ProjectCatalogNotice";
 import { ProjectFormDialog, useProjectForm } from "./ProjectFormDialog";
 import { ProjectConnectionNotice } from "./ProjectConnectionNotice";
 import { captureTeamProjectOperation, projectCollaborationCapabilities, projectCollaborationError, projectConnectionIssue, teamProjectRequest, type OpenTeamExecution, type StartTeamWork, type TeamProject } from "@/lib/team-project-client";
@@ -74,9 +74,6 @@ export function ProjectsPanel({
   onOpenOrganization,
 }: ProjectsPanelProps) {
   const catalog = useProjectsStore((s) => s.projects);
-  const persisting = useProjectsStore((s) => s.persisting);
-  const persistError = useProjectsStore((s) => s.persistError);
-  const retryPersist = useProjectsStore((s) => s.retryPersist);
   const rename = useProjectsStore((s) => s.rename);
   const remove = useProjectsStore((s) => s.remove);
   const activeProjectId = useProjectsStore((s) => s.activeProjectId);
@@ -234,7 +231,7 @@ export function ProjectsPanel({
       danger: true,
       returnFocus,
       action: async () => {
-        await remove(project.id);
+        await remove(project.id, project);
         if (sharedRecord) onToast?.("已移除本机记录。组织端的共享项目仍可访问。");
         window.requestAnimationFrame(() => {
           if (!returnFocus?.isConnected) showProjectList();
@@ -398,10 +395,7 @@ export function ProjectsPanel({
       <section className="management-workspace project-management" aria-label="项目">
         <ManagementToolbar title="项目" />
         <div className="project-management__content">
-          {persistError && <div className="project-persist-alert" role="alert">
-            <span>项目已保存在本机缓存，但项目文件保存失败，请重试：{persistError}</span>
-            <InlineButton type="button" onClick={() => void retryPersist().catch(() => {})} disabled={persisting}>{persisting ? "正在保存…" : "重试保存"}</InlineButton>
-          </div>}
+          <ProjectCatalogNotice />
           {sharedAttempt?.opening && <p className="project-collaboration-status" role="status">正在连接共享项目…</p>}
           {sharedAttempt?.error ? <ProjectConnectionNotice error={sharedAttempt.error} openingProject loading={sharedAttempt.opening}
             onRetry={() => void openSharedProject(sharedAttempt.id, sharedAttempt.focusDraft, sharedAttempt.tab, sharedAttempt.taskId)} onOpenOrganization={onOpenOrganization} />

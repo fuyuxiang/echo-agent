@@ -239,6 +239,17 @@ mod native {
     const RATE: usize = SAMPLE_RATE as usize;
     const TICK_SAMPLES: usize = RATE / 10;
     const QUEUE_LIMIT: usize = RATE;
+    const CALLBACK_CAPACITY: usize = 64;
+    // Leave room for the tail of both sources inside a single 15s storage write.
+    const MAX_PENDING: usize = 10 * RATE;
+    const TICK: Duration = Duration::from_millis(100);
+    // Give independent audio callbacks one tick of jitter tolerance.
+    fn first_tick(now: Instant) -> Instant {
+        now + 2 * TICK
+    }
+    fn advance_tick(deadline: &mut Instant) {
+        *deadline += TICK;
+    }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Mode {
@@ -310,7 +321,7 @@ mod native {
         }));
         let accepting = Arc::new(AtomicBool::new(true));
         // Bound the callback queue so a slow disk can never grow audio memory without limit.
-        let (sender, receiver) = mpsc::sync_channel(64);
+        let (sender, receiver) = mpsc::sync_channel(CALLBACK_CAPACITY);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker_status = Arc::clone(&status);
         let worker_accepting = Arc::clone(&accepting);
@@ -565,11 +576,29 @@ mod native {
         Ok(stream)
     }
 
-    fn push_bounded(queue: &mut VecDeque<f32>, samples: Vec<f32>) {
-        queue.extend(samples);
-        if queue.len() > QUEUE_LIMIT {
-            queue.drain(..queue.len() - QUEUE_LIMIT);
-        }
+    struct InFlight {
+        samples: usize,
+        issues: usize,
+        completed: Receiver<Result<u64, String>>,
+    }
+    struct WriteBatch {
+        samples: Vec<i16>,
+        issues: Vec<CaptureIssue>,
+        reply: SyncSender<Result<u64, String>>,
+    }
+    fn pcm_writer(id: String) -> Result<SyncSender<WriteBatch>, String> {
+        let (tx, rx) = mpsc::sync_channel::<WriteBatch>(1);
+        thread::Builder::new()
+            .name("meeting-pcm".into())
+            .spawn(move || {
+                while let Ok(batch) = rx.recv() {
+                    let saved = append_capture_pcm(&id, &batch.samples, &batch.issues)
+                        .map(|r| r.recorded_samples);
+                    let _ = batch.reply.send(saved);
+                }
+            })
+            .map_err(|e| format!("无法启动录音写入线程：{e}"))?;
+        Ok(tx)
     }
 
     #[derive(Default)]
@@ -580,12 +609,110 @@ mod native {
         microphone_xruns: Arc<AtomicU32>,
         pending: Vec<i16>,
         issues: Vec<CaptureIssue>,
+        in_flight: Option<InFlight>,
         recorded_samples: u64,
     }
 
     impl CaptureBuffer {
+        fn push(&mut self, source: Source, samples: Vec<f32>) {
+            let (queue, loss) = match source {
+                Source::System => (&mut self.system, &self.system_xruns),
+                Source::Microphone => (&mut self.microphone, &self.microphone_xruns),
+            };
+            queue.extend(samples);
+            if queue.len() > QUEUE_LIMIT {
+                queue.drain(..queue.len() - QUEUE_LIMIT);
+                loss.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        // After a scheduling delay, many short callbacks may already be in the
+        // channel. Fill one window before deciding that either source is silent.
+        // Never consume across a pause/stop boundary or wait for future audio.
+        fn fill_tick(&mut self, mode: Mode, receiver: &Receiver<Message>) -> Option<Message> {
+            for _ in 0..CALLBACK_CAPACITY {
+                if self.system.len() >= TICK_SAMPLES
+                    && (mode == Mode::System || self.microphone.len() >= TICK_SAMPLES)
+                {
+                    break;
+                }
+                match receiver.try_recv() {
+                    Ok(Message::Audio(source, samples)) => self.push(source, samples),
+                    Ok(control) => return Some(control),
+                    Err(_) => break,
+                }
+            }
+            None
+        }
+
+        // Keep bytes and their markers until the writer confirms this exact prefix.
+        // A failed write is retried together with any samples mixed in the meantime.
+        fn settle(&mut self, status: &Mutex<CaptureStatus>, wait: bool) -> Result<(), String> {
+            let Some(in_flight) = self.in_flight.as_ref() else {
+                return Ok(());
+            };
+            let result = if wait {
+                in_flight.completed.recv().map_err(|_| "录音写入线程中断")
+            } else {
+                match in_flight.completed.try_recv() {
+                    Ok(saved) => Ok(saved),
+                    Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                    Err(mpsc::TryRecvError::Disconnected) => Err("录音写入线程中断"),
+                }
+            };
+            let in_flight = self.in_flight.take().expect("pending write");
+            let saved = result??;
+            self.pending.drain(..in_flight.samples);
+            self.issues.drain(..in_flight.issues);
+            self.recorded_samples = saved;
+            if let Ok(mut state) = status.lock() {
+                state.recorded_samples = saved;
+            }
+            Ok(())
+        }
+
+        fn submit(
+            &mut self,
+            writer: &SyncSender<WriteBatch>,
+            status: &Mutex<CaptureStatus>,
+        ) -> Result<(), String> {
+            self.settle(status, false)?;
+            if self.in_flight.is_some() && self.pending.len() >= MAX_PENDING {
+                return Err("录音写入过慢，已停止采集，请结束并保存录音".into());
+            }
+            if self.in_flight.is_some() || self.pending.len() < RATE {
+                return Ok(());
+            }
+            let (reply, completed) = mpsc::sync_channel(1);
+            writer
+                .send(WriteBatch {
+                    samples: self.pending.clone(),
+                    issues: self.issues.clone(),
+                    reply,
+                })
+                .map_err(|_| "录音写入线程中断")?;
+            self.in_flight = Some(InFlight {
+                samples: self.pending.len(),
+                issues: self.issues.len(),
+                completed,
+            });
+            Ok(())
+        }
         fn record(&mut self, mode: Mode, count: usize, status: &Mutex<CaptureStatus>) {
             let start = self.recorded_samples + self.pending.len() as u64;
+            for (source, available) in [
+                (Source::System, self.system.len()),
+                (Source::Microphone, self.microphone.len()),
+            ] {
+                if available < count && (source == Source::System || mode == Mode::Both) {
+                    self.issues.push(CaptureIssue {
+                        source,
+                        start_sample: start + available as u64,
+                        end_sample: start + count as u64,
+                        occurrences: 1,
+                    });
+                }
+            }
             let mut peak = 0.0f32;
             for _ in 0..count {
                 let output = self.system.pop_front().unwrap_or(0.0);
@@ -621,6 +748,7 @@ mod native {
         }
 
         fn flush(&mut self, meeting_id: &str, status: &Mutex<CaptureStatus>) -> Result<(), String> {
+            self.settle(status, true)?;
             let record = append_capture_pcm(meeting_id, &self.pending, &self.issues)?;
             self.pending.clear();
             self.issues.clear();
@@ -706,11 +834,21 @@ mod native {
         if let Ok(mut state) = status.lock() {
             state.active = state.error.is_none();
         }
-        let _ = ready.send(Ok(()));
+        let writer = match pcm_writer(meeting_id.clone()) {
+            Ok(tx) => tx,
+            Err(error) => {
+                accepting.store(false, Ordering::Release);
+                let _ = ready.send(Err(error));
+                return;
+            }
+        };
+        if ready.send(Ok(())).is_err() {
+            return;
+        }
         capture_loop(
             &meeting_id,
             mode,
-            receiver,
+            (receiver, writer),
             &status,
             &accepting,
             (Some(system_stream), microphone_stream),
@@ -721,28 +859,36 @@ mod native {
     fn capture_loop(
         meeting_id: &str,
         mode: Mode,
-        receiver: Receiver<Message>,
+        (receiver, writer): (Receiver<Message>, SyncSender<WriteBatch>),
         status: &Mutex<CaptureStatus>,
         accepting: &AtomicBool,
         (mut system_stream, mut microphone_stream): (Option<Stream>, Option<Stream>),
         mut buffer: CaptureBuffer,
     ) {
-        let mut next_tick = Instant::now() + Duration::from_millis(100);
+        let mut next_tick = first_tick(Instant::now());
         let mut paused = false;
         loop {
+            let mut control = None;
             if next_tick <= Instant::now() {
                 if !paused && accepting.load(Ordering::Acquire) {
+                    control = buffer.fill_tick(mode, &receiver);
+                }
+                if control.is_none() && !paused && accepting.load(Ordering::Acquire) {
                     buffer.record(mode, TICK_SAMPLES, status);
-                    let result = if buffer.pending.len() >= RATE {
+                    let result = if buffer.recorded_samples + buffer.pending.len() as u64
+                        >= MAX_RECORDING_SAMPLES
+                    {
                         buffer.flush(meeting_id, status)
                     } else {
-                        Ok(())
+                        buffer.submit(&writer, status)
                     };
                     if let Err(error) = result {
                         accepting.store(false, Ordering::Release);
                         if let Ok(mut state) = status.lock() {
                             state.error = Some(error);
                             state.active = false;
+                            state.paused = true;
+                            state.pending_save = true;
                         }
                     } else if buffer.recorded_samples >= MAX_RECORDING_SAMPLES {
                         accepting.store(false, Ordering::Release);
@@ -755,19 +901,18 @@ mod native {
                         }
                     }
                 }
-                next_tick = Instant::now() + Duration::from_millis(100);
+                advance_tick(&mut next_tick);
+                if paused || !accepting.load(Ordering::Acquire) {
+                    next_tick = first_tick(Instant::now());
+                }
             }
             let timeout = next_tick.saturating_duration_since(Instant::now());
-            match receiver.recv_timeout(timeout) {
+            match control.map_or_else(|| receiver.recv_timeout(timeout), Ok) {
                 Ok(Message::Audio(source, samples)) => {
                     if paused {
                         continue;
                     }
-                    if source == Source::System {
-                        push_bounded(&mut buffer.system, samples);
-                    } else {
-                        push_bounded(&mut buffer.microphone, samples);
-                    }
+                    buffer.push(source, samples);
                 }
                 Ok(Message::Pause(next, reply)) => {
                     let result = if next {
@@ -775,7 +920,17 @@ mod native {
                         let result = buffer
                             .flush(meeting_id, status)
                             .and_then(|_| meeting_set_paused(meeting_id.into(), true));
-                        paused = result.is_ok();
+                        // Admission stopped before Pause was sent. A failed
+                        // flush must never look like a running recorder.
+                        paused = true;
+                        if let Err(error) = &result {
+                            accepting.store(false, Ordering::Release);
+                            if let Ok(mut state) = status.lock() {
+                                state.active = false;
+                                state.pending_save = true;
+                                state.error = Some(error.clone());
+                            }
+                        }
                         buffer.clear_queues();
                         result
                     } else {
@@ -788,7 +943,7 @@ mod native {
                         if result.is_ok() {
                             paused = false;
                             accepting.store(true, Ordering::Release);
-                            next_tick = Instant::now() + Duration::from_millis(100);
+                            next_tick = first_tick(Instant::now());
                         }
                         result
                     };
@@ -841,6 +996,108 @@ mod native {
         use super::*;
         use cpal::SupportedBufferSize;
 
+        fn fixture_status() -> Mutex<CaptureStatus> {
+            Mutex::new(CaptureStatus {
+                meeting_id: "mix".into(),
+                active: true,
+                paused: false,
+                level: 0.,
+                recorded_samples: 0,
+                error: None,
+                pending_save: false,
+            })
+        }
+
+        #[test]
+        fn absolute_clock_does_not_accumulate_disk_delay_and_every_gap_is_reported() {
+            let now = Instant::now();
+            let mut deadline = first_tick(now);
+            let mut input = 0;
+            let mut buffer = CaptureBuffer::default();
+            let status = fixture_status();
+            for n in 1..=6000 {
+                let ready = deadline
+                    + if n % 10 == 1 {
+                        Duration::from_millis(20)
+                    } else {
+                        Duration::ZERO
+                    };
+                let produced = ready.duration_since(now).as_millis() as usize * RATE / 1000;
+                buffer.push(Source::System, vec![0.25; produced - input]);
+                input = produced;
+                buffer.record(Mode::System, TICK_SAMPLES, &status);
+                advance_tick(&mut deadline);
+            }
+            assert_eq!(buffer.pending.len(), 600 * RATE);
+            assert_eq!(buffer.pending.len() + buffer.system.len(), input);
+            assert!(buffer.issues.is_empty());
+            buffer.push(Source::System, vec![0.2; QUEUE_LIMIT + 1]);
+            buffer.record(Mode::Both, TICK_SAMPLES, &status);
+            assert!(buffer.issues.iter().any(|v| v.source == Source::System));
+            assert!(buffer
+                .issues
+                .iter()
+                .any(|v| v.source == Source::Microphone && v.start_sample == 600 * RATE as u64));
+        }
+        #[test]
+        fn queued_callbacks_fill_due_windows_while_writer_is_busy() {
+            let (sender, input) = mpsc::sync_channel(CALLBACK_CAPACITY);
+            let (writer, writes) = mpsc::sync_channel(1);
+            let status = fixture_status();
+            let mut buffer = CaptureBuffer::default();
+            let mut first = None;
+            // Each tick has ten small callbacks. Leave the first write
+            // unacknowledged for another 1.5s of input, including a 0.5s backlog.
+            for tick in 0..25 {
+                if tick <= 20 {
+                    let batches = if tick == 20 { 50 } else { 10 };
+                    for _ in 0..batches {
+                        sender
+                            .try_send(Message::Audio(Source::System, vec![0.25; RATE / 100]))
+                            .unwrap();
+                    }
+                }
+                assert!(buffer.fill_tick(Mode::System, &input).is_none());
+                buffer.record(Mode::System, TICK_SAMPLES, &status);
+                buffer.submit(&writer, &status).unwrap();
+                if tick == 9 {
+                    first = Some(writes.recv().unwrap());
+                }
+            }
+            assert_eq!(buffer.pending.len(), RATE * 5 / 2);
+            assert!(buffer.pending.iter().all(|sample| *sample != 0));
+            assert!(buffer.issues.is_empty());
+            first.unwrap().reply.send(Ok(RATE as u64)).unwrap();
+            buffer.submit(&writer, &status).unwrap();
+            assert_eq!(writes.recv().unwrap().samples.len(), RATE * 3 / 2);
+        }
+
+        #[test]
+        fn delayed_writer_ack_only_clears_committed_audio_and_retry_retains_markers() {
+            let mut buffer = CaptureBuffer::default();
+            let status = fixture_status();
+            let (tx, rx) = mpsc::sync_channel(1);
+            buffer.record(Mode::System, RATE, &status);
+            buffer.submit(&tx, &status).unwrap();
+            let batch = rx.recv().unwrap();
+            buffer.record(Mode::System, 100, &status);
+            batch.reply.send(Ok(RATE as u64)).unwrap();
+            buffer.settle(&status, true).unwrap();
+            assert_eq!((buffer.pending.len(), buffer.issues.len()), (100, 1));
+            buffer.record(Mode::System, RATE - 100, &status);
+            buffer.submit(&tx, &status).unwrap();
+            rx.recv()
+                .unwrap()
+                .reply
+                .send(Err("slow disk".into()))
+                .unwrap();
+            assert!(buffer.settle(&status, true).is_err());
+            assert_eq!((buffer.pending.len(), buffer.issues.len()), (RATE, 2));
+            buffer.submit(&tx, &status).unwrap();
+            let retry = rx.recv().unwrap();
+            assert_eq!(retry.samples.len(), RATE);
+            assert_eq!(retry.issues.len(), 2);
+        }
         #[test]
         fn xrun_keeps_capture_active_and_fatal_errors_still_stop_it() {
             for kind in [ErrorKind::DeviceNotAvailable, ErrorKind::StreamInvalidated] {
@@ -943,14 +1200,19 @@ mod native {
                 let backup = wav.with_extension("backup");
                 fs::rename(wav, &backup).unwrap();
                 let (first_reply, first_result) = mpsc::sync_channel(1);
-                sender.send(Message::Stop(first_reply)).unwrap();
+                if mode == Mode::Both {
+                    accepting.store(false, Ordering::Release);
+                    sender.send(Message::Pause(true, first_reply)).unwrap();
+                } else {
+                    sender.send(Message::Stop(first_reply)).unwrap();
+                }
                 let worker_id = record.id.clone();
                 let worker_status = Arc::clone(&status);
                 let worker = thread::spawn(move || {
                     capture_loop(
                         &worker_id,
                         mode,
-                        receiver,
+                        (receiver, pcm_writer(worker_id.clone()).unwrap()),
                         &worker_status,
                         &accepting,
                         (None, None),
@@ -958,7 +1220,11 @@ mod native {
                     );
                 });
                 assert!(first_result.recv().unwrap().is_err());
-                assert!(status.lock().unwrap().pending_save);
+                {
+                    let state = status.lock().unwrap();
+                    assert!(state.pending_save && state.paused && !state.active);
+                    assert!(state.error.is_some());
+                }
                 assert!(meeting_get(record.id.clone())
                     .unwrap()
                     .capture_issues
@@ -970,8 +1236,22 @@ mod native {
                 let saved = retry_result.recv().unwrap().unwrap();
                 worker.join().unwrap();
                 assert_eq!(saved.status, "recorded");
-                assert_eq!(saved.capture_issues.len(), 1);
-                let issue = saved.capture_issues[0];
+                if mode == Mode::Both {
+                    assert_eq!(saved.capture_issues.len(), 2);
+                    assert!(saved
+                        .capture_issues
+                        .iter()
+                        .any(|v| v.source == Source::System
+                            && v.start_sample == 0
+                            && v.end_sample == 320));
+                } else {
+                    assert_eq!(saved.capture_issues.len(), 1);
+                }
+                let issue = *saved
+                    .capture_issues
+                    .iter()
+                    .find(|v| v.source == source)
+                    .unwrap();
                 assert_eq!(issue.source, source);
                 assert_eq!(issue.occurrences, 2);
                 assert!(

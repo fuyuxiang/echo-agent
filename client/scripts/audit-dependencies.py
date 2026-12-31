@@ -300,25 +300,50 @@ def rust_audit(output):
     return len(findings)
 
 
+def finding_label(row, default_lockfile):
+    # Only public advisory coordinates and repository-relative lockfiles. Never
+    # interpolate remote advisory prose into an Actions workflow command.
+    def coordinate(value):
+        return re.sub(r"[^A-Za-z0-9_./@+-]", "_", str(value))[:120]
+
+    paths = row.get("manifests") or [default_lockfile]
+    return (f"{coordinate(row['package'])}@{coordinate(row['version'])} "
+            f"{coordinate(row['advisory'])} ({', '.join(coordinate(path) for path in paths)})")
+
+
 def write_summary(output, error=None):
+    details = []
     lines = ["## Dependency security", "", "| Graph | Affected packages | Reviewed not affected |",
              "| --- | ---: | ---: |"]
     for name in ("frontend",):
         path = output / f"{name}-reviewed.json"
         if path.exists():
             report = json.loads(path.read_text())
+            details.extend(finding_label(row, "pnpm-lock.yaml") for row in report["security"])
             lines.append(f"| {name} | {len(report['affected_packages'])} | {len(report['not_affected'])} |")
         else:
             lines.append(f"| {name} | Not scanned | — |")
     path = output / "rust.json"
     if path.exists():
         report = json.loads(path.read_text())
+        details.extend(finding_label(row, "Cargo.lock") for row in report["security"])
         lines.append(f"| Rust | {len(report['security'])} | {len(report['not_affected'])} |")
         lines.extend(["", f"Rust maintenance notices: {len(report['maintenance'])} (reported separately)."])
     else:
         lines.append("| Rust | Not scanned | — |")
+    if details:
+        lines.extend(["", "### Unresolved advisories", ""])
+        lines.extend(f"- `{detail}`" for detail in details)
     if error:
-        lines.extend(["", f"Audit incomplete: {error}"])
+        lines.extend(["", f"Audit incomplete: {error}", "Scanner or input failure (exit 2)."])
+    elif details:
+        lines.extend(["", "Unresolved security findings (exit 1)."])
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        if error:
+            print("::error title=Dependency audit incomplete::Scanner or input failure (exit 2). See dependency-security.", flush=True)
+        elif details:
+            message = f"{len(details)} findings (exit 1). " + " / ".join(details)
+            print(f"::error title=Dependency security::{message[:2800]}", flush=True)
     lines.extend(["", "Raw scanner output and exact artifact reviews are attached in the dependency-security artifact.", ""])
     summary = "\n".join(lines)
     (output / "summary.md").write_text(summary)

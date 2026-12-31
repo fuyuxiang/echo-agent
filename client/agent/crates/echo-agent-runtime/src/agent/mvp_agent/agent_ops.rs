@@ -4938,13 +4938,16 @@ impl MvpAgent {
             let reasoning_effort_to_persist = chat_history
                 .is_empty()
                 .then_some(sampling_config.reasoning_effort);
-            let _ = persistence
-                .tx
-                .send(crate::session::persistence::PersistenceMsg::CurrentModel {
-                    model_id: session_model_id.clone(),
-                    agent_name: Some(agent_definition.name.clone()),
-                    reasoning_effort: reasoning_effort_to_persist,
-                });
+            if !persistence.is_noop() {
+                persistence
+                    .tx
+                    .send(crate::session::persistence::PersistenceMsg::CurrentModel {
+                        model_id: session_model_id.clone(),
+                        agent_name: Some(agent_definition.name.clone()),
+                        reasoning_effort: reasoning_effort_to_persist,
+                    })
+                    .map_err(|_| acp::Error::internal_error().data("会话存储已停止，无法保存模型选择"))?;
+            }
             let acp_mcp_servers = crate::session::acp_mcp::parse_acp_mcp_servers(
                 session_meta,
             );

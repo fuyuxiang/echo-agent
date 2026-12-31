@@ -90,7 +90,7 @@ const localProject = (ticket: ProductTicket,navigation?:Navigation): Plan => {
         partial:tasks.length !== p.tasks.length || tasks.length > 80 || assets.length !== p.assets.length || assets.length > 80 || decisions.length > 30 || decisions.length !== (p.decisions?.length ?? 0)}};
     case "deleteProject":
       check(!Object.keys(p.sharedProjects ?? {}).length, "关联项目需在桌面确认如何处理共享关系。");
-      return write("删除个人项目", "移除项目与关联记录，保留原任务会话。", async () => { await store.remove(p.id); return p.id; });
+      return write("删除个人项目", "移除项目与关联记录，保留原任务会话。", async () => { await store.remove(p.id, p); return p.id; });
     case "renameProject": {
       const name = need(a.name);
       check(name.length <= 120);

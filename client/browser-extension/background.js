@@ -2,7 +2,7 @@
 let socket = null;
 let allowed = new Set();
 const attached = new Set();
-const detaching = new Set();
+const detaching = new Map();
 let closingTab = null;
 let serial = Promise.resolve();
 let pauseBarrier = Promise.resolve();
@@ -25,13 +25,32 @@ const methods = new Set([
 const validUrl = value => /^(https?:|about:blank$)/.test(value || '');
 
 async function detachDebuggers() {
-  const previous = [...attached];
-  attached.clear();
-  for (const tabId of previous) {
-    detaching.add(tabId);
-    try { await chrome.debugger.detach({ tabId }); } catch { /* Already detached. */ }
-    finally { detaching.delete(tabId); }
-  }
+  await Promise.all([...attached].map(async tabId => {
+    const confirmation = new Promise(resolve => detaching.set(tabId, resolve));
+    try {
+      await Promise.race([chrome.debugger.detach({ tabId }), confirmation]);
+      attached.delete(tabId);
+    } catch (error) {
+      // onDetach/onRemoved also remove their tab. Preserve an unconfirmed
+      // attachment for the next explicit pause/disconnect or pairing attempt.
+      if (error?.message === `Debugger is not attached to the tab with id: ${tabId}.` ||
+          error?.message === `Debugger is not attached to the tab with id: ${tabId}`) {
+        attached.delete(tabId);
+      }
+    } finally { detaching.delete(tabId); }
+  }));
+}
+// Bound only the caller's wait. The real barrier remains closed until Chrome
+// settles the admitted operation and releases every debugger. A late completion
+// must never revive an old generation or acknowledge an unconfirmed takeover.
+async function waitForRelease() {
+  let timer;
+  try {
+    await Promise.race([pauseBarrier, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('解除控制尚未确认，请检查浏览器调试状态后重试')), 8_000);
+    })]);
+    if (paused && attached.size) throw new Error('解除控制尚未确认，请检查浏览器调试状态后重试');
+  } finally { clearTimeout(timer); }
 }
 async function pause() {
   paused = true;
@@ -39,7 +58,7 @@ async function pause() {
   // Already admitted CDP commands finish once. Queued commands see the new
   // epoch and cannot run. The host receives an acknowledgement after detach.
   pauseBarrier = Promise.all([pauseBarrier, serial]).then(detachDebuggers);
-  await pauseBarrier;
+  await waitForRelease();
   return { paused: true };
 }
 async function disconnect() {
@@ -50,7 +69,8 @@ async function disconnect() {
   allowed.clear();
   const detached = pause();
   previous?.close();
-  await Promise.all([detached, showConnected(false)]);
+  void showConnected(false);
+  await detached;
 }
 async function showConnected(connected) {
   try { await chrome.action.setBadgeText({ text: connected ? 'ON' : '' }); }
@@ -70,7 +90,7 @@ function waitForOpen(connection) {
     connection.onerror = () => fail('Connection failed or pairing expired');
     connection.onclose = () => {
       fail('Pairing connection closed');
-      if (socket === connection) void disconnect();
+      if (socket === connection) void disconnect().catch(() => {});
     };
   });
 }
@@ -153,7 +173,7 @@ function receive(connection, event) {
   }
   const generation = epoch;
   if (command.method === 'Echo.resume') {
-    void pauseBarrier.then(() => {
+    void waitForRelease().then(() => {
       try {
         guard(connection, generation, true);
         paused = false;
@@ -161,7 +181,7 @@ function receive(connection, event) {
       } catch (error) {
         reply(connection, command, null, error);
       }
-    });
+    }, error => reply(connection, command, null, error));
     return;
   }
   serial = serial.then(async () => {
@@ -171,17 +191,22 @@ function receive(connection, event) {
 }
 
 chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
+  detaching.get(tabId)?.();
   attached.delete(tabId);
   // Chrome can report the close before the pending tabs.remove resolves.
   if (closingTab === tabId && reason === 'target_closed') return;
-  if (!detaching.has(tabId) && allowed.has(tabId)) void disconnect();
+  if (!detaching.has(tabId) && allowed.has(tabId)) void disconnect().catch(() => {});
 });
-chrome.tabs.onRemoved.addListener(id => { allowed.delete(id); attached.delete(id); });
+chrome.tabs.onRemoved.addListener(id => {
+  detaching.get(id)?.();
+  allowed.delete(id);
+  attached.delete(id);
+});
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html')) return;
   if (message?.kind === 'disconnect') {
     pairingRevision++;
-    void disconnect().then(() => respond({ ok: true }));
+    void disconnect().then(() => respond({ ok: true }), error => respond({ error: error.message }));
     return true;
   }
   if (message?.kind !== 'pair') return;
@@ -219,11 +244,13 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
           connection.send(JSON.stringify({ heartbeat: true }));
         }
       }, 20_000);
-      await showConnected(true);
+      void showConnected(true);
       if (socket !== connection) throw new Error('Pairing connection closed or replaced');
       respond({ ok: true });
     } catch (error) {
-      if (connection && socket === connection) await disconnect();
+      if (connection && socket === connection) {
+        try { await disconnect(); } catch (releaseError) { respond({ error: releaseError.message }); return; }
+      }
       const retained = !switching && socket?.readyState === WebSocket.OPEN;
       const detail = String(error.message || error);
       respond({ error: retained ? `${detail}。原连接仍可用` : detail });

@@ -584,8 +584,17 @@ class MeetingRecorder {
     if (!meeting || !this.snapshot.active) return;
     if (this.snapshot.pendingSave) throw new Error("录音已停止，请先重试保存");
     if (this.snapshot.source !== "microphone") {
-      const updated = await meetingCapturePause(meeting.id, paused);
-      this.publish({ meeting: updated, paused, level: 0, error: null });
+      try {
+        const updated = await meetingCapturePause(meeting.id, paused);
+        this.publish({ meeting: updated, paused, level: 0, error: null });
+      } catch (error) {
+        const status = await meetingCaptureStatus().catch(() => null);
+        if (status?.meetingId === meeting.id && this.snapshot.meeting?.id === meeting.id) {
+          this.publish({ paused: status.paused || !status.active, pendingSave: status.pendingSave ?? false,
+            level: status.level, error: status.error ?? String(error).replace(/^Error:\s*/, "") });
+        }
+        throw error;
+      }
       return;
     }
     const previousPaused = this.snapshot.paused;

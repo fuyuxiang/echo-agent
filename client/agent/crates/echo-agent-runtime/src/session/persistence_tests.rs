@@ -51,6 +51,7 @@ fn test_actor_inner(
             pending_notification: None,
             pending_updates: VecDeque::new(),
             pending_chat_writes: VecDeque::new(),
+            pending_state: PendingState::default(),
             pending_plan_modes: VecDeque::new(),
             rx,
             remote_sync,

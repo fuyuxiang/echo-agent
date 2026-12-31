@@ -45,6 +45,23 @@ fn valid_session_id(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+// A display label can be a project title. Only a submitted command may
+// change the output mode or authorize an exhaustive document read.
+fn validated_prompt_command<'a>(
+    command: Option<&'a str>,
+    display: &str,
+) -> Result<&'a str, String> {
+    match command {
+        None => Ok(""),
+        Some(value @ ("/json" | "/read-all"))
+            if display.split_whitespace().next() == Some(value) =>
+        {
+            Ok(value)
+        }
+        _ => Err("消息指令与提交内容不匹配，请重新确认".into()),
+    }
+}
+
 fn validate_send_payload(
     session_id: &str,
     text: &str,
@@ -66,6 +83,11 @@ fn validate_send_payload(
 #[serde(rename_all = "camelCase")]
 pub struct AuthStatus {
     pub ready: bool,
+    pub queue_authority: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_recipient: Option<String>,
+    #[serde(skip)]
+    model_revision: String,
     pub reason: Option<String>,
     /// Model ids configured in `~/.echo-agent/config.toml`. When non-empty the
     /// app can route prompts to the matching `[model.*]` backend.
@@ -154,8 +176,23 @@ fn auth_status(state: &HarnessState) -> AuthStatus {
         (runtime, sender_current)
     };
     let preferred = crate::harness::permission_config::read_defaults().default_model;
-    auth_status_from_snapshots(model_ids, disk_reason, &revision, runtime, sender_current)
-        .with_model_policy(super::policy::model_whitelist(), preferred.trim())
+    let auth_method = runtime.auth_method_id.clone();
+    let mut status =
+        auth_status_from_snapshots(model_ids, disk_reason, &revision, runtime, sender_current)
+            .with_model_policy(super::policy::model_whitelist(), preferred.trim());
+    status.queue_authority = state.observe_queue_authority(status.ready.then(|| {
+        serde_json::json!([
+            state
+                .init_generation
+                .load(std::sync::atomic::Ordering::Acquire),
+            crate::org::knowledge_account_generation(),
+            revision,
+            auth_method,
+            status.model_whitelist,
+            status.default_model_id,
+        ])
+    }));
+    status
 }
 
 impl AuthStatus {
@@ -298,6 +335,9 @@ fn auth_status_from_snapshots(
     // depends on): the UI stays clean instead of surfacing bundled model ids.
     AuthStatus {
         ready,
+        queue_authority: None,
+        execution_recipient: None,
+        model_revision: revision.to_owned(),
         reason,
         providers: strip_upstream_branded_ids(model_ids),
         runtime_ready,
@@ -1157,9 +1197,30 @@ pub async fn agent_init(
     Ok(init_result(&cwd, auth, &init_outcome))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionRecipientRequest {
+    grant_id: uuid::Uuid,
+    model_id: String,
+}
+
 #[tauri::command]
-pub fn agent_auth_status(app: tauri::AppHandle, state: State<'_, HarnessState>) -> AuthStatus {
-    auth_status_with_runtime_reload(&app, &state)
+pub fn agent_auth_status(
+    app: tauri::AppHandle,
+    state: State<'_, HarnessState>,
+    execution: Option<ExecutionRecipientRequest>,
+) -> AuthStatus {
+    let mut status = auth_status_with_runtime_reload(&app, &state);
+    if let Some(request) = execution {
+        if validate_runtime_ready(&status, Some(&request.model_id)).is_ok() {
+            status.execution_recipient = crate::providers::execution_recipient(
+                request.grant_id,
+                &request.model_id,
+                &status.model_revision,
+            );
+        }
+    }
+    status
 }
 
 /// Only the native default root can allocate automatic task directories.
@@ -1967,6 +2028,26 @@ pub fn agent_is_private_memory_query(text: String) -> bool {
     echo_agent_runtime::session::is_private_memory_query(&text)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueRecipient {
+    model_id: String,
+    authority: String,
+}
+
+impl QueueRecipient {
+    fn require(&self, status: &AuthStatus, actual: Option<&str>) -> Result<(), String> {
+        if self.authority.is_empty()
+            || status.queue_authority.as_deref() != Some(self.authority.as_str())
+            || actual != Some(self.model_id.as_str())
+            || validate_runtime_ready(status, Some(&self.model_id)).is_err()
+        {
+            return Err("排队消息的模型、账号或授权已变化，请核对附件和接收方后重新发送。".into());
+        }
+        Ok(())
+    }
+}
+
 #[tauri::command]
 // Keep these arguments flat to preserve the existing Tauri IPC payload contract.
 #[allow(clippy::too_many_arguments)]
@@ -1986,7 +2067,9 @@ pub async fn agent_send(
     reply_quotes: Option<Vec<String>>,
     side_chat_quote_indices: Option<Vec<usize>>,
     previous_prompt_id: Option<String>,
+    prompt_command: Option<String>,
     document_reading: Option<crate::document_turn::Request>,
+    expected_recipient: Option<QueueRecipient>,
 ) -> Result<(), String> {
     if prompt_id.as_deref().is_some_and(|id| !valid_session_id(id))
         || !valid_session_id(&session_id)
@@ -2032,7 +2115,9 @@ pub async fn agent_send(
         edit_target,
         reply_quotes,
         side_chat_quote_indices,
+        prompt_command,
         document_reading,
+        expected_recipient,
         None,
         admission.as_ref(),
     )
@@ -2059,6 +2144,11 @@ pub(crate) async fn agent_send_from_weixin(
     admission: &HostPromptAdmission,
 ) -> Result<(), String> {
     let state = app.state::<HarnessState>();
+    let prompt_command = text
+        .split_whitespace()
+        .next()
+        .filter(|command| matches!(*command, "/read-all" | "/json"))
+        .map(str::to_owned);
     let result = agent_send_impl(
         app.clone(),
         state,
@@ -2073,6 +2163,8 @@ pub(crate) async fn agent_send_from_weixin(
         None,
         None,
         None,
+        None,
+        prompt_command,
         None,
         None,
         Some(authorization),
@@ -2167,7 +2259,9 @@ async fn agent_send_impl(
     edit_target: Option<HostPromptEdit>,
     reply_quotes: Option<Vec<String>>,
     side_chat_quote_indices: Option<Vec<usize>>,
+    prompt_command: Option<String>,
     document_reading: Option<crate::document_turn::Request>,
+    expected_recipient: Option<QueueRecipient>,
     weixin: Option<&crate::weixin::PromptAuthorization>,
     admission: Option<&HostPromptAdmission>,
 ) -> Result<(), String> {
@@ -2270,6 +2364,47 @@ async fn agent_send_impl(
                 .map_err(|_| "助理正在处理上一条消息，请稍候")
         })
         .transpose()?;
+    let tx = state
+        .tx
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("agent not initialized")?;
+    // Serialize session model switches with queued admission, not with the
+    // whole streaming response. Scheduler-owned sessions already hold this lock.
+    let recipient_guard = if expected_recipient.is_some() && _turn_guard.is_none() {
+        Some(
+            turn_lock
+                .try_lock()
+                .map_err(|_| "模型正在切换，请重新确认排队消息")?,
+        )
+    } else {
+        None
+    };
+    let bound_model = if let Some(recipient) = &expected_recipient {
+        let status = auth_status(&state);
+        let actual = if assistant_workspace {
+            status.default_model_id.clone()
+        } else {
+            let info = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                agent_runtime::session_info(&tx, &session_id),
+            )
+            .await
+            .map_err(|_| "确认排队消息的当前模型超时")?
+            .map_err(|_| "无法确认排队消息的当前模型")?;
+            if info["modelUnavailable"] == true {
+                return Err("排队消息的接收模型已不可用，请重新确认。".into());
+            }
+            info.get("model")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        recipient.require(&status, actual.as_deref())?;
+        actual
+    } else {
+        None
+    };
     let mut local_inputs = state
         .prepare_inputs(
             &app.state::<crate::shell_fs::FilesystemAccess>(),
@@ -2301,13 +2436,17 @@ async fn agent_send_impl(
     }) {
         return Err("目标控制请求无效".into());
     }
-    let selected_command = display.split_whitespace().next().unwrap_or_default();
+    let selected_command = validated_prompt_command(prompt_command.as_deref(), display)?;
     let strict_json = selected_command == "/json";
     let exhaustive_attachments = selected_command == "/read-all";
     if strict_json && display["/json".len()..].trim().is_empty() {
         return Err("请在 /json 后说明要输出的内容".into());
     }
+    let shared_full = exhaustive_attachments
+        && crate::org::project_binding(&session_id)?
+            .is_some_and(|binding| binding.task_id.is_some());
     if exhaustive_attachments
+        && !shared_full
         && (attachments.is_empty()
             || attachments.iter().any(|path| {
                 !echo_agent_tools::implementations::read_file::document::supports_full_coverage(
@@ -2317,12 +2456,6 @@ async fn agent_send_impl(
     {
         return Err("全文核对需要 PDF、Word、Excel、PowerPoint 或纯文本附件".into());
     }
-    let tx = state
-        .tx
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or("agent not initialized")?;
     let weixin_audience = weixin
         .filter(|_| assistant_workspace)
         .map(|auth| auth.assistant_audience());
@@ -2355,7 +2488,11 @@ async fn agent_send_impl(
             &session_id,
             display_text.as_deref().unwrap_or(&text),
             None,
-            Some(&mut task_files),
+            Some(crate::org::project_workflow::TaskFileRequest {
+                output: &mut task_files,
+                local: &attachments,
+                full: exhaustive_attachments,
+            }),
         )
         .await?
     {
@@ -2394,8 +2531,18 @@ async fn agent_send_impl(
                 display,
                 snapshots,
                 task_files.as_ref(),
+                exhaustive_attachments,
             )
             .await?;
+            if exhaustive_attachments {
+                use echo_agent_runtime::session::helpers::host_prompt_context::{
+                    TASK_FULL_TEXT, TEAM_PROJECT,
+                };
+                if !context.starts_with(TEAM_PROJECT) {
+                    return Err("无法核实团队附件范围，请重新打开任务".into());
+                }
+                context.insert_str(TEAM_PROJECT.len(), TASK_FULL_TEXT);
+            }
             if context.len() + instructions.len()
                 > echo_agent_runtime::session::helpers::host_prompt_context::MAX_CONTEXT_BYTES
             {
@@ -2411,6 +2558,9 @@ async fn agent_send_impl(
     } else {
         None
     };
+    if shared_full && task_document_guard.is_none() {
+        return Err("团队全文核对需要本轮已授权的任务附件，请重新确认。".into());
+    }
     if attachments.iter().any(|attachment| {
         crate::harness::agent_runtime::image_mime(Path::new(attachment)).is_some()
     }) {
@@ -2437,7 +2587,7 @@ async fn agent_send_impl(
         && attachments
             .iter()
             .all(|p| crate::document_turn::supported(Path::new(p)))
-        && !selected_command.starts_with('/')
+        && !display.starts_with('/')
         && task_files.is_none()
         && continuation_of.is_none()
         && edit_target.is_none()
@@ -2553,6 +2703,8 @@ async fn agent_send_impl(
         if strict_json || exhaustive_attachments {
             let instruction = if strict_json {
                 "按用户要求返回一个 JSON 对象。"
+            } else if task_document_guard.is_some() {
+                "按任务附件 ID 逐份核对本轮提供的全部可见正文。缺少材料时说明缺口，不得声称已完成。"
             } else {
                 "核对每份所附文档的全部内容。请逐个用 read_file 的 document 模式读取，直到所有附件的读取进度完整。"
             };
@@ -2578,7 +2730,7 @@ async fn agent_send_impl(
                     .unwrap_or_default()),
             );
         }
-        if exhaustive_attachments {
+        if exhaustive_attachments && task_document_guard.is_none() {
             block.meta.get_or_insert_with(Default::default).insert(
                 "echoDesktopFullCoverage".into(),
                 serde_json::json!(attachments),
@@ -2619,6 +2771,9 @@ async fn agent_send_impl(
         return Ok(());
     }
     if let Some(model) = assistant_model.as_deref() {
+        if let Some(recipient) = &expected_recipient {
+            recipient.require(&auth_status(&state), Some(model))?;
+        }
         apply_assistant_model(&tx, &session_id, model).await?;
     }
     // Echo routes browser and desktop work through an authorized task session.
@@ -2786,6 +2941,24 @@ async fn agent_send_impl(
         if let Some(files) = &task_files {
             files.check_current(&app, &session_id)?;
         }
+        // Recheck after async attachment/preflight work. A replacement
+        // runtime or provider reload cannot slip between this and enqueue.
+        let _reload = if let Some(recipient) = &expected_recipient {
+            let guard = state
+                .model_reload_lock
+                .try_lock()
+                .map_err(|_| "模型正在刷新，请重新确认排队消息")?;
+            let status = auth_status(&state);
+            let actual = if assistant_workspace {
+                status.default_model_id.as_deref()
+            } else {
+                bound_model.as_deref()
+            };
+            recipient.require(&status, actual)?;
+            Some(guard)
+        } else {
+            None
+        };
         let id = admitted_prompt_id.as_deref().ok_or("消息 ID 无效或过长")?;
         let response = state
             .with_current_runtime(&tx, || {
@@ -2822,6 +2995,7 @@ async fn agent_send_impl(
             None => enqueue(),
         },
     };
+    drop(recipient_guard);
     let result = match response {
         Ok(response) => response.await.map_err(|error| error.to_string()),
         Err(error) => Err(error),
@@ -3407,15 +3581,9 @@ pub async fn agent_set_model(
         return Err("会话 ID 无效或过长".into());
     }
     let turn_lock = crate::automations::session_turn_lock(&session_id);
-    let _turn_guard = if crate::automations::owns_session(&session_id) {
-        Some(
-            turn_lock
-                .try_lock()
-                .map_err(|_| "此会话正在执行任务，请结束当前轮次后再切换模型".to_string())?,
-        )
-    } else {
-        None
-    };
+    let _turn_guard = turn_lock
+        .try_lock()
+        .map_err(|_| "此会话正在执行任务，请结束当前轮次后再切换模型".to_string())?;
     crate::automations::require_session_cleanup_complete(&session_id)?;
     state.session_workspace(&session_id)?;
     crate::harness::policy::require_model(&model_id)?;
@@ -3827,6 +3995,7 @@ pub fn agent_set_session_expert(
         "local" => crate::agents_store::require_listed_local_expert(
             &expert_id,
             &expert_name,
+            Path::new(expert_path.as_deref().ok_or("请选择有效的本地专家")?),
             avatar_local.as_deref(),
         )?,
         _ => return Err("专家来源未经后端授权".into()),
@@ -3842,6 +4011,19 @@ pub fn agent_clear_session_expert(session_id: String) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_titles_cannot_select_document_or_json_commands() {
+        for name in ["/read-all", "/json"] {
+            let title = format!("{name} 核图");
+            assert_eq!(super::validated_prompt_command(None, &title).unwrap(), "");
+            assert_eq!(
+                super::validated_prompt_command(Some(name), &title).unwrap(),
+                name
+            );
+            assert!(super::validated_prompt_command(Some(name), "核图").is_err());
+        }
+    }
+
     #[test]
     fn side_chat_quote_sources_are_separate_from_model_excerpts() {
         let mut meta = serde_json::Map::new();
@@ -4286,6 +4468,50 @@ mod tests {
     }
 
     #[test]
+    fn queue_authority_tracks_runtime_transitions_without_status_polling() {
+        let state = HarnessState::default();
+        let (client, _agent) = echo_agent_acp::acp_channels();
+        *state.tx.lock().unwrap() = Some(client.tx.clone());
+        let sync = |revision: &str, model: &str, method: Option<&str>| {
+            assert!(state.mark_runtime_models_initializing_if_current(&client.tx));
+            assert!(state.mark_runtime_models_synced(
+                &client.tx,
+                revision.into(),
+                vec![model.into()],
+                method.map(str::to_owned),
+            ));
+        };
+        let restore = || {
+            sync("revision-a", "model-a", Some("key"));
+            state
+                .observe_queue_authority(Some(serde_json::json!(["scope"])))
+                .unwrap()
+        };
+        let mut before = restore();
+        assert_eq!(before, restore());
+        for change in [
+            "failure",
+            "missing-auth",
+            "method",
+            "revision",
+            "catalog",
+            "lease",
+        ] {
+            match change {
+                "failure" => state.mark_runtime_models_failed("lost credentials"),
+                "missing-auth" => sync("revision-a", "model-a", None),
+                "method" => sync("revision-a", "model-a", Some("different")),
+                "revision" => sync("revision-b", "model-a", Some("key")),
+                "catalog" => sync("revision-a", "model-b", Some("key")),
+                _ => state.mark_runtime_model_reload_pending(),
+            }
+            let after = restore();
+            assert_ne!(before, after, "missed runtime transition {change}");
+            before = after;
+        }
+    }
+
+    #[test]
     fn acknowledged_empty_catalog_clears_previous_model_without_enabling_chat() {
         let state = HarnessState::default();
         let (client, _agent) = echo_agent_acp::acp_channels();
@@ -4395,6 +4621,44 @@ mod tests {
         assert_eq!(
             effective_configured_model_id(&configured, &configured[..2], None).as_deref(),
             None
+        );
+    }
+
+    #[test]
+    fn queued_dispatch_requires_current_recipient_and_authority() {
+        let state = HarnessState::default();
+        let scope = serde_json::json!(["runtime-1", "account-1", "catalog-1"]);
+        let mut status = auth_status_from_snapshots(
+            vec!["model-a".into(), "model-b".into()],
+            None,
+            "rev-a",
+            runtime_state("rev-a", &["model-a", "model-b"]),
+            true,
+        );
+        status.queue_authority = state.observe_queue_authority(Some(scope.clone()));
+        let queued = super::QueueRecipient {
+            model_id: "model-a".into(),
+            authority: status.queue_authority.clone().unwrap(),
+        };
+        assert_eq!(
+            status.queue_authority,
+            state.observe_queue_authority(Some(scope.clone()))
+        );
+        assert!(queued.require(&status, Some("model-a")).is_ok());
+        assert!(queued.require(&status, Some("model-b")).is_err());
+        assert!(queued.require(&status, None).is_err());
+        status.queue_authority = state.observe_queue_authority(None);
+        assert!(queued.require(&status, Some("model-a")).is_err());
+        status.queue_authority = state.observe_queue_authority(Some(scope));
+        assert!(queued.require(&status, Some("model-a")).is_err());
+        let old = status.queue_authority;
+        assert_ne!(
+            old,
+            state.observe_queue_authority(Some(serde_json::json!([
+                "runtime-1",
+                "account-2",
+                "catalog-1"
+            ])))
         );
     }
 

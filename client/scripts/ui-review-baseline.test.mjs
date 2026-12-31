@@ -1,13 +1,19 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeAll, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createServer, normalizePath, preprocessCSS, resolveConfig } from "vite";
+import { createServer, normalizePath, preprocessCSS, resolveConfig, transformWithEsbuild } from "vite";
 import { createUiReviewBaseline } from "./ui-review-baseline.mjs";
 
 const cleanups = [];
+// Vite starts the compiler service lazily. Make compiler startup a suite
+// prerequisite so neither fixture mode pays that cost inside transformRequest.
+beforeAll(async () => {
+  const ready = await transformWithEsbuild("export const view = <span />", "baseline-startup.tsx", {tsconfigRaw:"{}"});
+  expect(ready.code).toContain("span");
+});
 afterEach(() => { while (cleanups.length) cleanups.pop()(); });
 
 function createRepository() {

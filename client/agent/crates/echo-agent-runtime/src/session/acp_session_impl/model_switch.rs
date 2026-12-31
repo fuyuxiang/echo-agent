@@ -4,6 +4,7 @@ use echo_agent_chat_state::conversation_util::replace_or_insert_system_head;
 impl SessionActor {
     pub(super) async fn handle_set_session_model(
         self: &std::sync::Arc<Self>,
+        rebuild_definition: Option<echo_agent_core::AgentDefinition>,
         model_id: acp::ModelId,
         sampling_config: echo_agent_sampler::SamplerConfig,
         use_concise: bool,
@@ -12,6 +13,40 @@ impl SessionActor {
         skip_prompt_rewrite: bool,
         auto_compact_threshold_percent: u8,
     ) -> Result<acp::ModelId, acp::Error> {
+        let staged = match rebuild_definition {
+            Some(definition) => Some(self.prepare_agent_rebuild(definition).await?),
+            None => None,
+        };
+        if !self.is_chat_kind {
+            let agent_name = staged
+                .as_ref()
+                .map(|agent| agent.definition().name.clone())
+                .unwrap_or_else(|| self.agent.borrow().definition().name.clone());
+            if self.client_identifier.as_deref() == Some("echo-agent-desktop") {
+                self.persistence_ack(|respond_to| PersistenceMsg::CommitCurrentModel {
+                    model_id: model_id.clone(),
+                    agent_name,
+                    reasoning_effort: sampling_config.reasoning_effort,
+                    respond_to,
+                })
+                .await
+                .map_err(|error| Self::history_write_error(&error))?;
+            } else {
+                self.notifications
+                    .persistence_tx
+                    .send(PersistenceMsg::CurrentModel {
+                        model_id: model_id.clone(),
+                        agent_name: Some(agent_name),
+                        reasoning_effort: Some(sampling_config.reasoning_effort),
+                    })
+                    .map_err(|_| {
+                        Self::history_write_error(&std::io::ErrorKind::BrokenPipe.into())
+                    })?;
+            }
+        }
+        if let Some(agent) = staged {
+            self.publish_agent_rebuild(agent).await;
+        }
         let new_context_window = self.compaction.context_window_override.unwrap_or_else(|| {
             std::num::NonZeroU64::new(sampling_config.context_window).unwrap_or_else(|| {
                 std::num::NonZeroU64::new(DEFAULT_CONTEXT_WINDOW)
@@ -80,7 +115,8 @@ impl SessionActor {
                 client_version: sampling_config.client_version.clone(),
             });
         self.invalidate_model_auth_memo();
-        self.live_model_capabilities.replace(self.models_manager.live_model_capabilities(&model_id));
+        self.live_model_capabilities
+            .replace(self.models_manager.live_model_capabilities(&model_id));
         self.signals_handle()
             .record_model_usage(&sampling_config.model);
         if apply_prompt_override && !skip_prompt_rewrite {
@@ -116,15 +152,6 @@ impl SessionActor {
                 "handle_set_session_model: skipping prompt rewrite (just rebuilt harness)"
             );
         }
-        let agent_name = self.agent.borrow().definition().name.clone();
-        let _ = self
-            .notifications
-            .persistence_tx
-            .send(PersistenceMsg::CurrentModel {
-                model_id: model_id.clone(),
-                agent_name: Some(agent_name),
-                reasoning_effort: Some(sampling_config.reasoning_effort),
-            });
         self.emit_status_snapshot_detached();
         let turn_in_flight = self.state.lock().await.running_task.is_some();
         if turn_in_flight && is_family_switch {
@@ -166,6 +193,15 @@ impl SessionActor {
         &self,
         definition: echo_agent_core::AgentDefinition,
     ) -> Result<(), acp::Error> {
+        let agent = self.prepare_agent_rebuild(definition).await?;
+        self.publish_agent_rebuild(agent).await;
+        Ok(())
+    }
+
+    async fn prepare_agent_rebuild(
+        &self,
+        definition: echo_agent_core::AgentDefinition,
+    ) -> Result<echo_agent_core::Agent, acp::Error> {
         {
             let state = self.state.lock().await;
             if state.running_task.is_some() {
@@ -211,6 +247,11 @@ impl SessionActor {
                     ))
                 })?;
         }
+        Ok(new_agent)
+    }
+
+    async fn publish_agent_rebuild(&self, new_agent: echo_agent_core::Agent) {
+        let new_agent_name = new_agent.definition().name.clone();
         let new_system_prompt = new_agent.system_prompt().to_string();
         let mut new_prompt_context = new_agent.prompt_context().clone();
         new_prompt_context.normalize_for_persistence();
@@ -334,7 +375,6 @@ impl SessionActor {
             new_agent_type = %new_agent_name,
             "handle_rebuild_agent_for_definition: harness rebuild complete"
         );
-        Ok(())
     }
     /// Apply a client-supplied `systemPromptOverride` on session attach without
     /// wiping user/assistant history: swap only the leading `System` message,

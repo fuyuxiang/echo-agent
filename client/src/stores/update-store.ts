@@ -31,12 +31,16 @@ interface UpdateStore {
   errorStage?: UpdateErrorStage;
   check: (manual?: boolean) => Promise<void>;
   download: () => Promise<void>;
+  cancelDownload: () => void;
+  cancelling?: boolean;
   install: () => Promise<void>;
   resetResult: () => void;
 }
 
 let inFlight: Promise<void> | null = null;
 let manualCheckRequested = false;
+let downloadController: AbortController | undefined;
+let retryCancellation: (() => void) | undefined;
 
 export const useUpdateStore = create<UpdateStore>((set, get) => ({
   status: "idle",
@@ -75,21 +79,44 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     return inFlight;
   },
 
+  cancelDownload: () => {
+    if (!downloadController || get().cancelling) return;
+    const retry = retryCancellation;
+    retryCancellation = undefined;
+    set({ cancelling: true });
+    if (retry) retry();
+    else downloadController.abort();
+  },
+
   download: async () => {
     if (inFlight) return inFlight;
     const { status, update } = get();
     if (!update || status !== "available") return;
 
     inFlight = (async () => {
+      const controller = new AbortController();
+      downloadController = controller;
       set({ status: "downloading", downloaded: 0, total: undefined, error: undefined, errorStage: undefined });
       try {
         const size = await downloadAppUpdate(update.version, (progress) => {
-          set({ downloaded: progress.downloaded, total: progress.total ?? undefined });
+          if (downloadController === controller) set({ downloaded: progress.downloaded, total: progress.total ?? undefined });
+        }, controller.signal, (message, retry) => {
+          if (downloadController !== controller) return;
+          retryCancellation = retry;
+          set({ error:message, cancelling:false });
         });
-        set({ status: "ready", downloaded: size, total: size });
+        set({ status: "ready", downloaded: size, total: size,
+          error:controller.signal.aborted ? "下载在取消前已完成，尚未安装。" : undefined });
       } catch (error) {
-        set({ status: "error", error: friendlyUpdateError(error), errorStage: appUpdateErrorStage(error, "download") });
+        if (controller.signal.aborted && friendlyUpdateError(error) === "已取消下载") {
+          set({ status: "available", downloaded: 0, total: undefined, error:undefined });
+        } else {
+          set({ status: "error", error: friendlyUpdateError(error), errorStage: appUpdateErrorStage(error, "download") });
+        }
       } finally {
+        downloadController = undefined;
+        retryCancellation = undefined;
+        set({ cancelling:false });
         inFlight = null;
       }
     })();

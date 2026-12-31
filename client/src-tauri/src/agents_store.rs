@@ -16,7 +16,7 @@
 //! New primary sessions and group members use the same resolved ACP profile.
 //! Primary-session snapshots are retained for restoration and continuation.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -41,15 +41,20 @@ const MAX_AGENT_DESCRIPTION_CHARS: usize = 4_096;
 const MAX_AGENT_MODEL_TAGS: usize = 16;
 const MAX_TRUSTED_LOCAL_AGENTS: usize = 512;
 
-static TRUSTED_LOCAL_AGENTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+type ListedAgents = HashMap<String, (String, PathBuf)>;
+static TRUSTED_LOCAL_AGENTS: OnceLock<Mutex<ListedAgents>> = OnceLock::new();
 static AGENT_WRITES: Mutex<()> = Mutex::new(());
 
-fn trusted_local_agents() -> &'static Mutex<HashSet<String>> {
-    TRUSTED_LOCAL_AGENTS.get_or_init(|| Mutex::new(HashSet::new()))
+fn trusted_local_agents() -> &'static Mutex<ListedAgents> {
+    TRUSTED_LOCAL_AGENTS.get_or_init(Default::default)
 }
 
-fn trusted_agent_key(agent: &AgentEntry) -> String {
-    format!("{}\0{}", agent.name, agent.identity)
+fn register_agent(trusted: &mut ListedAgents, agent: &AgentEntry) {
+    let path = PathBuf::from(&agent.path);
+    trusted.insert(
+        agent.identity.clone(),
+        (agent.name.clone(), path.canonicalize().unwrap_or(path)),
+    );
 }
 
 fn remember_local_agents(agents: &[AgentEntry]) -> Result<(), String> {
@@ -57,15 +62,12 @@ fn remember_local_agents(agents: &[AgentEntry]) -> Result<(), String> {
         .lock()
         .map_err(|_| "本地专家授权状态已损坏".to_string())?;
     for agent in agents {
-        if trusted.contains(&trusted_agent_key(agent)) {
-            continue;
-        }
-        if trusted.len() >= MAX_TRUSTED_LOCAL_AGENTS {
+        if !trusted.contains_key(&agent.identity) && trusted.len() >= MAX_TRUSTED_LOCAL_AGENTS {
             return Err(format!(
                 "本次运行最多加载 {MAX_TRUSTED_LOCAL_AGENTS} 个本地专家"
             ));
         }
-        trusted.insert(trusted_agent_key(agent));
+        register_agent(&mut trusted, agent);
     }
     Ok(())
 }
@@ -73,6 +75,7 @@ fn remember_local_agents(agents: &[AgentEntry]) -> Result<(), String> {
 pub(crate) fn require_listed_local_expert(
     expert_id: &str,
     expert_name: &str,
+    expert_path: &Path,
     avatar_local: Option<&str>,
 ) -> Result<crate::meta::ExpertBinding, String> {
     if avatar_local.is_some() {
@@ -81,20 +84,20 @@ pub(crate) fn require_listed_local_expert(
     let trusted = trusted_local_agents()
         .lock()
         .map_err(|_| "本地专家授权状态已损坏".to_string())?;
-    let exact = format!("{}\0{}", expert_name, expert_id);
-    let legacy = format!("{}\0", expert_name);
-    if !trusted.contains(&exact)
-        && !(expert_id == expert_name
-            && trusted
-                .iter()
-                .filter(|key| key.starts_with(&legacy))
-                .count()
-                == 1)
-    {
+    let mut matches = trusted.iter().filter(|(id, (name, _))| {
+        name == expert_name && (expert_id == expert_name || *id == expert_id)
+    });
+    let Some((stable_id, (_, path))) = matches.next() else {
+        return Err("本地专家尚未由后端列表加载".into());
+    };
+    let actual = expert_path
+        .canonicalize()
+        .unwrap_or_else(|_| expert_path.to_path_buf());
+    if matches.next().is_some() || path != &actual {
         return Err("本地专家尚未由后端列表加载".into());
     }
     Ok(crate::meta::ExpertBinding {
-        expert_id: expert_id.to_string(),
+        expert_id: stable_id.clone(),
         expert_name: expert_name.to_string(),
         source: "local".into(),
         avatar_local: None,
@@ -951,7 +954,7 @@ fn save_agent_with_registry_at(
     name: &str,
     raw: String,
     previous: Option<(&Path, &str)>,
-    registry: &Mutex<HashSet<String>>,
+    registry: &Mutex<ListedAgents>,
     registry_limit: usize,
 ) -> Result<AgentEntry, String> {
     let _guard = AGENT_WRITES.lock().map_err(|_| "专家存储锁已损坏")?;
@@ -1012,7 +1015,8 @@ fn save_agent_with_registry_at(
     // capacity check happens before disk commit; a saved file must not be
     // reported as failed only because its UI binding cannot be remembered.
     let mut trusted = registry.lock().map_err(|_| "本地专家授权状态已损坏")?;
-    if previous.is_none() && trusted.len() >= registry_limit {
+    let replacing = previous.is_some() && trusted.contains_key(&agent_identity(&path, None));
+    if !replacing && trusted.len() >= registry_limit {
         return Err(format!(
             "本次运行最多加载 {registry_limit} 个本地专家；已有配置未修改"
         ));
@@ -1052,7 +1056,7 @@ fn save_agent_with_registry_at(
         skills: fm.skills,
         raw,
     };
-    trusted.insert(trusted_agent_key(&entry));
+    register_agent(&mut trusted, &entry);
     Ok(entry)
 }
 
@@ -1069,7 +1073,13 @@ pub fn agents_delete(path: String) -> Result<(), String> {
         .open(safe.parent().unwrap().join(".write.lock"))
         .map_err(|e| e.to_string())?;
     lock.lock_exclusive().map_err(|e| e.to_string())?;
-    std::fs::remove_file(&safe).map_err(|e| format!("delete {}: {e}", safe.display()))
+    let id = agent_identity(&safe, None);
+    let mut registry = trusted_local_agents()
+        .lock()
+        .map_err(|_| "本地专家授权状态已损坏")?;
+    std::fs::remove_file(&safe).map_err(|e| format!("delete {}: {e}", safe.display()))?;
+    registry.remove(&id);
+    Ok(())
 }
 
 /// Build a starter agent markdown body from a name/description/system prompt.
@@ -1435,7 +1445,7 @@ mod tests {
     #[test]
     fn registry_capacity_failure_precedes_any_expert_file_commit() {
         let home = tempfile::tempdir().unwrap();
-        let registry = Mutex::new(HashSet::new());
+        let registry = Mutex::new(ListedAgents::new());
         let original =
             agents_template("Known".into(), "test".into(), "original".into(), None, None).unwrap();
         let known = save_agent_with_registry_at(home.path(), "Known", original, None, &registry, 1)
@@ -1463,6 +1473,36 @@ mod tests {
         assert_eq!(updated.identity, known.identity);
         assert_eq!(read_agent_file(path).unwrap(), raw);
         assert_eq!(registry.lock().unwrap().len(), 1);
+        let renamed = agents_template(
+            "Renamed".into(),
+            "test".into(),
+            "changed".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        save_agent_with_registry_at(
+            home.path(),
+            "Renamed",
+            renamed.clone(),
+            Some((path, &updated.raw)),
+            &registry,
+            1,
+        )
+        .unwrap();
+        assert!(save_agent_with_registry_at(
+            home.path(),
+            "Known",
+            updated.raw.clone(),
+            Some((path, &updated.raw)),
+            &registry,
+            1
+        )
+        .is_err());
+        let rows = registry.lock().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[&known.identity].0, "Renamed");
+        assert_eq!(read_agent_file(path).unwrap(), renamed);
     }
 
     #[test]
@@ -1750,7 +1790,7 @@ mod tests {
             )
             .unwrap();
         }
-        let registry = Mutex::new(HashSet::new());
+        let registry = Mutex::new(ListedAgents::new());
         let existing_name = format!("agent-{MAX_AGENT_FILES:04}");
         for name in [existing_name.as_str(), "new"] {
             let raw =
@@ -1822,9 +1862,15 @@ mod tests {
             skills: Vec::new(),
         }])
         .unwrap();
-        assert!(require_listed_local_expert(name, name, None).is_ok());
-        assert!(require_listed_local_expert(name, name, Some("/etc/passwd")).is_err());
-        assert!(require_listed_local_expert(name, "forged name", None).is_err());
+        let path = Path::new("/managed/agent.md");
+        assert_eq!(
+            require_listed_local_expert(name, name, path, None)
+                .unwrap()
+                .expert_id,
+            "local:test"
+        );
+        assert!(require_listed_local_expert(name, name, path, Some("/etc/passwd")).is_err());
+        assert!(require_listed_local_expert(name, "forged name", path, None).is_err());
     }
 
     #[test]
@@ -1849,8 +1895,11 @@ mod tests {
             make("local:second", "/user/agent.md"),
         ])
         .unwrap();
-        assert!(require_listed_local_expert("local:first", name, None).is_ok());
-        assert!(require_listed_local_expert("local:second", name, None).is_ok());
-        assert!(require_listed_local_expert(name, name, None).is_err());
+        let first = Path::new("/project/agent.md");
+        let second = Path::new("/user/agent.md");
+        assert!(require_listed_local_expert("local:first", name, first, None).is_ok());
+        assert!(require_listed_local_expert("local:second", name, second, None).is_ok());
+        assert!(require_listed_local_expert("local:first", name, second, None).is_err());
+        assert!(require_listed_local_expert(name, name, first, None).is_err());
     }
 }

@@ -115,7 +115,7 @@ import { usePermissionModeStore } from "@/stores/permission-mode-store";
 import { resetOrgSessionMirror } from "@/stores/org-session-store";
 
 let handlers: Parameters<typeof client.subscribeAgentEvents>[0];
-const auth = { ready: true, runtimeReady: true, synchronized: true, providers: ["model-a", "model-b"], runtimeModels: ["model-a", "model-b"], defaultModelId: "model-b" };
+const auth = { ready: true, queueAuthority: "auth-v1", runtimeReady: true, synchronized: true, providers: ["model-a", "model-b"], runtimeModels: ["model-a", "model-b"], defaultModelId: "model-b" };
 const emptyAuth = { ready: false, runtimeReady: false, synchronized: true, providers: [], runtimeModels: [] };
 const missingAuth = 'load_session: Error { code: -32000: Authentication required, data: Some(String("no auth method id provided")) }';
 function mockNoModelOnFirstLoad() {
@@ -623,7 +623,7 @@ describe("自动化会话模型同步", () => {
   it("停止兜底等待正式结果，迟到的失败保留输入并要求确认重发", async () => {
     await start();
     act(() => {
-      handlers.onAutomationUpdate?.({ phase: "sessionCreated", automationId: "a", automationName: "每日任务", recordId: "uncertain-run", promptId: "uncertain-prompt", status: "running", sessionId: "auto-1", cwd: "/workspace" });
+      handlers.onAutomationUpdate?.({ phase: "sessionCreated", automationId: "a", automationName: "每日任务", recordId: "uncertain-run", promptId: "uncertain-prompt", status: "running", sessionId: "auto-1", cwd: "/workspace", currentModelId:"model-a" });
       const queue = useMessageQueueStore.getState();
       queue.enqueue("auto-1", "本轮完整要求", ["/tmp/原始资料.docx"]);
       queue.claimNext("auto-1", "uncertain-prompt");
@@ -650,7 +650,7 @@ describe("自动化会话模型同步", () => {
   it("旧自动化失败通知不暂停新追问的队列，也不覆盖新轮次错误", async () => {
     await start();
     act(() => {
-      handlers.onAutomationUpdate?.({ phase: "sessionCreated", automationId: "a", automationName: "每日任务", recordId: "old-run", promptId: "old-prompt", status: "running", sessionId: "auto-1", cwd: "/workspace" });
+      handlers.onAutomationUpdate?.({ phase: "sessionCreated", automationId: "a", automationName: "每日任务", recordId: "old-run", promptId: "old-prompt", status: "running", sessionId: "auto-1", cwd: "/workspace", currentModelId:"model-a" });
       handlers.onComplete?.({ sessionId: "auto-1", promptId: "old-prompt", stopReason: "end_turn" });
       useSessionStore.getState().pushUser("新的手动任务", [], "auto-1");
       useSessionStore.getState().startStreaming("auto-1", "manual-followup");
@@ -1168,6 +1168,70 @@ describe("自动化会话模型同步", () => {
     expect(useQuestionStore.getState().queues["auto-1"]).toMatchObject([{ requestId: "new-question" }]);
     expect(useSessionsStore.getState().independent.find(session => session.sessionId === "auto-1")?.status).toBe("awaiting_answer");
     expect(useSessionStore.getState().error).toBeNull();
+  });
+
+  it.each(["model", "auth"])("模型或授权消失后持久暂停，恢复配置及后续新轮均不自动发送：%s", async missing => {
+    await start();
+    created("model-a");
+    const queue = useMessageQueueStore.getState();
+    const finish = (promptId: string) => act(() => {
+      useSessionStore.getState().startStreaming("auto-1", promptId);
+      handlers.onComplete?.({sessionId:"auto-1", promptId, stopReason:"end_turn"});
+    });
+    act(() => {
+      queue.enqueue("auto-1", "原待发项", ["/tmp/资料.docx"]);
+      queue.enqueue("auto-1", "后续待发项");
+    });
+    vi.mocked(client.agentAuthStatus).mockResolvedValueOnce(missing === "model"
+      ? {...auth, runtimeModels:["model-b"]} : {...auth, ready:false});
+    await act(async () => { handlers.onModelsUpdate?.({}); });
+    finish("first-prompt");
+    const paused = queue.getQueue("auto-1");
+    expect(paused).toMatchObject([{ status:"paused", sendError:expect.stringContaining("已暂停自动续发") }, { status:"paused" }]);
+    expect(JSON.parse(localStorage.getItem("echoagent.outbox.v1")!).data["auto-1"]).toEqual(paused);
+    await act(async () => { handlers.onModelsUpdate?.({}); });
+    act(() => useSessionsStore.getState().upsert({sessionId:"auto-1",currentModelId:"model-b"}));
+    finish("new-prompt");
+    expect(client.agentSend).not.toHaveBeenCalled();
+    expect(queue.getQueue("auto-1")).toEqual(paused);
+    act(() => { queue.setStatus("auto-1",paused[0].id,"queued"); });
+    finish("after-resume");
+    expect(client.agentSend).toHaveBeenCalledTimes(1);
+    expect(queue.getQueue("auto-1")).toMatchObject([{status:"sending", attachments:["/tmp/资料.docx"]},{status:"paused"}]);
+  });
+
+  it.each(["default", "authority", "account", "lost-and-restored"])("用户确认前不得向变化后的接收方发送排队附件：%s", async change => {
+    await start();
+    created("model-a");
+    const queue = useMessageQueueStore.getState();
+    const { useOrgSessionStore } = await import("@/stores/org-session-store");
+    if (change === "default") {
+      act(() => useSessionsStore.getState().upsert({sessionId:"auto-1",assistantConversation:true}));
+      vi.mocked(client.agentAuthStatus).mockResolvedValueOnce({...auth,defaultModelId:"model-a"});
+      await act(async () => { handlers.onModelsUpdate?.({}); });
+    }
+    act(() => {
+      useSessionStore.getState().startStreaming("auto-1", "before");
+      queue.enqueue("auto-1", "原待发项", ["/tmp/资料.docx"]);
+      useQuestionStore.setState({queues:{"auto-1":[stopQuestion]}});
+    });
+    expect(queue.getQueue("auto-1")[0].recipient).toMatchObject({modelId:"model-a",authority:"auth-v1"});
+    if (change === "account") {
+      await act(async () => { useOrgSessionStore.setState(s => ({boundaryRevision:s.boundaryRevision + 1})); });
+    } else {
+      if (change === "authority") vi.mocked(client.agentAuthStatus).mockResolvedValueOnce({...auth,queueAuthority:"auth-v2"});
+      if (change === "lost-and-restored") vi.mocked(client.agentAuthStatus).mockResolvedValueOnce({...auth,ready:false});
+      await act(async () => { handlers.onModelsUpdate?.({}); });
+      if (change === "lost-and-restored") await act(async () => { handlers.onModelsUpdate?.({}); });
+    }
+    expect(queue.getQueue("auto-1")[0].status).toBe("paused");
+    act(() => {
+      handlers.onComplete?.({sessionId:"auto-1",promptId:"before",stopReason:"end_turn"});
+      useQuestionStore.getState().clearAll();
+      useSessionStore.getState().startStreaming("auto-1", "later");
+      handlers.onComplete?.({sessionId:"auto-1",promptId:"later",stopReason:"end_turn"});
+    });
+    expect(client.agentSend).not.toHaveBeenCalled();
   });
 
   it.each(["durable-first", "public-first"])("双完成事件只推进一次队列且不干扰下一轮：%s", async order => {
@@ -2590,14 +2654,16 @@ describe("队列发送与原生接收确认", () => {
     }
   });
 
-  it.each(["public", "durable"])("F05 未回显的替换请求先收到 %s 失败，再撤回旧请求；重试始终复用同一行", async first => {
+  it.each(["public", "durable", "changed", "restored"])("F05 未回显的替换请求先收到 %s 失败，再撤回旧请求；重试始终复用同一行", async first => {
     chatViewHarness.actual = (await vi.importActual<typeof import("../ChatView")>("../ChatView")).ChatView;
     const sessionId = "auto-1";
     const queue = useMessageQueueStore.getState();
     let reject!: (error: Error) => void;
     vi.mocked(client.agentSendNow).mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    let onWorkspaceCheck: (() => Promise<void>) | undefined;
     const native = vi.mocked(invoke).getMockImplementation()!;
     vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "agent_session_workspace_status" && onWorkspaceCheck) await onWorkspaceCheck();
       if (command === "agent_session_workspace_status") return { cwd: "/workspace", status: "ready", loaded: true };
       if (command === "rewind_points") return [];
       if (command === "agent_set_knowledge_sources") {
@@ -2630,6 +2696,21 @@ describe("队列发送与原生接收确认", () => {
     expect(queue.getQueue(sessionId)).toMatchObject([{ id: rowId, status: "paused" }]);
     act(() => handlers.onUpdate?.({ __sessionId: sessionId, sessionUpdate: "prompt_superseded",
       promptId: "A", replacementPromptId: promptId, restorePrevious: true }));
+    if (first === "changed" || first === "restored") {
+      let release: (() => void) | undefined;
+      onWorkspaceCheck = () => new Promise<void>(resolve => { release = resolve; });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "重试" })));
+      await waitFor(() => expect(release).toBeDefined());
+      onWorkspaceCheck = undefined;
+      await act(async () => {
+        useSessionsStore.getState().upsert({ sessionId, currentModelId: "model-b" });
+        if (first === "restored") useSessionsStore.getState().upsert({ sessionId, currentModelId: "model-a" });
+        release!();
+      });
+      expect(queue.getQueue(sessionId)).toMatchObject([{ id: rowId, status: "paused", attachments: ["/tmp/B.txt"] }]);
+      expect(client.agentSend).not.toHaveBeenCalled();
+      return;
+    }
     vi.mocked(client.agentSend).mockRejectedValueOnce(new Error("再次被拒绝"));
     for (const attempt of [1, 2]) {
       await act(async () => fireEvent.click(screen.getByRole("button", { name: "重试" })));
@@ -2670,6 +2751,69 @@ describe("队列发送与原生接收确认", () => {
     await waitFor(() => expect(useProjectsStore.getState().projects[0].conversations[0].pendingProjectContext).toBe(false));
   });
 
+  it("文档入队先登记接收方，上一轮完成后等待保存期间切换再切回仍暂停", async () => {
+    chatViewHarness.actual = (await vi.importActual<typeof import("../ChatView")>("../ChatView")).ChatView;
+    const panel = vi.spyOn(await import("../ToolSidePanel"), "ToolSidePanel");
+    const sessionId = "auto-1";
+    const context = { sessionId, path: "/workspace/queued.docx", title: "queued.docx", revision: 3, selectedText: "原文" };
+    const { DocumentSession } = await import("@/lib/document-workspace");
+    let release!: () => void;
+    const flush = vi.spyOn(DocumentSession.prototype, "flush").mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    const native = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "agent_session_workspace_status") return { cwd: "/workspace", status: "ready", loaded: true };
+      if (command === "document_workspace_open") return { path: context.path, document: { path: context.path, revision: 3, exportedRevision: 3, document: {} } };
+      return native(command, args);
+    });
+    try {
+      await start();
+      created("model-a");
+      fireEvent.click(screen.getByText("打开自动化"));
+      const input = await screen.findByRole("textbox", { name: "输入问题或任务" });
+      act(() => {
+        panel.mock.calls[panel.mock.calls.length - 1][0].onEditDocument!(context);
+        useSessionStore.getState().pushUser("上一轮", [], sessionId);
+        useSessionStore.getState().startStreaming(sessionId, "previous");
+      });
+      fireEvent.change(input, { target: { value: "修改原文" } });
+      fireEvent.click(screen.getByRole("button", { name: "加入队列" }));
+      const rows = () => useMessageQueueStore.getState().getQueue(sessionId);
+      expect(rows()).toMatchObject([{ status: "queued", recipient: { modelId: "model-a" }, documentEdit: context }]);
+      expect(flush).not.toHaveBeenCalled();
+      await act(async () => handlers.onComplete?.({ sessionId, promptId: "previous", stopReason: "end_turn" }));
+      expect(flush).toHaveBeenCalledOnce();
+      await act(async () => {
+        useSessionsStore.getState().upsert({ sessionId, currentModelId: "model-b" });
+        useSessionsStore.getState().upsert({ sessionId, currentModelId: "model-a" });
+        release();
+      });
+      expect(rows()).toMatchObject([{ status: "paused", documentEdit: context }]);
+      expect(client.agentSend).not.toHaveBeenCalled();
+    } finally {
+      flush.mockRestore();
+      panel.mockRestore();
+    }
+  });
+
+  it("队列准备期间接收方变化并出现待交互请求时，重试也保持暂停", async () => {
+    let release!: () => void;
+    vi.mocked(client.agentsValidateReferences).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await start(); created("model-a");
+    act(() => {
+      useSessionStore.getState().pushUser("上一轮", [], "auto-1");
+      useSessionStore.getState().startStreaming("auto-1", "previous");
+      useMessageQueueStore.getState().enqueue("auto-1", "待续发", ["/docs/data.csv"]);
+      moveToProject();
+      handlers.onComplete?.({ sessionId: "auto-1", promptId: "previous", stopReason: "end_turn" });
+      useQuestionStore.setState({queues:{"auto-1":[stopQuestion]}});
+      useSessionsStore.getState().upsert({sessionId:"auto-1",currentModelId:"model-b"});
+      useSessionsStore.getState().upsert({sessionId:"auto-1",currentModelId:"model-a"});
+    });
+    await act(async () => release());
+    expect(useMessageQueueStore.getState().getQueue("auto-1")[0].status).toBe("paused");
+    expect(client.agentSend).not.toHaveBeenCalled();
+  });
+
   it("引用验证期间的会话标题更新不会暂停项目队列", async () => {
     let release!: () => void;
     vi.mocked(client.agentsValidateReferences).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
@@ -2685,7 +2829,8 @@ describe("队列发送与原生接收确认", () => {
     expect(release).toBeDefined();
     act(() => useProjectsStore.getState().updateConversationTitle("project-1", "auto-1", "新的标题"));
     await act(async () => release());
-    expect(client.agentSend).toHaveBeenCalledWith("auto-1", "保持续发", [], "保持续发", expect.any(String));
+    expect(client.agentSend).toHaveBeenCalledWith("auto-1", "保持续发", [], "保持续发", expect.any(String),
+      {expectedRecipient: expect.objectContaining({modelId:"model-a",authority:"auth-v1"})});
   });
 
   it("项目引用校验晚于引擎恢复时，旧提交不会发送且项目上下文仍可重试", async () => {
@@ -2740,7 +2885,8 @@ describe("队列发送与原生接收确认", () => {
     const first = within(screen.getAllByRole("listitem")[0]);
     fireEvent.click(first.getByRole("button", { name: "恢复" }));
     fireEvent.click(first.getByRole("button", { name: "立即发送" }));
-    await waitFor(() => expect(client.agentSend).toHaveBeenCalledWith("auto-1", "第一条", [], "第一条", expect.any(String)));
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalledWith("auto-1", "第一条", [], "第一条", expect.any(String),
+      expect.objectContaining({expectedRecipient:expect.objectContaining({modelId:"model-a",authority:"auth-v1"})})));
   });
 
   it("空白项目会话原生拒绝后，重发仍核验项目并提交原消息", async () => {
@@ -2874,7 +3020,8 @@ describe("队列发送与原生接收确认", () => {
     }
     act(() => { absorb(promptId); finish(); });
     if (stopReason === "end_turn") {
-      expect(client.agentSend).toHaveBeenCalledExactlyOnceWith("auto-1", "下一条", [], "下一条", expect.any(String));
+      expect(client.agentSend).toHaveBeenCalledExactlyOnceWith("auto-1", "下一条", [], "下一条", expect.any(String),
+        {expectedRecipient:expect.objectContaining({modelId:"model-a",authority:"auth-v1"})});
       expect(summaryStatus()).toBe("working");
       expect(queue()).toMatchObject([{ status: "sending", text: "下一条" }]);
     } else {

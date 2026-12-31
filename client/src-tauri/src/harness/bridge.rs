@@ -2338,8 +2338,6 @@ pub(crate) fn handle_prompt_complete(app: &AppHandle, mut complete: CompleteEven
     {
         let project_app = app.clone();
         let project_completion = complete.clone();
-        let project_output =
-            crate::project_output::finish(&complete.session_id, &complete.prompt_id);
         tokio::spawn(async move {
             let status = if failed {
                 "failed"
@@ -2353,9 +2351,7 @@ pub(crate) fn handle_prompt_complete(app: &AppHandle, mut complete: CompleteEven
                 &project_completion.session_id,
                 &project_completion.prompt_id,
                 status,
-                project_output
-                    .as_deref()
-                    .or(project_completion.agent_result.as_deref()),
+                None,
             )
             .await
             {
@@ -2510,6 +2506,26 @@ pub(crate) fn completion_disposition(complete: &CompleteEvent) -> CompletionDisp
     }
 }
 
+// Storage failures can happen outside a prompt. Only send the fixed code;
+// provider errors, paths and the original message never go to this event.
+fn storage_warning(session_id: &str, params: &Value) -> Option<Value> {
+    let update = &params["update"];
+    if params["_meta"]["isReplay"] == true
+        || update["sessionUpdate"] != "retry_state"
+        || update["type"] != "failed"
+    {
+        return None;
+    }
+    let reason = update
+        .get("error_type")
+        .or_else(|| update.get("errorType"))?
+        .as_str()?;
+    if !matches!(reason, "disk_full" | "session_state_unsaved") {
+        return None;
+    }
+    Some(serde_json::json!({"sessionId": session_id, "reason": reason}))
+}
+
 /// Parse an `echo.agent/session_notification` payload and, if it carries a freshly
 /// generated session title (`SessionSummaryGenerated`), emit `agent://summary`
 /// so the frontend can update the sidebar entry. Unknown update variants are
@@ -2606,6 +2622,10 @@ fn handle_session_notification(app: &AppHandle, params: &Value) {
             emit_subagent_event(app, session_id, kind, update, params);
         }
         "retry_state" => {
+            if let Some(warning) = storage_warning(session_id, params) {
+                let _ = app.emit("agent://storage-warning", warning);
+                return;
+            }
             let meta = params.get("_meta");
             if meta
                 .and_then(|m| m.get("isReplay"))
@@ -4008,6 +4028,25 @@ mod tests {
             assert_eq!(notice.session_id.as_deref(), Some("session-a"));
             assert!(notice.background_only);
         }
+    }
+
+    #[test]
+    fn storage_warning_is_live_sanitized_and_independent_of_prompt() {
+        let mut params = serde_json::json!({"update": {
+            "sessionUpdate":"retry_state", "type":"failed","error_type":"session_state_unsaved",
+            "message":"sensitive path"
+        }});
+        assert_eq!(
+            super::storage_warning("s", &params),
+            Some(serde_json::json!({"sessionId":"s","reason":"session_state_unsaved"}))
+        );
+        params["update"]["error_type"] = "disk_full".into();
+        assert!(super::storage_warning("s", &params).is_some());
+        params["_meta"] = serde_json::json!({"isReplay":true});
+        assert!(super::storage_warning("s", &params).is_none());
+        params["_meta"] = serde_json::json!({"promptId":"p"});
+        params["update"]["error_type"] = "server".into();
+        assert!(super::storage_warning("s", &params).is_none());
     }
 
     #[test]

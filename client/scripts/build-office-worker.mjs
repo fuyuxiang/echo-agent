@@ -1,11 +1,12 @@
 import { build } from "esbuild";
 import { copyFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { buildInputs, licenses, officeRoot, projectRoot as root, verifyOfficeResources, writeOfficeManifest } from "./lib/office-resources.mjs";
 
-const root = resolve(import.meta.dirname, "..");
-const output = resolve(root, "src-tauri/resources/office/worker.mjs");
-await mkdir(resolve(root, "src-tauri/resources/office"), { recursive: true });
-await build({
+const output = resolve(officeRoot, "worker.mjs");
+await mkdir(officeRoot, { recursive: true });
+const worker = await build({
+  absWorkingDir: root, metafile: true,
   entryPoints: [resolve(root, "scripts/office-worker.mjs")],
   outfile: output,
   bundle: true,
@@ -20,38 +21,28 @@ await build({
 });
 const { verifyCore, vendor } = await import('./import-document-core.mjs');
 await verifyCore(vendor);
-await build({
+const reader = await build({
+  absWorkingDir: root, metafile: true,
   entryPoints: [resolve(root, "scripts/document-reader.mjs")],
-  outfile: resolve(root, "src-tauri/resources/office/reader.mjs"),
+  outfile: resolve(officeRoot, "reader.mjs"),
   platform: "node", bundle: true, format: "esm", target: "node22",
   legalComments: "eof",
   banner: { js: 'import { createRequire as __echoCreateRequire } from "node:module"; const require = __echoCreateRequire(import.meta.url);' },
 });
-const licenseDirectory = resolve(root, "src-tauri/resources/office/licenses");
-await mkdir(licenseDirectory, { recursive: true });
-for (const [name, license] of [
-  ["docx", "LICENSE"],
-  ["exceljs", "LICENSE"],
-  ["pptxgenjs", "LICENSE"],
-  ["pdf-lib", "LICENSE.md"],
-  ["marked", "LICENSE"],
-  ["jszip", "LICENSE.markdown"],
-  ["fast-csv", "LICENSE"],
-  ["@xmldom/xmldom", "LICENSE"],
-  ["pdfjs-dist", "LICENSE"],
-]) {
-  await copyFile(
-    resolve(root, "node_modules", name, license),
-    resolve(licenseDirectory, `${name.replaceAll("/", "-")}-${license}`),
-  );
+// Fail the build if a new project import would escape stale-input detection.
+// Installed dependencies are pinned separately by pnpm-lock.yaml.
+for (const bundle of [worker, reader]) {
+  for (const file of Object.keys(bundle.metafile.inputs)) {
+    if (!file.split("/").includes("node_modules") && !buildInputs.includes(file)) {
+      throw new Error(`Add ${file} to buildInputs in scripts/lib/office-resources.mjs`);
+    }
+  }
 }
-await copyFile(
-  resolve(root, "node_modules/@pdf-lib/fontkit/package.json"),
-  resolve(licenseDirectory, "pdf-lib-fontkit-package.json"),
-);
-for (const [source, target] of [
-  ["@tiptap/react/LICENSE.md", "tiptap-LICENSE.md"],
-  ["@tiptap/pm/LICENSE", "tiptap-pm-LICENSE"],
-  ["@tiptap/pm/THIRD_PARTY_LICENSES.md", "prosemirror-THIRD_PARTY_LICENSES.md"],
-]) await copyFile(resolve(root, "node_modules", source), resolve(licenseDirectory, target));
-console.log(`Built office worker: ${output}`);
+const licenseDirectory = resolve(officeRoot, "licenses");
+await mkdir(licenseDirectory, { recursive: true });
+for (const [source, target] of Object.entries(licenses)) {
+  await copyFile(resolve(root, "node_modules", source), resolve(licenseDirectory, target));
+}
+writeOfficeManifest();
+verifyOfficeResources();
+console.log(`Built and verified Office worker and reader: ${output}`);

@@ -244,6 +244,43 @@ describe("Composer", () => {
     } finally { probe.mockRestore(); }
   });
 
+  it("后续会话不可复用首次领取的群附件，本轮须选择附件", async () => {
+    const onSend = vi.fn(async () => true);
+    const onToast = vi.fn();
+    const { rerender } = render(<Composer {...base} sharedTask onSend={onSend} onToast={onToast}
+      externalText="/read-all 核对" externalTextNonce={1} />);
+    await screen.findByDisplayValue("/read-all 核对");
+    expect(screen.queryByRole("button", { name: /全文核对任务附件/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(onToast).toHaveBeenCalledWith(expect.stringContaining("群附件仅在首次执行时可用"));
+    expect(onSend).not.toHaveBeenCalled();
+    rerender(<Composer key="team" {...base} sharedTask onSend={onSend} onToast={onToast}
+      externalAttachments={["/tmp/本轮.txt"]} externalTextNonce={1} />);
+    await screen.findByText("本轮.txt");
+    const readAll = screen.getByRole("button", { name: "全文核对任务附件（仅可见正文）" });
+    expect(readAll).toHaveTextContent(/^全文核对$/);
+    fireEvent.click(readAll);
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("/read-all", ["/tmp/本轮.txt"]));
+    rerender(<Composer key="local" {...base} onSend={onSend} onToast={onToast}
+      externalText="/read-all 核对" externalTextNonce={1} />);
+    await screen.findByDisplayValue("/read-all 核对");
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(onToast).toHaveBeenCalledWith("请先选择可全文核对的文档或纯文本附件");
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("共享任务不将普通会话支持的 JSON 附件误报为可全文核对", async () => {
+    const onSend = vi.fn(), onToast = vi.fn();
+    render(<Composer {...base} sharedTask onSend={onSend} onToast={onToast} externalText="/read-all 核对"
+      externalAttachments={["/tmp/rows.json"]} externalTextNonce={1} />);
+    await screen.findByText("rows.json");
+    expect(screen.queryByRole("button", { name: /全文核对任务附件/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    expect(onToast).toHaveBeenCalledWith(expect.stringContaining("团队全文核对仅支持"));
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it("选择全文核对后按 Enter 提交正文和附件", async () => {
     const onSend = vi.fn(async () => true);
     const attachments = ["/tmp/样本.csv"];

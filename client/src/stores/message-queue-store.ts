@@ -14,6 +14,7 @@ import { isReplyQuote, type ReplyQuote } from "@/lib/user-message";
 import { create } from "zustand";
 import { readDurable, writeDurable } from "@/lib/durable-ui-state";
 import { isRetiredQueueRow } from "@/lib/legacy-workspace";
+import { queueRecipient, queueRecipientUnavailable, recipientMatches, QUEUE_RECIPIENT_CHANGED, type QueueRecipient } from "@/lib/queue-recipient";
 
 export type QueueItemStatus = "queued" | "paused" | "sending" | "accepted";
 type EditableQueueItemStatus = "queued" | "paused";
@@ -39,6 +40,7 @@ export interface PendingConversationEdit extends ConversationEditTarget {
 }
 
 export interface QueueItem {
+  recipient?: QueueRecipient;
   /** 稳定 id(用于 React key 与操作寻址)。 */
   id: string;
   /** 排队的 prompt 文本。 */
@@ -71,6 +73,8 @@ interface QueueState {
   /** 入队一条(追加到末尾,默认 queued)。返回新 item 的 id。 */
   enqueue: (sessionId: string, text: string, attachments?: string[], documentEdit?: DocumentEditContext, status?: EditableQueueItemStatus,
     pendingConversationEdit?: PendingConversationEdit, editTarget?: ConversationEditTarget, replyQuotes?: ReplyQuote[]) => string;
+  /** Pin a paused row before any asynchronous permission or workspace checks. */
+  prepareRetry: (sessionId: string, id: string) => QueueRecipient | undefined;
   /** 编辑某条文本。 */
   update: (sessionId: string, id: string, text: string, attachments?: string[]) => boolean;
   /** Keep an open inline editor on the renderer side of the admission boundary. */
@@ -231,6 +235,17 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     get().pauseQueued(sessionId, QUEUE_EDITING_PAUSE_MESSAGE);
     return true;
   },
+  prepareRetry: (sessionId, id) => {
+    const { queues } = get();
+    const rows = queueOf(queues, sessionId);
+    const row = rows.find(item => item.id === id);
+    if (!row || row.status !== "paused" || row.recovery || row.editTarget || row.pendingConversationEdit) return;
+    const recipient = queueRecipient(sessionId);
+    if (!recipient) return;
+    if (commitQueues({ ...queues, [sessionId]: rows.map(item => item === row ? { ...item, recipient } : item) }, set)) {
+      return recipient;
+    }
+  },
   enqueue: (sessionId, text, attachments = [], documentEdit, status = "queued", pendingConversationEdit, editTarget, replyQuotes) => {
     if (sessionId.startsWith("coding:")) throw new Error("旧版队列已归档");
     if (documentEdit && documentEdit.sessionId !== sessionId) throw new Error("文档修改上下文与任务不一致");
@@ -239,15 +254,19 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
       throw new Error("无法确认要编辑的历史消息");
     }
     const id = newId();
+    const recipient = queueRecipient(sessionId);
+    const changed = status === "queued" && !recipient && queueRecipientUnavailable(sessionId);
     const item: QueueItem = {
       id,
       text,
+      ...(recipient ? { recipient } : {}),
       attachments: [...new Set(attachments)],
       ...(replyQuotes?.length ? { replyQuotes: [...replyQuotes] } : {}),
       ...(documentEdit ? {documentEdit} : {}),
       ...(pendingConversationEdit ? {pendingConversationEdit} : {}),
       ...(editTarget ? { editTarget } : {}),
-      status,
+      status: changed ? "paused" : status,
+      ...(changed ? { sendError: QUEUE_RECIPIENT_CHANGED } : {}),
       createdAt: Date.now(),
     };
     const queues = { ...get().queues, [sessionId]: [...queueOf(get().queues, sessionId), item] };
@@ -302,8 +321,11 @@ export const useMessageQueueStore = create<QueueState>((set, get) => ({
     const q = queueOf(queues, sessionId);
     if (!q.some((it) => it.id === id)) return true;
     if (q.some(it => it.id === id && (isQueueItemInFlight(it) || it.pendingConversationEdit || it.editTarget))) return false;
+    const recipient = status === "queued" ? queueRecipient(sessionId) : undefined;
+    if (status === "queued" && queueRecipientUnavailable(sessionId)) return false;
     return commitQueues({ ...queues, [sessionId]: q.map((it) => it.id === id
-      ? { ...it, status, promptId: undefined, recovery: undefined, sendError: undefined } : it) }, set);
+      ? { ...it, status, ...(recipient && it.status === "paused" ? { recipient } : {}),
+        promptId: undefined, recovery: undefined, sendError: undefined } : it) }, set);
   },
   claimNext: (sessionId, promptId) => {
     let claimed: QueueItem | null = null;
@@ -428,6 +450,20 @@ useMessageQueueStore.subscribe((state, previous) => {
 
 export function hasActiveItems(q: QueueItem[]): boolean {
   return q.some((it) => it.status === "queued");
+}
+
+export function pauseChangedQueueRecipients() {
+  const queue = useMessageQueueStore.getState();
+  for (const [id, rows] of Object.entries(queue.queues)) {
+    for (const row of rows) {
+      // A failed Send Now remains paused until preparation succeeds. Revoke
+      // its captured recipient even when the user switches back before then.
+      if (row.status === "paused" && row.recipient) recipientMatches(id, row.recipient);
+      if ((row.status === "queued" || row.status === "sending") && !recipientMatches(id, row.recipient)) {
+        queue.pauseQueued(id, QUEUE_RECIPIENT_CHANGED);
+      }
+    }
+  }
 }
 
 /** Durable terminal updates can arrive before the public completion callback.

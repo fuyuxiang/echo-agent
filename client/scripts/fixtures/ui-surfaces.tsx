@@ -804,7 +804,9 @@ Object.assign(window, {
         case "automations_save": {
           if (query.get("surface") !== "automation-flow") throw new Error("This fixture does not save automations");
           if (args.automation.id && automationFlowRemoved) throw new Error("原自动化任务已被移除");
-          automationFlowTask = { ...args.automation, id: args.automation.id || "review-new-automation", createdAt: "2026-10-17T00:00:00Z" };
+          automationFlowTask = args.automation.id
+            ? { ...automationFlowTask, ...args.automation.changes, editRevision:(automationFlowTask.editRevision ?? 0)+1 }
+            : { ...args.automation, id:"review-new-automation", editRevision:1, createdAt:"2026-10-17T00:00:00Z" };
           automationFlowRemoved = false;
           return automationFlowTask;
         }

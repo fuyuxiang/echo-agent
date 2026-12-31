@@ -96,7 +96,7 @@ const catalog = [
 ];
 const fork = { ...catalog[0], sessionId: "fork" };
 const historyEditTarget = { targetPromptIndex: 1, sourcePromptId: "second-prompt" };
-const auth = { ready: true, runtimeReady: true, synchronized: true, providers: ["model-a"], runtimeModels: ["model-a"], defaultModelId: "model-a" };
+const auth = { ready: true, queueAuthority: "auth-v1", runtimeReady: true, synchronized: true, providers: ["model-a"], runtimeModels: ["model-a"], defaultModelId: "model-a" };
 const project = (pending: boolean): ProjectMeta => ({
   id: "project", name: "交付项目", cwd: "/project-workspace", instructions: "保留当前项目契约", createdAt: "2026-09-01T00:00:00Z",
   connectors: [], experts: [], skills: [], assets: [], members: [],
@@ -133,6 +133,13 @@ beforeEach(() => {
   vi.mocked(client.memoryFlush).mockReset().mockResolvedValue(true);
   vi.mocked(client.memoryDream).mockReset().mockResolvedValue(true);
   vi.mocked(invoke).mockImplementation(async (command) => command === "notification_take_pending_opens" ? [] : null);
+});
+
+it("无活跃轮次时也会提示会话存储失败", async () => {
+  await start(false);
+  const handlers = vi.mocked(client.subscribeAgentEvents).mock.lastCall![0];
+  act(() => handlers.onStorageWarning?.({ sessionId: "source", reason: "session_state_unsaved" }));
+  expect(await screen.findByText(/模型、目标或计划尚未保存/)).toBeVisible();
 });
 
 describe("会话标题同步", () => {

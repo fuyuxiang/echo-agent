@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUiReviewServer, reviewChromium } from "./ui-review-runtime.mjs";
 
-const output = await mkdtemp(join(tmpdir(), "echo-recovery-ui-"));
+const output = process.env.UI_REVIEW_OUTPUT || await mkdtemp(join(tmpdir(), "echo-recovery-ui-"));
+await mkdir(output, { recursive: true });
 const server = await createUiReviewServer(0);
 let browser;
 try {

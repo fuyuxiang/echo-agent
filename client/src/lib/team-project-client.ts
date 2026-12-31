@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ProjectConversationOptions } from "./project-context";
 import type { AgentEntry } from "./types";
 import type { TeamTemplate } from "@/features/groups/group-client";
+import type { QueueRecipient } from "./queue-recipient";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 
 export interface TeamProjectOperation {
@@ -28,7 +29,7 @@ export const projectRoleUnavailable = "组织服务未返回可识别的项目�
 export type TeamTaskStatus = "pending" | "in_progress" | "blocked" | "review" | "accepted";
 export const TEAM_TASK_LABELS: Record<TeamTaskStatus, string> = { pending: "待开始", in_progress: "进行中", blocked: "阻塞", review: "待验收", accepted: "已验收" };
 export interface ProjectReadState { unreadCount: number; lastReadSequence: number; latestSequence: number }
-export interface TeamProject extends Partial<ProjectReadState> { syncWarning?: string; id: string; name: string; goal: string; scopeId: string; ownerId: string; revision: number; updatedAt: number; role: ProjectRole }
+export interface TeamProject extends Partial<ProjectReadState> { syncWarning?: string; syncChecking?: boolean; id: string; name: string; goal: string; scopeId: string; ownerId: string; revision: number; updatedAt: number; role: ProjectRole }
 export interface ProjectConversationSettings {
   projectEchoMainOnly?: boolean;
   documentCapabilities?: {
@@ -69,15 +70,37 @@ export interface ProjectEchoCapabilities {
 }
 export interface ProjectCollaborationCapabilities extends ProjectWorkflowFeatures, ProjectEchoCapabilities { automaticProjectMemory?: boolean; taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectChatFiles?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
 export const PROJECT_DELETED_MESSAGE = "共享项目已删除";
+type ProjectFailureKind = "unknown" | "connection" | "rejected" | "access" | "deleted" | "forbidden" | "sign-in";
+export class ProjectRequestFailure extends Error {
+  constructor(readonly kind: ProjectFailureKind, message: string) {
+    super(projectCollaborationError(message));
+  }
+}
+
+function projectRequestFailure(error: unknown): Error {
+  const failure = error as Partial<ProjectRequestFailure> | null;
+  if (typeof failure?.message === "string" && failure.kind
+    && ["unknown","connection","rejected","access","deleted","forbidden","sign-in"].includes(failure.kind)) {
+    return new ProjectRequestFailure(failure.kind, failure.message);
+  }
+  return new Error(projectCollaborationError(error));
+}
+
 export function projectCollaborationError(error: unknown): string {
   const text = String(error).replace(/^Error:\s*/, "");
   return /接口不存在|Route .*not found|Cannot (GET|POST).*projects/i.test(text)
     ? "当前组织服务尚未提供项目协作，请联系管理员升级服务。个人项目仍可正常使用。" : text;
 }
-export function projectConnectionIssue(error: string) {
+export function projectConnectionIssue(cause: unknown) {
+  if (cause instanceof ProjectRequestFailure) {
+    if (cause.kind === "forbidden" || cause.kind === "rejected") return undefined;
+    if (cause.kind !== "unknown") return cause.kind;
+  }
+  const error = projectCollaborationError(cause);
   if (error === PROJECT_DELETED_MESSAGE) return "deleted";
+  if (/\bHTTP 5\d\d\b|read organization response|decode server response|organization response exceeds/i.test(error)) return "connection";
   if (/\b401\b|unauthorized|token.*expired|session expired|not signed in|登录.*(失效|过期)|请.*登录/i.test(error)) return "sign-in";
-  if (/\b(403|404)\b|forbidden|permission denied|project not found|项目不存在|失去成员权限|无权访问|无访问权限/i.test(error)) return "access";
+  if (/\b(403|404)\b|forbidden|permission denied|project not found|项目不存在|失去(?:项目)?成员权限|无权访问|无访问权限/i.test(error)) return "access";
   if (/error sending request|fetch|network|connect|unreachable|offline|timed?\s*out|timeout|dns|certificate|tls|ssl|服务不可用|\bHTTP 5\d\d\b/i.test(error)) return "connection";
   return undefined;
 }
@@ -117,14 +140,21 @@ export interface AutomaticProjectMemory {
 export interface TeamProjectSnapshot extends TeamProject, ProjectWorkflowFeatures { automaticMemories?: AutomaticProjectMemory[]; comments?: {id: string; content: string; createdAt: number; actorName: string}[]; runs?: ProjectRun[]; members: ProjectMember[]; tasks: TeamTask[]; decisions: ProjectDecision[]; assets: SharedAsset[]; events: { id: string; kind: string; resourceId: string; createdAt: number; actorName: string }[] }
 export interface ProjectCitation { id: string; title: string; quote: string; resourceId: string; kind: string; openUrl: string }
 export interface ProjectAnswer { answer: string; verification: string; insufficient: boolean; projectRevision: number; updatedAt: number; gaps: string[]; citations: ProjectCitation[] }
-export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { background?: boolean; executionDirectory?: string | null; autoGrant?: {id: string; deviceId: string; assertCurrent: () => void}; expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
+export interface AutoExecutionGrant {
+  id: string;
+  deviceId: string;
+  assertCurrent: () => void;
+  recipient: QueueRecipient;
+  verifyRecipient: () => Promise<void>;
+}
+export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { background?: boolean; fullTaskDocuments?: boolean; executionDirectory?: string | null; autoGrant?: AutoExecutionGrant; expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
 export type OpenTeamExecution = (project: TeamProjectSnapshot, run: ProjectRun) => Promise<void>;
 export type ProjectAction = "listChatFiles" | "promoteChatFile" | "reindexProjectAsset" | "planAssignments" | "createAssignments" | "updateTaskDependencies"
   | "grantExecution" | "revokeExecution" | "projectEvents"
   | "submitDelivery" | "reviewDelivery" | "publishDelivery" | "createComment" | "capabilities" | "memberCandidates" | "updateMember" | "list" | "create" | "snapshot" | "update" | "delete" | "addMember" | "removeMember" | "createTask" | "updateTask" | "claimTask" | "createDecision" | "updateDecision" | "ask" | "conversation" | "sendConversationMessage" | "searchConversationDocuments" | "setConversationExpert" | "removeConversationExpert" | "clearConversationExpertMemory" | "retryConversationReply" | "editConversationMessage" | "retractConversationMessage" | "conversationSettings" | "updateConversationSettings" | "readConversation";
 export function teamProjectRequest<T>(action: ProjectAction, projectId?: string, body?: unknown, resourceId?: string, operation = captureTeamProjectOperation()): Promise<T> {
   operation.assertCurrent();
-  return invoke<T>("org_project_request", { action, projectId: projectId ?? null, resourceId: resourceId ?? null, body: body ?? null, expectedGeneration: operation.expectedGeneration }).catch(error => { throw new Error(projectCollaborationError(error)); });
+  return invoke<T>("org_project_request", { action, projectId: projectId ?? null, resourceId: resourceId ?? null, body: body ?? null, expectedGeneration: operation.expectedGeneration }).catch(error => { throw projectRequestFailure(error); });
 }
 /** Old services with the original project API remain usable, with fewer controls. */
 export async function projectCollaborationCapabilities(operation = captureTeamProjectOperation()): Promise<ProjectCollaborationCapabilities> {

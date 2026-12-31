@@ -3,6 +3,7 @@ import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import JSZip from 'jszip'
 import { CHAT_OFFICE_LIMIT, coverage, planReading, selection, visualPages, pageList } from './vendor/echo-document-core/index.ts'
+import { csvComplete, workbookComplete, fullWordBody, taskRanges } from './lib/task-document-coverage.mjs'
 import { boundDocument } from './vendor/echo-document-core/segments.ts'
 import { prepareOfficeRender } from './vendor/echo-document-core/render-preflight.ts'
 import { readPresentation } from './vendor/echo-document-core/readers/pptx.ts'
@@ -102,6 +103,7 @@ async function pdfText(bytes, plan, output, meta, maxImages) {
       if (left < 0) output.notices.push('第 ' + page + ' 页文字已截断。')
       source.cleanup()
     }
+    output.allPageText = !plan.pages && left >= 0 && output.parts.length === pdf.numPages
     if (plan.visual !== 'none' && meta.render) {
       output.renderSafe = true
       output.renderPages = pages.slice(0,maxImages)
@@ -138,6 +140,12 @@ async function read({meta,bytes}) {
     }
   }
   if (plan.pages && !['.pptx','.docx','.pdf'].includes(ext)) return reject('当前格式不支持分页，请指定行号或单元格。')
+  const taskFull = meta.full && meta.authorizedQuestions !== undefined
+  const incomplete = () => reject('无法确认已取得每份任务附件的全部可见正文。请检查授权、缺页和文字上限，或缩小范围后分批读取。')
+  // A full review never broadens a user grant. Prove coverage before clipping,
+  // ranking or sending any text. Unknown formats and gaps fail closed.
+  if (taskFull && (plan.pages || Object.keys(scope).length || meta.mode !== 'text' || meta.render)) return incomplete()
+  let complete = false
   const out = {parts:[],notices:[],images:[],allowTransfer:plan.allowTransfer, renderPages:[],renderSafe:false}
   const comparison = meta.multiFile && meta.tablePair && plan.allowTransfer && ['.csv','.xlsx'].includes(ext)
     ? tableComparison(meta.question, meta.priorTotals ?? undefined) : undefined
@@ -158,6 +166,7 @@ async function read({meta,bytes}) {
     if (wanted && visible.length !== wanted.length) return reject('指定页不在可见范围内。')
     out.pageCount = initial.pages.length
     out.notices.push('可见 ' + out.pageCount + ' 页，跳过 ' + initial.hidden + ' 页隐藏页及讲者备注。')
+    complete = !initial.skipped && initial.pages.every(p => p.status === 'read')
     if (initial.skipped) out.notices.push('第 200 页以后未检查。')
     const selected = visualPages(plan,visible,meta.full)
     out.notices.push(...coverage(visible.map(p => p.page),wanted,selected))
@@ -205,16 +214,22 @@ async function read({meta,bytes}) {
       if (!maxImages) out.notices.push('仅取指定页文字，不核对版式。')
     } else if (plan.pages) return reject(reason + 'Word 分页不可用，未扩读全文，请提供定稿 PDF。')
     if (!plan.pages) {
-      const body = await readWordBody(bytes,{...options,maxImages:out.renderSafe ? 0 : maxImages})
+      const source = taskFull ? await fullWordBody(bytes) : bytes
+      if (!source) return incomplete()
+      const body = await readWordBody(source,{...options,maxImages:out.renderSafe ? 0 : maxImages})
+      complete = taskFull && body.parts.length > 0
       out.parts = body.parts
       out.notices.push(...body.notices)
       if (pagination && !out.renderSafe) out.notices.push(reason + '未核对 Word 整页版式，请提供定稿 PDF。')
     }
   } else if (ext === '.xlsx') {
     Object.assign(out,await readWorkbook(bytes, check, meta.question, scope, comparison))
+    complete = taskFull && await workbookComplete(bytes, out.parts)
   } else if (ext === '.pdf') {
     const result = await pdfText(bytes,plan,out,meta,maxImages)
     if (result !== out) return result
+    complete = out.allPageText === true
+    delete out.allPageText
   } else if (meta.authorizedQuestions && ['.jpg','.jpeg','.png','.webp','.gif'].includes(ext)) {
     if (!maxImages || !await options.capture(bytes, ext==='.jpg' ? 'image/jpeg' : 'image/'+ext.slice(1))) {
       out.notices.push('截图未交给模型，无法确认图片内容。')
@@ -224,9 +239,17 @@ async function read({meta,bytes}) {
     const text = decode(bytes)
     if (text.includes('\0')) invalid()
     Object.assign(out,ext === '.csv' ? await readCsv(text,meta.question,scope,comparison) : readLines(text,scope))
+    complete = taskFull && (ext === '.csv' ? await csvComplete(text) : text.split(/\r\n?|\n/, 24001).length <= 24000)
   } else return reject('不支持该格式。')
   if (!plan.allowTransfer) out.notices.push('仅限本机处理，禁止外发。')
-  const bounded = await boundDocument(out.parts.filter(p=>p.text.trim()),out.notices,{check,question:meta.question,full:meta.full,budget:meta.full ? 144000 : 24000})
+  if (taskFull) {
+    if (!complete || !out.parts.length || out.parts.some(part=>!part.text.trim()) ||
+        out.parts.reduce((total,p)=>total+p.text.length,0)>24000) return incomplete()
+    return {...out, fullTextComplete:true}
+  }
+  const visible = out.parts.filter(p=>p.text.trim())
+  const ranges = meta.authorizedQuestions ? await taskRanges(visible,ext,bytes,scope) : visible
+  const bounded = await boundDocument(ranges,out.notices,{check,question:meta.question,full:meta.full,budget:meta.full ? 144000 : 24000})
   return {...out,...bounded,...(comparison && {totals:comparison.totals})}
 }
 

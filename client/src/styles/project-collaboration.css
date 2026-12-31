@@ -73,3 +73,29 @@
 .project-connection-notice details { margin-top: 4px; }
 .project-connection-notice summary { width: fit-content; cursor: pointer; }
 .project-connection-notice pre { margin: 6px 0 0; max-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--echo-caption-compact-size); }
+.project-catalog-conflict { flex-wrap: wrap; overflow-wrap: anywhere; }
+.project-catalog-conflict .project-connection-notice__copy { flex: 1 1 min(15rem, 80%); }
+.project-catalog-conflict .project-connection-notice__copy > span {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.project-catalog-conflict__actions {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; align-self: center;
+}
+.app-dialog:has(.project-version-choices) {
+  --echo-button-primary-bg: var(--echo-search-text);
+  --echo-button-primary-fg: var(--echo-search-surface);
+  --echo-button-primary-bg-hover: color-mix(in srgb, var(--echo-search-text) 90%, var(--echo-search-surface));
+  --echo-button-primary-bg-active: color-mix(in srgb, var(--echo-search-text) 82%, var(--echo-search-surface));
+  color: var(--echo-search-text); background: var(--echo-search-surface); border-radius: 16px;
+}
+.app-dialog:has(.project-version-choices) .app-dialog__button { border-radius: 8px; }
+.project-version-choices { display: grid; gap: 8px; margin-top: 16px; }
+.project-version-choices label {
+  display: flex; gap: 10px; align-items: start; padding: 12px; border-radius: 8px;
+  border: 1px solid var(--echo-search-border); color: var(--echo-search-secondary);
+  font-size: var(--echo-ui-text-size); line-height: 1.6; white-space: pre-wrap; cursor: pointer;
+}
+.project-version-choices input { flex: none; margin: .25em 0 0; accent-color: var(--echo-search-text); }
+.project-version-choices strong { display: block; color: var(--echo-search-text); font-weight: 600; }
+.project-version-choices label:hover { background: var(--echo-search-hover); }
+.project-version-choices label:has(:checked) { border-color: var(--echo-search-text); background: var(--echo-search-selected); }

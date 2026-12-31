@@ -17,6 +17,14 @@ const output: SessionArtifact = { id: "report", promptId: "p1", kind: "observed_
 const reply = (text: string) => ({ id: "reply", promptId: "p1", role: "assistant", complete: true, parts: [{ kind: "text", text }] }) as ChatMessage;
 
 describe("桌面交付", () => {
+  it("仅观察到文件变化时保留定位入口，不提供提审或分享入口", () => {
+    const observed = { ...output, outputSource: "observation" as const, pendingVerification: true as const,
+      verifiedOutput: undefined, removed: false };
+    render(<DeliveryCards files={[observed]} onOpen={vi.fn()} onSaveProject={vi.fn()} shareInProjectGroup />);
+    expect(screen.getByText("检测到文件变化，尚未核实本轮写入")).toBeVisible();
+    expect(screen.getByRole("button", { name: "查看 报告.docx 所在位置" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /预览|分享|保存到项目|更多文件操作/ })).toBeNull();
+  });
   it("只在本轮最后的回复中显示一次，已有本地入口则不重复", () => {
     expect(groupDeliveries([output], [reply("[报告](报告.docx)")], "/work").size).toBe(0);
     expect(groupDeliveries([output], [reply("报告.docx")], "/work").get("reply")).toEqual([output]);

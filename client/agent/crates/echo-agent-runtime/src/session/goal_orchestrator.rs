@@ -44,9 +44,9 @@ impl GoalNotifySender {
     ) {
         tracker.account_elapsed();
         let Some(o) = tracker.snapshot() else { return };
-        let _ = self
-            .persistence_tx
-            .send(PersistenceMsg::GoalModeState(o.clone()));
+        if !self.queue_goal(o) {
+            return;
+        }
         self.send_update(build_goal_updated(o, tokens_used, finished_subagent_tokens));
     }
 
@@ -54,9 +54,27 @@ impl GoalNotifySender {
         let Some(snapshot) = tracker.snapshot() else {
             return;
         };
-        let _ = self
+        self.queue_goal(snapshot);
+    }
+
+    fn queue_goal(&self, goal: &GoalOrchestration) -> bool {
+        if self
             .persistence_tx
-            .send(PersistenceMsg::GoalModeState(snapshot.clone()));
+            .send(PersistenceMsg::GoalModeState(goal.clone()))
+            .is_ok()
+        {
+            return true;
+        }
+        self.dispatch_update(
+            EchoAgentSessionUpdate::RetryState(
+                crate::extensions::notification::RetryState::Failed {
+                    error_type: "session_state_unsaved".into(),
+                    message: "会话存储已停止，无法确认目标进度已保存。请先核对状态。".into(),
+                },
+            ),
+            false,
+        );
+        false
     }
 
     /// Like [`Self::emit_goal_updated`] but fire-and-forget to the gateway

@@ -554,6 +554,29 @@ impl Update {
         mut on_chunk: C,
         on_download_finish: D,
     ) -> Result<Vec<u8>> {
+        let response = self.download_response().await?;
+        let content_length: Option<u64> = response
+            .headers()
+            .get("Content-Length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok());
+
+        let mut buffer = Vec::new();
+
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            on_chunk(chunk.len(), content_length);
+            buffer.extend(chunk);
+        }
+        on_download_finish();
+
+        verify_signature(&buffer, &self.signature, &self.config.pubkey)?;
+
+        Ok(buffer)
+    }
+
+    async fn download_response(&self) -> Result<reqwest::Response> {
         // set our headers
         let mut headers = self.headers.clone();
         if !headers.contains_key(ACCEPT) {
@@ -585,25 +608,59 @@ impl Update {
             )));
         }
 
-        let content_length: Option<u64> = response
-            .headers()
-            .get("Content-Length")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse().ok());
+        Ok(response)
+    }
 
-        let mut buffer = Vec::new();
-
+    /// Streams a bounded package to a private staging sink. The host must
+    /// discard staged bytes on any error, including failed final verification.
+    pub async fn download_bounded(
+        &self,
+        limit: u64,
+        mut stage: impl FnMut(&[u8], Option<u64>) -> std::io::Result<()>,
+    ) -> Result<u64> {
+        let key = PublicKey::decode(&base64_to_string(&self.config.pubkey)?)?;
+        let signature = Signature::decode(&base64_to_string(&self.signature)?)?;
+        let mut verifier = match key.verify_stream(&signature) {
+            Ok(v) => Some(v),
+            Err(minisign_verify::Error::UnsupportedLegacyMode) => None,
+            Err(error) => return Err(error.into()),
+        };
+        // Legacy signatures require a single contiguous input. They remain
+        // compatible, but have the same hard byte ceiling as modern packages.
+        let mut legacy = Vec::new();
+        let response = self.download_response().await?;
+        let expected = response.content_length();
+        let too_large = || Error::Network("更新包超过允许的大小".into());
+        if expected.is_some_and(|n| n > limit) {
+            return Err(too_large());
+        }
         let mut stream = response.bytes_stream();
+        let mut total = 0u64;
         while let Some(chunk) = stream.next().await {
             let chunk = chunk?;
-            on_chunk(chunk.len(), content_length);
-            buffer.extend(chunk);
+            total = total
+                .checked_add(chunk.len() as u64)
+                .filter(|n| *n <= limit)
+                .ok_or_else(too_large)?;
+            if let Some(verifier) = &mut verifier {
+                verifier.update(&chunk);
+            } else {
+                legacy
+                    .try_reserve(chunk.len())
+                    .map_err(|_| Error::Network("更新包内存不足".into()))?;
+                legacy.extend_from_slice(&chunk);
+            }
+            stage(&chunk, expected)?;
         }
-        on_download_finish();
-
-        verify_signature(&buffer, &self.signature, &self.config.pubkey)?;
-
-        Ok(buffer)
+        if total == 0 || expected.is_some_and(|size| size != total) {
+            return Err(Error::Network("更新包长度不匹配".into()));
+        }
+        if let Some(mut verifier) = verifier {
+            verifier.finalize()?;
+        } else {
+            key.verify(&legacy, &signature, true)?;
+        }
+        Ok(total)
     }
 
     /// Installs the updater package downloaded by [`Update::download`]

@@ -1143,13 +1143,25 @@ pub(crate) async fn run_shell_child(
         } else {
             (None, ctx.inference_idle_timeout_secs)
         };
-    let _ = persistence
+    if persistence
         .tx
         .send(crate::session::persistence::PersistenceMsg::CurrentModel {
             model_id: effective_model_id.clone(),
             agent_name: Some(definition.name.clone()),
             reasoning_effort: Some(effective_sampling_config.reasoning_effort),
-        });
+        })
+        .is_err()
+    {
+        let result = fail_subagent(
+            "子任务存储已停止，无法保存模型选择",
+            &subagent_id,
+            &child_session_id,
+            &subagent_meta_dir,
+            0,
+            &early_gcs_ctx,
+        );
+        return child_run_output(result, completion_data, None);
+    }
     crate::waterfall::mark(&request.id, crate::waterfall::stage::SESSION_SPAWN);
     spawn_timer.record(SubagentSpawnPhase::SpawnPrepare, start.elapsed());
     let bootstrap_started_at = std::time::Instant::now();

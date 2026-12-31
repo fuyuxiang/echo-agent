@@ -235,7 +235,62 @@ jobs:
           path: ${{ runner.temp }}/app-icons-evidence
           if-no-files-found: ignore
 
+  test-plan:
+    name: Resolve UI suites and project integration availability
+    runs-on: ubuntu-24.04
+    outputs:
+      suites: ${{ steps.ui.outputs.suites }}
+      server: ${{ steps.server.outputs.available }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+      - id: ui
+        run: |
+          suites="$(node scripts/run-ui-suites.mjs --matrix)"
+          echo "suites=$suites" >> "$GITHUB_OUTPUT"
+      - id: server
+        if: github.event_name == 'push' && github.repository == 'fuyuxiang/echo-agent-desktop'
+        env:
+          HAS_SERVER_READ_ACCESS: ${{ secrets.ECHO_TEST_SERVER_TOKEN != '' }}
+        run: echo "available=$HAS_SERVER_READ_ACCESS" >> "$GITHUB_OUTPUT"
+      - name: Report unavailable joint environment
+        if: steps.server.outputs.available != 'true'
+        run: |
+          echo "::warning::Project compatibility unverified. Requires a trusted main push and read-only ECHO_TEST_SERVER_TOKEN."
+          echo "Project compatibility unverified — 0 executed. Run pnpm test:project-compat with both repository histories." >> "$GITHUB_STEP_SUMMARY"
+
+  project-compat:
+    name: Project compatibility across pinned server versions
+    needs: test-plan
+    if: needs.test-plan.outputs.server == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: fuyuxiang/echo-agent-server
+          token: ${{ secrets.ECHO_TEST_SERVER_TOKEN }}
+          path: server-source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:project-compat
+        env:
+          ECHO_TEST_SERVER_REPOSITORY: ${{ github.workspace }}/server-source
+
   ui-checks:
+    needs: test-plan
     name: UI / ${{ matrix.suite }}
     # Playwright 1.55 supports Ubuntu 24.04. Do not silently migrate the
     # browser/font baseline when ubuntu-latest changes to another release.
@@ -244,23 +299,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - suite: design
-            command: node scripts/validate-design-system.mjs
-          - suite: select
-            command: pnpm test:ui:select
-          - suite: capability-catalog
-            command: pnpm test:ui:capability-catalog
-          - suite: task-recovery
-            command: pnpm test:task-recovery
-          - suite: themes
-            command: pnpm test:ui:theme-states
-          - suite: theme-lifecycle
-            command: pnpm test:ui:theme-lifecycle
-          - suite: contrast
-            command: pnpm test:ui:contrast
-          - suite: raster
-            command: pnpm test:ui:contrast:complex
+        suite: ${{ fromJSON(needs.test-plan.outputs.suites) }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6.1.1
@@ -275,10 +314,11 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/ui-contract-tools" --no-package-lock --ignore-scripts playwright@1.55.0
           node "$RUNNER_TEMP/ui-contract-tools/node_modules/playwright/cli.js" install --with-deps chromium
       - name: Verify ${{ matrix.suite }}
-        run: ${{ matrix.command }}
+        run: pnpm test:ui:ci "$SUITE"
         env:
+          SUITE: ${{ matrix.suite }}
           PLAYWRIGHT_MODULE: ${{ runner.temp }}/ui-contract-tools/node_modules/playwright/index.mjs
-          UI_REVIEW_OUTPUT: ${{ runner.temp }}/ui-contract-evidence/${{ matrix.suite }}
+          UI_REVIEW_OUTPUT: ${{ runner.temp }}/ui-contract-evidence
       - name: Preserve UI assertions, screenshots and failure diagnostics
         if: always()
         uses: actions/upload-artifact@v7
@@ -391,9 +431,13 @@ jobs:
         with:
           workspaces: src-tauri -> target
           cache-on-failure: 'true'
+      - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7
         with:
           node-version: '22.23.4'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/prepare-office-tests.mjs
       - run: node scripts/verify-agent-source.mjs
         id: verify_runtime
       - name: Check Rust warnings and lints
@@ -446,9 +490,13 @@ jobs:
             arch: arm64
     steps:
       - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7
         with:
           node-version: '22.23.4'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/prepare-office-tests.mjs
       - name: Verify native runner architecture
         run: node -e "require('node:assert/strict').equal(process.arch, process.env.EXPECTED_RUNTIME_ARCH)"
         env:
@@ -566,9 +614,16 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7
         with:
           node-version: '22.23.4'
+          cache: pnpm
+      - name: Enable Windows long paths for prepared reader tests
+        shell: pwsh
+        run: New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -PropertyType DWord -Value 1 -Force
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/prepare-office-tests.mjs
       - name: Verify native runner architecture
         run: node -e "require('node:assert/strict').equal(process.arch, 'x64')"
       - uses: dtolnay/rust-toolchain@stable
@@ -587,6 +642,8 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
       - name: Run all isolated native unit and integration tests
         run: node scripts/test-rust-desktop.mjs
+        env:
+          ECHO_VALIDATE_LONG_PATHS: '1'
       - name: Verify isolated Runtime, MCP and resident skill reload without a model call
         run: node scripts/test-runtime-smoke.mjs
       - name: Verify memory checkpoint and cancellation with a stalled local model
@@ -698,9 +755,8 @@ jobs:
           --manifest-path agent/Cargo.toml
           -p echo-agent-tools
           implementations::echo_agent_build::grep::tests::tool_grep_finds_matches
-      - name: Verify parallel tool stream recovery on Windows
-        run: >-
-          cargo test --locked --release
-          --manifest-path agent/Cargo.toml
-          -p echo-agent-sampler
-          ambiguous_parallel_tools_retry_once_with_parallel_disabled
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+      - name: Verify tool stream recovery and revoked evidence on Windows
+        run: node scripts/test-rust-runtime.mjs --sampler-recovery-release

@@ -407,14 +407,7 @@ pub async fn desktop_validation_ready(
     let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
     crate::desktop_capabilities::validate_packaged(&resources)?;
     for relative in [
-        if cfg!(windows) {
-            "office/node/node.exe"
-        } else {
-            "office/node/bin/node"
-        },
-        "office/node/LICENSE",
-        "office/worker.mjs",
-        "office/fonts/NotoSansCJKsc-Regular.otf",
+        "office/manifest.json",
         "desktop-capabilities/agents/汇报 PPT 制作.md",
         "desktop-capabilities/skills/echo-presentation-outline/SKILL.md",
     ] {
@@ -438,6 +431,9 @@ pub async fn desktop_validation_ready(
     }
     #[cfg(windows)]
     let console_watch = console_windows::Watch::start();
+    #[cfg(windows)]
+    console_watch.set_phase("office-reader");
+    let reader = crate::document_reader::validate_installed(&resources.join("office")).await;
     #[cfg(windows)]
     console_watch.set_phase("office-export");
     let office = async {
@@ -496,8 +492,8 @@ pub async fn desktop_validation_ready(
         &serde_json::to_vec(&serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"), "platform": std::env::consts::OS,
             "webviewRendered": true, "ipcReady": true, "resourcesPresent": true,
-            "officeExported": office.is_ok(),
-            "officeError": office.err(),
+            "officeRead": reader.is_ok(), "officeExported": office.is_ok(),
+            "officeError": reader.err().or_else(|| office.err()),
             "visibleConsoleWindows": visible_console_windows,
         }))
         .map_err(|e| e.to_string())?,

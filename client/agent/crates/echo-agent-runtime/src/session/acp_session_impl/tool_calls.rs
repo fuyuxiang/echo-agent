@@ -2149,6 +2149,25 @@ impl SessionActor {
                 )
             })
             .unwrap_or(false);
+        // Task grants are scoped to a provider's catalog entry. Two
+        // providers may use the same upstream model name.
+        let model_id_str = if office
+            .as_ref()
+            .is_some_and(|op| op.name == "office_read_task_document")
+        {
+            self.chat_state_handle
+                .get_sampling_config()
+                .await
+                .and_then(|cfg| {
+                    cfg.model_identity
+                        .as_ref()?
+                        .catalog_id_for(&cfg.model, &cfg.base_url)
+                        .map(str::to_owned)
+                })
+                .ok_or_else(|| acp::Error::invalid_params().data("无法核验任务文档接收模型"))?
+        } else {
+            model_id_str
+        };
         let prepared = PreparedToolCall {
             approved_plan,
             call_id: call.id.clone(),

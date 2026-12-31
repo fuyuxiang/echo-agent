@@ -7,7 +7,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 const JOURNAL: &str = "desktop-outputs.json";
@@ -132,23 +132,28 @@ fn stamp(root: &Path, path: &Path) -> Option<(u64, u128)> {
 /// Validate only a caller-authorized write target. The digest comes from
 /// the tool postimage or the host receipt, never from the observed directory.
 pub fn matches_write(root: &Path, path: &Path, expected: &str) -> bool {
+    file_digest(root, path, u64::MAX).as_deref() == Some(expected)
+}
+
+fn file_digest(root: &Path, path: &Path, limit: u64) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let Some(before) = stamp(root, path) else {
-        return false;
-    };
-    let Ok(file) = fs::File::open(path) else {
-        return false;
-    };
+    let before = stamp(root, path)?;
+    if before.0 > limit {
+        return None;
+    }
+    let id = identity(path)?;
+    let file = fs::File::open(path).ok()?;
     if !file
         .metadata()
         .is_ok_and(|m| m.is_file() && m.len() == before.0)
     {
-        return false;
+        return None;
     }
     let mut hash = Sha256::new();
-    io::copy(&mut file.take(before.0.saturating_add(1)), &mut hash).ok() == Some(before.0)
-        && format!("{:x}", hash.finalize()) == expected
+    (io::copy(&mut file.take(before.0.saturating_add(1)), &mut hash).ok() == Some(before.0)
         && stamp(root, path) == Some(before)
+        && identity(path).as_ref() == Some(&id))
+    .then(|| format!("{:x}", hash.finalize()))
 }
 
 fn extension(path: &Path) -> String {
@@ -428,12 +433,20 @@ fn current_rows(root: &Path, mut rows: Vec<JournalRow>) -> io::Result<Vec<Journa
 
 // Review entries are display hints. Never put them in the delivery journal:
 // its readers also include automation and external delivery consumers.
+#[derive(Serialize, Debug, Copy, Clone, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputSource {
+    Receipt,
+    Observation,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayOutput {
     #[serde(flatten)]
     pub output: Output,
-    /// A previously observed deliverable whose file changed or disappeared.
+    pub source: OutputSource,
+    /// Keep older clients from promoting display-only observations.
     pub pending_verification: bool,
 }
 
@@ -442,8 +455,9 @@ pub fn list_for_display(folder: &Path, cwd: &Path) -> io::Result<Vec<DisplayOutp
     let mut rows = list(folder, &root)?
         .into_iter()
         .map(|output| DisplayOutput {
+            source: OutputSource::Receipt,
+            pending_verification: output.removed,
             output,
-            pending_verification: false,
         })
         .collect::<Vec<_>>();
     let review = match load_file(folder, REVIEW) {
@@ -466,23 +480,61 @@ pub fn list_for_display(folder: &Path, cwd: &Path) -> io::Result<Vec<DisplayOutp
             continue;
         }
         rows.push(DisplayOutput {
-            pending_verification: entry.row.removed,
+            source: OutputSource::Observation,
+            pending_verification: true,
             output: entry.row,
         });
     }
     Ok(rows)
 }
 
-fn changed_since(root: &Path, path: &Path, since: SystemTime) -> bool {
-    if stamp(root, path).is_none() {
-        return false;
+/// Per-turn evidence only, never serialized as an authority to write.
+#[derive(Clone, Default)]
+pub struct ReviewBaseline(BTreeMap<PathBuf, PriorFile>);
+
+#[derive(Clone)]
+enum PriorFile {
+    Missing,
+    Content(String),
+    Unknown,
+}
+
+const REVIEW_DIGEST_LIMIT: u64 = 64 * 1024 * 1024;
+
+pub fn readable_declaration(root: &Path, path: &Path) -> bool {
+    within(root, path) && readable(path)
+}
+
+impl ReviewBaseline {
+    pub fn track(&mut self, root: &Path, paths: &[PathBuf]) {
+        self.0.retain(|path, _| paths.contains(path));
+        for path in paths.iter().take(20) {
+            if self.0.contains_key(path)
+                || !path.strip_prefix(root).is_ok_and(|p| {
+                    p.components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                })
+            {
+                continue;
+            }
+            let prior = match fs::symlink_metadata(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => PriorFile::Missing,
+                Ok(meta) if meta.is_file() => file_digest(root, path, REVIEW_DIGEST_LIMIT)
+                    .map_or(PriorFile::Unknown, PriorFile::Content),
+                _ => PriorFile::Unknown,
+            };
+            self.0.insert(path.clone(), prior);
+        }
     }
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    [metadata.modified(), metadata.created()]
-        .into_iter()
-        .any(|time| time.is_ok_and(|time| time >= since))
+
+    fn changed(&self, root: &Path, path: &Path) -> bool {
+        match self.0.get(path) {
+            Some(PriorFile::Missing) => true,
+            Some(PriorFile::Content(original)) => file_digest(root, path, REVIEW_DIGEST_LIMIT)
+                .is_some_and(|digest| digest != *original),
+            _ => false,
+        }
+    }
 }
 
 /// Keep observed deliverables attached to their original reply across later turns.
@@ -495,14 +547,11 @@ pub fn publish_review(
     session: &str,
     prompt: &str,
     candidates: &[PathBuf],
-    turn_started: Option<SystemTime>,
+    baseline: &ReviewBaseline,
 ) -> io::Result<Vec<PathBuf>> {
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(turn_started) = turn_started else {
-        return Ok(Vec::new());
-    };
     let root = dunce::canonicalize(cwd)?;
     let mut rows: Vec<JournalRow> = Vec::new();
     let mut observed = Vec::new();
@@ -527,7 +576,7 @@ pub fn publish_review(
         if !readable(path) || identity(path).as_ref() != Some(&id) {
             continue;
         }
-        if !changed_since(&root, path, turn_started) {
+        if !baseline.changed(&root, path) || identity(path).as_ref() != Some(&id) {
             continue;
         }
         observed.push(path.clone());
@@ -810,7 +859,7 @@ mod tests {
                 "s",
                 "invalid",
                 std::slice::from_ref(&path),
-                None,
+                &ReviewBaseline::default(),
             )
             .unwrap();
             assert!(load_file(&root, REVIEW).unwrap().is_empty());
@@ -831,6 +880,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
         let path = root.join("report.csv");
+        let mut baseline = ReviewBaseline::default();
+        baseline.track(&root, std::slice::from_ref(&path));
         fs::write(&path, "col1,col2").unwrap();
         let publish = || {
             publish_review(
@@ -839,7 +890,7 @@ mod tests {
                 "s",
                 "p",
                 std::slice::from_ref(&path),
-                Some(SystemTime::UNIX_EPOCH),
+                &baseline,
             )
             .unwrap();
         };
@@ -851,7 +902,8 @@ mod tests {
         assert!(list(&root, &root).unwrap().is_empty());
         let visible = list_for_display(&root, &root).unwrap();
         assert_eq!(visible.len(), 1);
-        assert!(!visible[0].pending_verification);
+        assert!(visible[0].pending_verification);
+        assert_eq!(visible[0].source, OutputSource::Observation);
         fs::write(&path, "replacement").unwrap();
         let changed = list_for_display(&root, &root).unwrap();
         assert!(changed[0].output.removed && changed[0].pending_verification);
@@ -860,7 +912,7 @@ mod tests {
         let missing = list_for_display(&root, &root).unwrap();
         assert!(missing[0].output.removed && missing[0].pending_verification);
         assert_eq!(missing[0].output.size, 0);
-        publish_review(&root, &root, "s", "next", &[], None).unwrap();
+        publish_review(&root, &root, "s", "next", &[], &ReviewBaseline::default()).unwrap();
         let retained = list_for_display(&root, &root).unwrap();
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].output, missing[0].output);
@@ -872,25 +924,45 @@ mod tests {
         let root = dunce::canonicalize(tmp.path()).unwrap();
         let path = root.join("report.png");
         fs::write(&path, "png").unwrap();
-        let publish = |since| {
+        let mut baseline = ReviewBaseline::default();
+        baseline.track(&root, std::slice::from_ref(&path));
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let publish = |baseline: &ReviewBaseline| {
             publish_review(
                 &root,
                 &root,
                 "s",
                 "turn",
                 std::slice::from_ref(&path),
-                Some(since),
+                baseline,
             )
             .unwrap()
         };
-        let future = SystemTime::now() + std::time::Duration::from_secs(3600);
-        assert!(publish(future).is_empty());
+        assert!(publish(&baseline).is_empty());
+        // A metadata refresh alone is not evidence of a changed deliverable.
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified - std::time::Duration::from_secs(2))
+            .unwrap();
+        assert!(publish(&baseline).is_empty());
         assert!(list_for_display(&root, &root).unwrap().is_empty());
-
-        assert_eq!(publish(SystemTime::UNIX_EPOCH), vec![path.clone()]);
+        fs::write(&path, "new").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        baseline.track(&root, std::slice::from_ref(&path));
+        assert_eq!(publish(&baseline), vec![path.clone()]);
         let visible = list_for_display(&root, &root).unwrap();
         assert_eq!(visible.len(), 1);
-        assert!(!visible[0].pending_verification && !visible[0].output.removed);
+        assert!(visible[0].pending_verification && !visible[0].output.removed);
+        let wire = serde_json::to_value(&visible[0]).unwrap();
+        assert_eq!(wire["source"], "observation");
+        assert_eq!(wire["pendingVerification"], true);
         assert!(list(&root, &root).unwrap().is_empty());
         fs::write(&path, "replacement").unwrap();
         let changed = list_for_display(&root, &root).unwrap();
@@ -904,7 +976,7 @@ mod tests {
                 "s",
                 "turn",
                 std::slice::from_ref(&missing),
-                Some(SystemTime::UNIX_EPOCH),
+                &baseline,
             )
             .unwrap()
             .is_empty()
@@ -944,17 +1016,19 @@ mod tests {
         let root = dunce::canonicalize(tmp.path()).unwrap();
         let a = root.join("a.csv");
         let b = root.join("b.csv");
+        let mut baseline = ReviewBaseline::default();
+        baseline.track(&root, &[a.clone(), b.clone()]);
         fs::write(&a, "pending").unwrap();
         fs::write(&b, "pending").unwrap();
         let publish = |id, paths: &[PathBuf]| {
-            publish_review(&root, &root, "s", id, paths, Some(SystemTime::UNIX_EPOCH)).unwrap();
+            publish_review(&root, &root, "s", id, paths, &baseline).unwrap();
         };
         publish("first", std::slice::from_ref(&a));
         publish("chat", &[]);
         publish("second", &[b.clone(), b.clone()]);
         let visible = list_for_display(&root, &root).unwrap();
         assert_eq!(visible.len(), 2);
-        assert!(visible.iter().all(|row| !row.pending_verification));
+        assert!(visible.iter().all(|row| row.pending_verification));
         assert_eq!(visible[0].output.prompt_id, "first");
         assert_eq!(visible[1].output.prompt_id, "second");
         assert!(list(&root, &root).unwrap().is_empty());
@@ -975,7 +1049,9 @@ mod tests {
         assert_eq!(visible[0].output.prompt_id, "success");
         assert!(!visible[0].pending_verification);
         assert_eq!(visible[1].output.path, b);
-        assert!(!visible[1].pending_verification);
+        assert_eq!(visible[0].source, OutputSource::Receipt);
+        assert!(visible[1].pending_verification);
+        assert_eq!(visible[1].source, OutputSource::Observation);
         assert_eq!(list(&root, &root).unwrap().len(), 1);
     }
 
@@ -986,35 +1062,25 @@ mod tests {
         let paths = (0..=MAX_ROWS)
             .map(|i| root.join(format!("{i}.csv")))
             .collect::<Vec<_>>();
-        for path in &paths {
-            fs::write(path, "x").unwrap();
-        }
+        let mut baseline = ReviewBaseline::default();
         for batch in paths.chunks(20) {
-            publish_review(
-                &root,
-                &root,
-                "s",
-                "prompt",
-                batch,
-                Some(SystemTime::UNIX_EPOCH),
-            )
-            .unwrap();
+            baseline.track(&root, batch);
+            for path in batch {
+                fs::write(path, "x").unwrap();
+            }
+            publish_review(&root, &root, "s", "prompt", batch, &baseline).unwrap();
         }
         let rows = load_file(&root, REVIEW).unwrap();
         assert_eq!(rows.len(), MAX_ROWS);
         assert_eq!(rows.first().unwrap().row.path, paths[1]);
         assert_eq!(rows.last().unwrap().row.path, paths[MAX_ROWS]);
 
+        baseline.track(&root, &paths[..2]);
+        for path in &paths[..2] {
+            fs::write(path, "updated").unwrap();
+        }
         let long_id = "p".repeat(MAX_BYTES as usize / 2);
-        publish_review(
-            &root,
-            &root,
-            "s",
-            &long_id,
-            &paths[..2],
-            Some(SystemTime::UNIX_EPOCH),
-        )
-        .unwrap();
+        publish_review(&root, &root, "s", &long_id, &paths[..2], &baseline).unwrap();
         let rows = load_file(&root, REVIEW).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].row.path, paths[1]);

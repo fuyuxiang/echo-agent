@@ -15,10 +15,10 @@ afterEach(() => {
 
 const ready = {
   webviewRendered: true, ipcReady: true, resourcesPresent: true,
-  officeExported: true, officeError: null, visibleConsoleWindows: [],
+  officeRead: true, officeExported: true, officeError: null, visibleConsoleWindows: [],
 };
 
-function fixture(report, exitCode = 0, parentEnv = {}) {
+function fixture(report, exitCode = 0, parentEnv = {}, verifyInstalledOffice = () => {}) {
   const directory = fs.mkdtempSync(path.join(tmpdir(), "echo-validation-script-test-"));
   temporary.push(directory);
   const output = path.join(directory, "diagnostics");
@@ -27,6 +27,7 @@ function fixture(report, exitCode = 0, parentEnv = {}) {
   const logs = [], errors = [];
   let home, launchEnv;
   const imports = {
+    "./lib/office-resources.mjs": { verifyInstalledOffice },
     "./lib/native-review-isolation.mjs": { cleanNativeReviewEnvironment },
     "node:fs": fs, "node:path": path, "node:os": { tmpdir: () => directory },
     "node:timers/promises": { setTimeout: () => new Promise(() => {}) },
@@ -106,6 +107,19 @@ it("preserves an early failure even if the application never wrote a report", as
   expect(run.error).toContain("ENOENT");
 });
 
+it("records stale packaged resources before launching any executable", async () => {
+  const result = fixture(ready, 0, {}, () => { throw new Error("Stale reader.mjs"); });
+  await expect(result.run()).rejects.toThrow("Stale reader.mjs");
+  expect(result.home()).toBeUndefined();
+  expect(JSON.parse(fs.readFileSync(path.join(result.output, "validation-run.json"), "utf8"))).toEqual({
+    passed: false, stage: "office-resources", error: "Stale reader.mjs",
+  });
+});
+
+it("requires real reader output from the packaged application", async () => {
+  await expect(fixture({ ...ready, officeRead: false }).run()).rejects.toThrow("Packaged desktop startup check failed");
+});
+
 it("fails packaging validation if the bundled Office worker cannot run", async () => {
   const result = fixture({ ...ready, officeExported: false, officeError: "Node resource failed" });
   await expect(result.run()).rejects.toThrow("Node resource failed");
@@ -116,7 +130,7 @@ it.each([null, "validate-native-review.mjs", "validate-packaged-desktop.mjs"])("
   temporary.push(root);
   const executable = path.join(root, "EchoPilot.app", "Contents", "MacOS", "echoagent");
   const output = path.join(root, "diagnostics");
-  const resourceNames = ["office/node/bin/node", "office/node/LICENSE", "office/worker.mjs", "office/fonts/NotoSansCJKsc-Regular.otf"];
+  const resourceNames = ["office/node/bin/node", "office/node/LICENSE", "office/worker.mjs", "office/reader.mjs", "office/fonts/NotoSansCJKsc-Regular.otf"];
   function write(file, contents) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, contents);
@@ -127,7 +141,7 @@ it.each([null, "validate-native-review.mjs", "validate-packaged-desktop.mjs"])("
     write(path.join(root, "EchoPilot.app", "Contents", "Resources", name), name);
   }
   const scripts = path.join(root, "scripts");
-  for (const file of ["validate-packaged-native-review.mjs", "lib/native-review-isolation.mjs"]) {
+  for (const file of ["validate-packaged-native-review.mjs", "lib/native-review-isolation.mjs", "lib/office-entries.mjs"]) {
     write(path.join(scripts, file), fs.readFileSync(new URL(`./${file}`, import.meta.url)));
   }
   for (const runner of ["validate-native-review.mjs", "validate-packaged-desktop.mjs"]) {

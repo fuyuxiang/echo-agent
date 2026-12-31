@@ -12,8 +12,10 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const project = { id: "local", sharedProjects: { acct: "team" }, tasks: [], conversations: [], assets: [] } as unknown as ProjectMeta;
 const doc = { id: "published", version: 2, title: "矩阵.md" };
 let snapshot: TeamProjectSnapshot, task: TeamTask, key: string;
+let recipient: { ready: boolean; queueAuthority: string; executionRecipient: string };
 beforeEach(async () => {
   localStorage.clear();
+  recipient = { ready: true, queueAuthority: "runtime-v1", executionRecipient: "route-v1" };
   useProjectsStore.setState({ projects: [project] });
   useOrgSessionStore.setState({ boundaryRevision: 3, session: {
     loggedIn: true, accountId: "acct", user: { id: "a" }, accountGeneration: 2,
@@ -23,6 +25,10 @@ beforeEach(async () => {
   snapshot = { id: "team", role: "admin", executionLeases: true, reviewDocuments: true, taskDependencies: true,
     members: [], assets: [], tasks: [{ id: "first", title: "矩阵", status: "accepted", assignmentId: "batch" }, task] } as unknown as TeamProjectSnapshot;
   vi.mocked(invoke).mockImplementation(async (_cmd, args) => {
+    if (_cmd === "agent_auth_status") {
+      expect(args).toMatchObject({ execution: { grantId: expect.any(String), modelId: "model-A" } });
+      return { ...recipient };
+    }
     const { action, body } = args as {action: string; body: Record<string,string>};
     if (action === "snapshot") return snapshot;
     if (action === "grantExecution") {
@@ -33,6 +39,46 @@ beforeEach(async () => {
     throw new Error("unexpected call");
   });
   await authorizeExecution("team", "local", task, "model-A");
+});
+it.each(["legacy", "provider", "preflight"])("holds a stale local approval without authorizing the replacement recipient (%s)", async reason => {
+  snapshot.tasks[0].publishedDocument = doc;
+  if (reason === "legacy") {
+    const approval = localApproval(key)!;
+    delete approval.recipientProof;
+    localStorage.setItem("echo.project.execution.v1:" + key, JSON.stringify(approval));
+  }
+  if (reason === "provider") recipient.executionRecipient = "other-account-same-id";
+  const submit = vi.fn();
+  const start = vi.fn<StartTeamWork>(async (_project, _task, _model, capability) => {
+    recipient.executionRecipient = "new-route";
+    await capability!.autoGrant!.verifyRecipient();
+    submit();
+    return "unreachable";
+  });
+  await expect(processExecutionGrant(key, start)).rejects.toThrow("模型连接");
+  expect(start).toHaveBeenCalledTimes(reason === "preflight" ? 1 : 0);
+  expect(localApproval(key)).toMatchObject({ failed: true, recipientChanged: true });
+  recipient.executionRecipient = "route-v1";
+  await processExecutionGrant(key, start);
+  expect(submit).not.toHaveBeenCalled();
+});
+it("restores only the same account and connection, using a fresh runtime authority after restart", async () => {
+  snapshot.tasks[0].publishedDocument = doc;
+  const session = useOrgSessionStore.getState().session!;
+  const start = vi.fn<StartTeamWork>().mockResolvedValue("session");
+  expect(JSON.stringify(localApproval(key))).not.toContain("runtime-v1");
+  recipient.queueAuthority = "runtime-v2";
+  useOrgSessionStore.setState({ session: { ...session, accountId: "different" }, boundaryRevision: 4 });
+  await processExecutionGrant(key, start);
+  expect(start).not.toHaveBeenCalled();
+  useOrgSessionStore.setState({ session: { ...session, accountGeneration: 8 }, boundaryRevision: 5 });
+  recipient.ready = false;
+  await processExecutionGrant(key, start);
+  expect(start).not.toHaveBeenCalled();
+  recipient.ready = true;
+  await processExecutionGrant(key, start);
+  expect(start).toHaveBeenCalledOnce();
+  expect(start.mock.calls[0][3]?.autoGrant?.recipient).toEqual({modelId:"model-A",authority:"runtime-v2",boundary:5});
 });
 it("maps dependencies on another device and only admits the exact published version", async () => {
   const start = vi.fn<StartTeamWork>().mockResolvedValue("session");

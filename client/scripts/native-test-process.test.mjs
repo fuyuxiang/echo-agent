@@ -2,8 +2,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { runNativeTestProcess } from "./lib/native-test-process.mjs";
+import { expect, it, vi } from "vitest";
+import { reportNativeTestFailure, requireActiveNativeTests, runNativeTestProcess } from "./lib/native-test-process.mjs";
 
 const helper = new URL("./lib/native-test-process.mjs", import.meta.url).href;
 function run(source, github = "true", failureTitle) {
@@ -20,6 +20,38 @@ it("streams both channels and preserves a successful exit without an annotation"
   expect(result.stdout).toContain("stdout 中文");
   expect(result.stderr).toContain("stderr warning");
   expect(result.stderr).not.toContain("::error");
+});
+
+it.each(["discovery","execution"])("annotates missing required tests at %s even if libtest exits zero", async stage => {
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  const env = { ...process.env, GITHUB_ACTIONS:"true", NATIVE_TEST_OUTPUT:"" };
+  const requiredTests = ["fixture::required"];
+  try {
+    if (stage === "discovery") {
+      expect(() => requireActiveNativeTests({active:new Set()}, requiredTests, env)).toThrow("fixture::required");
+    } else {
+      await expect(runNativeTestProcess(process.execPath, ["-e","console.log('running 0 tests')"],
+        {requiredTests,env})).rejects.toThrow("fixture::required");
+    }
+    const errors = report.mock.calls.flat().filter(line => line?.startsWith("::error title="));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("fixture::required");
+  } finally {
+    report.mockRestore();
+  }
+});
+
+it("counts escaped bytes without truncating multibyte diagnostics", () => {
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    reportNativeTestFailure(1, ["", "测试📌%".repeat(1200) + "尾部%"], {GITHUB_ACTIONS:"true"});
+    const annotation = report.mock.calls.flat().find(line => line?.startsWith("::error title="));
+    expect(annotation).toContain("尾部%25");
+    expect(annotation).not.toContain("�");
+    expect(Buffer.byteLength(annotation)).toBeLessThan(3000);
+  } finally {
+    report.mockRestore();
+  }
 });
 
 it("preserves the failure code and puts escaped diagnostics in the named CI annotation", () => {

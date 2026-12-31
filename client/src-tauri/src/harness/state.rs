@@ -21,6 +21,14 @@ pub(super) struct RuntimeModelState {
     pub(super) sender: Option<echo_agent_acp::AcpAgentTx>,
 }
 
+#[derive(Default)]
+struct QueueAuthority {
+    current: Option<(serde_json::Value, String)>,
+    // Retain the last acknowledgement through a routine reload so a healthy
+    // refresh of the same catalog doesn't revoke pending messages.
+    acknowledged: Option<(String, Vec<String>, String)>,
+}
+
 /// Host-owned runtime generation, session admission and acknowledged model state.
 #[derive(Default)]
 pub struct HarnessState {
@@ -39,6 +47,9 @@ pub struct HarnessState {
     /// Last model configuration positively acknowledged by the embedded
     /// Runtime. Disk configuration alone must never unlock message sending.
     pub(super) runtime_models: Mutex<RuntimeModelState>,
+    // Renderer receives only the opaque nonce. Neither provider digests nor
+    // account identifiers are persisted in the outgoing message queue.
+    queue_authority: Mutex<QueueAuthority>,
     /// A synchronous readiness check may be the first observer of an expired
     /// organization-model lease. Remember that disk mutation until an
     /// app-aware caller can start the serialized Runtime hot reload.
@@ -78,6 +89,26 @@ pub(crate) struct OrphanedSession {
 }
 
 impl HarnessState {
+    pub(super) fn observe_queue_authority(
+        &self,
+        scope: Option<serde_json::Value>,
+    ) -> Option<String> {
+        let mut authority = self.queue_authority.lock().unwrap();
+        let current = &mut authority.current;
+        let Some(scope) = scope else {
+            *current = None;
+            return None;
+        };
+        if let Some((previous, nonce)) = current.as_ref() {
+            if previous == &scope {
+                return Some(nonce.clone());
+            }
+        }
+        let nonce = uuid::Uuid::new_v4().to_string();
+        *current = Some((scope, nonce.clone()));
+        Some(nonce)
+    }
+
     /// Claim the next initialization generation. Every later state mutation from
     /// that `agent_init` call is gated on the claimed value still being current.
     pub(crate) fn begin_init_generation(&self) -> u64 {
@@ -259,7 +290,11 @@ impl HarnessState {
     }
 
     pub(crate) fn mark_runtime_models_initializing(&self) {
-        *self.runtime_models.lock().unwrap() = RuntimeModelState::default();
+        let mut runtime = self.runtime_models.lock().unwrap();
+        *runtime = RuntimeModelState::default();
+        // Explicit configuration write, lease expiry or runtime replacement.
+        // Routine in-place refreshes go through initializing_if_current.
+        *self.queue_authority.lock().unwrap() = QueueAuthority::default();
     }
 
     pub(super) fn mark_runtime_model_reload_pending(&self) {
@@ -318,7 +353,23 @@ impl HarnessState {
         {
             return false;
         }
-        *self.runtime_models.lock().unwrap() = RuntimeModelState {
+        let mut runtime = self.runtime_models.lock().unwrap();
+        let mut authority = self.queue_authority.lock().unwrap();
+        let acknowledged = auth_method_id
+            .as_ref()
+            .filter(|method| !method.trim().is_empty() && !model_ids.is_empty())
+            .map(|method| {
+                let mut ids = model_ids.clone();
+                ids.sort_unstable();
+                (revision.clone(), ids, method.clone())
+            });
+        // Revoke at the state transition, even when no renderer polls status
+        // between losing access and recovering the original configuration.
+        if acknowledged.is_none() || authority.acknowledged != acknowledged {
+            authority.current = None;
+        }
+        authority.acknowledged = acknowledged;
+        *runtime = RuntimeModelState {
             initialized: true,
             revision: Some(revision),
             model_ids,
@@ -331,6 +382,7 @@ impl HarnessState {
 
     pub(crate) fn mark_runtime_models_failed(&self, error: impl Into<String>) {
         let mut runtime = self.runtime_models.lock().unwrap();
+        *self.queue_authority.lock().unwrap() = QueueAuthority::default();
         runtime.initialized = false;
         runtime.revision = None;
         runtime.model_ids.clear();

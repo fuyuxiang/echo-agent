@@ -7,7 +7,7 @@ import test from 'node:test';
 
 const source = readFileSync('browser-extension/background.js', 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
-function fixture() {
+function fixture(timeouts = {setTimeout, clearTimeout}) {
   const handlers = {}, commands = [], detached = [], sockets = [], focused = [];
   const timers = new Map();
   let timerId = 0;
@@ -55,7 +55,7 @@ function fixture() {
     debugger: {
       attach: async () => { if (pendingAttach) await pendingAttach; },
       detach: async ({ tabId }) => {
-        if (pendingDetach) await pendingDetach;
+        if (pendingDetach) await (typeof pendingDetach === 'function' ? pendingDetach(tabId) : pendingDetach);
         detached.push(tabId);
         handlers.detach({ tabId });
       },
@@ -67,7 +67,7 @@ function fixture() {
   };
   vm.runInNewContext(source, { chrome, WebSocket: Socket, URL, queueMicrotask,
     setInterval: fn => { const id = ++timerId; timers.set(id, fn); return id; },
-    clearInterval: id => timers.delete(id), setTimeout, clearTimeout,
+    clearInterval: id => timers.delete(id), ...timeouts,
   });
   const popup = { id: 'owned', url: 'chrome-extension://owned/popup.html' };
   async function message(value, sender = popup) {
@@ -137,6 +137,87 @@ test('pause during debugger attachment invalidates both active and queued input,
   s.message({ id: 'after-resume', method: 'Input.insertText', targetId: '1', params: { text: 'approved' } });
   await tick();
   assert.equal(f.commands.length, 1);
+});
+
+test('a stalled attach bounds pause, disconnect and re-pair without admitting late input', async () => {
+  const pending = new Set();
+  const f = fixture({setTimeout: fn => { pending.add(fn); return fn; }, clearTimeout: fn => pending.delete(fn)});
+  const expire = async () => { await tick(); for (const fn of [...pending]) fn(); await tick(); };
+  const s = await f.pair();
+  let release;
+  f.deferAttach(new Promise(resolve => { release = resolve; }));
+  s.message({id:'late',method:'Input.insertText',targetId:'1',params:{text:'blocked'}});
+  await tick();
+  s.message({id:'pause',method:'Echo.pause'});
+  await expire();
+  assert.match(s.sent.find(v => v.id === 'pause')?.error ?? '', /未确认/);
+  s.message({id:'resume-too-soon',method:'Echo.resume'});
+  await expire();
+  assert.match(s.sent.find(v => v.id === 'resume-too-soon')?.error ?? '', /未确认/);
+  const disconnected = f.message({kind:'disconnect'});
+  await expire();
+  assert.match((await disconnected).error, /未确认/);
+  const replacement = f.requestPair();
+  await expire();
+  assert.match((await replacement).error, /未确认/);
+  assert.equal(f.sockets.length, 1);
+  release();
+  await tick();
+  assert.deepEqual(f.detached, [1]);
+  assert.equal(f.commands.length, 0);
+  await f.pair([2]);
+  assert.equal(f.sockets.length, 2);
+  assert.equal(pending.size, 0);
+});
+
+test('a rejected detach keeps the unresolved tab isolated until an actual release', async () => {
+  const f = fixture(), s = await f.pair([1, 2]);
+  for (const targetId of ['1', '2']) s.message({ id: targetId, method: 'Page.getFrameTree', targetId });
+  await tick();
+  f.deferDetach(async id => { if (id === 1) throw new Error('Browser refused detach'); });
+  s.message({ id: 'pause', method: 'Echo.pause' });
+  await tick();
+  assert.match(s.sent.find(v => v.id === 'pause').error, /未确认/);
+  assert.deepEqual(f.detached, [2]);
+  s.message({ id: 'resume2', method: 'Echo.resume' });
+  await tick();
+  assert.match(s.sent.find(v => v.id === 'resume2').error, /未确认/);
+  s.message({id:'old-input', method:'Input.insertText', targetId:'1'});
+  await tick();
+  assert.equal(f.commands.length, 2);
+  assert.match((await f.requestPair([2])).error, /未确认/);
+  assert.equal(f.sockets.length, 1);
+  f.deferDetach(undefined);
+  await f.pair([2]);
+  assert.deepEqual(f.detached, [2,1]);
+});
+
+test('browser closure releases a stalled detach without waiting for the API promise', async () => {
+  const f = fixture({setTimeout:fn => setTimeout(fn,50),clearTimeout});
+  const s=await f.pair();
+  s.message({id:'attach',method:'Page.getFrameTree',targetId:'1'});
+  await tick();
+  let complete;
+  f.deferDetach(new Promise(resolve=>{complete=resolve;}));
+  const pending=f.message({kind:'disconnect'});
+  await tick();
+  f.handlers.removed(1);
+  assert.deepEqual(await pending,{ok:true});
+  const replacement=await f.pair([2]);
+  complete();
+  await tick();
+  assert.equal(replacement.readyState,1);
+});
+
+test('late browser closure confirms release after detach rejection', async () => {
+  const f = fixture(), s = await f.pair();
+  s.message({id:'attach', method:'Page.getFrameTree',targetId:'1'});
+  await tick();
+  f.deferDetach(async () => { throw new Error('Browser refused detach'); });
+  assert.match((await f.message({kind:'disconnect'})).error, /未确认/);
+  f.handlers.removed(1);
+  await f.pair([2]);
+  assert.deepEqual(f.detached, []);
 });
 
 test('a paused task can reveal only its authorized tab without attaching a debugger', async () => {

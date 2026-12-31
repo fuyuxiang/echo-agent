@@ -1,6 +1,7 @@
 import { Button as MaiaButton } from "@/components/ui/button";
 import { InlineButton } from "@/components/Button";
 import { claimTeamExecution, preflightProjectWorkspace, startTeamExecutionOnce, UnconfirmedExecution } from "@/lib/project-execution";
+import { canReadTaskDocuments, taskDocumentFormats } from "@/lib/task-document-reading";
 import { useExecutionGrants } from "@/lib/project-execution-grants";
 import { assertTaskChatFiles, taskChatFileRefs } from "@/lib/project-task-inputs";
 import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
@@ -135,9 +136,11 @@ import {
 } from "./lib/session-status-persistence";
 import {
   useMessageQueueStore,
+  pauseChangedQueueRecipients,
   hasActiveItems,
   queueTerminalPolicy,
 } from "./stores/message-queue-store";
+import { bindQueueRecipients, QUEUE_RECIPIENT_CHANGED, recipientMatches, type QueueRecipient } from "./lib/queue-recipient";
 import { useSubagentStore } from "./stores/subagent-store";
 import { readTurnIdentity } from "./lib/execution-turn";
 import { groupCreate, groupDelete, groupList, groupSend, resolveGroupForSession } from "./features/groups/group-client";
@@ -188,6 +191,7 @@ import {
 } from "./lib/user-message";
 import {
   beginAgentTurn,
+  beginProjectExecutionTurn,
   createAgentPromptId,
   isAgentPromptSettled,
 } from "./lib/agent-turn";
@@ -550,8 +554,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   const preparingProjectTurns = useRef(new Set<string>());
   const [cancellingSessionId, setCancellingSessionId] = useState<string | null>(null);
   const modelsRef = useRef<ModelOption[]>([]);
-  const authReadyRef = useRef(false);
-  const defaultModelIdRef = useRef<string | undefined>();
+  const queueAuth = useRef<InitResult["auth"]>();
   const promptedUpdateVersionRef = useRef<string | null>(null);
   const pendingNewSessionSelectionRef = useRef<number | null>(null);
   const selectionGenerationRef = useRef(0);
@@ -727,9 +730,19 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
   }, [models]);
 
   useEffect(() => {
-    authReadyRef.current = !!init?.auth.ready;
-    defaultModelIdRef.current = init?.auth.defaultModelId;
-  }, [init?.auth.ready, init?.auth.defaultModelId]);
+    const unbind = bindQueueRecipients(sessionId => {
+      const auth = queueAuth.current;
+      const session = findSessionSummary(sessionId);
+      if (!auth?.ready || !auth.queueAuthority || !session) return;
+      const modelId = resolveSessionModelId(modelsRef.current,
+        session.assistantConversation ? auth.defaultModelId : session.currentModelId);
+      if (modelId) return { modelId, authority:auth.queueAuthority, boundary:useOrgSessionStore.getState().boundaryRevision };
+    });
+    const unsubscribeSessions = sessionsStore.subscribe((current, previous) => {
+      if (current.independent !== previous.independent) pauseChangedQueueRecipients();
+    });
+    return () => { unsubscribeSessions(); unbind(); };
+  }, [sessionsStore]);
 
   /** Session/directory discovery is recoverable and must not take down the shell. */
   const refreshSessionCatalog = useCallback(async (refresh = false) => {
@@ -837,6 +850,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       // The status check may expire an organization model lease and remove its
       // catalog entries. Read providers only after that reconciliation.
       const auth = await agentAuthStatus();
+      if (modelCatalogGenerationRef.current !== generation) return;
+      if (!auth.ready || auth.queueAuthority !== queueAuth.current?.queueAuthority) {
+        queueAuth.current = undefined;
+        pauseChangedQueueRecipients();
+      }
       const list = await providersList();
       if (modelCatalogGenerationRef.current !== generation) return;
       // Show only what the Runtime can actually serve. `[models]` filters
@@ -884,8 +902,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
 
       // Unlock the home Composer as soon as a configured provider exists.
       setInit((prev) => (prev ? { ...prev, auth } : prev));
-      authReadyRef.current = auth.ready;
-      defaultModelIdRef.current = auth.defaultModelId;
+      queueAuth.current = auth;
+      pauseChangedQueueRecipients();
     } catch (error) {
       if (modelCatalogGenerationRef.current !== generation) return;
       // Non-fatal — the picker keeps its previous list and exposes a retry.
@@ -897,6 +915,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       }
     }
   }, [sessionsStore]);
+
+  useEffect(() => useOrgSessionStore.subscribe((current, previous) => {
+    if (current.boundaryRevision === previous.boundaryRevision) return;
+    queueAuth.current = undefined;
+    pauseChangedQueueRecipients();
+    void refreshModels();
+  }), [refreshModels]);
 
   useEffect(() => {
     const subscription = new AbortController();
@@ -921,6 +946,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         // Both a normal terminal and a late absorption receipt can release
         // the owner's session effects. Neither should replay the terminal event.
         const finishSession = (p: PromptComplete, requestedAction?: SessionControlAction) => {
+          pauseChangedQueueRecipients();
           const summary = findSessionSummary(p.sessionId);
           const terminalStatus = p.recoverySummary ? "stopped" : terminalSessionStatus(p, requestedAction);
           const queuePolicy = queueTerminalPolicy(p.stopReason, p.cancellationCategory);
@@ -964,31 +990,16 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
               useMessageQueueStore.getState().pauseQueued(p.sessionId, "原回复已结束，后续消息已暂停，请按顺序恢复发送");
               return;
             }
-            const session = findSessionSummary(p.sessionId);
-            const queuedModelId = resolveSessionModelId(
-              modelsRef.current,
-              session?.assistantConversation ? defaultModelIdRef.current : session?.currentModelId,
-            );
-            if (!authReadyRef.current || !queuedModelId) {
-              if (sessionStore.getState().sessionId === p.sessionId) {
-                sessionStore.getState().setError(
-                  session?.assistantConversation
-                    ? "已暂停自动续发。请在模型设置中检查 Echo 的默认模型。"
-                    : "⚠️ 已暂停自动续发：当前会话的模型未配置，请重新选择模型。",
-                );
-              }
-              sessionsStore.getState().upsert({ sessionId: p.sessionId, status: "failed" });
-              return;
-            }
             const queuedPromptId = createAgentPromptId();
             const next = queue.claimNext(p.sessionId, queuedPromptId);
             if (!next) return;
 
             preparingProjectTurns.current.add(p.sessionId);
             void (async () => {
-              const retry = () => useMessageQueueStore.getState().settleSending(
-                p.sessionId, "retry", queuedPromptId,
-              );
+              const retry = () => {
+                useMessageQueueStore.getState().settleSending(p.sessionId, "retry", queuedPromptId);
+                pauseChangedQueueRecipients();
+              };
               try {
                 if (usePermissionModeStore.getState().pending[p.sessionId]) await syncPendingTaskPermission(p.sessionId);
                 const queuedBody = queuedUserPrompt(next.text, next.replyQuotes, next.documentEdit);
@@ -996,6 +1007,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 const candidate = prepareExistingProjectTurn(p.sessionId, body);
                 const prepared = candidate instanceof Promise ? await candidate : candidate;
                 const latest = sessionStore.getState().transcripts[p.sessionId];
+                if (!recipientMatches(p.sessionId, next.recipient)) {
+                  retry();
+                  return;
+                }
                 if (signal.aborted || sessionsStore.getState().deletedSessionIds.includes(p.sessionId)
                   || usePermissionModeStore.getState().pending[p.sessionId]
                   || latest?.streamingMessageId || latest?.pendingSendNowPromptId
@@ -1008,7 +1023,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                   promptText: prepared.promptText,
                   displayText: next.text,
                   attachments: next.attachments,
-                  ...(next.replyQuotes?.length ? { options: { replyQuotes: next.replyQuotes } } : {}),
+                  options: { expectedRecipient: next.recipient, ...(next.replyQuotes?.length ? { replyQuotes: next.replyQuotes } : {}) },
                   promptId: queuedPromptId,
                   allowBackgroundSession: true,
                   onRejected: () => {
@@ -1238,6 +1253,13 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
             }, config ?? undefined);
             publishQuotaAlert(next, config, payload.sessionId);
           },
+          onStorageWarning: ({ sessionId, reason }) => {
+            if (sessionsStore.getState().deletedSessionIds.includes(sessionId)) return;
+            const title = findSessionSummary(sessionId)?.title || "会话";
+            showToast(reason === "disk_full"
+              ? `「${title}」磁盘空间不足，无法确认会话已保存。请先释放空间，暂勿退出。`
+              : `「${title}」模型、目标或计划尚未保存。请检查写入权限和剩余空间，暂勿退出。`, 10000, "error");
+          },
           onSummary: ({ sessionId, title, isManual }) => {
             if (sessionsStore.getState().deletedSessionIds.includes(sessionId)) return;
             if (isManual) manuallyNamedSessionsRef.current.add(sessionId);
@@ -1465,7 +1487,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 },
               }
               : previous);
-            authReadyRef.current = false;
+            queueAuth.current = undefined;
+            pauseChangedQueueRecipients();
             sessionStore.getState().failAllStreaming("error", message);
             sessionStore.getState().setError(message);
             useMessageQueueStore.getState().retryAllSending();
@@ -1562,7 +1585,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         sessionsStore.getState().setHomeCwd(result.cwd);
         if (!runtimeRecoveryRequested.current) {
           setInit(result);
-          authReadyRef.current = result.auth.ready;
+          queueAuth.current = result.auth;
         }
         // Retry a partial history replay from scratch, then restore live
         // interactions into the new projection. A resident Runtime will keep
@@ -1637,7 +1660,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           }
           runtimeRecoveryRequested.current = false;
           setInit(result);
-          authReadyRef.current = result.auth.ready;
+          queueAuth.current = result.auth;
         }
 
         // These catalogs fail independently. Keep the shell usable and expose
@@ -1682,6 +1705,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     ? state.projects.find(project => projectOwnsSession(project, currentSessionId))
     : undefined);
   const projectAccount = useOrgSessionStore(state => state.session?.loggedIn ? projectSharingAccount(state.session) : undefined);
+  const taskOrigin = currentProject?.conversations.find(item => item.sessionId === currentSessionId)?.originShared;
   const groupProjectId = currentProject && projectAccount ? sharedProjectId(currentProject, projectAccount) : undefined;
   const organizationRevision = useOrgSessionStore(state => state.boundaryRevision);
   const groupScope = (projectId?: string, sharedId?: string) => projectId && sharedId && projectAccount
@@ -1886,7 +1910,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           invalidateAgentRuntime();
           setSessionRestore(null);
           runtimeRecoveryRequested.current = true;
-          authReadyRef.current = false;
+          queueAuth.current = undefined;
+          pauseChangedQueueRecipients();
           sessionStore.getState().failAllStreaming("error", "更新未完成，本地 Agent 正在恢复，请稍候重试。");
           useMessageQueueStore.getState().retryAllSending();
           permissionStore.getState().clearAll();
@@ -2264,13 +2289,16 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     let sendAttachments = attachments;
     let replyQuotes = draftReplyQuotes;
     let queuedDocument: DocumentEditContext | undefined;
+    let expectedRecipient: QueueRecipient | undefined;
     if (queueItemId && queuePromptId) {
+      pauseChangedQueueRecipients();
       const claimed = useMessageQueueStore.getState().claimById(
         sessionId,
         queueItemId,
         queuePromptId,
       );
       if (!claimed) return false;
+      expectedRecipient = claimed.recipient;
       sendText = claimed.text;
       sendAttachments = claimed.attachments ?? [];
       replyQuotes = claimed.replyQuotes;
@@ -2280,7 +2308,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     preparingProjectTurns.current.add(initialSessionId);
     let deferredStep: string | undefined;
     const retry = () => {
-      if (queuePromptId) useMessageQueueStore.getState().settleSending(sessionId, "retry", queuePromptId);
+      if (queuePromptId) {
+        useMessageQueueStore.getState().settleSending(sessionId, "retry", queuePromptId);
+        pauseChangedQueueRecipients();
+      }
     };
     try {
       if (assistantScope && !assistantScope.historyOnly && !queueItemId && isTauriAvailable()) {
@@ -2322,7 +2353,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const candidate = prepareExistingProjectTurn(sessionId, body);
       const prepared = candidate instanceof Promise ? await candidate : candidate;
       const current = sessionStore.getState();
-      if (!isCurrentRuntime() || current.sessionId !== sessionId || current.streaming || hasPendingQuestionForSession(sessionId)
+      if ((queueItemId && !recipientMatches(sessionId, expectedRecipient))
+        || !isCurrentRuntime() || current.sessionId !== sessionId || current.streaming || hasPendingQuestionForSession(sessionId)
         || usePermissionModeStore.getState().pending[sessionId]
         || useContinuationStore.getState().pending[sessionId]) {
         retry();
@@ -2342,7 +2374,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         promptText: prepared.promptText,
         displayText: sendText,
         attachments: sendAttachments,
-        ...(documentReading || continuationOf || expectedGoalId || replyQuotes?.length ? { options: {
+        ...(expectedRecipient || documentReading || continuationOf || expectedGoalId || replyQuotes?.length ? { options: {
+          ...(expectedRecipient ? { expectedRecipient } : {}),
           continuationOf, expectedGoalId, ...(replyQuotes?.length ? { replyQuotes } : {}),
           ...(documentReading ? { documentReading } : {}),
         } } : {}),
@@ -2441,9 +2474,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (request.kind === "retryQueued") {
       const row = queue.getQueue(sessionId).find(item => item.id === request.recoveryQueueItemId);
       // Uncertain or admitted attempts require the queue's review flow.
-      if (!row || row.recovery || row.editTarget || row.pendingConversationEdit) return false;
+      if (!row || row.recovery || row.editTarget || row.pendingConversationEdit
+        || row.recipient !== request.expectedRecipient || !recipientMatches(sessionId, request.expectedRecipient)) return false;
     }
     const promptId = createAgentPromptId();
+    const expectedRecipient = request.kind === "retryQueued" ? request.expectedRecipient : undefined;
     const claimed = queue.claimById(sessionId, request.recoveryQueueItemId, promptId, "paused");
     if (!claimed) {
       if (request.kind === "retryQueued") return false;
@@ -2458,6 +2493,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       const bodyOrPromise = queuedUserPrompt(claimed.text, claimed.replyQuotes, claimed.documentEdit);
       const body = bodyOrPromise instanceof Promise ? await bodyOrPromise : bodyOrPromise;
       const prepared = await prepareExistingProjectTurn(sessionId, body);
+      if (request.kind === "retryQueued" && !recipientMatches(sessionId, expectedRecipient)) {
+        queue.holdSending(sessionId, promptId, false, QUEUE_RECIPIENT_CHANGED);
+        return false;
+      }
       if (!isCurrentRuntime() || blocked(true)) {
         queue.holdSending(sessionId, promptId, false);
         return false;
@@ -2468,7 +2507,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         displayText: claimed.text,
         attachments: claimed.attachments,
         promptId,
-        ...(claimed.editTarget || claimed.replyQuotes?.length ? { options: {
+        ...(expectedRecipient || claimed.editTarget || claimed.replyQuotes?.length ? { options: {
+          ...(expectedRecipient ? { expectedRecipient } : {}),
           ...(claimed.editTarget ? { editTarget: claimed.editTarget } : {}),
           ...(claimed.replyQuotes?.length ? { replyQuotes: claimed.replyQuotes } : {}),
         } } : {}),
@@ -2534,13 +2574,16 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     let sendAttachments = attachments;
     let replyQuotes: ReplyQuote[] | undefined;
     let queuedDocument: DocumentEditContext | undefined;
+    let expectedRecipient: QueueRecipient | undefined;
     if (queueItemId) {
+      pauseChangedQueueRecipients();
       const claimed = useMessageQueueStore.getState().claimById(
         sessionId,
         queueItemId,
         promptId,
       );
       if (!claimed) return false;
+      expectedRecipient = claimed.recipient;
       sendText = claimed.text;
       sendAttachments = claimed.attachments ?? [];
       replyQuotes = claimed.replyQuotes;
@@ -2565,6 +2608,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       prepared = candidate instanceof Promise ? await candidate : candidate;
       const latest = sessionStore.getState();
       const target = latest.transcripts[sessionId];
+      if (queueItemId && !recipientMatches(sessionId, expectedRecipient)) {
+        hold(QUEUE_RECIPIENT_CHANGED);
+        return false;
+      }
       if (!isCurrentRuntime() || latest.sessionId !== sessionId || target?.streamingMessageId !== previousTurn
         || !target?.streamingMessageId || target.pendingSendNowPromptId || target.control
         || usePermissionModeStore.getState().pending[sessionId]
@@ -2589,6 +2636,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     // withdrawal must be recoverable on the first of those three paths.
     // Never turn a guarded continuation into an ordinary editable prompt.
     const withdrawn = predecessor?.phase === "withdrawn"
+      && !predecessor.options?.projectExecution
       && !predecessor.options?.continuationOf && !predecessor.options?.expectedGoalId ? {
         draft: {
           text: predecessor.displayText, attachments: predecessor.attachments,
@@ -2613,7 +2661,8 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       sendAttachments,
       sendText,
       promptId,
-      ...(replyQuotes?.length || predecessor?.phase === "posted" ? [{
+      ...(expectedRecipient || replyQuotes?.length || predecessor?.phase === "posted" ? [{
+        ...(expectedRecipient ? { expectedRecipient } : {}),
         ...(replyQuotes?.length ? { replyQuotes } : {}),
         ...(predecessor?.phase === "posted" ? { previousPromptId: predecessor.promptId } : {}),
       }] : []),
@@ -3917,6 +3966,11 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     if (!canEditTeamProject(project.role)) throw new Error(project.role === "viewer" ? "当前项目权限只允许查看，请使用项目问答" : projectRoleUnavailable);
     const identity = captureTeamProjectOperation();
     const chatFileInputs = taskChatFileRefs(task);
+    const fullTaskDocuments = capability?.fullTaskDocuments === true;
+    if (fullTaskDocuments && capability?.autoGrant) throw new Error("自动执行不能启用全文核对");
+    if (fullTaskDocuments && !canReadTaskDocuments(task.chatFileInputs?.map(file => file.name) ?? [])) {
+      throw new Error(taskDocumentFormats);
+    }
     if (chatFileInputs && (!project.projectTaskChatFiles || !project.executionLeases || capability?.team || capability?.expert ||
       task.executor !== "echo" || task.assigneeId !== actor)) {
       throw new Error("任务群附件仅能交给本人在当前设备启动的 Echo 会话，请重新核对。");
@@ -3929,6 +3983,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     identity.assertCurrent();
     const model = requireExplicitProjectModel(requestedModel);
     if (!model) throw new Error("执行模型暂不可用，任务尚未接手，请配置模型后重试");
+    const autoGrant = capability?.autoGrant;
+    if (autoGrant && (autoGrant.recipient.modelId !== model || capability?.team || capability?.expert)) {
+      throw new Error("执行模型已变化，请重新核对授权。");
+    }
     if (!ensureQuotaAllowsSend()) throw new Error("当前配额不足，任务尚未接手");
     const selection = selectionGenerationRef.current;
     const currentLocalProject = () => {
@@ -3939,19 +3997,22 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       }
       return current;
     };
-    const localProject = currentLocalProject();
-    capability?.autoGrant?.assertCurrent();
-    if (localProject) {
-      await preflightProjectWorkspace(localProject.id, capability?.options?.cwd ?? null);
+    const assertLaunchCurrent = () => {
       identity.assertCurrent();
       currentLocalProject();
       capability?.autoGrant?.assertCurrent();
+    };
+    const localProject = currentLocalProject();
+    assertLaunchCurrent();
+    if (localProject) {
+      await preflightProjectWorkspace(localProject.id, capability?.options?.cwd ?? null);
+      assertLaunchCurrent();
     }
     const attachments = await capability?.options?.prepareAttachments?.() ?? [];
-    identity.assertCurrent();
+    assertLaunchCurrent();
     const permissionMode = capability?.options?.expectedPermissionMode ?? "ask";
     const cwd = capability?.options?.cwd || await agentPrepareTaskWorkspace(crypto.randomUUID());
-    identity.assertCurrent();
+    assertLaunchCurrent();
     let claimed = false;
     let sessionId: string | undefined;
     let groupId: string | undefined;
@@ -3964,17 +4025,17 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     };
     if (capability?.options?.decisionRef) memoryFor(project);
     const claim = async () => {
-      identity.assertCurrent();
-      currentLocalProject();
-      capability?.autoGrant?.assertCurrent();
+      assertLaunchCurrent();
       const updated = await claimTeamExecution(project.id, task.id, actor, {
         expectedRevision: task.revision,
         ...(project.executionLeases && { sessionId: sessionId ?? groupId }),
         ...(chatFileInputs && {chatFileInputs}),
         ...(capability?.autoGrant && { grantId: capability.autoGrant.id, deviceId: capability.autoGrant.deviceId }),
-      }, identity);
+      }, { ...identity, assertCurrent: assertLaunchCurrent }, sessionId ? {
+        sessionId, local: attachments, chat: task.chatFileInputs?.map(file => file.name) ?? [], full: fullTaskDocuments,
+      } : undefined, autoGrant?.verifyRecipient);
       claimed = true;
-      identity.assertCurrent();
+      assertLaunchCurrent();
       const current = updated.tasks.find(item => item.id === task.id);
       if (!current) throw new Error("任务已不存在，请刷新项目");
       const active = current.activeExecution;
@@ -4014,7 +4075,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           coordinatorRole: template.coordinatorRole ?? undefined });
         groupId = group.id;
         const prompt = await claim();
-        identity.assertCurrent();
+        assertLaunchCurrent();
         await groupSend(group.id, { id: crypto.randomUUID(), text: prompt, memberIds: [], discussion: false, attachments, replyTo: null });
         identity.assertCurrent();
         if (!background && selectionGenerationRef.current === selection) {
@@ -4037,19 +4098,28 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       identity.assertCurrent();
       await bindTeamProjectSession(sessionId, project.id, task.id, identity);
       if (expert) await agentSetSessionExpert(sessionId, expert.identity || expert.path, expert.name, "local", undefined, expert.path, expert.raw);
-      const actualModel = (await agentSessionInfo(sessionId))?.model || model;
+      const boundModel = (await agentSessionInfo(sessionId))?.model;
+      if (autoGrant && boundModel !== autoGrant.recipient.modelId) {
+        throw new Error("会话接收模型已变化，任务尚未接手，请重新核对授权。");
+      }
+      const actualModel = boundModel || model;
       const prompt = await claim();
-      identity.assertCurrent();
+      assertLaunchCurrent();
+      if (autoGrant) {
+        await autoGrant.verifyRecipient();
+        assertLaunchCurrent();
+      }
       useKnowledgeStore.getState().setSessionSources(sessionId, ["organization"]);
       useKnowledgeStore.getState().setSessionOrganizationScopeIds(sessionId, [project.scopeId]);
       await rememberExecution(sessionId, actualModel);
-      identity.assertCurrent();
+      assertLaunchCurrent();
       sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectId: localProject?.id, projectAccount: account, currentModelId: actualModel, permissionMode, status: "working" });
       if (!background && selectionGenerationRef.current === selection) {
         setTaskProjectGroup(retainedProjectGroup(localProject?.id));
         sessionsStore.getState().setCurrent(sessionId); sessionStore.getState().setSession(sessionId); setCurrentModelId(actualModel); setPlaceholderView(null);
       }
-      if (!beginAgentTurn({ sessionId, promptText: prompt, displayText: task.title, attachments, allowBackgroundSession: true })) throw new Error("执行未能发送，请重新打开执行后重试");
+      await beginProjectExecutionTurn({ sessionId, promptText: prompt, displayText: task.title, attachments },
+        assertLaunchCurrent, fullTaskDocuments ? "/read-all" : undefined, autoGrant?.recipient);
       return sessionId;
     } catch (error) {
       const uncertain = error instanceof UnconfirmedExecution;
@@ -4355,6 +4425,7 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
                 />
               ) : currentSessionId ? (
                 <ChatView
+                  sharedTask={!!taskOrigin?.taskId && taskOrigin.account === projectAccount}
                   taskRefreshSignal={taskRefreshSignal}
                   assistantChat={viewingAssistant}
                   assistantActions={assistantActions.header}

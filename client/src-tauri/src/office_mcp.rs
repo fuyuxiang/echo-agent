@@ -198,12 +198,17 @@ pub fn serve(app: AppHandle) -> Result<(), String> {
             REGISTERED
                 .get_or_init(|| {
                     let host = app.clone();
-                    echo_agent_tools::desktop_office::register_task_evidence(move |session, model| {
-                        let app = host.clone();
-                        Box::pin(async move {
-                            crate::document_turn::task::evidence(&app, &session, &model).await.unwrap_or_default()
-                        })
-                    })?;
+                    echo_agent_tools::desktop_office::register_task_evidence(
+                        move |session, run, model, full| {
+                            let app = host.clone();
+                            Box::pin(async move {
+                                crate::document_turn::task::evidence(
+                                    &app, &session, &run, &model, full,
+                                )
+                                .await
+                            })
+                        },
+                    )?;
                     echo_agent_tools::desktop_office::register(move |call| {
                         let app = app.clone();
                         Box::pin(async move { dispatch_local(&app, call).await })

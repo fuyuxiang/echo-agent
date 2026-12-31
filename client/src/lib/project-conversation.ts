@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { captureTeamProjectOperation, teamProjectRequest, type ProjectReadState } from "./team-project-client";
+import { captureTeamProjectOperation, ProjectRequestFailure, teamProjectRequest, type ProjectReadState } from "./team-project-client";
 import { updateSharedProjectReadState } from "./project-sharing";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { chatFilesForSend, type ChatFile } from "./project-chat-files";
@@ -149,6 +149,44 @@ export function readProjectChatComposition(raw: string | undefined, draft: strin
 
 type OutgoingMessage = ProjectChatDraft & { clientRequestId: string };
 
+// Include future grants and nested request fields by default. The receipt
+// can supply an idempotency key, never the content of the next request.
+function canonicalJson(value: unknown) {
+  return JSON.stringify(value, (_key, entry) => entry && typeof entry === "object" && !Array.isArray(entry)
+    ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry);
+}
+
+export function prepareProjectChatRequest(draft: ProjectChatDraft, receipt: string | undefined, modelId?: string, planning = false) {
+  const fingerprint = canonicalJson({draft, modelId, planning});
+  let previousId: string | undefined;
+  let uncertain = false;
+  let retry = false;
+  try {
+    const previous = JSON.parse(receipt ?? "{}");
+    if (typeof previous?.id === "string" && /^[\w-]{1,160}$/.test(previous.id)) {
+      previousId = previous.id;
+      uncertain = previous.uncertain === true;
+      retry = previous.fingerprint === fingerprint ||
+        // Receipts saved before request metadata was included.
+        (!!previous.draft && previous.fingerprint === JSON.stringify(previous.draft) &&
+          canonicalJson(previous.draft) === canonicalJson(draft));
+    }
+  } catch { /* A damaged receipt cannot grant permission to reuse a request. */ }
+  const id = retry && previousId ? previousId : crypto.randomUUID();
+  return { previousId, retry, uncertain, fingerprint, message: { ...draft, clientRequestId:id },
+    receipt:JSON.stringify({id, fingerprint}), pendingReceipt:JSON.stringify({id, fingerprint, uncertain:true}) };
+}
+
+export function isProjectChatDeliveryUncertain(error: unknown) {
+  // A transport error can contain arbitrary server text, including an
+  // authentication message from a proxy. Only a native rejection is conclusive.
+  return !(error instanceof ProjectRequestFailure) || error.kind === "unknown" || error.kind === "connection";
+}
+
+export function projectChatReceipt(projectId: string, clientRequestId: string) {
+  return invoke<ProjectChatMessage | null>("project_conversation_receipt", { projectId, clientRequestId });
+}
+
 type SharedMessage = ProjectChatMessage & { withdrawn?: boolean; mentions?: string[] };
 export function sharedChatMessage({ withdrawn, mentions, ...message }: SharedMessage): ProjectChatMessage {
   return { ...message, mentionIds: message.mentionIds ?? mentions, retracted: message.retracted || withdrawn };
@@ -225,7 +263,7 @@ export function useProjectConversation({ projectId, sharedId, scope, enabled, po
   const generation = current.current;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const pending = useRef<{ scope: string; generation: typeof generation; request: Promise<void>; readAgain: boolean }>();
+  const pending = useRef<{ scope: string; generation: typeof generation; request: Promise<boolean>; readAgain: boolean }>();
   const marking = useRef<{ scope: string; confirmed: number; pending?: number }>();
   const state = enabled && stored.scope === scope ? stored : emptyConversation(scope, enabled);
   const active = useCallback(() => mounted.current && current.current === generation && generation.enabled, [generation]);
@@ -239,12 +277,12 @@ export function useProjectConversation({ projectId, sharedId, scope, enabled, po
   }, [projectId, sharedId]);
 
   const refresh = useCallback((afterChange = false) => {
-    if (!active()) return Promise.resolve();
+    if (!active()) return Promise.resolve(false);
     if (pending.current?.scope === scope && pending.current.generation === generation) {
       if (afterChange) pending.current.readAgain = true;
       return pending.current.request;
     }
-    const entry = { scope, generation, request: Promise.resolve(), readAgain: false };
+    const entry = { scope, generation, request: Promise.resolve(false), readAgain: false };
     const applyPage = (page: ProjectConversationPage) => {
       if (!active()) return;
       if (!page || !Array.isArray(page.messages) || !Array.isArray(page.experts)) throw new Error("项目对话数据不可用，请刷新后重试");
@@ -260,13 +298,16 @@ export function useProjectConversation({ projectId, sharedId, scope, enabled, po
       });
     };
     entry.request = (async () => {
+      let successful = false;
       do {
         entry.readAgain = false;
-        try { applyPage(await read()); }
+        try { applyPage(await read()); successful = true; }
         catch (error) {
+          successful = false;
           if (active()) setStored({ ...emptyConversation(scope, false), error: String(error).replace(/^Error:\s*/, "") });
         }
       } while (entry.readAgain && active());
+      return successful && active();
     })().finally(() => { if (pending.current === entry) pending.current = undefined; });
     pending.current = entry;
     return entry.request;
@@ -363,7 +404,8 @@ export function useProjectConversation({ projectId, sharedId, scope, enabled, po
         const payload = pendingFileIds?.length ? { ...body, files: chatFilesForSend(scope, pendingFileIds) } : body;
         const reply = await teamProjectRequest<SharedMessage>("sendConversationMessage", sharedId, payload, undefined, identity);
         identity.assertCurrent();
-        if (reply) saved = sharedChatMessage(reply);
+        if (!reply?.id) throw new Error("未收到有效的项目消息回执，请刷新历史记录后核对。");
+        saved = sharedChatMessage(reply);
       } else saved = await sendLocalProjectConversation(projectId, message, modelId, allowReplies);
     });
     return active() && saved?.id && saved.author?.kind === "human" && !saved.retracted ? saved : undefined;

@@ -171,6 +171,7 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
   case "projects_load":
   case "projects_load_if_present":return [project];
   case "project_conversation_snapshot":return {messages:structuredClone(projectMessages.filter(message=>!args.before||message.sequence<args.before)),experts:structuredClone(projectExperts),pendingReplies:0,hasOlder:false};
+  case "project_conversation_receipt":return projectMessages.find(message=>message.id===args.clientRequestId)??null;
   case "project_conversation_send":{
    const message = args.message as ProjectChatDraft & {clientRequestId:string};
    if(projectReceipts.has(message.clientRequestId))return;
@@ -192,7 +193,10 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
   case "read_text_file":return "# 竞品分析报告\n\n## 主要发现\n\n项目上下文复用、进度呈现和成果管理应形成完整流程。\n\n## 建议行动\n\n优先验证三项改进方向，并保留原始反馈来源。";
   case "session_exports_catalog":return [];
   case "automations_snapshot":return {automations:scheduled,records};
-  case "automations_save":{const saved={...args.automation,id:args.automation.id||`automation-${scheduled.length}`,createdAt:new Date().toISOString()};const i=scheduled.findIndex(a=>a.id===saved.id);if(i<0)scheduled.push(saved);else scheduled[i]=saved;return saved;}
+  case "automations_save":{const i=scheduled.findIndex(a=>a.id===args.automation.id);
+    const saved=i<0?{...args.automation,id:`automation-${scheduled.length}`,createdAt:new Date().toISOString(),editRevision:1}
+      :{...scheduled[i],...args.automation.changes,editRevision:(scheduled[i].editRevision??0)+1};
+    if(i<0)scheduled.push(saved);else scheduled[i]=saved;return saved;}
   case "automations_set_status":{const a=scheduled.find(a=>a.id===args.id);if(a)a.status=args.status;return;}
   case "automations_run":{records.unshift({id:"scheduled-run",automationId:args.id,automationName:"项目周报",status:"running",startedAt:new Date().toISOString(),sessionId:"scheduled-session",cwd:"/review/workspace",archived:false});return "scheduled-run";}
   case "agent_cancel":return;

@@ -4,8 +4,25 @@ import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { cleanNativeReviewEnvironment } from "./lib/native-review-isolation.mjs";
+import { verifyInstalledOffice } from "./lib/office-resources.mjs";
 const executable = process.argv[2];
 if (!executable || !existsSync(executable)) throw new Error("Pass the packaged application executable");
+try {
+  verifyInstalledOffice(resolve(executable));
+} catch (error) {
+  if (process.env.ECHO_DESKTOP_VALIDATION_OUTPUT) {
+    const output = resolve(process.env.ECHO_DESKTOP_VALIDATION_OUTPUT);
+    mkdirSync(output, { recursive: true });
+    writeFileSync(join(output, "validation-run.json"), JSON.stringify({
+      passed: false, stage: "office-resources", error: error.message,
+    }, null, 2));
+  }
+  throw error;
+}
+if (process.argv[3] === "--office-resources-only") {
+  console.log("Installed Office resources match the build manifest.");
+  process.exit(0);
+}
 const home = mkdtempSync(join(tmpdir(), "echo-desktop-validation-"));
 // An empty executable search path makes the Office check independent of system Node and Git.
 const env = Object.fromEntries(Object.entries(cleanNativeReviewEnvironment(process.env)).filter(([key]) => key.toLowerCase() !== "path"));
@@ -26,7 +43,7 @@ try {
   const consoleCheckPassed = process.platform !== "win32"
     || (Array.isArray(report.visibleConsoleWindows) && report.visibleConsoleWindows.length === 0);
   if (!report.webviewRendered || !report.ipcReady || !report.resourcesPresent
-      || !report.officeExported
+      || !report.officeRead || !report.officeExported
       || !consoleCheckPassed
       || app.exitCode !== 0) {
     throw new Error(`Packaged desktop startup check failed: ${report.officeError ?? JSON.stringify(report.visibleConsoleWindows ?? [])}`);

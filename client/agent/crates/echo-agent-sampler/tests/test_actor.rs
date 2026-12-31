@@ -1687,3 +1687,71 @@ async fn live_preflight_is_reapplied_after_a_transport_retry() {
     assert!(bodies.len() >= 2);
     assert!(!bodies[1].contains("private-memory-marker"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoked_task_evidence_never_reaches_a_transport_retry() {
+    #[derive(Debug, Default)]
+    struct LivePolicy {
+        revision: AtomicU32,
+        attempts: AtomicU32,
+    }
+    impl echo_agent_sampling_types::ConversationRequestPreflight for LivePolicy {
+        fn apply(&self, _: &mut ConversationRequest) -> Result<(), &'static str> {
+            Ok(())
+        }
+        fn prepare_attempt<'a>(
+            &'a self,
+            request: &'a mut ConversationRequest,
+            _: Option<&'a str>,
+        ) -> echo_agent_sampling_types::conversation::AttemptPreflight<'a> {
+            Box::pin(async move {
+                self.attempts.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                assert_eq!(request.items.len(), 1, "retry reused sensitive material");
+                if self.revision.load(Ordering::SeqCst) != 0 {
+                    return Err("task revoked");
+                }
+                request
+                    .items
+                    .insert(0, ConversationItem::system("sensitive-marker"));
+                Ok(())
+            })
+        }
+    }
+    let policy = Arc::new(LivePolicy::default());
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let live = policy.clone();
+    let captured = bodies.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: String| {
+            let captured = captured.clone();
+            let live = live.clone();
+            async move {
+                captured.lock().unwrap().push(body);
+                live.revision.store(1, Ordering::SeqCst);
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({"error":{"message":"retry"}}).to_string(),
+                )
+            }
+        }),
+    );
+    let server = MockServer::spawn(app).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = SamplerActor::spawn(
+        test_config(server.base_url(), "test-model"),
+        RetryPolicy::default(),
+        tx,
+    );
+    let mut request = user_request("hi");
+    request.preflight = Some(policy.clone());
+    handle.submit(RequestId::from("revoked-task"), request);
+    let events = drain_until_terminal(&mut rx, Duration::from_secs(15)).await;
+    server.shutdown();
+    assert!(matches!(events.last(), Some(SamplingEvent::Failed { .. })));
+    assert_eq!(policy.attempts.load(Ordering::SeqCst), 2);
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains("sensitive-marker"));
+}

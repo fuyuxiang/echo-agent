@@ -227,6 +227,7 @@ if [[ $BUILD_RC -eq 0 ]]; then
     fi
     node "$PROJECT_ROOT/scripts/prepare-retrieval-models.mjs" --check --directory "$APP_BUNDLE/Contents/Resources/retrieval-models"
     node "$PROJECT_ROOT/scripts/prepare-meeting-speech.mjs" --installed-app "$APP_BUNDLE/Contents/MacOS/echoagent"
+    node "$PROJECT_ROOT/scripts/validate-packaged-desktop.mjs" "$APP_BUNDLE/Contents/MacOS/echoagent" --office-resources-only
 
     APP_PLIST="$APP_BUNDLE/Contents/Info.plist"
     BUNDLE_VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "$APP_PLIST")"

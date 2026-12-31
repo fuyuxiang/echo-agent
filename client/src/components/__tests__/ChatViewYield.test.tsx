@@ -839,6 +839,12 @@ describe("ChatView pause/yield/resume 闭环", () => {
     useMessageQueueStore.getState().clear("s1");
     renderChat();
     fireEvent.change(screen.getByRole("textbox"),{target:{value:"最新补充"}});
+    if (state === "completed") baseProps.onSend.mockImplementationOnce((_text, _attachments, queueItemId) => {
+      const queue = useMessageQueueStore.getState();
+      expect(queue.claimById("s1", queueItemId, "follow-up")?.text).toBe("最新补充");
+      queue.settleSending("s1", "consume", "follow-up");
+      return true;
+    });
     setStore({streaming:false,streamingMessageId:null,
       ...(state === "stopped" ? {control:{action:"stop",phase:"stopped",requestedAt:1}} : {}),
       ...(state === "switched" ? {sessionId:"s2"} : {}),
@@ -847,7 +853,7 @@ describe("ChatView pause/yield/resume 闭环", () => {
     await act(async () => {});
     expect(useMessageQueueStore.getState().getQueue("s1")).toHaveLength(0);
     if (state === "completed") {
-      expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("最新补充",[]);
+      expect(baseProps.onSend).toHaveBeenCalledExactlyOnceWith("最新补充",[],expect.any(String));
       expect(screen.getByRole("textbox")).toHaveValue("");
     } else if (state === "stopped") {
       expect(baseProps.onSend).not.toHaveBeenCalled();

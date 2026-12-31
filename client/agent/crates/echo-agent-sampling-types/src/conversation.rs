@@ -643,10 +643,23 @@ impl From<ToolDefinition> for ToolSpec {
 // Conversation Request
 // ============================================================================
 
+pub type AttemptPreflight<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), &'static str>> + Send + 'a>>;
+
 /// Live, caller-owned policy applied immediately before each transport attempt.
 /// The sampler stays independent of the caller's configuration and storage.
 pub trait ConversationRequestPreflight: std::fmt::Debug + Send + Sync {
     fn apply(&self, request: &mut ConversationRequest) -> Result<(), &'static str>;
+
+    /// Resolve short-lived inputs only on this attempt's private copy, after
+    /// model and output defaults are known. No result survives a retry.
+    fn prepare_attempt<'a>(
+        &'a self,
+        _request: &'a mut ConversationRequest,
+        _catalog_id: Option<&'a str>,
+    ) -> AttemptPreflight<'a> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 }
 
 /// A complete conversation request that can be sent to either API.

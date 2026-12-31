@@ -82,7 +82,9 @@ pub(crate) async fn event_id(
     }
     let task_id = binding.task_id.as_deref().ok_or("提醒缺少任务")?;
     uuid::Uuid::parse_str(task_id).map_err(|_| "任务 ID 无效")?;
-    let project = reader.snapshot(&binding.project_id).await?;
+    let Some(project) = reader.available_snapshot(&binding.project_id).await? else {
+        return Ok(None);
+    };
     let user = reader.user_id().await?;
     let Some(task) = project["tasks"]
         .as_array()

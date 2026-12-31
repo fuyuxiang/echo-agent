@@ -5,6 +5,21 @@ afterEach(() => {
   vi.resetModules();
 });
 
+it.each([undefined,{modelId:"A",authority:"old",boundary:1}])("重启后不能自动领取旧附件，显式恢复才绑定当前模型 %s", async recipient => {
+  const row = {id:"old",text:"核对资料",attachments:["/work/input.txt"],createdAt:1,status:"queued",recipient};
+  localStorage.setItem("echoagent.outbox.v1", JSON.stringify({version:1,data:{task:[row]}}));
+  const { bindQueueRecipients } = await import("@/lib/queue-recipient");
+  const target = {modelId:"B",authority:"new",boundary:2};
+  const unbind = bindQueueRecipients(() => target);
+  try {
+    const queue = (await import("../message-queue-store")).useMessageQueueStore.getState();
+    expect(queue.claimNext("task")).toBeNull();
+    expect(queue.setStatus("task","old","queued")).toBe(true);
+    expect(queue.claimNext("task","confirmed")).toMatchObject({recipient:target,attachments:row.attachments});
+    expect(queue.claimNext("task","again")).toBeNull();
+  } finally { unbind(); }
+});
+
 it("重启后保留队列中的旧版选区和侧边聊天引用，等待用户恢复发送", async () => {
   const queue = (await import("../message-queue-store")).useMessageQueueStore.getState();
   const quotes = ["旧版选区", { source: "sideChat", text: "侧边回复" } as const];

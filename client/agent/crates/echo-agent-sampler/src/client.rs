@@ -2066,7 +2066,7 @@ impl SamplingClient {
     // =========================================================================
 
     /// Apply default configuration to a ConversationRequest.
-    fn apply_conversation_defaults(&self, request: &mut ConversationRequest) -> Result<()> {
+    async fn apply_conversation_defaults(&self, request: &mut ConversationRequest) -> Result<()> {
         if let Some(policy) = request.preflight.clone() {
             policy
                 .apply(request)
@@ -2093,6 +2093,15 @@ impl SamplingClient {
             request.max_output_tokens = self.defaults.max_completion_tokens;
         }
 
+        if let Some(policy) = request.preflight.clone() {
+            let catalog_id = self.model_identity.as_ref().and_then(|id| {
+                id.catalog_id_for(request.model.as_deref().unwrap_or_default(), &self.base_url)
+            });
+            policy
+                .prepare_attempt(request, catalog_id)
+                .await
+                .map_err(SamplingError::InvalidConfiguration)?;
+        }
         Ok(())
     }
 
@@ -2107,7 +2116,7 @@ impl SamplingClient {
         BoxStream<'static, Result<ChatCompletionChunk>>,
         Option<ResponseModelMetadata>,
     )> {
-        self.apply_conversation_defaults(&mut request)?;
+        self.apply_conversation_defaults(&mut request).await?;
 
         let trace = request.trace.take();
         let mut chat_request: ChatCompletionRequest = request.into();
@@ -2134,7 +2143,7 @@ impl SamplingClient {
         mut request: ConversationRequest,
         parallel_tool_calls: Option<bool>,
     ) -> Result<ChatCompletionResponse> {
-        self.apply_conversation_defaults(&mut request)?;
+        self.apply_conversation_defaults(&mut request).await?;
 
         let trace = request.trace.take();
         let mut chat_request: ChatCompletionRequest = request.into();
@@ -2161,7 +2170,7 @@ impl SamplingClient {
         Option<ResponseModelMetadata>,
         Option<crate::doom_loop::DoomLoopSignalCollector>,
     )> {
-        self.apply_conversation_defaults(&mut request)?;
+        self.apply_conversation_defaults(&mut request).await?;
 
         let trace = request.trace.take();
         let x_echo_agent_conv_id = request.x_echo_agent_conv_id.clone();
@@ -2198,7 +2207,7 @@ impl SamplingClient {
         &self,
         mut request: ConversationRequest,
     ) -> Result<rs::Response> {
-        self.apply_conversation_defaults(&mut request)?;
+        self.apply_conversation_defaults(&mut request).await?;
 
         let trace = request.trace.take();
         let x_echo_agent_conv_id = request.x_echo_agent_conv_id.clone();
@@ -2248,7 +2257,7 @@ impl SamplingClient {
         BoxStream<'static, Result<messages::MessageStreamEvent>>,
         Option<ResponseModelMetadata>,
     )> {
-        self.apply_conversation_defaults(&mut request)?;
+        self.apply_conversation_defaults(&mut request).await?;
 
         let trace = request.trace.take();
         let x_echo_agent_conv_id = request.x_echo_agent_conv_id.clone();
@@ -2280,7 +2289,7 @@ impl SamplingClient {
         &self,
         mut request: ConversationRequest,
     ) -> Result<messages::MessagesResponse> {
-        self.apply_conversation_defaults(&mut request)?;
+        self.apply_conversation_defaults(&mut request).await?;
 
         let trace = request.trace.take();
         let x_echo_agent_conv_id = request.x_echo_agent_conv_id.clone();
@@ -2550,8 +2559,154 @@ mod tests {
         );
     }
 
-    #[test]
-    fn disabled_model_tools_are_omitted_from_the_wire() {
+    #[tokio::test]
+    async fn http2_replay_requires_a_fresh_task_grant() {
+        use echo_agent_sampling_types::{ConversationItem, ConversationRequestPreflight};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[derive(Debug, Default)]
+        struct Grant {
+            revoked: AtomicBool,
+            attempts: AtomicUsize,
+        }
+        impl ConversationRequestPreflight for Grant {
+            fn apply(&self, _: &mut ConversationRequest) -> std::result::Result<(), &'static str> {
+                Ok(())
+            }
+            fn prepare_attempt<'a>(
+                &'a self,
+                request: &'a mut ConversationRequest,
+                _: Option<&'a str>,
+            ) -> echo_agent_sampling_types::conversation::AttemptPreflight<'a> {
+                Box::pin(async move {
+                    self.attempts.fetch_add(1, Ordering::SeqCst);
+                    if self.revoked.load(Ordering::SeqCst) {
+                        return Err("revoked");
+                    }
+                    request
+                        .items
+                        .insert(0, ConversationItem::system("fixture-material"));
+                    Ok(())
+                })
+            }
+        }
+
+        // A refused stream and a graceful shutdown with last-stream-id=0
+        // both trigger reqwest's default transparent replay. Read the entire
+        // marker before changing the grant. The actor retries over HTTP/1.
+        let refused: &[u8] = &[0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 7];
+        let goaway: &[u8] = &[0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for (frame, revoke) in [(refused, true), (goaway, true), (refused, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let grant = Arc::new(Grant::default());
+            let policy = grant.clone();
+            let bodies = Arc::new(AtomicUsize::new(0));
+            let count = bodies.clone();
+            let serve = async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut preface = [0; 24];
+                socket.read_exact(&mut preface).await.unwrap();
+                assert_eq!(&preface, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+                socket
+                    .write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+                    .await
+                    .unwrap();
+                let mut data = Vec::new();
+                loop {
+                    let mut header = [0; 9];
+                    socket.read_exact(&mut header).await.unwrap();
+                    let n = u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize;
+                    let mut payload = vec![0; n];
+                    socket.read_exact(&mut payload).await.unwrap();
+                    if header[3] == 4 && header[4] == 0 {
+                        socket
+                            .write_all(&[0, 0, 0, 4, 1, 0, 0, 0, 0])
+                            .await
+                            .unwrap();
+                    }
+                    if header[3] == 0 {
+                        data.extend(payload);
+                        if header[4] & 1 != 0 {
+                            break;
+                        }
+                    }
+                }
+                assert!(
+                    String::from_utf8(data)
+                        .unwrap()
+                        .contains("fixture-material")
+                );
+                count.fetch_add(1, Ordering::SeqCst);
+                policy.revoked.store(revoke, Ordering::SeqCst);
+                socket.write_all(frame).await.unwrap();
+                let fallback = Router::new().route("/v1/chat/completions", post(move |body: String| {
+                    let count = count.clone();
+                    let policy = policy.clone();
+                    async move {
+                        assert_eq!(policy.attempts.load(Ordering::SeqCst), 2);
+                        assert_eq!(body.matches("fixture-material").count(), 1);
+                        count.fetch_add(1, Ordering::SeqCst);
+                        axum::response::Response::builder()
+                            .header("content-type","text/event-stream")
+                            .body(axum::body::Body::from(concat!(
+                                "data: {\"id\":\"ok\",\"object\":\"chat.completion.chunk\",\"created\":1,",
+                                "\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                                "data: [DONE]\n\n"
+                            ))).unwrap()
+                    }
+                }));
+                tokio::select! {
+                    _ = axum::serve(listener, fallback).into_future() => panic!("server ended"),
+                    _ = async {
+                        while let Ok(frame_len) = socket.read_u32().await {
+                            assert_ne!(frame_len & 255, 1, "HTTP/2 replayed the request");
+                            let mut payload = vec![0; (frame_len >> 8) as usize + 5];
+                            socket.read_exact(&mut payload).await.unwrap();
+                        }
+                        std::future::pending::<()>().await;
+                    } => unreachable!(),
+                }
+            };
+            let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
+            let (done, result) = oneshot::channel();
+            let run = crate::shared_http::LOOPBACK_HTTP2.scope(
+                (),
+                crate::actor::request_task::run_request_task(
+                    crate::RequestId::from("h2-task"),
+                    ConversationRequest {
+                        items: vec![ConversationItem::user("hello")],
+                        preflight: Some(grant.clone()),
+                        ..Default::default()
+                    },
+                    SamplerConfig {
+                        base_url: format!("http://{addr}/v1"),
+                        max_retries: Some(2),
+                        ..minimal_config()
+                    },
+                    crate::RetryPolicy::default(),
+                    tx,
+                    tokio_util::sync::CancellationToken::new(),
+                    Some(done),
+                ),
+            );
+            tokio::select! {
+                _ = serve => panic!("fixture exited"),
+                _ = run => (),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(12)) => panic!("request timed out"),
+            }
+            assert_eq!(result.await.unwrap().is_ok(), !revoke);
+            assert_eq!(grant.attempts.load(Ordering::SeqCst), 2);
+            assert_eq!(bodies.load(Ordering::SeqCst), if revoke { 1 } else { 2 });
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_model_tools_are_omitted_from_the_wire() {
         use echo_agent_sampling_types::conversation::{
             ConversationToolChoice, HostedTool, ToolSpec,
         };
@@ -2573,7 +2728,10 @@ mod tests {
             })
             .unwrap();
             let mut request = request.clone();
-            client.apply_conversation_defaults(&mut request).unwrap();
+            client
+                .apply_conversation_defaults(&mut request)
+                .await
+                .unwrap();
             let disabled = supports_tool_calls == Some(false);
             assert_eq!(request.hosted_tools.is_empty(), disabled);
             assert_eq!(request.tool_choice.is_none(), disabled);

@@ -871,6 +871,37 @@ pub(crate) fn configured_model_access(model_id: &str) -> Result<ConfiguredModelA
     configured_model_access_from_config(&read_config_checked()?, model_id)
 }
 
+/// A local, one-shot approval can outlive this process. Pin its resolved route
+/// and credentials, including environment overrides, without exposing them
+/// or treating a renewed lease or unrelated model edit as a new recipient.
+pub(crate) fn execution_recipient(
+    grant_id: uuid::Uuid,
+    model_id: &str,
+    runtime_revision: &str,
+) -> Option<String> {
+    let config = read_config_checked().ok()?;
+    if model_config_revision_of(&config) != runtime_revision {
+        return None;
+    }
+    let access = configured_model_access_from_config(&config, model_id).ok()?;
+    Some(execution_route_proof(grant_id, &access))
+}
+
+fn execution_route_proof(grant: uuid::Uuid, access: &ConfiguredModelAccess) -> String {
+    let material = serde_json::json!([
+        "project-execution/v1",
+        grant,
+        access.catalog_model_id,
+        access.endpoint,
+        access.remote_model_id,
+        access.api_backend,
+        access.auth_scheme,
+        access.api_key,
+        access.extra_headers
+    ]);
+    format!("{:x}", Sha256::digest(material.to_string().as_bytes()))
+}
+
 fn configured_model_access_from_config(
     config: &Value,
     model_id: &str,
@@ -3215,6 +3246,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn execution_grant_pins_the_actual_model_connection_across_restarts() {
+        let config: Value = r#"
+            [model_providers.alpha]
+            base_url = "https://alpha.example/v1"
+            api_key = "fixture-key"
+            [model_providers.beta]
+            base_url = "https://beta.example/v1"
+            api_key = "fixture-key"
+            [model."catalog/same"]
+            model = "wire-model"
+            model_provider = "alpha"
+        "#
+        .parse()
+        .unwrap();
+        let grant = uuid::Uuid::new_v4();
+        let route =
+            |config: &Value| configured_model_access_from_config(config, "catalog/same").unwrap();
+        let proof = execution_route_proof(grant, &route(&config));
+        assert!(!proof.contains("fixture"));
+        assert_eq!(proof, execution_route_proof(grant, &route(&config)));
+        assert_ne!(
+            proof,
+            execution_route_proof(uuid::Uuid::new_v4(), &route(&config))
+        );
+        let mut redirected = config.clone();
+        redirected["model"]["catalog/same"]["model_provider"] = "beta".into();
+        assert_ne!(proof, execution_route_proof(grant, &route(&redirected)));
+        let mut changed = route(&config);
+        changed.api_key = "replacement-key".into();
+        assert_ne!(proof, execution_route_proof(grant, &changed));
+        let mut changed = route(&config);
+        changed.remote_model_id = "other-model".into();
+        assert_ne!(proof, execution_route_proof(grant, &changed));
+    }
 
     #[test]
     fn draft_probe_identity_requires_one_exact_saved_route() {

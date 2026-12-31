@@ -195,6 +195,10 @@ pub struct Automation {
     /// Native-owned context generation. Editors cannot assign session identities.
     #[serde(default)]
     pub context_generation: u64,
+    /// Only configuration edits advance this version. Status, execution times
+    /// and session ownership are always taken from the live scheduler record.
+    #[serde(default)]
+    pub edit_revision: u64,
     #[serde(default)]
     pub dedicated_session_id: Option<String>,
     #[serde(default)]
@@ -3389,6 +3393,72 @@ fn blank_to_none(value: &mut Option<String>) {
     }
 }
 
+/// Called under store_access. The full record format is accepted for creation
+/// only. Updates cannot overwrite a concurrent edit or mutate scheduler fields.
+fn prepare_automation_save(
+    store: &AutomationStore,
+    input: serde_json::Value,
+) -> Result<Automation, String> {
+    if input["id"].as_str() == Some("") {
+        return serde_json::from_value(input).map_err(|error| error.to_string());
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Edit {
+        id: String,
+        expected_revision: u64,
+        changes: serde_json::Map<String, serde_json::Value>,
+    }
+    let edit: Edit = serde_json::from_value(input)
+        .map_err(|_| "定时任务编辑信息不完整，请重新打开任务再保存。")?;
+    let existing = store
+        .automations
+        .iter()
+        .find(|task| task.id == edit.id)
+        .ok_or("原自动化任务已被移除，请保留草稿并新建任务。")?;
+    if existing.edit_revision != edit.expected_revision {
+        return Err(
+            "定时任务已在其他位置修改。草稿已保留，请复制所需内容并重新打开最新任务。".into(),
+        );
+    }
+    let mut value = serde_json::to_value(existing).map_err(|error| error.to_string())?;
+    for (field, change) in edit.changes {
+        if !matches!(
+            field.as_str(),
+            "name"
+                | "prompt"
+                | "template"
+                | "projectId"
+                | "projectWeeklyReport"
+                | "cwds"
+                | "modelId"
+                | "modelIsThinking"
+                | "crossProviderFallback"
+                | "recoverAfterInterruption"
+                | "skills"
+                | "expertId"
+                | "expertName"
+                | "builtinExpertId"
+                | "expertPath"
+                | "connectorIds"
+                | "permissionMode"
+                | "scheduleType"
+                | "schedule"
+                | "scheduledDate"
+                | "scheduledTime"
+                | "validFromDate"
+                | "validUntilDate"
+                | "pushToWeChat"
+                | "reviewPublication"
+                | "newSessionEachRun"
+        ) {
+            return Err("定时任务包含不可编辑的状态或调度字段。".into());
+        }
+        value[field] = change;
+    }
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
 /// Called under store_access: an edit must never recreate a deleted task.
 fn save_automation_in_store(
     store: &mut AutomationStore,
@@ -3396,6 +3466,7 @@ fn save_automation_in_store(
     creating: bool,
 ) -> Result<Automation, String> {
     if creating {
+        automation.edit_revision = 1;
         automation.context_generation = 0;
         automation.dedicated_session_id = None;
         store.automations.push(automation.clone());
@@ -3405,10 +3476,14 @@ fn save_automation_in_store(
             .iter_mut()
             .find(|item| item.id == automation.id)
             .ok_or("原自动化任务已被移除，请保留草稿并新建任务。")?;
+        automation.status.clone_from(&existing.status);
+        automation.edit_revision = existing
+            .edit_revision
+            .checked_add(1)
+            .ok_or("定时任务版本无效")?;
         // Renaming or changing a prompt must not move a due occurrence into
         // the future, or change the anchor of an interval schedule.
-        let same_schedule = automation.status == existing.status
-            && automation.schedule_type == existing.schedule_type
+        let same_schedule = automation.schedule_type == existing.schedule_type
             && serde_json::to_value(&automation.schedule).ok()
                 == serde_json::to_value(&existing.schedule).ok()
             && automation.scheduled_date == existing.scheduled_date
@@ -4100,9 +4175,12 @@ fn read_prompt_result(
 pub fn automations_save(
     app: AppHandle,
     state: State<'_, HarnessState>,
-    mut automation: Automation,
+    automation: serde_json::Value,
 ) -> Result<Automation, String> {
     crate::harness::policy::require_feature("automations")?;
+    let _guard = store_access().lock().unwrap();
+    let mut store = read_store()?;
+    let mut automation = prepare_automation_save(&store, automation)?;
     // Normalize before validation so an empty renderer field has exactly the
     // same Auto semantics as an omitted field.
     blank_to_none(&mut automation.model_id);
@@ -4120,8 +4198,6 @@ pub fn automations_save(
             automation.model_id.as_deref(),
         )?;
     }
-    let _guard = store_access().lock().unwrap();
-    let mut store = read_store()?;
     let creating = automation.id.is_empty();
     let id = if creating {
         uuid::Uuid::now_v7().to_string()
@@ -6264,6 +6340,75 @@ mod tests {
         assert_eq!(store.records[0].status, "failed");
         assert!(waiting_for_publication_review(&fact));
         assert!(!claim_external_attempt(&mut fact, true, |_| Ok(())).unwrap());
+    }
+
+    #[test]
+    fn configuration_edits_keep_live_scheduler_status_model_and_session() {
+        for case in ["paused", "resumed", "removed", "reset"] {
+            let mut current = test_automation();
+            current.id = "task".into();
+            current.name = "old name".into();
+            current.edit_revision = 7;
+            current.next_run_at = Some("2026-07-06T09:00:00+08:00".into());
+            current.context_generation = 5;
+            current.dedicated_session_id = Some("chain".into());
+            match case {
+                "paused" => {
+                    current.status = "PAUSED".into();
+                    current.next_run_at = None;
+                }
+                "resumed" => current.status = "ACTIVE".into(),
+                "removed" => current.model_id = Some("echoagent-ojlab/Echo Reed".into()),
+                _ => {
+                    current.context_generation += 1;
+                    current.dedicated_session_id = None;
+                }
+            }
+            let mut store = AutomationStore {
+                automations: vec![current],
+                ..AutomationStore::default()
+            };
+            assert_eq!(
+                pause_automations_with_removed_models(&mut store),
+                case == "removed"
+            );
+            let current = store.automations[0].clone();
+            let edit =
+                serde_json::json!({"id":"task","expectedRevision":7,"changes":{"name":"new name"}});
+            let mut draft = prepare_automation_save(&store, edit.clone()).unwrap();
+            draft.next_run_at = Some("2099-01-01T09:00:00+08:00".into());
+            let saved = save_automation_in_store(&mut store, draft, false).unwrap();
+            assert_eq!(saved.status, current.status, "{case}");
+            assert_eq!(saved.next_run_at, current.next_run_at, "{case}");
+            assert_eq!(saved.model_id, current.model_id, "{case}");
+            assert_eq!(
+                saved.context_generation, current.context_generation,
+                "{case}"
+            );
+            assert_eq!(
+                saved.dedicated_session_id, current.dedicated_session_id,
+                "{case}"
+            );
+            assert_eq!(saved.edit_revision, 8);
+            assert_eq!(saved.name, "new name");
+            assert!(prepare_automation_save(&store, edit)
+                .unwrap_err()
+                .contains("其他位置修改"));
+            for field in [
+                "nextRunAt",
+                "status",
+                "contextGeneration",
+                "dedicatedSessionId",
+                "editRevision",
+            ] {
+                let invalid =
+                    serde_json::json!({"id":"task","expectedRevision":8,"changes":{(field):null}});
+                assert!(prepare_automation_save(&store, invalid).is_err());
+            }
+            assert!(
+                prepare_automation_save(&store, serde_json::to_value(current).unwrap()).is_err()
+            );
+        }
     }
 
     #[test]
@@ -8486,6 +8631,7 @@ mod tests {
             review_publication: false,
             new_session_each_run: true,
             context_generation: 0,
+            edit_revision: 0,
             dedicated_session_id: None,
             last_run_at: None,
             next_run_at: None,

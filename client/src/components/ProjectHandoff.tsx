@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { FolderOpen, LockKeyhole, MessageSquareText } from "lucide-react";
 import { filesystemPickDirectory } from "@/lib/agent-client";
 import { attachmentSizeLabel } from "@/lib/attachment-preview";
 import type { ProjectChatMessage } from "@/lib/project-conversation";
 import { displayPath } from "@/lib/display-path";
+import { canReadTaskDocuments, taskDocumentFormats } from "@/lib/task-document-reading";
 import { FileBadge } from "./ProjectChatLibrary";
 import { InlineButton } from "./Button";
 import { Input } from "./ui/input";
@@ -12,6 +13,21 @@ import { Select } from "./Select";
 import type { PromptOptions } from "./AppDialog";
 import type { ModelOption } from "./ModelSelector";
 import "@/styles/project-handoff.css";
+
+export function TaskDocumentOption({ names, checked, onChange, disabled }: {
+  names: string[]; checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean;
+}) {
+  const scopeId = useId();
+  if (!names.length) return null;
+  const supported = canReadTaskDocuments(names);
+  return <label className="project-task-full-read">
+    <input type="checkbox" aria-label="全文核对任务附件" aria-describedby={scopeId} checked={supported && checked}
+      disabled={disabled || !supported} onChange={e => onChange(e.target.checked)} />
+    <span>全文核对<small id={scopeId}>{supported
+      ? "本次仅核对附件的可见正文，不含图片和版式。"
+      : taskDocumentFormats}</small></span>
+  </label>;
+}
 
 export function ProjectHandoff({ source, files, selected, operator, models, context, onLocate, overlap, form }: {
   source: ProjectChatMessage; files: NonNullable<ProjectChatMessage["files"]>; selected: Set<string>;
@@ -49,11 +65,14 @@ export function ProjectHandoff({ source, files, selected, operator, models, cont
           <input type="checkbox" aria-label={file.name} onChange={e=>{
             if (e.target.checked) selected.add(file.id); else selected.delete(file.id);
             setCount(selected.size);
+            set("readMode", "standard");
           }}/>
           <FileBadge name={file.name}/><span title={file.name}><strong>{file.name}</strong>
             <small>{file.name.split(".").pop()?.toUpperCase()} · {attachmentSizeLabel(file.size)}</small></span>
         </label>)}
       </div>}
+      <TaskDocumentOption names={files.filter(file => selected.has(file.id)).map(file => file.name)}
+        checked={values.readMode === "full"} onChange={checked => set("readMode", checked ? "full" : "standard")} />
       <details className="project-handoff-context"><summary>核对项目文档和依据 · 勾选的群附件仅本次任务使用</summary>{context}</details>
     </section>
     <section>

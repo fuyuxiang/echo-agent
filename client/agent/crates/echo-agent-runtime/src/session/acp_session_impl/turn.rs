@@ -1989,6 +1989,23 @@ impl SessionActor {
         } else {
             (None, None)
         };
+        if observe_desktop_delivery {
+            let bridge = self.tool_bridge_handle();
+            if let Some(mut task) = bridge
+                .read_resource::<super::desktop_delivery::DesktopDelivery>()
+                .await
+            {
+                // Capture a resumed declaration only after binding this turn's inputs.
+                let session = self.session_id_string();
+                let task = tokio::task::spawn_blocking(move || {
+                    task.bind_review_session(session);
+                    task
+                })
+                .await
+                .map_err(|_| acp::Error::internal_error().data("无法核实本轮交付清单"))?;
+                bridge.update_resource(task).await;
+            }
+        }
         let mut result = {
             let mut round_trace = trace_gcs_config;
             let mut round_artifact = artifact_tracker;
@@ -2154,13 +2171,24 @@ impl SessionActor {
             }) = &mut result
             {
                 let missing = delivery.missing_declared(&verified, &observed);
-                if !missing.is_empty() {
+                let unconfirmed = delivery.unconfirmed_declared(&verified, &observed);
+                if !missing.is_empty() || !unconfirmed.is_empty() {
                     // An unresolved missing deliverable warrants a plain
                     // disclosure, never a new write or a user-facing review task.
-                    let warning = format!(
-                        "以下声明的文件未找到或无法打开，请核对：{}",
-                        missing.join("、")
-                    );
+                    let mut notices = Vec::new();
+                    if !missing.is_empty() {
+                        notices.push(format!(
+                            "以下声明的文件未找到或无法打开，请核对：{}",
+                            missing.join("、")
+                        ));
+                    }
+                    if !unconfirmed.is_empty() {
+                        notices.push(format!(
+                            "以下文件已存在，但未核实本轮有更新：{}",
+                            unconfirmed.join("、")
+                        ));
+                    }
+                    let warning = notices.join("\n");
                     // File provenance is independent of JSON/schema validation.
                     // Surface the warning without replacing a structured result.
                     if structured_output.is_none() {
@@ -3881,6 +3909,7 @@ impl SessionActor {
                         .insert(0, ConversationItem::system(DESKTOP_TASK_RULES));
                 }
             }
+            let mut full_task = false;
             if !self.startup_hints.is_subagent
                 && let Some(project_context) = self
                     .tool_context
@@ -3889,26 +3918,36 @@ impl SessionActor {
                     .ok()
                     .and_then(|context| context.as_ref()?.body().cloned())
             {
+                full_task =
+                    crate::session::helpers::host_prompt_context::is_full_task(&project_context);
                 crate::session::helpers::host_prompt_context::apply_project_context(
                     &mut request.items,
                     &project_context,
                 );
             }
-            if automation_mode == AutomationTurnMode::SharedTask
-                && !self.startup_hints.is_subagent
-                && request.items.iter().any(|item| matches!(item,
-                    ConversationItem::ToolResult(result) if result.content.contains("\"documentReceipt\"")))
+            if automation_mode == AutomationTurnMode::SharedTask && !self.startup_hints.is_subagent
             {
-                let evidence = echo_agent_tools::desktop_office::task_evidence(
-                    self.session_id_string(),
-                    self.current_model_id().await,
-                )
-                .await;
-                crate::session::helpers::host_prompt_context::apply_task_evidence(
-                    &mut request.items,
-                    evidence,
-                    !self.is_cursor_harness(),
-                );
+                use crate::session::helpers::host_prompt_context::{
+                    TaskEvidencePolicy, current_receipt,
+                };
+                if full_task || request.items.iter().any(|item| matches!(item,
+                    ConversationItem::ToolResult(result) if current_receipt(&result.content, req_id).is_some()))
+                {
+                    let config = self.chat_state_handle.get_sampling_config().await
+                        .ok_or_else(|| acp::Error::internal_error().data("无法核验任务接收模型"))?;
+                    request.preflight = Some(Arc::new(TaskEvidencePolicy {
+                        session: self.session_id_string(),
+                        run: req_id.to_owned(),
+                        full: full_task,
+                        window: config.context_window.get(),
+                        allow_images: !self.is_cursor_harness(),
+                        memory: self.memory.storage().map(|storage|
+                            crate::session::memory_state::MemoryRequestPolicy {
+                                storage,
+                                extraction: false,
+                            }),
+                    }));
+                }
             }
             request.x_echo_agent_session_id = Some(self.session_info.id.to_string());
             request.x_echo_agent_turn_idx =

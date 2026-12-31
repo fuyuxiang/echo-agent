@@ -53,7 +53,7 @@ export function DeliveryCards({ files, cwd, sessionId, onOpen, onToast, onSavePr
           <FileTypeIcon name={name} kind="file" size={21} />
           <div className="delivery-file__review-text">
             <strong data-tip-overflow={name}>{name}</strong>
-            <span>{file.removed ? (file.size ? "文件生成后被修改，请重新打开确认" : "文件已被删除") : "文件当前不可用"}</span>
+            <span>{file.removed ? (file.size ? "文件生成后被修改，请重新打开确认" : "文件已被删除") : "检测到文件变化，尚未核实本轮写入"}</span>
           </div>
           {file.size ? <InlineButton type="button" aria-label={"查看 " + name + " 所在位置"}
             onClick={() => void openLocalPath(path, { cwd, onToast, revealOnly: true })}>

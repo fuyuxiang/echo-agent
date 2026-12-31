@@ -54,9 +54,11 @@ function Invoke-Installer([string]$Arguments, [bool]$ShouldSucceed = $true) {
 
 function Assert-Install([string]$Directory) {
     Write-Host "Checking installed payload, registration and shortcuts: $Directory"
-    foreach ($leaf in @('echoagent.exe', 'uninstall.exe', 'office\node\node.exe', 'office\worker.mjs')) {
+    foreach ($leaf in @('echoagent.exe', 'uninstall.exe')) {
         Assert-True (Test-Path -LiteralPath (Join-Path $Directory $leaf)) "Missing installed payload: $Directory\$leaf"
     }
+    node (Join-Path $PSScriptRoot 'validate-packaged-desktop.mjs') (Join-Path $Directory 'echoagent.exe') --office-resources-only
+    Assert-True ($LASTEXITCODE -eq 0) "Installed Office resources do not match the build: $Directory"
     foreach ($leaf in @('theia\parent-guard.cjs', 'theia\node\node.exe', 'theia\browser\lib\backend\main.js')) {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $Directory $leaf))) "Retired IDE payload survived the install: $leaf"
     }

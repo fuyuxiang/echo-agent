@@ -1173,6 +1173,7 @@ async fn set_session_model_invalidates_byok_memo_for_same_model_id() {
             };
             let _ = actor
                 .handle_set_session_model(
+                    None,
                     acp::ModelId::new(cfg.model.clone()),
                     cfg,
                     false,
@@ -1280,6 +1281,7 @@ async fn switch_to_first_party_model_drops_minted_provider_token() {
             };
             let _ = actor
                 .handle_set_session_model(
+                    None,
                     acp::ModelId::new(cfg.model.clone()),
                     cfg,
                     false,
@@ -1556,7 +1558,10 @@ async fn sampler_401_on_fresh_provider_token_surfaces_error() {
 async fn phase5_model_switch_rebinds_next_request_limits_on_shared_route() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (actor, _gateway) = build_actor().await;
+            // A model change needs a live persistence queue.
+            let (gateway, _client) = mpsc::unbounded_channel();
+            let (persistence, _disk) = mpsc::unbounded_channel();
+            let actor = Arc::new(create_test_actor(0, 256_000, 85, gateway, persistence).await);
             for (id, retries, idle, expected) in [
                 ("a", Some(5), Some(12), 12),
                 ("b", Some(0), Some(90), 90),
@@ -1579,6 +1584,7 @@ async fn phase5_model_switch_rebinds_next_request_limits_on_shared_route() {
                 let bound = crate::agent::config::bind_sampler_catalog_id(cfg, id);
                 actor
                     .handle_set_session_model(
+                        None,
                         acp::ModelId::new(id),
                         bound,
                         false,
@@ -1660,6 +1666,7 @@ async fn phase5_switched_budget_controls_real_sampler_loopback_retries() {
             actor.models_manager.insert_test_entry(id, entry);
             let bound = crate::agent::config::bind_sampler_catalog_id(cfg.clone(), id);
             actor.handle_set_session_model(
+                None,
                 acp::ModelId::new(id), bound, false, false, false, true, 85,
             ).await.unwrap();
             actor.prepare_sampler_for_turn().await;

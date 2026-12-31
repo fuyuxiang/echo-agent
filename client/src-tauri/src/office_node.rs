@@ -135,25 +135,21 @@ mod tests {
             assert_eq!(node_output.parent(), plain.parent());
             let staged_node =
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/office/node/node.exe");
-            if require_long_path {
-                assert!(
-                    staged_node.is_file(),
-                    "stage the packaged Node.js before this test"
-                );
-            }
-            if staged_node.is_file() {
-                let process = Command::new(staged_node)
-                    .arg(&plain)
-                    .arg(&node_output)
-                    .output()
-                    .unwrap();
-                assert!(
-                    process.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&process.stderr)
-                );
-                assert_eq!(fs::read(&output).unwrap(), b"ok");
-            }
+            assert!(
+                staged_node.is_file(),
+                "Missing packaged Node.js. Run pnpm test:rust to prepare the matching Office runtime."
+            );
+            let process = Command::new(staged_node)
+                .arg(&plain)
+                .arg(&node_output)
+                .output()
+                .unwrap();
+            assert!(
+                process.status.success(),
+                "{}",
+                String::from_utf8_lossy(&process.stderr)
+            );
+            assert_eq!(fs::read(&output).unwrap(), b"ok");
         } else {
             assert!(node_compatible_path(&entry).is_err());
         }

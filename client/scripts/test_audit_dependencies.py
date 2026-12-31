@@ -47,7 +47,8 @@ class AuditTestCase(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="echo-audit-test-")
         self.addCleanup(directory.cleanup)
         self.step_summary = Path(directory.name) / "step-summary.md"
-        environment = patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(self.step_summary)})
+        environment = patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(self.step_summary),
+                                               "GITHUB_ACTIONS": "false"})
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -244,6 +245,31 @@ class RustAuditReviewTests(AuditTestCase):
 
 
 class AuditSummaryIsolationTests(AuditTestCase):
+    def test_actions_identifies_findings_without_remote_text_or_reviewed_packages(self):
+        output = self.step_summary.parent
+        row = {"package": "example", "version": "1.0", "advisory": "GHSA-test",
+               "summary": "REMOTE\n::warning::untrusted"}
+        (output / "frontend-reviewed.json").write_text(json.dumps({
+            "affected_packages": ["example"], "security": [row], "not_affected": [{"package": "reviewed"}]}))
+        (output / "rust.json").write_text(json.dumps({
+            "security": [dict(row, package="rust-lib", manifests=["agent/Cargo.lock", "src-tauri/Cargo.lock"])],
+            "maintenance": [], "not_affected": []}))
+        stream = io.StringIO()
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), redirect_stdout(stream):
+            audit.write_summary(output)
+        for text in [stream.getvalue(), self.step_summary.read_text()]:
+            self.assertIn("example@1.0 GHSA-test (pnpm-lock.yaml)", text)
+            self.assertIn("rust-lib@1.0 GHSA-test (agent/Cargo.lock, src-tauri/Cargo.lock)", text)
+            self.assertIn("exit 1", text)
+            self.assertNotIn("REMOTE", text)
+            self.assertNotIn("::warning::", text)
+            self.assertNotIn("reviewed@", text)
+        stream = io.StringIO()
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), redirect_stdout(stream):
+            audit.write_summary(output, "registry unavailable")
+        self.assertIn("exit 2", stream.getvalue())
+        self.assertNotIn("exit 1", stream.getvalue())
+
     def test_failure_fixtures_do_not_publish_to_the_inherited_ci_summary(self):
         self.step_summary.write_text("Existing CI summary\n")
         names = [
@@ -253,11 +279,22 @@ class AuditSummaryIsolationTests(AuditTestCase):
         result = subprocess.run(
             [sys.executable, "-m", "unittest",
              *[f"scripts.test_audit_dependencies.NpmAuditReviewTests.{name}" for name in names]],
-            cwd=audit.ROOT, env={**os.environ, "GITHUB_STEP_SUMMARY": str(self.step_summary)},
+            cwd=audit.ROOT, env={**os.environ, "GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(self.step_summary)},
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("::error", result.stdout + result.stderr)
         self.assertEqual(self.step_summary.read_text(), "Existing CI summary\n")
+
+    def test_simulated_publisher_never_writes_an_actions_annotation_to_the_runner(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "unittest",
+             "scripts.test_audit_dependencies.AuditSummaryIsolationTests.test_production_publisher_still_reports_incomplete_scans"],
+            cwd=audit.ROOT, env={**os.environ, "GITHUB_ACTIONS": "true"},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("::error", result.stdout + result.stderr)
 
     def test_production_publisher_still_reports_incomplete_scans(self):
         with tempfile.TemporaryDirectory() as directory:

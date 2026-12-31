@@ -21,6 +21,9 @@ use crate::harness::bridge::{CompleteEvent, PermissionFrontend, QuestionFrontend
 use crate::harness::state::HarnessState;
 use crate::sessions::SessionSummary;
 
+mod delivery;
+use delivery::DeliveryCheck;
+
 const API_BASE: &str = "https://ilinkai.weixin.qq.com";
 const PROTOCOL_VERSION: &str = "2.4.9";
 const CREDENTIAL_ACCOUNT: &str = "echoagent-weixin-personal";
@@ -204,6 +207,8 @@ fn assistant_process_id() -> Uuid {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OutboundText {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check: Option<DeliveryCheck>,
     // Direct replies are bound to the request's access revision. Background
     // updates and queues from older versions still require an explicit share.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -231,6 +236,9 @@ struct ProjectReplySource {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectReplyAccess {
+    // Retry temporary validation failures without making old notifications evergreen.
+    #[serde(default)]
+    expires_at: Option<i64>,
     revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reminder: Option<(crate::project_reminders::Kind, String)>,
@@ -721,6 +729,7 @@ impl ReplyOutput {
 }
 
 struct AssistantTurn {
+    check: DeliveryCheck,
     prompt_id: String,
     authorization: PromptAuthorization,
     admitted: bool,
@@ -756,6 +765,7 @@ pub(crate) fn scope_project_reply(
     let access = turn
         .project_access
         .get_or_insert_with(|| ProjectReplyAccess {
+            expires_at: ProjectReplyAccess::expires(),
             revision: authorization.access_revision,
             reminder: None,
             catalog_only,
@@ -1217,6 +1227,7 @@ async fn send_workspace_file(
         authorization,
         FileGrant::WorkspaceFile,
         false,
+        None,
     )
     .await
     .map(|_| ())
@@ -1226,8 +1237,8 @@ async fn upload_file(
     binding: &Binding,
     name: &str,
     bytes: Vec<u8>,
-    recheck: impl std::future::Future<Output = Result<(), String>> + Send,
-) -> Result<Value, String> {
+    recheck: impl std::future::Future<Output = Result<bool, String>> + Send,
+) -> Result<Option<Value>, String> {
     use md5::Digest;
     let is_image = matches!(
         Path::new(name)
@@ -1284,7 +1295,9 @@ async fn upload_file(
     {
         return Err("微信上传地址不在允许的域名内".into());
     }
-    recheck.await?;
+    if !recheck.await? {
+        return Ok(None);
+    }
     let upload = api_client(Duration::from_secs(60))?
         .post(upload_url)
         .header("Content-Type", "application/octet-stream")
@@ -1300,14 +1313,14 @@ async fn upload_file(
         .get("x-encrypted-param")
         .and_then(|v| v.to_str().ok())
         .ok_or("微信附件上传缺少下载参数")?;
-    Ok(uploaded_file_item(
+    Ok(Some(uploaded_file_item(
         name,
         is_image,
         size,
         encrypted_size,
         query,
         &key,
-    ))
+    )))
 }
 
 fn uploaded_file_item(
@@ -1329,6 +1342,8 @@ fn uploaded_file_item(
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OutboundFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    check: Option<DeliveryCheck>,
     client_id: String,
     session_id: String,
     name: String,
@@ -1367,6 +1382,7 @@ pub(crate) async fn queue_desktop_file(
         &PromptAuthorization::from_binding(&binding),
         FileGrant::Desktop,
         split_original,
+        None,
     )
     .await
 }
@@ -1384,6 +1400,7 @@ pub(crate) async fn queue_authorized_file(
         &assistant_authorization(audience)?,
         FileGrant::TaskResult,
         true,
+        None,
     )
     .await
 }
@@ -1406,7 +1423,12 @@ async fn queue_delivery(
     authorization: &PromptAuthorization,
     grant: FileGrant,
     split_original: bool,
+    check: Option<DeliveryCheck>,
 ) -> Result<usize, String> {
+    let check = match check {
+        Some(check) => check,
+        None => DeliveryCheck::capture(&authorization.access_revision, Some(session_id))?,
+    };
     let staging = FILE_STAGING.get_or_init(Default::default).lock().await;
     let app = app.clone();
     let session_id = session_id.to_owned();
@@ -1421,6 +1443,7 @@ async fn queue_delivery(
             &authorization,
             grant,
             split_original,
+            check,
         )
     })
     .await
@@ -1434,6 +1457,7 @@ fn stage_file_delivery(
     authorization: &PromptAuthorization,
     grant: FileGrant,
     split_original: bool,
+    check: DeliveryCheck,
 ) -> Result<usize, String> {
     use sha2::{Digest, Sha256};
     let check_path = |_: &Binding, root: &Path| {
@@ -1493,6 +1517,7 @@ fn stage_file_delivery(
             }
             for (id, name, _, sha256) in &staged {
                 binding.file_outbox.push_back(OutboundFile {
+                    check: Some(check.clone()),
                     client_id: id.clone(),
                     session_id: session_id.into(),
                     name: name.clone(),
@@ -1613,28 +1638,16 @@ async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), St
     use sha2::{Digest, Sha256};
     let binding = load_binding()?.ok_or("微信已解除绑定")?;
     let auth = PromptAuthorization::from_binding(&binding);
-    let check = || async {
-        if file.access_revision != auth.access_revision {
-            return Err("微信访问授权已变化".to_string());
-        }
-        if !file.session_id.is_empty() {
-            crate::org::require_assistant_task_access(app, &file.session_id).await?;
-            if !file.desktop_grant {
-                crate::assistant::check_weixin_delivery(
-                    app,
-                    &file.session_id,
-                    &auth.assistant_audience(),
-                )
-                .await?;
-            }
-        }
-        if file.desktop_grant {
-            auth.with_binding(|_| Ok(()))
-        } else if file.task_result {
-            auth.check_task(app, &file.session_id)
-        } else {
-            auth.check_session(app, &file.session_id)
-        }
+    if !binding
+        .file_outbox
+        .iter()
+        .any(|row| row.client_id == file.client_id)
+    {
+        return Ok(());
+    }
+    let policy = match &file.check {
+        Some(check) => check.clone(),
+        None => DeliveryCheck::capture(&file.access_revision, Some(&file.session_id))?,
     };
     let path = outbox_file_path(&crate::paths::desktop_data_dir(app)?, &file.client_id)?;
     let retire = |status: &str| -> Result<(), String> {
@@ -1654,9 +1667,46 @@ async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), St
         );
         Ok(())
     };
-    if check().await.is_err() {
-        return retire("授权已变化，附件未发送");
-    }
+    let check = || async {
+        let allowed = delivery::verify(&binding, &file.client_id, &policy, async {
+            if file.access_revision != auth.access_revision {
+                return Ok(false);
+            }
+            if let Some(scope) = &policy.file_scope {
+                if !project_reply_access_current(app, &binding, scope).await? {
+                    return Ok(false);
+                }
+            }
+            if !file.session_id.is_empty() {
+                if !policy.task_access(app, &file.session_id).await? {
+                    return Ok(false);
+                }
+                if !file.desktop_grant
+                    && !crate::assistant::queued_weixin_access(
+                        app,
+                        &file.session_id,
+                        &auth.assistant_audience(),
+                    )
+                    .await?
+                {
+                    return Ok(false);
+                }
+            }
+            let local = if file.desktop_grant {
+                auth.with_binding(|_| Ok(()))
+            } else if file.task_result {
+                auth.check_task(app, &file.session_id)
+            } else {
+                auth.check_session(app, &file.session_id)
+            };
+            Ok(local.is_ok())
+        })
+        .await?;
+        if allowed == Some(false) {
+            retire("授权已变化，附件未发送")?;
+        }
+        Ok::<bool, String>(allowed == Some(true))
+    };
     if file.confirmed {
         return retire("微信已接受附件");
     }
@@ -1670,6 +1720,9 @@ async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), St
         }
         return retire("微信发送结果待核验");
     }
+    if !check().await? {
+        return Ok(());
+    }
     let bytes = match crate::shell_fs::read_regular_file_bounded(
         &path,
         crate::shell_fs::MAX_ATTACHMENT_FILE_BYTES,
@@ -1677,13 +1730,15 @@ async fn deliver_file_head(app: &AppHandle, file: OutboundFile) -> Result<(), St
         Ok(bytes) if format!("{:x}", Sha256::digest(&bytes)) == file.sha256 => bytes,
         _ => return retire("附件不可用或内容已变化"),
     };
-    let item = upload_file(&binding, &file.name, bytes, check()).await?;
+    let Some(item) = upload_file(&binding, &file.name, bytes, check()).await? else {
+        return Ok(());
+    };
     let _guard = OUTBOX_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await;
-    if check().await.is_err() {
-        return retire("授权已变化，附件未发送");
+    if !check().await? {
+        return Ok(());
     }
     let credential = token()?;
     mutate_binding(|current| {
@@ -2837,19 +2892,9 @@ pub(crate) fn init(app: &AppHandle) {
         if let Some(turn) = turn {
             let app = complete_app.clone();
             tauri::async_runtime::spawn(async move {
-                let audience = turn.authorization.assistant_audience();
-                let catalog_only = turn.project_access.as_ref().is_some_and(|scope| scope.catalog_only);
-                if (!catalog_only && crate::assistant::is_assistant_session(&complete.session_id)
-                    && crate::assistant::check_send_access(&app, &complete.session_id, Some(&audience))
-                    .await
-                    .is_err())
-                    || crate::org::require_assistant_task_access(&app, &complete.session_id)
-                        .await
-                        .is_err()
-                {
-                    let _ = finish_assistant_request(&turn.authorization, &complete.prompt_id);
-                    return;
-                }
+                // Keep the original local binding. Remote checks belong to
+                // delivery, where an unavailable project can be retried.
+                let check = turn.check.with_scope(turn.project_access.as_ref());
                 let Ok(binding) =
                     turn.authorization
                         .with_task(&app, &complete.session_id, |binding, _| Ok(binding.clone()))
@@ -2870,6 +2915,8 @@ pub(crate) fn init(app: &AppHandle) {
                     body.push_str("\n已生成的文件可在桌面成果中查看。");
                 }
                 for file in turn.files.into_iter().filter(|_| deliver) {
+                    let mut file_check = check.clone();
+                    file_check.file_scope = turn.project_access.clone();
                     match queue_delivery(
                         &app,
                         &complete.session_id,
@@ -2877,6 +2924,7 @@ pub(crate) fn init(app: &AppHandle) {
                         &turn.authorization,
                         FileGrant::TaskResult,
                         true,
+                        Some(file_check),
                     )
                     .await
                     {
@@ -2898,7 +2946,7 @@ pub(crate) fn init(app: &AppHandle) {
                     }
                 }
                 if let Err(error) = queue_scoped_text(
-                    &binding, &body, Some(&complete.session_id), None, turn.project_access, Some(&binding.access_revision),
+                    &binding, &body, Some(&complete.session_id), None, turn.project_access, Some(&binding.access_revision), Some(check),
                 ) {
                     tracing::warn!(%error, "Weixin assistant reply was not queued");
                 }
@@ -2916,15 +2964,12 @@ pub(crate) fn init(app: &AppHandle) {
         if crate::assistant::audience_allows_session(&complete.session_id, &authorization.assistant_audience()) {
             if complete.stop_reason == "end_turn" && complete.cancellation_category.is_none() {
                 let Some(body) = output else { return; };
-                let app = complete_app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if crate::assistant::check_send_access(&app, &complete.session_id, Some(&authorization.assistant_audience())).await.is_ok() {
-                        if let Err(error) = notify_assistant(
-                            &authorization.assistant_audience(), &complete.prompt_id,
-                            Some(&complete.session_id), &body, None,
-                        ).await {
-                            tracing::warn!(%error, "could not queue Echo reply for Weixin");
-                        }
+                    if let Err(error) = notify_assistant(
+                        &authorization.assistant_audience(), &complete.prompt_id,
+                        Some(&complete.session_id), &body, None,
+                    ).await {
+                        tracing::warn!(%error, "could not queue Echo reply for Weixin");
                     }
                 });
             }
@@ -2958,7 +3003,7 @@ pub(crate) fn init(app: &AppHandle) {
             body
         );
         tauri::async_runtime::spawn(async move {
-            if let Err(error) = queue_scoped_text(&binding, &text, Some(&session.session_id), None, None, None) {
+            if let Err(error) = queue_scoped_text(&binding, &text, Some(&session.session_id), None, None, None, None) {
                 tracing::warn!(%error, "failed to deliver Weixin task result");
             }
         });
@@ -3237,13 +3282,19 @@ async fn outbox_loop(worker: WorkerGuard) {
             notified.await;
             continue;
         }
-        if binding.context_token.is_none()
-            && binding
-                .outbox
-                .front()
-                .is_none_or(|message| message.context_token.is_none())
-        {
-            notified.await;
+        let next = binding.next_delivery(chrono::Utc::now().timestamp());
+        if let delivery::Next::Wait(delay) = next {
+            if let Some(delay) = delay {
+                worker.report(Some(
+                    "项目权限暂时无法核对，相关消息已保留，将自动重试。".into(),
+                ));
+                tokio::select! {
+                    _ = notified => (),
+                    _ = tokio::time::sleep(delay) => (),
+                }
+            } else {
+                notified.await;
+            }
             continue;
         }
         if let Err(error) = token() {
@@ -3251,22 +3302,13 @@ async fn outbox_loop(worker: WorkerGuard) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        let echo_update = binding
-            .outbox
-            .front()
-            .and_then(|message| message.echo_update_id.as_deref());
-        let result = if binding.outbox.is_empty() {
-            deliver_file_head(
-                app,
-                binding
-                    .file_outbox
-                    .front()
-                    .expect("nonempty outbox")
-                    .clone(),
-            )
-            .await
-        } else {
-            deliver_outbox_head(app).await
+        let (result, echo_update) = match next {
+            delivery::Next::Text(message) => (
+                deliver_outbox_message(app, &message.client_id).await,
+                message.echo_update_id.as_deref(),
+            ),
+            delivery::Next::File(file) => (deliver_file_head(app, file.clone()).await, None),
+            delivery::Next::Wait(_) => continue,
         };
         if !worker.is_current() {
             return;
@@ -3293,47 +3335,54 @@ async fn outbox_loop(worker: WorkerGuard) {
     }
 }
 
+impl ProjectReplyAccess {
+    fn expires() -> Option<i64> {
+        Some(chrono::Utc::now().timestamp() + 24 * 60 * 60)
+    }
+    fn expired(&self, now: i64) -> bool {
+        self.expires_at.is_some_and(|deadline| now >= deadline)
+    }
+}
+
 async fn project_reply_access_current(
     app: &AppHandle,
     binding: &Binding,
     scope: &ProjectReplyAccess,
-) -> bool {
-    if scope.revision != binding.access_revision {
-        return false;
+) -> Result<bool, String> {
+    if scope.revision != binding.access_revision || scope.expired(chrono::Utc::now().timestamp()) {
+        return Ok(false);
     }
     if let Some((kind, id)) = &scope.reminder {
         let [source] = scope.projects.as_slice() else {
-            return false;
+            return Ok(false);
         };
         if !binding.subscribed(&source.account_id, &source.project_id)
             || crate::harness::policy::require_feature("notifications").is_err()
         {
-            return false;
+            return Ok(false);
         }
-        let Some(reader) = crate::org::AssistantProjectReader::current(app).await else {
-            return false;
-        };
-        return crate::project_reminders::event_id(&reader, source, *kind)
+        let reader = crate::org::AssistantProjectReader::current(app)
             .await
-            .is_ok_and(|fresh| fresh.as_ref() == Some(id))
-            && reader.check_current().await.is_ok();
+            .ok_or("暂时无法核对项目账号")?;
+        let fresh = crate::project_reminders::event_id(&reader, source, *kind).await?;
+        reader.check_current().await?;
+        return Ok(fresh.as_ref() == Some(id));
     }
     if scope.sources.is_empty() && scope.projects.is_empty() {
-        return true;
+        return Ok(true);
     }
-    let Some(reader) = crate::org::AssistantProjectReader::current(app).await else {
-        return false;
-    };
+    let reader = crate::org::AssistantProjectReader::current(app)
+        .await
+        .ok_or("暂时无法核对项目账号")?;
     if !scope.sources.is_empty() {
         let visible = accessible_sessions(app, binding);
-        if scope.sources.iter().any(|source| {
-            !visible
-                .iter()
-                .any(|session| session.session_id == source.session_id)
-                || !crate::org::project_binding(&source.session_id)
-                    .is_ok_and(|current| current.as_ref() == Some(&source.binding))
-        }) {
-            return false;
+        for source in &scope.sources {
+            let current = crate::org::project_binding(&source.session_id)?;
+            if current.as_ref() != Some(&source.binding)
+                || !visible.iter().any(|s| s.session_id == source.session_id)
+            {
+                return Ok(false);
+            }
         }
     }
     let mut projects = HashMap::new();
@@ -3343,101 +3392,57 @@ async fn project_reply_access_current(
         .map(|source| &source.binding)
         .chain(&scope.projects)
     {
-        if !reader.can_read(expected, &mut projects).await {
-            return false;
+        if !reader.check_read(expected, &mut projects).await? {
+            return Ok(false);
         }
     }
-    reader.check_current().await.is_ok()
+    reader.check_current().await?;
+    Ok(true)
 }
 
-async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
+async fn deliver_outbox_message(app: &AppHandle, id: &str) -> Result<(), String> {
     let _guard = OUTBOX_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await;
     let binding = load_binding()?.ok_or("微信已解除绑定")?;
-    let Some(message) = binding.outbox.front().cloned() else {
+    let Some(message) = binding.outbox.iter().find(|row| row.client_id == id) else {
         return Ok(());
     };
-    let authorization = PromptAuthorization::from_binding(&binding);
-    let project_authorized = match &message.project_access {
-        Some(scope) => project_reply_access_current(app, &binding, scope).await,
-        None => true,
+    let check = match &message.check {
+        Some(check) => check.clone(),
+        None => DeliveryCheck::capture(&binding.access_revision, message.session_id.as_deref())?
+            .with_scope(message.project_access.as_ref()),
     };
-    let still_authorized = if !project_authorized
-        || message
-            .reply_revision
-            .as_ref()
-            .is_some_and(|revision| revision != &binding.access_revision)
-    {
-        false
-    } else if let Some(id) = &message.session_id {
-        let allowed = if let Some(code) = &message.request_code {
-            let pending = app
-                .state::<WeixinState>()
-                .pending
-                .lock()
-                .unwrap()
-                .lookup(&authorization, code)
-                .cloned();
-            match pending {
-                Some(pending)
-                    if message.request_id.as_ref() == Some(&pending.request_id)
-                        && id == &pending.session_id =>
-                {
-                    pending.check_access(app, &authorization).await.is_ok()
+    let allowed = delivery::verify(
+        &binding,
+        id,
+        &check,
+        delivery::text_access(app, &binding, message, &check),
+    )
+    .await?;
+    match allowed {
+        None => return Ok(()),
+        Some(false) => {
+            mutate_binding(|current| {
+                if current.bot_id == binding.bot_id && current.user_id == binding.user_id {
+                    current.outbox.retain(|row| row.client_id != id);
                 }
-                _ => false,
-            }
-        } else {
-            let session = if message.reply_revision.is_some() {
-                authorization.check_task(app, id)
-            } else {
-                authorization.check_session(app, id)
-            };
-            session.is_ok()
-                && crate::org::require_assistant_task_access(app, id)
-                    .await
-                    .is_ok()
-        };
-        allowed
-            && (message
-                .project_access
-                .as_ref()
-                .is_some_and(|scope| scope.catalog_only)
-                || crate::assistant::check_weixin_delivery(
-                    app,
-                    id,
-                    &authorization.assistant_audience(),
-                )
-                .await
-                .is_ok())
-    } else {
-        message.request_code.is_none()
-    };
-    if !still_authorized {
-        mutate_binding(|current| {
-            if current.bot_id == binding.bot_id
-                && current
-                    .outbox
-                    .front()
-                    .is_some_and(|front| front.client_id == message.client_id)
-            {
-                current.outbox.pop_front();
-            }
-            Ok(())
-        })?;
-        return Ok(());
+                Ok(())
+            })?;
+            return Ok(());
+        }
+        Some(true) => {}
     }
     if let Some(session_id) = &message.session_id {
         let checked = mutate_binding(|current| {
             if current.bot_id != binding.bot_id
                 || current.user_id != binding.user_id
                 || current.access_revision != binding.access_revision
-                || current
+                || !current
                     .outbox
-                    .front()
-                    .is_none_or(|head| head.client_id != message.client_id)
+                    .iter()
+                    .any(|row| row.client_id == message.client_id)
             {
                 return Ok(());
             }
@@ -3458,10 +3463,10 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
         if checked.bot_id != binding.bot_id
             || checked.user_id != binding.user_id
             || checked.access_revision != binding.access_revision
-            || checked
+            || !checked
                 .outbox
-                .front()
-                .is_none_or(|head| head.client_id != message.client_id)
+                .iter()
+                .any(|row| row.client_id == message.client_id)
         {
             return Ok(());
         }
@@ -3482,7 +3487,7 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
                 "from_user_id": "", "to_user_id": binding.user_id,
                 "client_id": message.client_id, "message_type": 2,
                 "message_state": 2,
-                "context_token": reply_context(&message, &binding),
+                "context_token": reply_context(message, &binding),
                 "item_list": [{"type": 1, "text_item": {"text": message.text}}]
             },
             "base_info": base_info()
@@ -3501,12 +3506,12 @@ async fn deliver_outbox_head(app: &AppHandle) -> Result<(), String> {
         if current.bot_id != binding.bot_id || current.user_id != binding.user_id {
             return Ok(());
         }
-        if current
+        if let Some(index) = current
             .outbox
-            .front()
-            .is_some_and(|front| front.client_id == message.client_id)
+            .iter()
+            .position(|row| row.client_id == message.client_id)
         {
-            current.outbox.pop_front();
+            current.outbox.remove(index);
             if let Some(session_id) = &message.session_id {
                 if let Some(message_id) = &response_id {
                     remember_outbound_route(current, message_id.clone(), session_id.clone());
@@ -3564,6 +3569,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 return Err("微信待发送消息过多，暂缓恢复".into());
             }
             current.outbox.push_back(OutboundText {
+                check: None,
                 reply_revision: None,
                 client_id: Uuid::now_v7().to_string(),
                 text: format!(
@@ -3608,6 +3614,7 @@ fn recover_inflight(binding: &Binding) -> Result<(), String> {
                 return Err("微信待发送消息过多，暂缓接收新指令".into());
             }
             current.outbox.push_back(OutboundText {
+                check: None,
                 reply_revision: None,
                 client_id: Uuid::now_v7().to_string(),
                 text: format!(
@@ -4243,6 +4250,7 @@ async fn route_message(
                 None,
                 None,
                 Some(ProjectReplyAccess {
+                    expires_at: ProjectReplyAccess::expires(),
                     revision: authorization.access_revision.clone(),
                     reminder: None,
                     catalog_only: true,
@@ -4250,6 +4258,7 @@ async fn route_message(
                     projects,
                 }),
                 Some(&binding.access_revision),
+                None,
             );
         }
     }
@@ -4587,6 +4596,7 @@ pub(crate) fn submit_assistant_prompt(
     prompt_id: String,
 ) -> Result<(), String> {
     let weixin = app.state::<WeixinState>();
+    let check = DeliveryCheck::capture(&authorization.access_revision, Some(session_id))?;
     // Register before the durable queue and before spawn. Session-wide
     // withdrawal now includes turns still waiting for their per-session gate.
     let admission =
@@ -4660,6 +4670,7 @@ pub(crate) fn submit_assistant_prompt(
             .insert(
                 session_id.clone(),
                 AssistantTurn {
+                    check,
                     prompt_id: prompt_id.clone(),
                     authorization: authorization.clone(),
                     admitted: false,
@@ -4924,12 +4935,15 @@ fn enqueue_assistant_notice(
     let target = session_id.or(current.as_deref()).ok_or("助理会话已变化")?;
     let texts = outbound_segments(text, None);
     let project_access = projects.map(|projects| ProjectReplyAccess {
+        expires_at: ProjectReplyAccess::expires(),
         revision: auth.access_revision.clone(),
         reminder: reminder.map(|kind| (kind, id.into())),
         catalog_only: true,
         sources: Vec::new(),
         projects,
     });
+    let check = DeliveryCheck::capture(&auth.access_revision, Some(target))?
+        .with_scope(project_access.as_ref());
     let mut queued = false;
     mutate_binding(|binding| {
         auth.require_current(binding)?;
@@ -4960,6 +4974,7 @@ fn enqueue_assistant_notice(
         queued = true;
         for text in texts {
             binding.outbox.push_back(OutboundText {
+                check: Some(check.clone()),
                 reply_revision: None,
                 client_id: Uuid::now_v7().to_string(),
                 text,
@@ -5203,6 +5218,7 @@ fn queue_text(
         interaction,
         None,
         Some(&binding.access_revision),
+        None,
     )
 }
 
@@ -5213,7 +5229,13 @@ fn queue_scoped_text(
     interaction: Option<(&str, &str)>,
     project_access: Option<ProjectReplyAccess>,
     reply_revision: Option<&str>,
+    check: Option<DeliveryCheck>,
 ) -> Result<(), String> {
+    let check = match check {
+        Some(check) => check,
+        None => DeliveryCheck::capture(&binding.access_revision, session_id)?
+            .with_scope(project_access.as_ref()),
+    };
     // The Echo conversation still needs its full routing ID in the outbox.
     let label_session_id = session_id
         .filter(|id| interaction.is_none() && !crate::assistant::is_assistant_session(id));
@@ -5240,6 +5262,7 @@ fn queue_scoped_text(
         }
         for text in segments {
             current.outbox.push_back(OutboundText {
+                check: Some(check.clone()),
                 reply_revision: reply_revision.map(str::to_owned),
                 client_id: Uuid::now_v7().to_string(),
                 text,
@@ -5323,6 +5346,22 @@ mod tests {
         assert!(binding.outbox.is_empty());
         assert!(!binding.subscribed("a", "p"));
         assert!(binding.subscribe("b", "p", true).is_err());
+    }
+
+    #[test]
+    fn pending_project_access_preserves_a_deadline_across_restart() {
+        use super::ProjectReplyAccess;
+
+        let old: ProjectReplyAccess = serde_json::from_value(json!({"revision":"v1"})).unwrap();
+        assert!(!old.expired(101));
+        let scope = ProjectReplyAccess {
+            expires_at: Some(100),
+            ..old
+        };
+        let restored: ProjectReplyAccess =
+            serde_json::from_slice(&serde_json::to_vec(&scope).unwrap()).unwrap();
+        assert!(!restored.expired(99));
+        assert!(restored.expired(100));
     }
 
     #[test]
@@ -5475,6 +5514,7 @@ mod tests {
         let mut binding = Binding::default();
         let auth = super::PromptAuthorization::from_binding(&binding);
         let mut turn = super::AssistantTurn {
+            check: Default::default(),
             prompt_id: "prompt".into(),
             authorization: auth.clone(),
             admitted: false,
@@ -5802,6 +5842,7 @@ mod tests {
             ..Binding::default()
         };
         binding.outbox.push_back(OutboundText {
+            check: None,
             reply_revision: Some("revision".into()),
             client_id: "stable-id".into(),
             text: "reply".into(),
@@ -5879,6 +5920,7 @@ mod tests {
         binding.default_workspace = Some(String::new());
         assert_eq!(default_workspace(&binding), Some(""));
         let queued = OutboundText {
+            check: None,
             reply_revision: None,
             client_id: "id".into(),
             text: "reply".into(),
@@ -6017,6 +6059,7 @@ mod tests {
         });
         for id in ["client-1", "client-2"] {
             binding.outbox.push_back(OutboundText {
+                check: None,
                 reply_revision: None,
                 client_id: id.into(),
                 text: "text".into(),
@@ -6055,6 +6098,7 @@ mod tests {
             ..Binding::default()
         };
         binding.outbox.push_back(OutboundText {
+            check: None,
             reply_revision: None,
             client_id: "queued".into(),
             text: "reply".into(),
@@ -6087,6 +6131,7 @@ mod tests {
             ..Binding::default()
         };
         binding.outbox.push_back(OutboundText {
+            check: None,
             reply_revision: None,
             client_id: "queued".into(),
             text: "reply".into(),

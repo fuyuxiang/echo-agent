@@ -17,6 +17,9 @@ use tokio::sync::Mutex;
 
 const UPDATE_CA_PEM: &[u8] = include_bytes!("../certs/echo-agent-server-ca.pem");
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(12);
+const DOWNLOAD_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const DOWNLOAD_IDLE: Duration = Duration::from_secs(45);
 const UPDATE_PROGRESS_EVENT: &str = "app-update-progress";
 
 #[derive(Debug, Serialize)]
@@ -28,8 +31,58 @@ pub struct AppUpdateCheck {
     downloaded: Option<u64>,
 }
 
+struct DownloadTicket {
+    id: String,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
 #[derive(Default)]
-pub struct AppUpdateState(Mutex<Option<PreparedUpdate>>);
+pub struct AppUpdateState(
+    Mutex<Option<PreparedUpdate>>,
+    std::sync::Mutex<Option<DownloadTicket>>,
+);
+
+impl AppUpdateState {
+    // Allocate the identity before the renderer exposes cancellation. A late
+    // cancellation can only consume its own ticket, even before subscription.
+    fn reserve(&self) -> Result<String, String> {
+        let _guard = self.0.try_lock().map_err(|_| "更新操作正在进行，请稍候")?;
+        let id = uuid::Uuid::new_v4().to_string();
+        *self.1.lock().map_err(|_| "更新状态不可用")? = Some(DownloadTicket {
+            id: id.clone(),
+            stop: None,
+        });
+        Ok(id)
+    }
+
+    fn subscribe(&self, id: &str) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let mut slot = self.1.lock().ok()?;
+        let current = slot
+            .as_mut()
+            .filter(|ticket| ticket.id == id && ticket.stop.is_none())?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        current.stop = Some(tx);
+        Some(rx)
+    }
+
+    // Cancellation and successful publication race for the same ticket.
+    // Dropping the sender wakes the active download, including during check.
+    fn finish(&self, id: &str) -> bool {
+        self.1
+            .lock()
+            .is_ok_and(|mut slot| slot.take_if(|ticket| ticket.id == id).is_some())
+    }
+}
+
+#[tauri::command]
+pub fn app_update_reserve_download(state: State<'_, AppUpdateState>) -> Result<String, String> {
+    state.reserve()
+}
+
+#[tauri::command]
+pub fn app_update_cancel_download(state: State<'_, AppUpdateState>, download_id: String) -> bool {
+    state.finish(&download_id)
+}
 
 struct PreparedUpdate {
     version: String,
@@ -40,6 +93,7 @@ struct PreparedUpdate {
 }
 
 impl PreparedUpdate {
+    #[cfg(test)]
     fn new(version: String, signature: String, bytes: &[u8]) -> std::io::Result<Self> {
         let mut file = tempfile::tempfile()?;
         file.write_all(bytes)?;
@@ -63,7 +117,15 @@ impl PreparedUpdate {
         Ok(move || {
             file.rewind()?;
             let mut bytes = Vec::new();
-            file.take(size + 1).read_to_end(&mut bytes)?;
+            let limit = size
+                .checked_add(1)
+                .filter(|_| size <= DOWNLOAD_LIMIT)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| std::io::Error::other("更新包过大"))?;
+            bytes
+                .try_reserve_exact(limit)
+                .map_err(|_| std::io::Error::other("可用内存不足，无法载入更新包"))?;
+            file.take(limit as u64).read_to_end(&mut bytes)?;
             if bytes.len() as u64 != size || Sha256::digest(&bytes)[..] != digest {
                 return Err(std::io::Error::other("下载文件校验失败"));
             }
@@ -84,6 +146,7 @@ pub struct AppUpdateInfo {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AppUpdateProgress {
+    download_id: Option<String>,
     event: &'static str,
     downloaded: u64,
     total: Option<u64>,
@@ -123,7 +186,12 @@ fn build_updater(app: &AppHandle) -> Result<Updater, String> {
     let builder = app
         .updater_builder()
         .timeout(UPDATE_TIMEOUT)
-        .configure_client(move |client| client.add_root_certificate(certificate.clone()));
+        .configure_client(move |client| {
+            client
+                .add_root_certificate(certificate.clone())
+                .connect_timeout(UPDATE_TIMEOUT)
+                .read_timeout(DOWNLOAD_IDLE)
+        });
     #[cfg(windows)]
     let builder = builder.executable_path(crate::windows_install::updater_executable()?);
     builder
@@ -153,10 +221,17 @@ fn check_error(error: tauri_plugin_updater::Error) -> String {
     format!("检查更新失败，请稍后重试：{error}")
 }
 
-fn emit_progress(app: &AppHandle, event: &'static str, downloaded: u64, total: Option<u64>) {
+fn emit_progress(
+    app: &AppHandle,
+    id: Option<&str>,
+    event: &'static str,
+    downloaded: u64,
+    total: Option<u64>,
+) {
     let _ = app.emit(
         UPDATE_PROGRESS_EVENT,
         AppUpdateProgress {
+            download_id: id.map(str::to_owned),
             event,
             downloaded,
             total,
@@ -172,7 +247,7 @@ pub async fn app_update_check(
     app: AppHandle,
     state: State<'_, AppUpdateState>,
 ) -> Result<AppUpdateCheck, String> {
-    let mut staged = state.0.lock().await;
+    let mut staged = state.0.try_lock().map_err(|_| "更新操作正在进行，请稍候")?;
     let current_version = app.package_info().version.to_string();
     let update = build_updater(&app)?.check().await.map_err(check_error)?;
     let downloaded = staged
@@ -215,56 +290,85 @@ async fn check_expected_release(
     Ok(update)
 }
 
+async fn stage_download(
+    update: &Update,
+    limit: u64,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<PreparedUpdate, AppUpdateInstallError> {
+    let mut file = tempfile::tempfile().map_err(|e| {
+        AppUpdateInstallError::new(AppUpdateErrorStage::Download, format!("无法暂存更新：{e}"))
+    })?;
+    let mut digest = Sha256::new();
+    let mut downloaded = 0;
+    let size = update
+        .download_bounded(limit, |chunk, total| {
+            file.write_all(chunk)?;
+            digest.update(chunk);
+            downloaded += chunk.len() as u64;
+            progress(downloaded, total);
+            Ok(())
+        })
+        .await
+        .map_err(|e| {
+            AppUpdateInstallError::new(
+                AppUpdateErrorStage::Download,
+                format!("更新下载或签名校验失败：{e}"),
+            )
+        })?;
+    Ok(PreparedUpdate {
+        version: update.version.clone(),
+        signature: update.signature.clone(),
+        file,
+        size,
+        digest: digest.finalize().into(),
+    })
+}
+
 /// Download and verify the package while the application remains usable.
 #[tauri::command]
 pub async fn app_update_download(
     app: AppHandle,
     state: State<'_, AppUpdateState>,
     expected_version: String,
+    download_id: String,
 ) -> Result<u64, AppUpdateInstallError> {
     let mut staged = state.0.try_lock().map_err(|_| {
         AppUpdateInstallError::new(AppUpdateErrorStage::Download, "更新操作正在进行，请稍候")
     })?;
-    let update = check_expected_release(&app, &expected_version).await?;
-    if let Some(prepared) = staged.as_ref().filter(|prepared| prepared.matches(&update)) {
-        return Ok(prepared.size);
-    }
-    staged.take();
-    let mut downloaded = 0;
-
-    emit_progress(&app, "started", 0, None);
-    let bytes = update
-        .download(
-            |chunk_length, content_length| {
-                downloaded += chunk_length as u64;
-                emit_progress(&app, "progress", downloaded, content_length);
-            },
-            || {},
-        )
+    let cancelled = || AppUpdateInstallError::new(AppUpdateErrorStage::Download, "已取消下载");
+    let cancel = state.subscribe(&download_id).ok_or_else(cancelled)?;
+    let download = async {
+        let mut update = check_expected_release(&app, &expected_version).await?;
+        if staged
+            .as_ref()
+            .is_some_and(|prepared| prepared.matches(&update))
+        {
+            return Ok(None);
+        }
+        staged.take();
+        update.timeout = Some(DOWNLOAD_TIMEOUT);
+        emit_progress(&app, Some(&download_id), "started", 0, None);
+        stage_download(&update, DOWNLOAD_LIMIT, |downloaded, total| {
+            emit_progress(&app, Some(&download_id), "progress", downloaded, total)
+        })
         .await
-        .map_err(|error| {
-            AppUpdateInstallError::new(
-                AppUpdateErrorStage::Download,
-                format!("更新下载或签名校验失败：{error}"),
-            )
-        })?;
-
-    // The private file keeps the verified payload out of memory while users work.
-    let prepared = tauri::async_runtime::spawn_blocking(move || {
-        PreparedUpdate::new(update.version, update.signature, &bytes)
-    })
-    .await
-    .map_err(|error| error.to_string())
-    .and_then(|result| result.map_err(|error| error.to_string()))
-    .map_err(|error| {
-        AppUpdateInstallError::new(
-            AppUpdateErrorStage::Download,
-            format!("无法保存更新：{error}"),
-        )
-    })?;
-    let size = prepared.size;
-    *staged = Some(prepared);
-    Ok(size)
+        .map(Some)
+    };
+    let result = tokio::select! {
+        biased;
+        _=cancel=>return Err(cancelled()),
+        result=download=>result,
+    };
+    if !state.finish(&download_id) {
+        return Err(cancelled());
+    }
+    if let Some(prepared) = result? {
+        *staged = Some(prepared);
+    }
+    staged
+        .as_ref()
+        .map(|prepared| prepared.size)
+        .ok_or_else(cancelled)
 }
 
 /// Only a separate, explicit installation request can stop active work.
@@ -346,6 +450,7 @@ pub async fn app_update_install(
 
     emit_progress(
         &app,
+        None,
         if cfg!(windows) {
             "installer-started"
         } else {
@@ -367,6 +472,30 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
+    fn cancellation_is_bound_to_one_ticket_before_during_and_after_download() {
+        let state = AppUpdateState::default();
+        let early = state.reserve().unwrap();
+        assert!(state.finish(&early));
+        assert!(state.subscribe(&early).is_none());
+        let current = state.reserve().unwrap();
+        let mut stop = state.subscribe(&current).unwrap();
+        assert!(!state.finish(&early));
+        assert!(matches!(
+            stop.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(state.finish(&current));
+        assert!(matches!(
+            stop.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(!state.finish(&current));
+        let next = state.reserve().unwrap();
+        let _receiver = state.subscribe(&next).unwrap();
+        assert!(!state.finish(&current));
+        assert!(state.finish(&next));
+    }
+    #[test]
     fn staged_payload_can_be_reopened_and_rejects_changed_bytes() {
         let mut update =
             PreparedUpdate::new("1.2.3".into(), "test".into(), b"test update").unwrap();
@@ -375,6 +504,108 @@ mod tests {
         update.file.rewind().unwrap();
         update.file.write_all(b"tampered!! ").unwrap();
         assert!(update.payload().unwrap()().is_err());
+        for size in [DOWNLOAD_LIMIT + 1, u64::MAX] {
+            update.size = size;
+            assert_eq!(
+                update.payload().unwrap()().unwrap_err().to_string(),
+                "更新包过大"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_download_enforces_actual_size_timeout_and_signature_without_installing() {
+        // Signed once with a disposable Tauri test key. Payload: 2 MiB of '*'.
+        const SIZE: u64 = 2 * 1024 * 1024;
+        let key = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA0NEI0RDMyMzMzODAyQjAKUldTd0FqZ3pNazFMQkw0YWJTNldQZUJlMVdpbllOREZGLytxU08vRGVnOXVvQUZSUFFBcHdTMWMK";
+        let signature = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTd0FqZ3pNazFMQkJOOHUzMVJncEVIQkl4WXJTK2ZZZFM3VUtuZU9kWnBwTlc1bkxmYUtRVTNWK3RUWjQrWTQ2ODRkZmFBZ2p6c1lXUnErNVo5czZtMjliSUpkK25NcHdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzE5OTY1CWZpbGU6dGVzdC11cGRhdGUKN0JiZGp5T3krUWZpMVFmK3RXak1JTHMwWVIyRFVpblNJSksvWmpuNE1KSmxaUFd2djhaTjBMVTJlRjB2Y1hrcDIwbXVGSUtFNk84SThUZ3BsRklkQ2c9PQo=";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let manifest = serde_json::json!({
+            "version": "99.0.0", "url": format!("{origin}/test"), "signature": signature
+        })
+        .to_string();
+        let server = tokio::spawn(async move {
+            for scenario in [
+                "manifest",
+                "unknown",
+                "oversized",
+                "declared",
+                "truncated",
+                "corrupt",
+                "valid",
+                "timeout",
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                stream.read(&mut request).await.unwrap();
+                let size = match scenario {
+                    "declared" | "truncated" | "timeout" => "Content-Length: 4\r\n".to_owned(),
+                    "valid" => format!("Content-Length: {SIZE}\r\n"),
+                    _ => String::new(),
+                };
+                let headers = format!("HTTP/1.1 200 OK\r\n{size}Connection: close\r\n\r\n");
+                stream.write_all(headers.as_bytes()).await.unwrap();
+                let body = match scenario {
+                    "manifest" => manifest.as_bytes().to_vec(),
+                    "truncated" | "timeout" => b"t".to_vec(),
+                    "corrupt" => vec![b'!'; SIZE as usize],
+                    "unknown" | "valid" => vec![b'*'; SIZE as usize],
+                    _ => b"test".to_vec(),
+                };
+                let _ = stream.write_all(&body).await;
+                if scenario == "timeout" {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            }
+        });
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".into(),
+            serde_json::json!({"pubkey":key,"dangerousInsecureTransportProtocol":true}),
+        );
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let mut update = app
+            .updater_builder()
+            .timeout(Duration::from_secs(4))
+            .configure_client(|client| client.no_proxy().read_timeout(Duration::from_secs(2)))
+            .endpoints(vec![format!("{origin}/manifest").parse().unwrap()])
+            .unwrap()
+            .build()
+            .unwrap()
+            .check()
+            .await
+            .unwrap()
+            .unwrap();
+        let saved = stage_download(&update, SIZE, |_, total| assert!(total.is_none()))
+            .await
+            .unwrap();
+        assert_eq!(
+            saved.payload().unwrap()().unwrap(),
+            vec![b'*'; SIZE as usize]
+        );
+        for _ in 0..2 {
+            let result = stage_download(&update, 3, |n, _| assert!(n <= 3)).await;
+            assert!(result.err().unwrap().message.contains("超过允许的大小"));
+        }
+        assert!(stage_download(&update, 4, |_, _| {}).await.is_err());
+        assert!(stage_download(&update, SIZE, |_, _| {}).await.is_err());
+        let retried = stage_download(&update, SIZE, |_, total| assert_eq!(total, Some(SIZE)))
+            .await
+            .unwrap();
+        assert_eq!(retried.size, SIZE);
+        update.timeout = Some(Duration::from_millis(350));
+        assert!(tokio::time::timeout(
+            Duration::from_secs(2),
+            stage_download(&update, 4, |_, _| {})
+        )
+        .await
+        .unwrap()
+        .is_err());
+        server.abort();
     }
 
     #[tokio::test]

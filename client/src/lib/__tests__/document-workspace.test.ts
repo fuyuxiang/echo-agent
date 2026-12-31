@@ -161,6 +161,40 @@ describe('document save and recovery workflow',()=>{
     expect(session.snapshot().draft).toEqual(text('崩溃前内容'));expect(server.document).toEqual(text('原稿'));
     expect(session.snapshot().hasUnsavedChanges).toBe(true);
   });
+  it.each(['reload', 'copy'])('keeps an unresolved recovery conflict across failed reads until explicit %s', async resolution => {
+    const key = 'echoagent.document-draft:s:/work/report.docx';
+    localStorage.setItem(key, JSON.stringify({revision:1, document:text('旧版本草稿')}));
+    server = {...server, revision:2, exportedRevision:2, document:text('新版本')};
+    const session = new DocumentSession('s', server.path);
+    await vi.waitFor(() => expect(session.snapshot().phase).toBe('conflict'));
+    for (const discard of [false, true, false]) {
+      native.invoke.mockRejectedValueOnce(new Error('读取失败'));
+      await session.refresh(discard);
+      expect(session.snapshot()).toMatchObject({phase:'conflict', failure:'read', hasUnsavedChanges:true});
+      await vi.advanceTimersByTimeAsync(3000);
+    }
+    native.invoke.mockResolvedValueOnce({path:server.path,document:server,sourceMissing:true});
+    await session.refresh();
+    await session.refresh();
+    session.edit(text('保留我的修改'));
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({revision:1,document:text('保留我的修改')});
+    await expect(session.flush()).rejects.toThrow('另存');
+    await expect(session.publish()).rejects.toThrow('另存');
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(native.invoke.mock.calls.every(([command]) => command === 'document_workspace_open')).toBe(true);
+    if (resolution === 'reload') await session.refresh(true);
+    else {
+      const original=native.invoke.getMockImplementation()!;
+      native.invoke.mockImplementation((command,args) => command === 'document_workspace_import'
+        ? Promise.resolve({...server, path:'/copy.docx', document:args.document}) : original(command,args));
+      await expect(session.copy(session.snapshot().draft!)).resolves.toMatchObject({document:text('保留我的修改')});
+    }
+    expect(session.snapshot()).toMatchObject({phase:'ready', hasUnsavedChanges:false, draft:text('新版本')});
+    expect(localStorage.getItem(key)).toBeNull();
+    session.edit(text('确认后编辑'));
+    await session.publish();
+    expect(server).toMatchObject({revision:3, exportedRevision:3, document:text('确认后编辑')});
+  });
   it('deleting the owner cancels pending edits and removes crash recovery',async()=>{
     const session=await open();session.edit(text('待保存的修改'));session.dispose();
     await vi.advanceTimersByTimeAsync(2500);

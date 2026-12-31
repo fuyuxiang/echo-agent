@@ -2599,6 +2599,8 @@ async fn dispatch(
                 None,
                 None,
                 None,
+                None,
+                None,
             )
             .await;
             if let Err(error) = result {
@@ -4956,6 +4958,31 @@ pub(crate) async fn check_weixin_delivery(
     check_send_access(app, session_id, Some(audience)).await
 }
 
+/// Queued deliveries must distinguish a revoked scope from a temporary
+/// inability to read the project. Preserve the original local audience gate.
+pub(crate) async fn queued_weixin_access(
+    app: &AppHandle,
+    session_id: &str,
+    audience: &str,
+) -> Result<bool, String> {
+    if !has_assistant_workspace(app, session_id) {
+        return Ok(true);
+    }
+    let Some(mut scope) = conversation(session_id)? else {
+        return Ok(false);
+    };
+    if scope.audience != audience {
+        let Ok(current) = conversation_for_operation(session_id, Some(audience)) else {
+            return Ok(false);
+        };
+        scope = current;
+    }
+    if check_catalog_audience(&scope).is_err() {
+        return Ok(false);
+    }
+    check_history_access(app, &scope).await
+}
+
 async fn conversation_scope_current(app: &AppHandle, scope: &Conversation) -> Result<bool, String> {
     check_catalog_audience(scope)?;
     Ok(history_access_current(app, scope).await)
@@ -4981,37 +5008,37 @@ fn remember_library_account(session: &str, account: &str) -> Result<(), String> 
 }
 
 async fn history_access_current(app: &AppHandle, scope: &Conversation) -> bool {
+    check_history_access(app, scope).await.unwrap_or(false)
+}
+
+async fn check_history_access(app: &AppHandle, scope: &Conversation) -> Result<bool, String> {
     if let Some(account) = &scope.library_account {
-        if crate::org::knowledge_result_account_id(crate::org::knowledge_account_generation())
-            .await
-            .as_ref()
-            .ok()
-            != Some(account)
-        {
-            return false;
+        let current =
+            crate::org::knowledge_result_account_id(crate::org::knowledge_account_generation())
+                .await?;
+        if current != *account {
+            return Ok(false);
         }
     }
     for source in &scope.shared_project_sources {
-        if !crate::org::assistant_project_source_access(app, source)
-            .await
-            .unwrap_or(false)
-        {
-            return false;
+        if !crate::org::assistant_project_source_access(app, source).await? {
+            return Ok(false);
         }
     }
     if scope.catalog_sources.is_empty() {
-        return true;
+        return Ok(true);
     }
-    let Some(reader) = crate::org::AssistantProjectReader::current(app).await else {
-        return false;
-    };
+    let reader = crate::org::AssistantProjectReader::current(app)
+        .await
+        .ok_or("暂时无法核对项目账号")?;
     let mut snapshots = HashMap::new();
     for source in &scope.catalog_sources {
-        if !reader.can_read(source, &mut snapshots).await {
-            return false;
+        if !reader.check_read(source, &mut snapshots).await? {
+            return Ok(false);
         }
     }
-    reader.check_current().await.is_ok()
+    reader.check_current().await?;
+    Ok(true)
 }
 
 fn remember_project_source(session: &str, source: &str) -> Result<(), String> {

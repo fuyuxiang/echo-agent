@@ -23,7 +23,8 @@ export function ProjectExecutionGrant({ projectId, localId, task, model, refresh
   };
   return <section className="project-task-section">
     {grant ? <>
-      <p>{local?.failed ? "自动启动未确认，请查看执行记录。取消授权后可手动启动。" :
+      <p>{local?.recipientChanged ? "模型连接已变化或无法核实，请取消原授权后重新核对接收方。" :
+        local?.failed ? "自动启动未确认，请查看执行记录。取消授权后可手动启动。" :
         local ? "已授权本机，等待材料就绪和桌面端在线。" : "本机没有对应的执行授权，等待授权设备在线。"}
         有效至 {new Date(grant.expiresAt).toLocaleString()}。</p>
       <InlineButton className="pd-btn" disabled={busy} onClick={() => void run()}>取消执行授权</InlineButton>

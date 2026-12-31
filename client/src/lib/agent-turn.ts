@@ -32,6 +32,30 @@ export interface AgentTurnInput {
 
 let promptSequence = 0;
 
+/** Hold the local grant until native dispatch, never for the model's whole reply.
+ * A cancellation or error before dispatch must also release the launcher. */
+export function beginProjectExecutionTurn(
+  input: Pick<AgentTurnInput, "sessionId" | "promptText" | "displayText" | "attachments">,
+  assertCurrent: () => void,
+  command?: "/read-all",
+  expectedRecipient?: AgentTurnOptions["expectedRecipient"],
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    assertCurrent();
+    const accepted = beginAgentTurn({
+      ...input, allowBackgroundSession: true,
+      displayText: command ? `${command} 项目任务「${input.displayText}」` : input.displayText,
+      options: { projectExecution: { assertCurrent, onSubmitted: resolve, command },
+        ...(expectedRecipient ? { expectedRecipient } : {}) },
+    }, (...args) => {
+      const sending = agentSend(...args);
+      void sending.then(resolve, reject);
+      return sending;
+    });
+    if (!accepted) reject(new Error("执行未能发送，请重新打开执行后重试"));
+  });
+}
+
 /** Stable across the optimistic placeholder and both completion event rails. */
 export function createAgentPromptId(): string {
   const randomUUID = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);

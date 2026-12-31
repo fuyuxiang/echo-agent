@@ -21,6 +21,8 @@ import { clearLegacyWorkspaceSideChats, legacyOpenSideChatTabs, legacyWorkspaceS
  */
 export const HOME_DRAFT_KEY = "__home__";
 const SIDE_CHAT_KEY = "echoagent.side-chats.v1";
+const DRAFTS_KEY = "echoagent.drafts.v1";
+const persistedBeforePublish = new WeakSet<Record<string, string>>();
 const DRAFT_REPLY_QUOTES_KEY = "echoagent.draft-reply-quotes.v1";
 export interface SideChatThread {
   id: string;
@@ -209,6 +211,8 @@ interface SessionsState {
   /** Save the draft for one session id. Empty string deletes the entry so
    *  the map stays tidy and `drafts[id] ?? ""` always reflects truth. */
   setDraft: (id: string, text: string) => void;
+  /** A send receipt must survive restart before its request may leave the renderer. */
+  persistSendReceipt: (id: string, receipt: string) => boolean;
   /** Drop the draft for one session id (no-op if absent). */
   clearDraft: (id: string) => void;
   updateDraftReplyQuotes: (id: string, update: (quotes: DraftReplyQuote[]) => DraftReplyQuote[]) => void;
@@ -303,7 +307,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   filterStatus: null,
   filterDate: null,
   pendingSessionPatches: {},
-  drafts: readDurable<Record<string, string>>("echoagent.drafts.v1", {}, isStringMap),
+  drafts: readDurable<Record<string, string>>(DRAFTS_KEY, {}, isStringMap),
   draftReplyQuotes: readDurable<Record<string, DraftReplyQuote[]>>(DRAFT_REPLY_QUOTES_KEY, {}, isDraftReplyQuoteMap),
   sideChats: initialSideChats,
   deletingSessionIds: new Set(),
@@ -341,6 +345,13 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   setFilterStatus: (filterStatus) => set({ filterStatus }),
   setFilterDate: (filterDate) => set({ filterDate }),
   clearFilters: () => set({ filterStatus: null, filterDate: null }),
+  persistSendReceipt: (id, receipt) => {
+    const drafts = { ...get().drafts, [id]: receipt };
+    if (!writeDurable(DRAFTS_KEY, drafts)) return false;
+    persistedBeforePublish.add(drafts);
+    set({ drafts });
+    return true;
+  },
   setDraft: (id, text) =>
     set((state) => {
       // Avoid a new object reference when nothing changes (no text + absent).
@@ -573,7 +584,7 @@ useSessionsStore.subscribe((state, previous) => {
   if (state.sideChats !== previous.sideChats) writeDurable(SIDE_CHAT_KEY, state.sideChats);
   if (state.draftReplyQuotes !== previous.draftReplyQuotes) writeDurable(DRAFT_REPLY_QUOTES_KEY, state.draftReplyQuotes);
   if (state.drafts !== previous.drafts) {
-    writeDurable("echoagent.drafts.v1", state.drafts);
+    if (!persistedBeforePublish.delete(state.drafts)) writeDurable(DRAFTS_KEY, state.drafts);
     for (const id of new Set([...Object.keys(state.drafts), ...Object.keys(previous.drafts)])) {
       if (state.drafts[id] !== previous.drafts[id]) touchDraft(id);
     }

@@ -106,6 +106,7 @@ export function projectReviewOutputs(row: UnifiedTask, outputs: readonly TaskArt
   }
   const returned = row.private && (row.local?.returnedAt ?? row.local?.reviewHistory?.slice().reverse().find(entry => entry.action === "returned")?.at);
   return outputs.filter(file => file.sessionId === row.sessionId && file.status === "completed" && !file.removed
+    && (file.kind !== "observed_output" || file.outputSource === "receipt" && file.verifiedOutput)
     && !file.pendingVerification && (!returned || !!file.producedAt && file.producedAt > Date.parse(returned)));
 }
 

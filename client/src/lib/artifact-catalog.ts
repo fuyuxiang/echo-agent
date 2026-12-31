@@ -18,7 +18,8 @@ export const ARTIFACT_CATALOG_EVENT = "echoagent:artifact-catalog-changed";
 
 /** Keep output-producing tools and reject obvious read/search-only paths. */
 export function isTaskArtifact(artifact: SessionArtifact, cwd?: string): boolean {
-  if (artifact.pendingVerification || artifact.status !== "completed") return false;
+  if (artifact.pendingVerification || artifact.removed || artifact.status !== "completed") return false;
+  if (artifact.kind === "observed_output" && artifact.outputSource !== "receipt") return false;
   if (sessionPlanOwner(artifact.path, cwd) || isTemporaryWorkFile(artifact, cwd)) return false;
   if (artifact.verifiedOutput) return true;
   const label = `${artifact.kind} ${artifact.title}`.toLowerCase();
@@ -184,12 +185,13 @@ export interface DurableSessionExport {
 
 export async function loadObservedOutputs(sessionId: string): Promise<SessionArtifact[]> {
   if (!("__TAURI_INTERNALS__" in window)) return [];
-  const changes = await invoke<{ path: string; promptId: string; size: number; producedAt: number; removed: boolean; pendingVerification?: boolean }[]>(
+  const changes = await invoke<{ path: string; promptId: string; size: number; producedAt: number; removed: boolean; source?: "observation" | "receipt"; pendingVerification?: boolean }[]>(
     "session_output_changes", { sessionId });
-  return (changes ?? []).filter(row => !sessionPlanOwner(row.path)).map(({ pendingVerification, ...row }): SessionArtifact => ({
+  return (changes ?? []).filter(row => !sessionPlanOwner(row.path)).map(({ pendingVerification, source, ...row }): SessionArtifact => ({
     ...row, id: row.path, title: row.path.split(/[\\/]/).pop() ?? row.path,
     kind: "observed_output", status: "completed",
-    ...(pendingVerification ? { pendingVerification: true } : { verifiedOutput: true }),
+    outputSource: source,
+    ...(source === "receipt" && !pendingVerification && !row.removed ? { verifiedOutput: true } : { pendingVerification: true }),
     toolCallId: "output:" + row.promptId,
   }));
 }

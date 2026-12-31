@@ -330,6 +330,14 @@ pub enum PersistenceMsg {
         agent_name: Option<String>,
         reasoning_effort: Option<Option<ReasoningEffort>>,
     },
+    /// A desktop model switch must either commit before the live sampler
+    /// changes, or leave the previous selection intact.
+    CommitCurrentModel {
+        model_id: acp::ModelId,
+        agent_name: String,
+        reasoning_effort: Option<ReasoningEffort>,
+        respond_to: tokio::sync::oneshot::Sender<io::Result<()>>,
+    },
     PlanState(TodoState),
     /// Plan mode lifecycle state to persist
     PlanModeState(crate::session::plan_mode::PlanModeSnapshot),
@@ -1360,6 +1368,54 @@ enum PendingChatWrite {
     SyncCommitted,
 }
 
+struct ModelSnapshot {
+    model_id: acp::ModelId,
+    agent_name: Option<String>,
+    reasoning_effort: Option<Option<ReasoningEffort>>,
+}
+
+// Only the single persistence actor mutates these slots. A later snapshot
+// supersedes a failed write before retry; a successful clear invalidates it.
+#[derive(Default)]
+struct PendingState {
+    model: Option<ModelSnapshot>,
+    goal: Option<crate::session::goal_tracker::GoalOrchestration>,
+    plan: Option<TodoState>,
+    notified: bool,
+    plan_mode_notified: bool,
+}
+
+pub(crate) fn report_unsaved_plan_mode(gateway: &GatewaySender, session_id: &acp::SessionId) {
+    send_persistence_warning(
+        gateway,
+        session_id,
+        "session_state_unsaved",
+        "会话存储已停止，无法确认计划模式已保存。",
+    );
+}
+
+fn send_persistence_warning(
+    gateway: &GatewaySender,
+    session_id: &acp::SessionId,
+    error_type: &str,
+    message: &str,
+) {
+    let notification = EchoAgentSessionNotification {
+        session_id: session_id.clone(),
+        update: EchoAgentSessionUpdate::RetryState(RetryState::Failed {
+            error_type: error_type.to_string(),
+            message: message.to_string(),
+        }),
+        meta: None,
+    };
+    if let Ok(params) = serde_json::value::to_raw_value(&notification) {
+        gateway.forward_fire_and_forget(acp::ExtNotification::new(
+            "echo.agent/session_notification",
+            params.into(),
+        ));
+    }
+}
+
 struct SessionPersistence {
     info: Info,
     storage: Arc<dyn StorageAdapter>,
@@ -1369,6 +1425,7 @@ struct SessionPersistence {
     /// A committed error is removed here, so retry never duplicates its line.
     pending_updates: VecDeque<SessionUpdate>,
     pending_chat_writes: VecDeque<PendingChatWrite>,
+    pending_state: PendingState,
     pending_plan_modes: VecDeque<crate::session::plan_mode::PlanModeSnapshot>,
     rx: mpsc::UnboundedReceiver<PersistenceMsg>,
     remote_sync: Option<RemoteSync>,
@@ -1556,23 +1613,14 @@ impl SessionPersistence {
     }
 
     fn emit_disk_full_notification(&self) {
+        self.notify_persistence_failure(DISK_FULL_ERROR_TYPE, DISK_FULL_USER_MESSAGE);
+    }
+
+    fn notify_persistence_failure(&self, error_type: &str, message: &str) {
         let Some(gateway) = &self.gateway else {
             return;
         };
-        let notification = EchoAgentSessionNotification {
-            session_id: self.info.id.clone(),
-            update: EchoAgentSessionUpdate::RetryState(RetryState::Failed {
-                error_type: DISK_FULL_ERROR_TYPE.to_string(),
-                message: DISK_FULL_USER_MESSAGE.to_string(),
-            }),
-            meta: None,
-        };
-        if let Ok(params) = serde_json::value::to_raw_value(&notification) {
-            gateway.forward_fire_and_forget(acp::ExtNotification::new(
-                "echo.agent/session_notification",
-                params.into(),
-            ));
-        }
+        send_persistence_warning(gateway, &self.info.id, error_type, message);
     }
 
     async fn probe_writable(&self) -> io::Result<()> {
@@ -1754,6 +1802,62 @@ impl SessionPersistence {
         Ok(())
     }
 
+    async fn write_model(&mut self, model: &ModelSnapshot) -> io::Result<()> {
+        let result = self
+            .storage
+            .update_current_model_and_agent(
+                &self.info,
+                &model.model_id,
+                model.agent_name.as_deref(),
+                model.reasoning_effort,
+            )
+            .await;
+        self.observe_io(&result);
+        result?;
+        if let Some(sync) = &self.remote_sync {
+            sync.set_model_id(model.model_id.0.to_string());
+        }
+        Ok(())
+    }
+
+    async fn drain_state(&mut self) -> io::Result<()> {
+        let mut failure = None;
+        if let Some(model) = self.pending_state.model.take() {
+            if let Err(error) = self.write_model(&model).await {
+                self.pending_state.model = Some(model);
+                failure = Some(error);
+            }
+        }
+        if let Some(goal) = self.pending_state.goal.take() {
+            let result = self.storage.write_goal_mode_state(&self.info, &goal).await;
+            self.observe_io(&result);
+            if let Err(error) = result {
+                self.pending_state.goal = Some(goal);
+                failure.get_or_insert(error);
+            }
+        }
+        if let Some(plan) = self.pending_state.plan.take() {
+            let result = self.storage.write_plan_state(&self.info, &plan).await;
+            self.observe_io(&result);
+            if let Err(error) = result {
+                self.pending_state.plan = Some(plan);
+                failure.get_or_insert(error);
+            }
+        }
+        if let Some(error) = failure {
+            if !self.pending_state.notified && !is_disk_full_io_error(&error) {
+                self.notify_persistence_failure(
+                    "session_state_unsaved",
+                    "会话模型、目标或计划尚未保存。请检查写入权限和剩余空间，暂勿退出。",
+                );
+            }
+            self.pending_state.notified = true;
+            return Err(error);
+        }
+        self.pending_state.notified = false;
+        Ok(())
+    }
+
     async fn drain_plan_modes(&mut self) -> io::Result<()> {
         while let Some(snapshot) = self.pending_plan_modes.front().cloned() {
             let result = self
@@ -1761,9 +1865,19 @@ impl SessionPersistence {
                 .write_plan_mode_state(&self.info, &snapshot)
                 .await;
             self.observe_io(&result);
-            result?;
+            if let Err(error) = result {
+                if !self.pending_state.plan_mode_notified && !is_disk_full_io_error(&error) {
+                    self.notify_persistence_failure(
+                        "session_state_unsaved",
+                        "计划模式尚未保存。请检查写入权限和剩余空间，暂勿退出。",
+                    );
+                }
+                self.pending_state.plan_mode_notified = true;
+                return Err(error);
+            }
             self.pending_plan_modes.pop_front();
         }
+        self.pending_state.plan_mode_notified = false;
         Ok(())
     }
 
@@ -1801,11 +1915,13 @@ impl SessionPersistence {
             .map_err(crate::session::storage::AppendUpdateError::into_io_error);
         let result = match updates {
             Err(error) => Err(error),
-            Ok(()) => match self.drain_chat_writes().await {
-                Err(error) => Err(error),
-                Ok(()) => self.drain_plan_modes().await,
-            },
+            Ok(()) => self.drain_chat_writes().await,
         };
+        // State files are independent of the chat log. Retry them even if
+        // another file is blocked, and acknowledge only when both succeed.
+        let result = result
+            .and(self.drain_plan_modes().await)
+            .and(self.drain_state().await);
         if let Err(error) = &result {
             tracing::warn!(%error, "failed to write pending update");
         }
@@ -1873,7 +1989,30 @@ impl SessionPersistence {
         // re-open) stay out of gc expiry without per-message DB writes.
         // The constructors fire the t=0 touch, so this starts at now().
         let mut last_worktree_touch = std::time::Instant::now();
-        while let Some(msg) = self.rx.recv().await {
+        let mut state_retry_secs = 1;
+        loop {
+            // A last write can fail without another user action to trigger a
+            // flush. Back off while idle. Queued newer revisions take priority.
+            let incoming = if self.pending_state.notified || !self.pending_plan_modes.is_empty() {
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(state_retry_secs),
+                    self.rx.recv(),
+                )
+                .await
+                {
+                    Ok(next) => next,
+                    Err(_) => {
+                        let _ = self.drain_state().await;
+                        let _ = self.drain_plan_modes().await;
+                        state_retry_secs = (state_retry_secs * 2).min(60);
+                        continue;
+                    }
+                }
+            } else {
+                state_retry_secs = 1;
+                self.rx.recv().await
+            };
+            let Some(msg) = incoming else { break };
             if last_worktree_touch.elapsed() >= WORKTREE_TOUCH_INTERVAL {
                 last_worktree_touch = std::time::Instant::now();
                 // Detached on purpose: opportunistic refresh, no ordering need.
@@ -1910,15 +2049,20 @@ impl SessionPersistence {
                             // is still waiting for its first response. Holding it
                             // in the text merge buffer leaves chat_history ahead
                             // of updates.jsonl and hides that request on resume.
-                            if matches!(&notification.update, acp::SessionUpdate::UserMessageChunk(_))
-                                && !Self::is_empty_chunk(&notification.update)
+                            if matches!(
+                                &notification.update,
+                                acp::SessionUpdate::UserMessageChunk(_)
+                            ) && !Self::is_empty_chunk(&notification.update)
                             {
                                 self.queue_pending_notification();
-                                self.pending_updates.push_back(SessionUpdate::Acp(notification));
+                                self.pending_updates
+                                    .push_back(SessionUpdate::Acp(notification));
                                 if let Err(error) = self.drain_updates().await {
                                     tracing::warn!(%error, "retaining uncommitted user request for retry");
                                 }
-                            } else if let Some(to_write) = self.maybe_merge_notification(&notification) {
+                            } else if let Some(to_write) =
+                                self.maybe_merge_notification(&notification)
+                            {
                                 self.pending_updates
                                     .push_back(SessionUpdate::Acp(Box::new(to_write)));
                                 if let Err(error) = self.drain_updates().await {
@@ -2004,25 +2148,41 @@ impl SessionPersistence {
                     agent_name,
                     reasoning_effort,
                 } => {
-                    if let Err(e) = self
-                        .storage
-                        .update_current_model_and_agent(
-                            &self.info,
-                            &model_id,
-                            agent_name.as_deref(),
-                            reasoning_effort,
-                        )
-                        .await
-                    {
-                        tracing::warn!(?e, "failed to update current model");
-                    }
-                    if let Some(sync) = &self.remote_sync {
-                        sync.set_model_id(model_id.0.to_string());
+                    self.pending_state.model = Some(ModelSnapshot {
+                        model_id,
+                        agent_name,
+                        reasoning_effort,
+                    });
+                    if let Err(error) = self.drain_state().await {
+                        tracing::warn!(%error, "retaining pending session state for retry");
                     }
                 }
+                PersistenceMsg::CommitCurrentModel {
+                    model_id,
+                    agent_name,
+                    reasoning_effort,
+                    respond_to,
+                } => {
+                    let model = ModelSnapshot {
+                        model_id,
+                        agent_name: Some(agent_name),
+                        reasoning_effort: Some(reasoning_effort),
+                    };
+                    let mut result = self.write_model(&model).await;
+                    if result.is_err() {
+                        result = self.write_model(&model).await;
+                    }
+                    // Failed switches never became active. They must not be
+                    // replayed by a later flush after the user saw an error.
+                    if result.is_ok() {
+                        self.pending_state.model = None;
+                    }
+                    let _ = respond_to.send(result);
+                }
                 PersistenceMsg::PlanState(state) => {
-                    if let Err(e) = self.storage.write_plan_state(&self.info, &state).await {
-                        tracing::warn!(?e, "failed to write plan state");
+                    self.pending_state.plan = Some(state);
+                    if let Err(error) = self.drain_state().await {
+                        tracing::warn!(%error, "retaining pending session state for retry");
                     }
                 }
                 PersistenceMsg::PlanModeState(state) => {
@@ -2032,14 +2192,17 @@ impl SessionPersistence {
                     }
                 }
                 PersistenceMsg::GoalModeState(state) => {
-                    if let Err(e) = self.storage.write_goal_mode_state(&self.info, &state).await {
-                        tracing::warn!(?e, "failed to write goal mode state");
+                    self.pending_state.goal = Some(state);
+                    if let Err(error) = self.drain_state().await {
+                        tracing::warn!(%error, "retaining pending session state for retry");
                     }
                 }
                 PersistenceMsg::DeleteGoalModeState { respond_to } => {
                     let result = self.storage.delete_goal_mode_state(&self.info).await;
                     if let Err(e) = &result {
                         tracing::warn!(?e, "failed to delete goal mode state");
+                    } else {
+                        self.pending_state.goal = None;
                     }
                     let _ = respond_to.send(result);
                 }
@@ -2618,6 +2781,7 @@ pub(crate) async fn new(
             pending_notification: None,
             pending_updates: VecDeque::new(),
             pending_chat_writes: VecDeque::new(),
+            pending_state: PendingState::default(),
             pending_plan_modes: VecDeque::new(),
             rx,
             remote_sync: remote_sync.clone(),
@@ -2689,6 +2853,7 @@ pub(crate) async fn new_with_explicit_dir(
             pending_notification: None,
             pending_updates: VecDeque::new(),
             pending_chat_writes: VecDeque::new(),
+            pending_state: PendingState::default(),
             pending_plan_modes: VecDeque::new(),
             rx,
             remote_sync: None,
@@ -2853,6 +3018,7 @@ pub(crate) async fn load(
             pending_notification: None,
             pending_updates: VecDeque::new(),
             pending_chat_writes: VecDeque::new(),
+            pending_state: PendingState::default(),
             pending_plan_modes: VecDeque::new(),
             rx,
             remote_sync: remote_sync.clone(),
@@ -2973,6 +3139,7 @@ pub(crate) async fn load_light(
             pending_notification: None,
             pending_updates: VecDeque::new(),
             pending_chat_writes: VecDeque::new(),
+            pending_state: PendingState::default(),
             pending_plan_modes: VecDeque::new(),
             rx,
             remote_sync: remote_sync.clone(),
@@ -3010,7 +3177,10 @@ async fn recover_session_relocation(root: &Path, session_id: &str) -> io::Result
         let session_id = session_id.to_owned();
         match tokio::task::spawn_blocking(move || {
             RelocationStorage::new(root).recover_if_pending(&session_id)
-        }).await.map_err(io::Error::other)? {
+        })
+        .await
+        .map_err(io::Error::other)?
+        {
             Err(RelocationError::LeaseBusy(_)) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }

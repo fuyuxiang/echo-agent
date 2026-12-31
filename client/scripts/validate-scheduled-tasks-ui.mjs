@@ -227,8 +227,9 @@ try {
           calls.find(
             (call) =>
               call.command === "automations_save" &&
-              call.args.automation.newSessionEachRun === false &&
-              call.args.automation.modelId === "org/m",
+              call.args.automation.changes?.newSessionEachRun === false &&
+              call.args.automation.changes?.modelId === "org/m" &&
+              !("status" in call.args.automation.changes),
           ),
         );
         assert.equal(
@@ -372,7 +373,16 @@ try {
     await editor.getByRole("button",{name:"保存修改",exact:true}).click();
     await editor.waitFor({state:"hidden"});
     const saved=await page.evaluate(()=>window.scheduledReview.snapshot().tasks.find(task=>task.id==="news"));
-    assert.equal(saved.status,"PAUSED");assert.equal(saved.modelId,undefined);
+    // Omission means "leave the old model bound". The patch must explicitly
+    // clear it, and Rust serializes Automation.model_id = None as JSON null.
+    const edits = await page.evaluate(() => window.scheduledReview.calls
+      .filter(call => call.command === "automations_save").map(call => call.args.automation));
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0].id, "news");
+    assert.equal(edits[0].changes.modelId, null);
+    assert.equal("status" in edits[0].changes, false);
+    assert.equal(saved.status, "PAUSED");
+    assert.equal(saved.modelId, null);
     assert.equal(await page.evaluate(()=>window.scheduledReview.calls.some(call=>["automations_run","automations_set_status"].includes(call.command))),false);
     assert.deepEqual(errors,[]);await page.close();
   }

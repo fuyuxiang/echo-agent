@@ -1,5 +1,6 @@
 import { isRemovedModelId, withoutRemovedModels } from "./retired-models";
 import { isPrivateMemoryLookup } from "./private-memory-lookup";
+import { QUEUE_RECIPIENT_CHANGED, recipientMatches, type QueueRecipient } from "./queue-recipient";
 import { AUTOMATION_RECORDS_CHANGED, NOTIFICATION_READ_STATE_CHANGED } from "./automation-notifications";
 /**
  * agent-client — typed wrappers over the EchoAgent Tauri commands and events.
@@ -75,6 +76,10 @@ import {
 // ---------- commands ----------
 
 export interface AuthStatus {
+  /** Opaque revision issued by the native runtime for queued prompts. */
+  queueAuthority?: string;
+  /** Grant-scoped, restart-stable proof of the selected model connection. */
+  executionRecipient?: string;
   ready: boolean;
   /** Human-readable reason when not ready. */
   reason?: string;
@@ -143,6 +148,10 @@ export async function agentInit(cwd?: string): Promise<InitResult> {
 
 export async function agentAuthStatus(): Promise<AuthStatus> {
   return invoke<AuthStatus>("agent_auth_status");
+}
+
+export function executionRecipientStatus(grantId: string, modelId: string): Promise<AuthStatus> {
+  return invoke<AuthStatus>("agent_auth_status", { execution: { grantId, modelId } });
 }
 
 export interface DesktopPreferences {
@@ -664,6 +673,9 @@ export interface AssistantDocumentReading {
 }
 
 export interface AgentTurnOptions {
+  /** Renderer-only. Only the manual handoff can opt in, independent of the task title. */
+  projectExecution?: { assertCurrent: () => void; onSubmitted: () => void; command?: "/read-all" };
+  expectedRecipient?: QueueRecipient;
   documentReading?: AssistantDocumentReading;
   /** Only Send Now may replace an outstanding native submission. */
   previousPromptId?: string;
@@ -770,18 +782,27 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
       requireRuntimeGeneration(generation);
       assertKnowledgeBoundary();
     }
+    const recipient = options?.expectedRecipient;
+    if (recipient && !recipientMatches(sessionId, recipient)) throw new Error(QUEUE_RECIPIENT_CHANGED);
+    // Knowledge preparation can outlive an automatic grant or a local binding.
+    // Keep the last check and native dispatch in one synchronous turn.
+    const projectExecution = options?.projectExecution;
+    const command = projectExecution ? projectExecution.command : displayText.trim().split(/\s+/, 1)[0];
+    projectExecution?.assertCurrent();
     submission.phase = "posted";
-    await invoke<void>("agent_send", {
+    const dispatch = invoke<void>("agent_send", {
       sessionId,
       text: promptText,
       attachments,
       displayText,
+      ...(command === "/read-all" || command === "/json" ? { promptCommand: command } : {}),
       promptId: promptId ?? null,
       sendNow,
       ...(sendNow && options?.previousPromptId
         && pendingPromptSubmissions.get(`${sessionId}\0${options.previousPromptId}`)?.phase === "posted"
         ? { previousPromptId: options.previousPromptId } : {}),
       ...replyQuotePayload(options?.replyQuotes),
+      ...(recipient ? { expectedRecipient: { modelId: recipient.modelId, authority: recipient.authority } } : {}),
       ...(options?.documentReading ? { documentReading: options.documentReading } : {}),
       ...(options?.mode ? { mode: options.mode } : {}),
       ...(options?.continuationOf ? { continuationOf: options.continuationOf } : {}),
@@ -791,6 +812,8 @@ async function sendAgentPrompt({ sessionId, text, attachments, displayText, prom
         sourcePromptId: options.editTarget.sourcePromptId,
       } } : {}),
     });
+    projectExecution?.onSubmitted();
+    await dispatch;
   } catch (error) {
     if (!withdrawn()) throw error;
   } finally {
@@ -1916,9 +1939,30 @@ export async function automationsSnapshot(): Promise<AutomationSnapshot> {
   return invoke<AutomationSnapshot>("automations_snapshot");
 }
 
-/** Empty id creates a task; a nonempty id updates an existing task only. */
-export async function automationsSave(automation: Automation): Promise<Automation> {
-  return invoke<Automation>("automations_save", { automation });
+/** Send only edited configuration. Status and execution metadata are owned by the scheduler. */
+export async function automationsSave(automation: Automation, base?: Automation): Promise<Automation> {
+  if (!automation.id && !base) return invoke<Automation>("automations_save", { automation });
+  if (!base || !base.id || base.id !== automation.id) throw new Error("无法确认原定时任务，请重新打开任务。");
+  const changes: Record<string, unknown> = {};
+  for (const key of [
+    "name", "prompt", "template", "projectId", "projectWeeklyReport", "cwds", "modelId", "modelIsThinking",
+    "crossProviderFallback", "recoverAfterInterruption", "skills", "expertId", "expertName", "builtinExpertId",
+    "expertPath", "connectorIds", "permissionMode", "scheduleType", "schedule", "scheduledDate", "scheduledTime",
+    "validFromDate", "validUntilDate", "pushToWeChat", "reviewPublication", "newSessionEachRun",
+  ] as const) {
+    if (JSON.stringify(base[key] ?? null) !== JSON.stringify(automation[key] ?? null)) {
+      changes[key] = automation[key] ?? null;
+    }
+  }
+  // Older recurring jobs have no stored one-off date/time. The editor shows
+  // defaults for both, so a form diff alone can omit a newly required field.
+  if (automation.scheduleType === "once" && base.scheduleType !== "once") {
+    changes.scheduledDate = automation.scheduledDate;
+    changes.scheduledTime = automation.scheduledTime;
+  }
+  return invoke<Automation>("automations_save", {
+    automation: { id:base.id, expectedRevision:base.editRevision ?? 0, changes },
+  });
 }
 
 /** Delete an automation by id. */
@@ -2185,13 +2229,14 @@ export function listDirForIndex(path: string, cwd: string): Promise<{
 // ---------- projects (durable backend state) ----------
 
 /** Load the canonical project collection from EchoAgent's private data dir. */
-export async function projectsLoad<T>(): Promise<T[] | null> {
-  return invoke<T[] | null>("projects_load_if_present");
+export async function projectsLoad<T>(): Promise<{ projects:T[] | null; revision:string } | T[] | null> {
+  return invoke("projects_load_if_present");
 }
 
 /** Atomically replace the canonical project collection. */
-export async function projectsSave(projects: unknown[], detachedSessionId?: string, removedProjectIds?: string[]): Promise<void> {
-  await invoke<void>("projects_save", { projects, ...(detachedSessionId ? { detachedSessionId } : {}), ...(removedProjectIds?.length ? { removedProjectIds } : {}) });
+export async function projectsSave(projects: unknown[], detachedSessionId?: string, removedProjectIds?: string[], expectedRevision?: string): Promise<string | void> {
+  return invoke("projects_save", { projects, ...(detachedSessionId ? { detachedSessionId } : {}),
+    ...(removedProjectIds?.length ? { removedProjectIds } : {}), ...(expectedRevision ? {expectedRevision} : {}) });
 }
 
 export async function projectsPrepareWorkspace(projectId: string): Promise<string> {
@@ -2280,6 +2325,7 @@ export interface AgentEventHandlers {
   /** Fired when EchoAgent generates or renames a session title
    *  (`echo.agent/session_notification` → `SessionSummaryGenerated`). */
   onSummary?: (s: SessionSummaryEvent) => void;
+  onStorageWarning?: (s: { sessionId: string; reason: "disk_full" | "session_state_unsaved" }) => void;
   /** Fired on MCP connector status / init-progress notifications. */
   onMcpStatus?: (p: McpServerStatusEvent) => void;
   /** Fired when EchoAgent asks us to trust a folder (`echo.agent/folder_trust/request`). */
@@ -2345,6 +2391,7 @@ export async function subscribeAgentEvents(handlers: AgentEventHandlers, signal?
     await wire<PermissionRequest>("agent://permission", handlers.onPermission);
     await wire<PromptComplete>("agent://complete", handlers.onComplete);
     await wire<SessionSummaryEvent>("agent://summary", handlers.onSummary);
+    await wire("agent://storage-warning", handlers.onStorageWarning);
     await wire<TurnUsageEvent>("agent://turn-usage", handlers.onTurnUsage);
     await wire<McpServerStatusEvent>("agent://mcp-status", handlers.onMcpStatus);
     await wire<FolderTrustRequest>("agent://folder-trust", handlers.onFolderTrust);

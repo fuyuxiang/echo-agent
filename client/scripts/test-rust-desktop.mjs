@@ -12,6 +12,7 @@ const verifyAutomationRestart = process.argv[2] === '--with-automation-restart' 
 const skillReloadSmoke = 'harness::skills::runtime_tests::resident_skill_reload_smoke';
 assert.equal(process.argv.length, verifyAutomationRestart ? 3 : 2,
   'This entry runs all host tests and optionally --with-automation-restart on macOS');
+await import('./prepare-office-tests.mjs');
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'echo-host-tests-')));
 const clean = cleanNativeReviewEnvironment(process.env);
 // A proxy can retain its upstream socket after the client cancels. Local

@@ -80,6 +80,40 @@ describe("agentSend attachment contract", () => {
     });
   });
 
+  it.each(["/json", "/read-all"])("submits %s only as an explicit user command, never a task title", async command => {
+    const label = command + " 核图";
+    const projectExecution = { assertCurrent: vi.fn(), onSubmitted: vi.fn() };
+    await agentSend("project", "项目：测试\n任务：" + label, [], label, "launch", { projectExecution });
+    const launches = () => invokeMock.mock.calls.filter(([name]) => name === "agent_send").map(([, args]) => args);
+    expect(launches()).toHaveLength(1);
+    expect(launches()[0]).toMatchObject({ displayText: label });
+    expect(launches()[0]).not.toHaveProperty("promptCommand");
+    expect(projectExecution.assertCurrent).toHaveBeenCalledOnce();
+    expect(projectExecution.onSubmitted).toHaveBeenCalledOnce();
+    await agentSend("project", label, [], label, "user-command");
+    expect(launches()[1]).toMatchObject({ promptCommand: command });
+  });
+
+  it("sends a project document command only when the handoff selected it", async () => {
+    const projectExecution = { assertCurrent: vi.fn(), onSubmitted: vi.fn(), command: "/read-all" as const };
+    const displayText = "/read-all 项目任务「/json 核图」";
+    await agentSend("project", "项目：测试\n任务：/json 核图", [], displayText, "launch", { projectExecution });
+    expect(invokeMock).toHaveBeenCalledWith("agent_send", expect.objectContaining({ displayText, promptCommand: "/read-all" }));
+    expect(projectExecution.onSubmitted).toHaveBeenCalledOnce();
+  });
+
+  it("checks the project grant after preparing knowledge and before sending", async () => {
+    let active = true;
+    const onSubmitted = vi.fn();
+    const launch = agentSend("project", "任务", [], "标题", "grant", { projectExecution: {
+      assertCurrent: () => { if (!active) throw new Error("执行授权已变化"); }, onSubmitted,
+    } });
+    active = false;
+    await expect(launch).rejects.toThrow("执行授权已变化");
+    expect(onSubmitted).not.toHaveBeenCalled();
+    expect(invokeMock.mock.calls.some(([command]) => command === "agent_send")).toBe(false);
+  });
+
   it.each([
     { name: "组织状态仍在恢复", hydrated: false, session: null },
     { name: "从未登录组织", hydrated: true, session: { loggedIn: false } },

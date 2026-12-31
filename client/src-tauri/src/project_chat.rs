@@ -818,6 +818,29 @@ pub fn project_conversation_snapshot(
     Ok(snapshot)
 }
 
+fn read_receipt(connection: &Connection, request_id: &str) -> Result<Option<Message>, String> {
+    if !valid_id(request_id) {
+        return Err("项目消息发送标识无效".into());
+    }
+    Ok(read_message(connection, &format!("msg-{request_id}"))?
+        .filter(|message| message.author.id == USER && message.author.kind == "human"))
+}
+
+/// Check an ambiguous IPC result without admitting a new reply or replaying
+/// the old request's optional search and document grants.
+#[tauri::command]
+pub fn project_conversation_receipt(
+    project_id: String,
+    client_request_id: String,
+) -> Result<Option<Message>, String> {
+    let project = project_record(&project_id)?;
+    let mut message = read_receipt(&project_database(&project_id)?, &client_request_id)?;
+    if let Some(message) = &mut message {
+        LocalEvidence::from_project(&project).project_message(message);
+    }
+    Ok(message)
+}
+
 fn add_message(
     connection: &mut Connection,
     project_id: &str,
@@ -1899,7 +1922,10 @@ fn make_context(
     let terms = search_terms(&source.text);
     let mut scope = source.clone();
     scope.references.extend(expert_replies);
-    let mut previous = source.reply_to.clone().filter(|_| include_history_and_index);
+    let mut previous = source
+        .reply_to
+        .clone()
+        .filter(|_| include_history_and_index);
     for _ in 0..6 {
         let Some(id) = previous else {
             break;
@@ -2846,6 +2872,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let connection = open(&dir.path().join("test.sqlite")).unwrap();
         (dir, connection)
+    }
+
+    #[test]
+    fn project_receipt_checks_committed_request_without_resending() {
+        let (_dir, mut connection) = database();
+        let project = json!({"name":"内部专案"});
+        let input: SendInput = serde_json::from_value(json!({
+            "clientRequestId":"lost-receipt", "text":"我的消息",
+            "publicKeywords":"Rust release", "mentionIds":[ECHO]
+        }))
+        .unwrap();
+        assert!(read_receipt(&connection, "lost-receipt").unwrap().is_none());
+        let sent = add_message(&mut connection, "local", &project, input, None, true).unwrap();
+        let changes = connection.total_changes();
+        let found = read_receipt(&connection, "lost-receipt").unwrap().unwrap();
+        assert_eq!(found.id, sent.id);
+        assert_eq!(connection.total_changes(), changes);
+        assert!(read_receipt(&connection, "../bad").is_err());
     }
 
     #[test]

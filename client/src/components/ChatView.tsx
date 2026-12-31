@@ -60,6 +60,7 @@ import { ProjectGroupSplit } from "./ProjectGroupSplit";
 import { selectPermissionForSession, usePermissionStore } from "@/stores/permission-store";
 import { QueuePanel } from "./QueuePanel";
 import { useMessageQueueStore } from "@/stores/message-queue-store";
+import { recipientMatches } from "@/lib/queue-recipient";
 import { selectQuestionForSession, useQuestionStore } from "@/stores/question-store";
 import { buildTimeline, dayLabel } from "@/lib/timeline-utils";
 import { useConversationPage } from "@/lib/use-conversation-page";
@@ -181,6 +182,7 @@ export function ChatView({
   navigation,
   headerLeading,
   assistantChat = false,
+  sharedTask = false,
   introduction,
   assistantActions,
   assistantUpdates,
@@ -269,6 +271,7 @@ export function ChatView({
   assistantUpdates?: AssistantChatUpdate[];
   assistantHistory?: AssistantLegacyMessage[];
   onOpenAssistantTask?: (sessionId: string) => void;
+  sharedTask?: boolean;
   projectBreadcrumb?: ProjectSessionBreadcrumb;
   projectGroup?: { panel?: (drawer: boolean) => ReactNode; unread: number; canShare: boolean; onToggle: () => void; onClose: () => void };
   onSaveProjectArtifact?: import("./DeliveryCards").SaveProjectArtifact;
@@ -624,9 +627,19 @@ export function ChatView({
       // preceding user bubble belongs to a different, possibly cancelled turn.
       if (lastReply?.retryQueueItemId) {
         if (kind !== "retry" || !lastReply.promptId || !onRetrySend) return;
+        const expectedRecipient = useMessageQueueStore.getState().prepareRetry(targetSessionId, lastReply.retryQueueItemId);
+        if (!expectedRecipient) {
+          onToast?.("无法重试这条消息，请检查待发送队列。");
+          return;
+        }
         if (await onPrepareRetry?.(targetSessionId) === false) return;
+        if (!recipientMatches(targetSessionId, expectedRecipient)) {
+          onToast?.("接收方已变化，请在待发送队列中核对后恢复。");
+          return;
+        }
         if (!await onRetrySend({
           kind: "retryQueued",
+          expectedRecipient,
           sessionId: targetSessionId,
           failedPromptId: lastReply.promptId,
           recoveryQueueItemId: lastReply.retryQueueItemId,
@@ -1994,6 +2007,8 @@ export function ChatView({
           {sessionId && (
             <QueuePanel
               sessionId={sessionId}
+              modelId={modelId}
+              models={models}
               collapsible
               streaming={streaming}
               sendNowPending={sendNowPending}
@@ -2029,6 +2044,7 @@ export function ChatView({
               </>}
           </div>}
           <Composer
+            sharedTask={sharedTask}
             streaming={taskRunning && !sessionRestoring}
             assistantChat={assistantChat}
             placeholder={assistantChat ? "发送消息" : undefined}
@@ -2054,18 +2070,21 @@ export function ChatView({
                     const current = useSessionStore.getState();
                     if (current.sessionId !== sessionId || cancelRequests.current.has(sessionId)
                       || current.control || current.error) return false;
-                    if (!current.streaming) return sendComposerMessage(text, attachments, quotes);
-                    if (activeDocumentEdit) return (async () => {
-                      await documentSession(activeDocumentEdit.sessionId, activeDocumentEdit.path).flush();
-                      const latest = useSessionStore.getState();
-                      if (latest.sessionId !== sessionId || cancelRequests.current.has(sessionId)
-                        || latest.control || latest.error) return false;
-                      if (!latest.streaming) return sendComposerMessage(text, attachments, quotes);
-                      useMessageQueueStore.getState().enqueue(sessionId, text.trim() ? text : activeDocumentEdit.comment?.instruction ?? text, attachments, activeDocumentEdit, "queued", undefined, undefined, quotes);
-                      setDocumentEdit(null);
-                    })();
-                    if (quotes?.length) useMessageQueueStore.getState().enqueue(sessionId, text, attachments, undefined, "queued", undefined, undefined, quotes);
-                    else useMessageQueueStore.getState().enqueue(sessionId, text, attachments);
+                    // Register the recipient synchronously. queuedUserPrompt
+                    // flushes and revalidates the document after claiming it.
+                    const queue = useMessageQueueStore.getState();
+                    const body = text.trim() ? text : activeDocumentEdit?.comment?.instruction ?? text;
+                    const id = queue.enqueue(sessionId, body, attachments, activeDocumentEdit ?? undefined, "queued", undefined, undefined, quotes);
+                    if (activeDocumentEdit) setDocumentEdit(null);
+                    if (!current.streaming) {
+                      // Even a late click must keep the queue's dispatch guard.
+                      // A rejected attempt already belongs to the durable row.
+                      return sendAndFollow(onSend, body, attachments, id).then(() => true).finally(() => {
+                        if (queue.getQueue(sessionId).some(item => item.id === id && item.status === "queued")) {
+                          queue.setStatus(sessionId, id, "paused");
+                        }
+                      });
+                    }
                   })
                 : undefined
             }

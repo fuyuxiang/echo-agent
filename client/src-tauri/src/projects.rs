@@ -583,7 +583,12 @@ fn read_catalog_file(path: &std::path::Path) -> Result<Option<Vec<Value>>, Strin
     let mut projects: Vec<Value> =
         serde_json::from_slice(&raw).map_err(|error| format!("解析项目数据失败：{error}"))?;
     validate(&projects)?;
-    for project in &mut projects {
+    clear_removed_project_models(&mut projects);
+    Ok(Some(projects))
+}
+
+fn clear_removed_project_models(projects: &mut [Value]) {
+    for project in projects {
         if project
             .get("defaultModelId")
             .and_then(Value::as_str)
@@ -601,7 +606,6 @@ fn read_catalog_file(path: &std::path::Path) -> Result<Option<Vec<Value>>, Strin
             }
         }
     }
-    Ok(Some(projects))
 }
 
 pub(crate) fn write_to(path: &std::path::Path, projects: &[Value]) -> Result<(), String> {
@@ -616,23 +620,39 @@ pub(crate) fn write_to(path: &std::path::Path, projects: &[Value]) -> Result<(),
 
 #[tauri::command]
 pub fn projects_load() -> Result<Vec<Value>, String> {
-    projects_load_if_present().map(Option::unwrap_or_default)
+    projects_load_if_present().map(|catalog| catalog.projects.unwrap_or_default())
+}
+
+#[derive(Serialize)]
+pub struct ProjectCatalog {
+    projects: Option<Vec<Value>>,
+    revision: String,
+}
+
+fn catalog_revision(projects: Option<&[Value]>) -> Result<String, String> {
+    let Some(projects) = projects else {
+        return Ok("missing".into());
+    };
+    let bytes = serde_json::to_vec(projects).map_err(|error| error.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 #[tauri::command]
-pub fn projects_load_if_present() -> Result<Option<Vec<Value>>, String> {
+pub fn projects_load_if_present() -> Result<ProjectCatalog, String> {
     load_project_catalog(true)
 }
 
 pub(crate) fn read_project_catalog() -> Result<Vec<Value>, String> {
-    load_project_catalog(false).map(Option::unwrap_or_default)
+    load_project_catalog(false).map(|catalog| catalog.projects.unwrap_or_default())
 }
 
-fn load_project_catalog(reconcile_removals: bool) -> Result<Option<Vec<Value>>, String> {
+fn load_project_catalog(reconcile_removals: bool) -> Result<ProjectCatalog, String> {
     let _guard = access()
         .lock()
         .map_err(|_| "项目存储锁已损坏".to_string())?;
     let mut projects = read_catalog_file(&store_path())?;
+    // Provisional conversation links are not part of the on-disk version.
+    let revision = catalog_revision(projects.as_deref())?;
     if reconcile_removals {
         finish_project_removals(
             &crate::paths::echo_agent_home_dir(),
@@ -642,7 +662,7 @@ fn load_project_catalog(reconcile_removals: bool) -> Result<Option<Vec<Value>>, 
     if let Some(projects) = &mut projects {
         add_unlisted_conversations(projects, &crate::meta::read_state());
     }
-    Ok(projects)
+    Ok(ProjectCatalog { projects, revision })
 }
 
 fn project_memberships(projects: &[Value]) -> HashMap<&str, Option<&str>> {
@@ -1501,13 +1521,22 @@ pub fn projects_save(
     mut projects: Vec<Value>,
     detached_session_id: Option<String>,
     removed_project_ids: Option<Vec<String>>,
-) -> Result<(), String> {
+    expected_revision: Option<String>,
+) -> Result<String, String> {
     let _guard = access()
         .lock()
         .map_err(|_| "项目存储锁已损坏".to_string())?;
     validate(&projects)?;
     let path = store_path();
-    let previous = read_from(&path)?;
+    let previous = read_catalog_file(&path)?;
+    // Check under the same lock as the replacement and before journalling
+    // any deletions. A missing file is distinct from a saved empty catalogue.
+    if catalog_revision(previous.as_deref())? != expected_revision.as_deref().unwrap_or("missing") {
+        return Err(
+            "PROJECT_CATALOG_CHANGED:项目目录已在其他位置修改，请重试以合并最新内容。".into(),
+        );
+    }
+    let previous = previous.unwrap_or_default();
     let removals = removed_project_ids.unwrap_or_default();
     if removals.len() > MAX_PROJECTS {
         return Err("待删除项目数量超过上限".into());
@@ -1558,6 +1587,9 @@ pub fn projects_save(
     // The catalogue is authoritative once linked. Retire the provisional
     // binding before publishing a move or unlink so it cannot reappear on retry.
     crate::meta::clear_project_reservations(&retired)?;
+    // A legacy cache may still contain retired model IDs. The returned
+    // revision must match the next read, including after this migration.
+    clear_removed_project_models(&mut projects);
     write_to(&path, &projects)?;
     // For a reservation-only row, this is the sole durable link. Preserve
     // it if saving the catalogue fails.
@@ -1565,7 +1597,7 @@ pub fn projects_save(
         crate::meta::clear_project_reservations(&HashSet::from([detached]))?;
     }
     finish_project_removals(&crate::paths::echo_agent_home_dir(), &projects);
-    Ok(())
+    catalog_revision(Some(&projects))
 }
 
 // A renderer reading between reservation and registration can have already
@@ -2107,6 +2139,15 @@ mod tests {
     };
     use serde_json::json;
 
+    fn save_current(
+        projects: Vec<serde_json::Value>,
+        detached: Option<String>,
+        removed: Option<Vec<String>>,
+    ) -> Result<String, String> {
+        let revision = super::projects_load_if_present()?.revision;
+        super::projects_save(projects, detached, removed, Some(revision))
+    }
+
     #[test]
     fn missing_project_catalog_is_distinct_from_a_saved_empty_catalog() {
         let home = tempfile::tempdir().unwrap();
@@ -2167,9 +2208,7 @@ mod tests {
         std::fs::create_dir(&sibling).unwrap();
         let first = json!({"id":"a","name":"甲","cwd":root});
         let mut second = json!({"id":"b","name":"乙","cwd":root});
-        let save = |b: &serde_json::Value| {
-            super::projects_save(vec![first.clone(), b.clone()], None, None)
-        };
+        let save = |b: &serde_json::Value| save_current(vec![first.clone(), b.clone()], None, None);
         assert!(save(&second).unwrap_err().contains("独立"));
         assert!(read_from(&super::store_path()).unwrap().is_empty());
         second["cwd"] = json!(nested);
@@ -2182,8 +2221,17 @@ mod tests {
             assert!(save(&second).is_err());
         }
         write_to(&super::store_path(), &[first.clone(), second.clone()]).unwrap();
+        let version = super::projects_load_if_present().unwrap().revision;
         second["name"] = json!("改名");
-        save(&second).unwrap();
+        second["defaultModelId"] = json!("echoagent-ojlab/Echo Reed");
+        let saved = save(&second).unwrap();
+        assert_eq!(super::projects_load_if_present().unwrap().revision, saved);
+        let legacy = super::projects_save(vec![], None, Some(vec!["b".into()]), None);
+        assert!(legacy.unwrap_err().starts_with("PROJECT_CATALOG_CHANGED:"));
+        let stale = super::projects_save(vec![], None, Some(vec!["b".into()]), Some(version));
+        assert!(stale.unwrap_err().starts_with("PROJECT_CATALOG_CHANGED:"));
+        assert_eq!(read_from(&super::store_path()).unwrap()[1]["name"], "改名");
+        assert!(!super::project_removals_dir().join("b").exists());
         assert!(super::check_task_workspace("a", &root).is_err());
         assert!(super::check_task_workspace("b", &nested).is_err());
         assert!(super::check_task_workspace("b", &sibling).is_ok());
@@ -2302,7 +2350,7 @@ mod tests {
         let home = crate::paths::echo_agent_home_dir();
         let original =
             json!({"id":"local", "name":"本机项目", "sharedProjects":{"account":"team"}});
-        super::projects_save(vec![original.clone()], None, None).unwrap();
+        save_current(vec![original.clone()], None, None).unwrap();
         assert_eq!(shortcut(&binding, "团队").unwrap(), original);
 
         let other = crate::org::ProjectSessionBinding {
@@ -2317,7 +2365,7 @@ mod tests {
             json!({"account":"other", "projectId":"team"})
         );
         assert_eq!(shortcut(&other, "另一账号").unwrap(), mirror);
-        super::projects_save(vec![original.clone()], None, None).unwrap();
+        save_current(vec![original.clone()], None, None).unwrap();
         let session = uuid::Uuid::now_v7().to_string();
         crate::meta::bind_session_scope(&session, &home, Some(id)).unwrap();
         assert!(register(id, &session, "任务", None).is_err());
@@ -2329,7 +2377,7 @@ mod tests {
         register(id, &session, "不要改名", Some(&other)).unwrap();
         let mut stale = mirror.clone();
         stale["conversations"] = json!([]);
-        super::projects_save(vec![original.clone(), stale], None, None).unwrap();
+        save_current(vec![original.clone(), stale], None, None).unwrap();
         let saved = super::load_local_project(id).unwrap().unwrap();
         let conversations = saved["conversations"].as_array().unwrap();
         assert_eq!(conversations.len(), 1);
@@ -2341,7 +2389,7 @@ mod tests {
         let placeholder = json!({"sessionId":session,"createdAt":mirror["createdAt"],"title":"未命名会话","source":"conversation"});
         stale["conversations"] = json!([placeholder]);
         stale["tasks"] = json!([placeholder]);
-        super::projects_save(vec![original.clone(), stale], None, None).unwrap();
+        save_current(vec![original.clone(), stale], None, None).unwrap();
         let repaired = super::load_local_project(id).unwrap().unwrap();
         for key in ["conversations", "tasks"] {
             assert_eq!(repaired[key][0]["title"], "检查库存");
@@ -2354,11 +2402,11 @@ mod tests {
         let local = super::load_local_project("local").unwrap().unwrap();
         assert!(local["conversations"][0]["originShared"].is_null());
         assert_eq!(local["conversations"][0]["title"], "个人任务");
-        super::projects_save(vec![local], None, Some(vec![id.into()])).unwrap();
+        save_current(vec![local], None, Some(vec![id.into()])).unwrap();
         assert!(super::load_local_project(id).unwrap().is_none());
         let removed =
             json!({"id":"removed", "name":"失效关联", "deletedSharedProjects":{"other":"team"}});
-        super::projects_save(vec![removed], None, None).unwrap();
+        save_current(vec![removed], None, None).unwrap();
         assert!(shortcut(&other, "团队").is_err());
     }
 

@@ -547,10 +547,22 @@ impl SessionActor {
     /// session reload/resume/reconnect.
     pub(super) fn persist_plan_mode_state(&self) {
         let snapshot = self.plan_mode.lock().snapshot();
-        let _ = self
-            .notifications
-            .persistence_tx
-            .send(PersistenceMsg::PlanModeState(snapshot));
+        if !self.is_chat_kind
+            && self
+                .notifications
+                .persistence_tx
+                .send(PersistenceMsg::PlanModeState(snapshot))
+                .is_err()
+            && self
+                .notifications
+                .gateway_enabled
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            crate::session::persistence::report_unsaved_plan_mode(
+                &self.notifications.gateway,
+                &self.session_info.id,
+            );
+        }
     }
 }
 

@@ -19,7 +19,7 @@ pub(crate) async fn apply(
 ) -> Result<acp::SetSessionModelResponse, acp::Error> {
     tracing::info!("Received set session model request {args:?}");
     echo_agent_telemetry::unified_log::info(
-        "model changed",
+        "model change requested",
         Some(args.session_id.0.as_ref()),
         Some(serde_json::json!({"model": args.model_id.0.as_ref()})),
     );
@@ -170,43 +170,9 @@ pub(crate) async fn apply(
         );
         pending_rebuild_definition = None;
     }
-    let did_rebuild = if let Some(def) = pending_rebuild_definition {
-        let (rebuild_tx, rebuild_rx) = oneshot::channel();
-        let _ = handle
-            .cmd_tx
-            .send(SessionCommand::RebuildAgentForDefinition {
-                definition: def,
-                responds_to: rebuild_tx,
-            });
-        let rebuild_result = rebuild_rx
-            .await
-            .map_err(|_| acp::Error::internal_error().data("rebuild_agent: actor closed"))?;
-        match rebuild_result {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::error!(
-                    session_id = %session_id.0,
-                    model_id = %model_id.0,
-                    error = ?e,
-                    "set_session_model: zero-turn harness rebuild failed; aborting model switch"
-                );
-                echo_agent_telemetry::session_ctx::log_event(
-                    echo_agent_telemetry::events::ModelSwitched {
-                        session_id: session_id.0.to_string(),
-                        previous_model_id: previous_model_id.to_string(),
-                        new_model_id: model_id.0.to_string(),
-                        success: false,
-                        error_code: Some(config::MODEL_SWITCH_REBUILD_FAILED.to_string()),
-                        required_agent_type: Some(required_agent_type.clone()),
-                        current_agent_type: None,
-                    },
-                );
-                return Err(e);
-            }
-        }
-    } else {
-        false
-    };
+    // The actor stages the profile and publishes it only once the selection
+    // has been accepted. A failed write cannot leave a new toolset behind.
+    let did_rebuild = pending_rebuild_definition.is_some();
     let new_threshold = {
         let cfg = agent.cfg.borrow();
         crate::util::config::resolve_auto_compact_threshold_percent(
@@ -217,6 +183,7 @@ pub(crate) async fn apply(
     };
     let (tx, rx) = oneshot::channel();
     let _ = handle.cmd_tx.send(SessionCommand::SetSessionModel {
+        rebuild_definition: pending_rebuild_definition,
         model_id: model_id.clone(),
         sampling_config: model_sampling,
         use_concise,
@@ -228,7 +195,27 @@ pub(crate) async fn apply(
     });
     let updated_model = rx
         .await
-        .map_err(|_| acp::Error::internal_error().data("failed to set session model"))?;
+        .map_err(|_| acp::Error::internal_error().data("failed to set session model"))?
+        .inspect_err(|_| {
+            echo_agent_telemetry::session_ctx::log_event(
+                echo_agent_telemetry::events::ModelSwitched {
+                    session_id: session_id.0.to_string(),
+                    previous_model_id: previous_model_id.to_string(),
+                    new_model_id: model_id.0.to_string(),
+                    success: false,
+                    error_code: Some(
+                        if did_rebuild {
+                            config::MODEL_SWITCH_REBUILD_FAILED
+                        } else {
+                            "model_switch_failed"
+                        }
+                        .into(),
+                    ),
+                    required_agent_type: Some(required_agent_type.clone()),
+                    current_agent_type: None,
+                },
+            );
+        })?;
     agent.with_resident_mut(&session_id, |handle| {
         handle.model_id = model_id.clone();
         handle.reasoning_effort = applied_effort;

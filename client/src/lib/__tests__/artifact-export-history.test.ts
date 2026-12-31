@@ -6,6 +6,7 @@ vi.mock("../tauri-kb-reader", () => ({ isTauriAvailable: () => true }));
 import { loadObservedOutputs, isTaskArtifact, indexTaskArtifacts, registerDocumentArtifact, loadTaskArtifacts, loadSessionDocumentArtifacts, authorizeDocumentArtifact, mergeTaskArtifacts } from "../artifact-catalog";
 import { exportDocument, officeReceiptFromRawOutput, officeInputFromToolCall } from "../document-export";
 import { collectSessionArtifacts, mergeSessionArtifacts } from "../session-artifacts";
+import { projectReviewOutputs } from "../project-tasks";
 import type { ChatMessage } from "@/stores/session-store";
 const receipt = { path: "/synthetic/export.docx", format: "docx" as const, byteSize: 123, sha256: "a".repeat(64) };
 beforeEach(() => { mocks.invoke.mockReset(); localStorage.clear(); });
@@ -36,8 +37,18 @@ it("maps native review rows separately from verified files, including legacy ent
   vi.stubGlobal("__TAURI_INTERNALS__", {});
   try {
     const row = { path: "/synthetic/create-report.csv", promptId: "p", size: 21, producedAt: 100, removed: false };
-    mocks.invoke.mockResolvedValueOnce([{ ...row, pendingVerification: true }, { ...row, path: receipt.path }]);
-    const [review, verified] = await loadObservedOutputs("s");
+    mocks.invoke.mockResolvedValueOnce([
+      { ...row, source: "observation", pendingVerification: false },
+      { ...row, source: "receipt", pendingVerification: false, path: receipt.path },
+      { ...row, path: "/synthetic/legacy.txt" },
+      { ...row, source: "receipt", path: "/synthetic/deleted.txt", removed: true, size: 0 },
+    ]);
+    const files = await loadObservedOutputs("s");
+    const [review, verified, legacy, deleted] = files;
+    expect(legacy.pendingVerification).toBe(true);
+    expect(deleted.verifiedOutput).toBeUndefined();
+    const tasks = files.map(item => ({ ...item, sessionId:"s", sessionTitle:"任务", cwd:"/synthetic", updatedAt:1 }));
+    expect(projectReviewOutputs({ id:"t", title:"任务", private:true, sessionId:"s" }, tasks, null)).toEqual([tasks[1]]);
     expect(review.pendingVerification).toBe(true);
     expect(review.verifiedOutput).toBeUndefined();
     expect(isTaskArtifact(review)).toBe(false);

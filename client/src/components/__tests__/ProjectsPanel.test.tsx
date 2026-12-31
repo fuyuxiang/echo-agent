@@ -3,9 +3,10 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { GlobalTooltip } from "../GlobalTooltip";
 import { ProjectsPanel } from "../ProjectsPanel";
+import { ProjectCatalogNotice } from "../ProjectCatalogNotice";
 import { Sidebar } from "../Sidebar";
-import { useProjectsStore, type ProjectMeta, type ProjectTab } from "@/stores/projects-store";
-import { filesystemPickDirectory, projectsPrepareWorkspace, projectsSave } from "@/lib/agent-client";
+import { hydrateProjectsFromBackend, useProjectsStore, type ProjectMeta, type ProjectTab } from "@/stores/projects-store";
+import { filesystemPickDirectory, projectsLoad, projectsPrepareWorkspace, projectsSave } from "@/lib/agent-client";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { useSessionsStore } from "@/stores/sessions-store";
 import { publicationKey, sharedProjectId, updateSharedProjectReadState, useSharedProjectCatalog } from "@/lib/project-sharing";
@@ -35,6 +36,7 @@ vi.mock("@/lib/agent-client", async () => {
     filesystemPickDirectory: vi.fn().mockResolvedValue(null),
     projectsPrepareWorkspace: vi.fn(async (id: string) => `/workspace/Projects/${id}`),
     projectsSave: vi.fn().mockResolvedValue(undefined),
+    projectsLoad: vi.fn().mockResolvedValue([]),
     permissionModeGet: vi.fn().mockResolvedValue({
       permissionMode: "always-approve", configuredPermissionMode: "always-approve", locked: true,
     }),
@@ -116,6 +118,102 @@ describe("ProjectsPanel 项目操作菜单", () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  async function conflictOnFile(deleted?: "local" | "disk", account?: string) {
+    const file = { id: "asset-1", kind: "file" as const, name: "反馈明细.xlsx", path: "/private/internal", sizeBytes: 512,
+      originShared: account ? { account, projectId: shared.id } : undefined };
+    localStorage.setItem("echoagent.projects.pending-backend-sync", "1");
+    localStorage.setItem("echoagent.projects.hydration-base", JSON.stringify([{ ...project, assets: [file] }]));
+    useProjectsStore.setState({ projects: [{ ...project, assets: deleted === "local" ? [] : [{ ...file, sizeBytes: 1024 }] }] });
+    const saved = [{ ...project, assets: deleted === "disk" ? [] : [{ ...file, sizeBytes: 2048 }] }];
+    vi.mocked(projectsLoad).mockResolvedValueOnce(saved).mockResolvedValueOnce(saved);
+    await expect(hydrateProjectsFromBackend()).rejects.toThrow("并发修改");
+    render(<ProjectCatalogNotice />);
+    expect(screen.getByRole("alert")).toHaveTextContent("反馈明细.xlsx");
+  }
+
+  it.each(["local", "disk"] as const)("资料在 %s 删除时明确区分保留和删除，取消确认不丢弃修改", async deleted => {
+    await conflictOnFile(deleted);
+    expect(screen.getByRole("alert")).not.toHaveTextContent("/private/internal");
+    fireEvent.click(screen.getByRole("button", { name: "删除资料" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "确认删除资料？" });
+    expect(dialog).toHaveTextContent("反馈明细.xlsx");
+    expect(dialog).not.toHaveTextContent("asset-1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(projectsSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "保留资料" }));
+    await waitFor(() => expect(projectsSave).toHaveBeenCalledOnce());
+    expect(useProjectsStore.getState().projects[0].assets[0].sizeBytes).toBe(deleted === "local" ? 2048 : 1024);
+  });
+
+  it("仅在确认删除资料后才应用删除", async () => {
+    await conflictOnFile("local");
+    fireEvent.click(screen.getByRole("button", { name: "删除资料" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(projectsSave).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除资料" }));
+    await waitFor(() => expect(projectsSave).toHaveBeenCalledOnce());
+    expect(useProjectsStore.getState().projects[0].assets).toEqual([]);
+  });
+
+  it("切换账号时收起资料删除确认，不显示跨账号的内容或操作", async () => {
+    login();
+    await conflictOnFile("local", "org");
+    fireEvent.click(screen.getByRole("button", { name: "删除资料" }));
+    await screen.findByRole("alertdialog");
+    act(() => useOrgSessionStore.setState({ session: null, boundaryRevision: 2 }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("alert")).not.toHaveTextContent("反馈明细.xlsx");
+    expect(projectsSave).not.toHaveBeenCalled();
+    act(login);
+    fireEvent.click(screen.getByRole("button", { name: "保留资料" }));
+    await waitFor(() => expect(projectsSave).toHaveBeenCalledOnce());
+  });
+
+  it("同名资料只展示可读的版本摘要，明确选择并确认后才保存", async () => {
+    await conflictOnFile();
+    fireEvent.click(screen.getByRole("button", { name: "查看变更" }));
+    const dialog = await screen.findByRole("dialog", { name: "选择要保留的版本" });
+    const view = within(dialog);
+    expect(dialog).not.toHaveTextContent(/asset-1|\/private\/internal|sizeBytes/);
+    expect(view.getByRole("radio", { name: /本次修改.*1\.0 KB/s })).not.toBeChecked();
+    const confirm = view.getByRole("button", { name: "保留所选版本" });
+    fireEvent.click(confirm);
+    expect(await view.findByRole("alert")).toHaveTextContent("请选择要保留的版本");
+    expect(projectsSave).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole("radio", { name: /已保存的版本.*2\.0 KB/s }));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(projectsSave).toHaveBeenCalledOnce());
+    expect(useProjectsStore.getState().projects[0].assets[0].sizeBytes).toBe(2048);
+  });
+
+  it.each(["local","disk"])("多组织关联的本机项目可撤销并发删除，确认界面不显示其他账号的内容，删除端 %s", async side => {
+    login();
+    const disk = { ...project, sharedProjects: { org:"a", other:"b" },
+      conversations: ["org","other"].map(account => ({
+        sessionId: account, title: "另一组织的会话", createdAt: project.createdAt,
+        originShared: { account, projectId: account === "org" ? "a" : "b" }
+      })) };
+    const rows = side === "local" ? [disk] : [];
+    if (side === "disk") useProjectsStore.setState({projects:[disk]});
+    vi.mocked(projectsLoad).mockResolvedValueOnce(rows).mockResolvedValueOnce(rows);
+    const read = hydrateProjectsFromBackend();
+    if (side === "local") await Promise.allSettled([read, useProjectsStore.getState().remove(project.id)]);
+    else {
+      useProjectsStore.getState().rename(project.id,"未保存的编辑");
+      await expect(read).rejects.toThrow("并发修改");
+    }
+    expect(projectsSave).not.toHaveBeenCalled();
+    render(<ProjectCatalogNotice />);
+    expect(screen.getByRole("alert")).not.toHaveTextContent("另一组织的会话");
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button",{ name: side === "local" ? "取消删除并保留项目" : "确认恢复本机项目" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(useProjectsStore.getState().projects[0].conversations).toHaveLength(2);
+    expect(localStorage.getItem("echoagent.projects.pending-deletions")).toBeNull();
+  });
 
   it("updates the sidebar catalog unread counts after a confirmed read", async () => {
     login();

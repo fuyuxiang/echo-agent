@@ -75,7 +75,7 @@ export async function automationAction(ticket:ProductTicket, _navigation?:Naviga
       check(row.scheduleType === "recurring");
       const {schedule,when} = timing(ticket,!!row.projectWeeklyReport);
       return {...base,title:"修改定时计划",detail:detail + "\n改为 " + when,
-        apply:async () => saved(await automationsSave({...row,schedule}))};
+        apply:async () => saved(await automationsSave({...row,schedule}, row))};
     }
     case "deleteAutomation":
       return {...base,title:"删除定时计划",apply:async () => {

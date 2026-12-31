@@ -733,9 +733,12 @@ export function AutomationPanel({
       if (!current.startOperation("saving", generation)) return;
       try {
         if (draft.template?.source === "project") await flushProjectPersistence();
-        const saved = await automationsSave(
-          automationFromDraft(draft, editingAutomation ?? undefined),
-        );
+        const submitted = automationFromDraft(draft, editingAutomation ?? undefined);
+        // Compare against the form as opened. Its default date and time are
+        // presentation values, not implicit edits to a recurring schedule.
+        const saved = editingAutomation
+          ? await automationsSave(submitted, { ...editingAutomation, ...current.initialDraft })
+          : await automationsSave(submitted);
         const latest = useAutomationEditorStore.getState();
         if (latest.generation !== generation) return;
         latest.markSaved(saved, draft, generation);

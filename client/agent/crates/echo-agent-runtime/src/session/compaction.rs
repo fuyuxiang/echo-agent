@@ -1779,12 +1779,22 @@ impl SessionActor {
         } else {
             MemoryRecall::Empty
         };
-        let _ = self
-            .notifications
-            .persistence_tx
-            .send(PersistenceMsg::PlanState(
-                crate::tools::todo::TodoState::default(),
-            ));
+        if !self.is_chat_kind
+            && self
+                .notifications
+                .persistence_tx
+                .send(PersistenceMsg::PlanState(
+                    crate::tools::todo::TodoState::default(),
+                ))
+                .is_err()
+        {
+            use crate::extensions::notification::{RetryState, SessionUpdate};
+            self.send_echo_agent_notification(SessionUpdate::RetryState(RetryState::Failed {
+                error_type: "session_state_unsaved".into(),
+                message: "会话存储已停止，无法确认计划已保存。请先核对状态。".into(),
+            }))
+            .await;
+        }
         self.agent
             .borrow()
             .tool_bridge()

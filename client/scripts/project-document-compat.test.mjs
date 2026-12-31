@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { desktopRevisions } from "./test-project-compat.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -14,13 +15,16 @@ const previous = process.env.ECHO_TEST_PRE_DOCUMENT_SERVER_DIST;
 const mixed = process.env.ECHO_TEST_PRE_MAIN_ONLY_SERVER_DIST;
 const current = process.env.ECHO_TEST_SERVER_DIST;
 const require = createRequire(import.meta.url);
+if (!previous || !mixed || !current || !process.env.ECHO_TEST_LEGACY_SERVER_DIST) {
+  console.warn("Project compatibility unverified in this run. Use pnpm test:project-compat with the server checkout.");
+}
 
 function desktop(root, revision) {
   const dir = join(root, "src/lib");
   mkdirSync(dir, {recursive:true});
   const modules = ["team-project-client", "project-chat-files", "project-conversation"];
   const copy = path => writeFileSync(join(root, path),
-    revision === "current" ? readFileSync(path) : execFileSync("git", ["show", revision + ":" + path]));
+    revision === "current" ? readFileSync(path) : execFileSync("git", ["--no-replace-objects", "show", desktopRevisions[revision] + ":" + path]));
   if (revision !== "4197ec4e8") {
     modules.push("project-document-request");
     const vendor = "scripts/vendor/echo-document-core/";
@@ -44,16 +48,24 @@ function desktop(root, revision) {
   const entry = join(dir,"index.ts");
   writeFileSync(entry, [...modules,"bridge"].map(name => 'export * from "./' + name + '";').join("\n"));
   const react = require.resolve("react"), zustand = require.resolve("zustand");
-  execFileSync(require.resolve("esbuild/bin/esbuild"), [
-    entry, "--bundle", "--platform=node", "--format=cjs", "--log-level=error", "--outfile=" + outfile,
-    "--alias:react=" + react, "--external:" + react, "--alias:zustand=" + zustand, "--external:" + zustand,
-    ...["@tauri-apps/api/core", "@tauri-apps/api/event", "@/stores/org-session-store", "@/stores/projects-store"]
-      .map(name => "--alias:" + name + "=" + bridge)
-  ]);
+  // The extensionless CLI is a JS shim on Windows. The JS API resolves the
+  // platform binary and keeps absolute paths (including spaces) intact.
+  const options = {
+    entryPoints:[entry], bundle:true, platform:"node", format:"cjs", logLevel:"error", outfile,
+    alias:{react,zustand,...Object.fromEntries(
+      ["@tauri-apps/api/core", "@tauri-apps/api/event", "@/stores/org-session-store", "@/stores/projects-store"]
+        .map(name => [name,bridge]))},
+    external:[react,zustand],
+  };
+  // Run in Node's own realm. jsdom has a different Uint8Array constructor
+  // from Node's TextEncoder, which fails esbuild's startup self-check.
+  execFileSync(process.execPath, ["-e", "require('esbuild').buildSync(JSON.parse(process.argv[1]))", JSON.stringify(options)], {
+    cwd: resolve(import.meta.dirname, ".."), windowsHide: true,
+  });
   return require(outfile);
 }
 
-for (const revision of ["4197ec4e8","b5be6b9ea","current"]) for (const [version,dist] of [
+for (const revision of [...Object.keys(desktopRevisions), "current"]) for (const [version,dist] of [
   ["95d3620",previous], ["e85799c",mixed], ["current",current]
 ]) {
   const modern = revision === "current", upgraded = version === "current";

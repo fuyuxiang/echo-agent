@@ -7,12 +7,16 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanNativeReviewEnvironment, withNativeReviewLoopbackBypass } from './lib/native-review-isolation.mjs';
 import { ownedTestExecutables } from './prepare-macos-test-signatures.mjs';
-import { reportNativeTestFailure, runNativeTestProcess } from './lib/native-test-process.mjs';
+import { reportNativeTestFailure, runNativeTestProcess, requireActiveNativeTests as requireActive } from './lib/native-test-process.mjs';
+import {
+  listTests, requiredDesktopTools, requiredRuntime, samplerClient, samplerRecovery, testNames,
+} from './lib/required-rust-tests.mjs';
 
-assert.equal(process.argv.length, 2, 'This entry runs the complete Runtime library suite');
+const recoveryOnly = process.argv[2] === '--sampler-recovery-release';
+assert.equal(process.argv.length, recoveryOnly ? 3 : 2, 'Expected no arguments or --sampler-recovery-release');
 const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)));
 const workspace = realpathSync(join(root, 'agent/crates/echo-agent-runtime'));
-const target = join(root, 'src-tauri/target');
+const target = join(root, recoveryOnly ? 'agent/target' : 'src-tauri/target');
 const toolHome = homedir();
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'echo-runtime-tests-')));
 const env = withNativeReviewLoopbackBypass({ ...cleanNativeReviewEnvironment(process.env),
@@ -32,7 +36,7 @@ console.log(`Isolated Runtime library test data: ${home}`);
 function buildHarness(packageName, directory, integrationTest) {
   const targetArgs = integrationTest ? ['--test', integrationTest] : ['--lib'];
   const build = spawnSync('cargo', ['test', '--locked', '--manifest-path', join(root, 'agent/Cargo.toml'),
-    '-p', packageName, ...targetArgs, '-j', '2', '--no-run', '--message-format=json'],
+    ...(recoveryOnly ? ['--release'] : []), '-p', packageName, ...targetArgs, '-j', '2', '--no-run', '--message-format=json'],
   { cwd: root, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
   const messages = (build.stdout ?? '').split('\n').filter(Boolean).map(line => {
     try { return JSON.parse(line); } catch { return {}; }
@@ -64,6 +68,17 @@ function buildHarness(packageName, directory, integrationTest) {
   }
   return program;
 }
+async function runSamplerTests(requiredTests, target) {
+  const directory = realpathSync(join(root, 'agent/crates/echo-agent-sampler'));
+  const program = buildHarness('echo-agent-sampler', directory, target);
+  const options = { cwd: directory, env: groupEnvironment(target ?? 'sampler-client') };
+  const filters = ['--exact', ...requiredTests];
+  requireActive(listTests(program, filters, options), requiredTests);
+  return runNativeTestProcess(program, [...filters, '--test-threads=1', '--color=never', '--format=pretty'],
+    { ...options, requiredTests });
+}
+if (recoveryOnly) process.exit(await runSamplerTests(samplerRecovery, 'test_actor'));
+
 const program = buildHarness('echo-agent-runtime', workspace);
 const options = { cwd: workspace, env };
 const discoveryOptions = { ...options, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 };
@@ -76,16 +91,6 @@ assert(listed.stdout.includes(interruptedRequest), 'Refuse zero-test success or 
 const ignored = spawnSync(program, ['--ignored', '--list'], discoveryOptions);
 assert.equal(ignored.status, 0, ignored.error?.message || ignored.stderr);
 assert(!ignored.stdout.includes(interruptedRequest), 'The interrupted-request regression must execute, not remain ignored');
-const testNames = output => output.split(/\r?\n/).filter(line => line.endsWith(': test')).map(line => line.slice(0, -6));
-
-function listTests(program, filters, options) {
-  const command = { ...options, encoding: 'utf8' };
-  const all = spawnSync(program, [...filters, '--list'], command);
-  const ignored = spawnSync(program, [...filters, '--list', '--ignored'], command);
-  for (const listing of [all, ignored]) assert.equal(listing.status, 0, listing.error?.message || listing.stderr);
-  const ignoredNames = new Set(testNames(ignored.stdout));
-  return { active: new Set(testNames(all.stdout).filter(name => !ignoredNames.has(name))), ignored: ignoredNames.size };
-}
 const allTests = new Set(testNames(listed.stdout));
 const ignoredTests = new Set(testNames(ignored.stdout));
 const actorFilter = 'session::acp_session::';
@@ -105,11 +110,15 @@ const groups = [
   // native host tests separately retain the ordinary worker environment.
   { name: 'SessionActor/production session stack', args: [actorFilter], threads: 2, env: { ...groupEnvironment('actor'), RUST_MIN_STACK: String(8 * 1024 * 1024) } },
 ];
+for (const group of groups) {
+  group.requiredTests = requiredRuntime.filter(name => name.startsWith(actorFilter) === (group.args[0] === actorFilter));
+}
 const covered = new Set();
 for (const group of groups) {
   const discovery = spawnSync(program, [...group.args, '--list'], { ...discoveryOptions, env: group.env });
   assert.equal(discovery.status, 0, discovery.error?.message || discovery.stderr);
   const names = testNames(discovery.stdout);
+  requireActive({ active: new Set(names.filter(name => !ignoredTests.has(name))) }, group.requiredTests);
   assert(names.some(name => !ignoredTests.has(name)), `${group.name} must execute real tests`);
   for (const name of names) {
     assert(allTests.has(name) && !covered.has(name), 'Runtime test groups must be disjoint subsets of the complete harness');
@@ -121,7 +130,9 @@ assert.equal(covered.size, allTests.size, 'Every discovered Runtime test must be
 let status = 0;
 for (const group of groups) {
   console.log(`Running ${group.name}`);
-  const result = await runNativeTestProcess(program, [...group.args, `--test-threads=${group.threads}`], { ...options, env: group.env });
+  const result = await runNativeTestProcess(program,
+    [...group.args, `--test-threads=${group.threads}`, '--color=never', '--format=pretty'],
+    { ...options, env: group.env, requiredTests: group.requiredTests });
   if (result !== 0) status = result;
 }
 // Runtime library tests link ChatState without its cfg(test) request builder
@@ -178,14 +189,15 @@ const skillTracker = listTests(toolsProgram, ['--exact', skillTrackerTest], tool
 assert(skillTracker.active.has(skillTrackerTest), `Missing active Skill discovery regression: ${skillTrackerTest}`);
 const skillTrackerStatus = await runNativeTestProcess(toolsProgram, ['--exact', skillTrackerTest], toolsOptions);
 if (skillTrackerStatus !== 0) status = skillTrackerStatus;
-const desktopToolFilters = ['desktop_outputs::tests::', 'implementations::read_file::document::tests::',
+const desktopToolFilters = ['desktop_office::tests::', 'desktop_outputs::tests::', 'implementations::read_file::document::tests::',
   'implementations::echo_agent_build::todo::tests::', 'implementations::echo_agent_build::read_file::tests::'];
 const desktopTools = listTests(toolsProgram, desktopToolFilters, toolsOptions);
+requireActive(desktopTools, requiredDesktopTools);
 assert([...desktopTools.active].some(name => name.endsWith('::explicit_full_coverage_requires_every_attachment_and_survives_resume')),
   'Missing the full attachment coverage regression test');
 console.log(`Running desktop file and plan tools: ${desktopTools.active.size} active, ${desktopTools.ignored} ignored`);
-const desktopToolsStatus = await runNativeTestProcess(toolsProgram, [...desktopToolFilters, '--test-threads=1'], {
-  ...toolsOptions, env: groupEnvironment('desktop-file-and-plan-tools'),
+const desktopToolsStatus = await runNativeTestProcess(toolsProgram, [...desktopToolFilters, '--test-threads=1', '--color=never', '--format=pretty'], {
+  ...toolsOptions, env: groupEnvironment('desktop-file-and-plan-tools'), requiredTests: requiredDesktopTools,
 });
 if (desktopToolsStatus !== 0) status = desktopToolsStatus;
 for (const [packageName, directory, target, criticalTests] of [
@@ -211,4 +223,6 @@ for (const [packageName, directory, target, criticalTests] of [
   const result = await runNativeTestProcess(program, ['--test-threads=1'], options);
   if (result !== 0) status = result;
 }
-process.exitCode = status;
+const clientStatus = await runSamplerTests(samplerClient);
+const recoveryStatus = await runSamplerTests(samplerRecovery, 'test_actor');
+process.exitCode = recoveryStatus || clientStatus || status;

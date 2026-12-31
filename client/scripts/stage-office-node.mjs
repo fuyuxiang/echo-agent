@@ -1,13 +1,12 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { clearRetiredResourceCopies, ensureOfficeNodeWritable } from "./ensure-office-node-writable.mjs";
 import { assertSupportedNodeVersion } from "./node-runtime-version.mjs";
+import { checkOfficeInventory, projectRoot, officeRoot, runtimePath, verifyOfficeResources } from "./lib/office-resources.mjs";
 
-const projectRoot = resolve(import.meta.dirname, "..");
-const officeRoot = join(projectRoot, "src-tauri", "resources", "office");
 const nodeRoot = join(officeRoot, "node");
-const target = join(nodeRoot, process.platform === "win32" ? "node.exe" : "bin/node");
+const target = join(officeRoot, runtimePath);
 const license = join(nodeRoot, "LICENSE");
 const checkOnly = process.argv.includes("--check");
 assertSupportedNodeVersion();
@@ -19,6 +18,7 @@ if (runtimeArch && runtimeArch !== process.arch) {
 }
 
 if (!checkOnly) {
+  checkOfficeInventory(officeRoot, join(projectRoot, "src-tauri/target/retired-office"));
   const source = realpathSync(process.execPath);
   const nodeDir = dirname(source);
   const licenseCandidates = [
@@ -49,7 +49,7 @@ if (!checkOnly) {
 }
 
 const required = [target, license];
-if (checkOnly) required.push(join(officeRoot, "worker.mjs"), join(officeRoot, "fonts/NotoSansCJKsc-Regular.otf"));
+if (checkOnly) verifyOfficeResources();
 for (const path of required) {
   if (!existsSync(path) || !lstatSync(path).isFile()) {
     throw new Error(`Bundled Office resource missing or invalid: ${path}. Run pnpm office:build.`);

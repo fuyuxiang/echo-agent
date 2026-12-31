@@ -1,6 +1,6 @@
+use echo_agent_tools::desktop_outputs::ReviewBaseline;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -32,10 +32,10 @@ pub(super) struct DesktopDelivery {
     #[serde(skip)]
     pub verification_error: Option<String>,
     prompt_id: String,
-    /// Host clock at turn admission; used only to mark declared files changed
-    /// during this turn without elevating them to verified receipts.
     #[serde(skip)]
-    turn_started: Option<SystemTime>,
+    review_baseline: ReviewBaseline,
+    #[serde(skip)]
+    review_session: String,
     pub(super) goal_id: Option<String>,
     // Only one goal can be suspended. Ordinary turns must not inherit its
     // permissions, refusals, or file receipts.
@@ -76,7 +76,8 @@ impl DesktopDelivery {
         }
         self.continuing = continuing;
         self.prompt_id = id.to_owned();
-        self.turn_started = Some(SystemTime::now());
+        self.review_baseline = ReviewBaseline::default();
+        self.review_session.clear();
         self.desktop = true;
         self
     }
@@ -201,7 +202,30 @@ impl DesktopDelivery {
             }
         }
         self.expected_outputs = paths;
+        self.track_declared();
         Ok(())
+    }
+
+    pub(super) fn bind_review_session(&mut self, session: String) {
+        self.review_session = session;
+        self.track_declared();
+    }
+
+    fn can_review(&self, path: &Path) -> bool {
+        !self.blocks_read(path)
+            && !echo_agent_tools::desktop_outputs::is_input(&self.review_session, path)
+    }
+
+    fn track_declared(&mut self) {
+        let paths = self
+            .expected_outputs
+            .iter()
+            .filter(|path| {
+                self.can_review(path) && !self.blocks(&Refusal::Write(vec![(*path).clone()]))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        self.review_baseline.track(&self.workspace, &paths);
     }
 
     pub(super) fn update_plan(
@@ -285,7 +309,9 @@ impl DesktopDelivery {
         let candidates = self
             .unverified_paths(verified)
             .into_iter()
-            .filter(|path| !self.blocks(&Refusal::Write(vec![path.to_path_buf()])))
+            .filter(|path| {
+                !self.blocks_read(path) && !self.blocks(&Refusal::Write(vec![path.to_path_buf()]))
+            })
             .cloned()
             .collect::<Vec<_>>();
         echo_agent_tools::desktop_outputs::publish_review(
@@ -294,7 +320,7 @@ impl DesktopDelivery {
             session,
             &self.prompt_id,
             &candidates,
-            self.turn_started,
+            &self.review_baseline,
         )
     }
 
@@ -334,7 +360,10 @@ impl DesktopDelivery {
         }
         self.expected_outputs
             .iter()
-            .filter(|p| !echo_agent_tools::desktop_outputs::readable(p))
+            .filter(|p| {
+                self.can_review(p)
+                    && !echo_agent_tools::desktop_outputs::readable_declaration(&self.workspace, p)
+            })
             .map(|p| self.display_path(p))
             .collect()
     }
@@ -347,7 +376,23 @@ impl DesktopDelivery {
         self.unverified_paths(verified)
             .into_iter()
             .filter(|p| !observed.contains(*p))
-            .filter(|p| !echo_agent_tools::desktop_outputs::readable(p))
+            .filter(|p| {
+                self.can_review(p)
+                    && !echo_agent_tools::desktop_outputs::readable_declaration(&self.workspace, p)
+            })
+            .map(|p| self.display_path(p))
+            .collect()
+    }
+
+    pub(super) fn unconfirmed_declared(
+        &self,
+        verified: &[PathBuf],
+        observed: &[PathBuf],
+    ) -> Vec<String> {
+        self.unverified_paths(verified)
+            .into_iter()
+            .filter(|p| !observed.contains(*p) && self.can_review(p))
+            .filter(|p| echo_agent_tools::desktop_outputs::readable_declaration(&self.workspace, p))
             .map(|p| self.display_path(p))
             .collect()
     }
@@ -771,6 +816,45 @@ mod tests {
     }
 
     #[test]
+    fn inputs_protect_only_the_owning_session_without_claiming_files_are_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let path = root.join("same.txt");
+        std::fs::write(&path, "old").unwrap();
+        let _inputs = echo_agent_tools::desktop_outputs::bind_inputs(
+            "a",
+            &[path.to_string_lossy().into_owned()],
+        );
+        let mut a = DesktopDelivery::default().begin_turn(&root, "pa", None);
+        let mut b = DesktopDelivery::default().begin_turn(&root, "pb", None);
+        for (task, session) in [(&mut a, "a"), (&mut b, "b")] {
+            task.bind_review_session(session.into());
+            task.declare_outputs(&["same.txt".into()]).unwrap();
+            assert!(task.missing_declared_outputs().is_empty());
+            assert!(task.missing_declared(&[], &[]).is_empty());
+        }
+        assert!(a.unconfirmed_declared(&[], &[]).is_empty());
+        assert_eq!(b.unconfirmed_declared(&[], &[]), ["same.txt"]);
+        std::fs::write(&path, "new").unwrap();
+        assert!(a.publish_review(&root, "a", &[]).unwrap().is_empty());
+        assert_eq!(b.publish_review(&root, "b", &[]).unwrap(), [path]);
+    }
+
+    #[test]
+    fn unchanged_outputs_are_disclosed_without_becoming_receipts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        std::fs::write(root.join("old.txt"), "unchanged").unwrap();
+        let mut task = DesktopDelivery::default().begin_turn(&root, "p", None);
+        task.declare_outputs(&["old.txt".into(), "absent.txt".into()])
+            .unwrap();
+        let observed = task.publish_review(&root, "s", &[]).unwrap();
+        assert!(observed.is_empty());
+        assert_eq!(task.unconfirmed_declared(&[], &observed), ["old.txt"]);
+        assert_eq!(task.missing_declared(&[], &observed), ["absent.txt"]);
+    }
+
+    #[test]
     fn observed_script_output_is_displayable_but_never_journaled() {
         use echo_agent_tools::desktop_outputs::{list, list_for_display, Observation};
         let temp = tempfile::tempdir().unwrap();
@@ -782,20 +866,13 @@ mod tests {
         let observation = Observation::begin(&root, &[]).unwrap();
         let path = root.join("chart.png");
         std::fs::write(&path, "png").unwrap();
-        // The filesystem can report a coarser timestamp than the turn clock.
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(d.turn_started.unwrap() + std::time::Duration::from_secs(2))
-            .unwrap();
         let verified = d.publish_outputs(observation, &folder).unwrap();
         assert!(verified.is_empty());
         let observed = d.publish_review(&folder, "s", &verified).unwrap();
         assert_eq!(observed, vec![path.clone()]);
         let rows = list_for_display(&folder, &root).unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(!rows[0].pending_verification && !rows[0].output.removed);
+        assert!(rows[0].pending_verification && !rows[0].output.removed);
         assert!(list(&folder, &root).unwrap().is_empty());
         assert!(d.missing_declared(&verified, &observed).is_empty());
         assert!(d.missing_declared_outputs().is_empty());

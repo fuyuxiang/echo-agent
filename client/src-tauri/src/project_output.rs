@@ -4,8 +4,24 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
-const MAX_OUTPUT_CHARS: usize = 12_000;
+const MAX_OUTPUT_UNITS: usize = 12_000;
 const MAX_RUNS: usize = 128;
+
+// The service validates JavaScript String.length. Keep the conclusion and
+// never split a surrogate pair at the start of the retained suffix.
+pub(crate) fn summary_tail(text: &str) -> &str {
+    if text.len() <= MAX_OUTPUT_UNITS {
+        return text;
+    }
+    let mut left = MAX_OUTPUT_UNITS;
+    for (offset, ch) in text.char_indices().rev() {
+        let Some(next) = left.checked_sub(ch.len_utf16()) else {
+            return &text[offset + ch.len_utf8()..];
+        };
+        left = next;
+    }
+    text
+}
 
 #[derive(Default)]
 struct Capture {
@@ -17,15 +33,9 @@ struct Capture {
 impl Capture {
     fn append(&mut self, text: &str) {
         self.text.push_str(text);
-        let excess = self.text.chars().count().saturating_sub(MAX_OUTPUT_CHARS);
-        if excess > 0 {
-            let offset = self
-                .text
-                .char_indices()
-                .nth(excess)
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-            self.text.drain(..offset);
+        let removed = self.text.len() - summary_tail(&self.text).len();
+        if removed > 0 {
+            self.text.drain(..removed);
         }
     }
 }
@@ -129,12 +139,82 @@ pub(crate) fn finish(session: &str, run: &str) -> Option<String> {
     OUTPUTS.get()?.lock().unwrap().finish(session, run)
 }
 
+/// Reconstruct from the *start* of the transcript. A tail slice could begin
+/// inside a hidden reasoning block. If completeness is unknown, publish no text.
+pub(crate) fn recover(directory: &std::path::Path, session: &str, run: &str) -> Option<String> {
+    use std::io::{BufRead, BufReader, Read};
+    let file =
+        crate::shell_fs::open_regular_file_no_follow(&directory.join("updates.jsonl")).ok()?;
+    let length = file.metadata().ok()?.len();
+    if length > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut reader = BufReader::new(file.take(length));
+    let mut output = Outputs::default();
+    output.start(session, run);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        (&mut reader)
+            .take(2 * 1024 * 1024)
+            .read_until(b'\n', &mut line)
+            .ok()?;
+        if line.last() != Some(&b'\n') {
+            return None;
+        }
+        let row: Value = serde_json::from_slice(&line).ok()?;
+        let params = &row["params"];
+        if params["sessionId"] != session {
+            continue;
+        }
+        let update = &params["update"];
+        if update["sessionUpdate"] == "turn_completed"
+            && crate::harness::bridge::parse_live_durable_completion(session, params, update)
+                .is_some_and(|event| event.prompt_id == run)
+        {
+            return output.finish(session, run);
+        }
+        output.observe(session, update, params.get("_meta"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     fn chunk(text: &str) -> Value {
         json!({"sessionUpdate":"agent_message_chunk","content":{"text":text}})
+    }
+
+    #[test]
+    fn project_output_recovery_requires_matching_completion_and_filtered_public_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("updates.jsonl");
+        let row = |session: &str, meta: Value, update: Value| {
+            format!(
+                "{}\n",
+                json!({"params":{"sessionId":session, "_meta":meta, "update":update}})
+            )
+        };
+        let mut data = row("s", json!({"promptId":"r"}), chunk("<thi"));
+        data += &row("s", json!({"promptId":"r"}), chunk("nk>内部</think>结论"));
+        data += &row(
+            "s",
+            json!({"promptId":"r","privateMemoryLookup":true}),
+            chunk("私有"),
+        );
+        data += &row("s", json!({"promptId":"other"}), chunk("其他"));
+        data += &row("s", json!({"promptId":"r","isReplay":true}), chunk("回放"));
+        let complete =
+            json!({"sessionUpdate":"turn_completed","prompt_id":"r","stop_reason":"end_turn"});
+        data += &row("other", json!({}), complete.clone());
+        std::fs::write(&path, &data).unwrap();
+        assert!(recover(dir.path(), "s", "r").is_none());
+        data += &row("s", json!({}), complete);
+        std::fs::write(&path, &data).unwrap();
+        assert_eq!(recover(dir.path(), "s", "r").as_deref(), Some("结论"));
+        std::fs::write(&path, format!("invalid\n{data}")).unwrap();
+        assert!(recover(dir.path(), "s", "r").is_none());
     }
 
     #[test]
@@ -212,11 +292,38 @@ mod tests {
         output.observe("session", &chunk(&"中".repeat(20_000)), Some(&meta));
         output.observe("session", &chunk("最终结果"), Some(&meta));
         let text = output.finish("session", "run").unwrap();
-        assert_eq!(text.chars().count(), MAX_OUTPUT_CHARS);
+        assert_eq!(text.encode_utf16().count(), MAX_OUTPUT_UNITS);
         assert!(text.ends_with("最终结果"));
         for i in 0..MAX_RUNS + 10 {
             output.start("s", &i.to_string());
         }
         assert_eq!(output.runs.len(), MAX_RUNS);
+    }
+
+    #[test]
+    fn public_output_and_recovery_share_utf16_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        for (input, expected) in [
+            ("中".repeat(12_000), "中".repeat(12_000)),
+            ("中".repeat(11_998) + "📌", "中".repeat(11_998) + "📌"),
+            ("中".repeat(11_999) + "📌", "中".repeat(11_998) + "📌"),
+            (format!("📌{}", "中".repeat(11_999)), "中".repeat(11_999)),
+            ("📌".repeat(12_000), "📌".repeat(6_000)),
+        ] {
+            let meta = json!({"promptId":"run"});
+            let update = chunk(&input);
+            let mut live = Outputs::default();
+            live.start("session", "run");
+            live.observe("session", &update, Some(&meta));
+            assert_eq!(live.finish("session", "run").unwrap(), expected);
+            let transcript = format!(
+                "{}\n{}\n",
+                json!({"params":{"sessionId":"session","_meta":meta,"update":update}}),
+                json!({"params":{"sessionId":"session","update":{"sessionUpdate":"turn_completed",
+                    "prompt_id":"run","stop_reason":"end_turn"}}})
+            );
+            std::fs::write(dir.path().join("updates.jsonl"), transcript).unwrap();
+            assert_eq!(recover(dir.path(), "session", "run").unwrap(), expected);
+        }
     }
 }

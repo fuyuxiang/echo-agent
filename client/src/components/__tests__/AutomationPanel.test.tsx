@@ -138,7 +138,7 @@ describe("自动化编辑流程与通知导航", () => {
     expect(screen.getByRole("button", {name: "保存并立即运行"})).toBeEnabled();
     expect(document.querySelector(".atm-editor-footer")).toHaveTextContent("保存后保持暂停，可在任务详情中启用。");
     fireEvent.click(screen.getByRole("button", {name: "保存修改"}));
-    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({modelId: undefined, status: "PAUSED"})));
+    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({modelId: undefined, status: "PAUSED"}), expect.objectContaining({id:"job-a"})));
     expect(automationsSetStatus).not.toHaveBeenCalled();
     expect(automationsRun).not.toHaveBeenCalled();
   });
@@ -269,7 +269,7 @@ describe("自动化编辑流程与通知导航", () => {
     expect(screen.getByDisplayValue("保留我的草稿")).toBeInTheDocument();
     expect(useAutomationEditorStore.getState().draft?.modelId).toBe("new-model");
     fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ name: "保留我的草稿", modelId: "new-model" })));
+    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ name: "保留我的草稿", modelId: "new-model" }), expect.objectContaining({id:"job-a"})));
   });
 
   it.each(["待确认", "已停止"])("%s 筛选仅显示对应未归档轮次", async (label) => {
@@ -462,7 +462,7 @@ describe("自动化编辑流程与通知导航", () => {
     fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
     expect(automationEditorDirty()).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: /保存修改|创建任务|保存中/ }));
-    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ status: "PAUSED", name: "保留修改" })));
+    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ status: "PAUSED", name: "保留修改" }), expect.objectContaining({id:"job-a"})));
   });
 
   it("通知打开目标记录且保留草稿，用户可恢复编辑，重复通知仍可重新导航", async () => {
@@ -723,7 +723,7 @@ describe("AutomationPanel（截图 1/3 空态）", () => {
     fireEvent.mouseDown(option); act(() => (document.activeElement as HTMLElement).blur()); fireEvent.mouseUp(option); fireEvent.click(option);
     expect(useAutomationEditorStore.getState().draft?.modelId).toBe("other-model"); expect(trigger).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ modelId: "other-model" })));
+    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ modelId: "other-model" }), expect.objectContaining({id:"job-a"})));
     act(() => useAutomationEditorStore.getState().begin(draftFromAutomation(snapshot.automations[0]), snapshot.automations[0])); openAdvanced();
     fireEvent.click(screen.getByRole("button", { name: "自动选择模型" }));
     expect(useAutomationEditorStore.getState().draft?.modelId).toBeUndefined();
@@ -1512,7 +1512,7 @@ describe("自动化专家稳定引用", () => {
     fireEvent.click(screen.getByRole("button", {name: "Identity Expert"}));
     expect(useAutomationEditorStore.getState().draft?.expertPath).toBe("/tmp/.echo-agent/agents/stable.md");
     fireEvent.click(screen.getByRole("button", {name: /保存修改|创建任务|保存中/}));
-    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({expertId: "Identity Expert", expertName: "Identity Expert", expertPath: "/tmp/.echo-agent/agents/stable.md"})));
+    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({expertId: "Identity Expert", expertName: "Identity Expert", expertPath: "/tmp/.echo-agent/agents/stable.md"}), expect.objectContaining({id:"job-a"})));
   });
   it("选择内置专家时显示所选专家并保存目录标识", async () => {
     beginRunnableEditor();
@@ -1530,7 +1530,7 @@ describe("自动化专家稳定引用", () => {
     fireEvent.click(screen.getByRole("button", { name: /保存修改|创建任务|保存中/ }));
     await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({
       builtinExpertId: "software-development", expertPath: undefined,
-    })));
+    }), expect.objectContaining({id:"job-a"})));
   });
   it("旧专家引用缺少路径时清楚提示重新选择，不因目录里存在同名专家而默默保存", async () => {
     beginRunnableEditor();
@@ -1543,7 +1543,7 @@ describe("自动化专家稳定引用", () => {
     fireEvent.click(screen.getByRole("button", {name: "Old Expert · 需重新选择"}));
     fireEvent.click(screen.getByRole("button", {name: "Old Expert"}));
     fireEvent.click(screen.getByRole("button", {name: /保存修改|创建任务|保存中/}));
-    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({expertPath: "/tmp/.echo-agent/agents/replacement.md"})));
+    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({expertPath: "/tmp/.echo-agent/agents/replacement.md"}), expect.objectContaining({id:"job-a"})));
   });
 });
 
@@ -1562,7 +1562,7 @@ describe("定时任务会话、结果与控制闭环", () => {
     fireEvent.change(field, { target: { value: "/history/new" } });
     fireEvent.click(screen.getByRole("button", { name: "移除附加目录 /old/missing" }));
     fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ cwds: ["/history/new"] })));
+    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ cwds: ["/history/new"] }), expect.objectContaining({id:"job-a"})));
   });
 
   it("重新编辑含逗号的工作目录后可保存并立即运行", async () => {
@@ -1577,7 +1577,7 @@ describe("定时任务会话、结果与控制闭环", () => {
     await waitFor(() => expect(run).toBeEnabled());
     fireEvent.click(run);
     await waitFor(() => expect(automationsRun).toHaveBeenCalledExactlyOnceWith(task.id));
-    expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ cwds: ["/history/Reports,2026"] }));
+    expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ cwds: ["/history/Reports,2026"] }), expect.objectContaining({id:"job-a"}));
   });
 
   it("筛选后全选按当前任务身份判断，不因旧选择数量相同而选错任务", async () => {
@@ -1611,7 +1611,7 @@ describe("定时任务会话、结果与控制闭环", () => {
     expect(screen.getByText(/后续运行沿用此任务的专属会话/)).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText("正在加载工作空间、模型与运行时能力…")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ newSessionEachRun: false })));
+    await waitFor(() => expect(automationsSave).toHaveBeenCalledWith(expect.objectContaining({ newSessionEachRun: false }), expect.objectContaining({id:"job-a"})));
   });
 
   it("任务名称打开结果详情，历史按记录读取，完整会话由明确入口打开", async () => {

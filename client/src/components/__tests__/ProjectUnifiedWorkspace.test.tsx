@@ -15,7 +15,7 @@ import { useSessionsStore } from "@/stores/sessions-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useOrgSessionStore } from "@/stores/org-session-store";
 import { usePermissionModeStore } from "@/stores/permission-mode-store";
-import type { TeamProjectSnapshot } from "@/lib/team-project-client";
+import { ProjectRequestFailure, type TeamProjectSnapshot } from "@/lib/team-project-client";
 import type { ProjectWorkspace } from "@/lib/use-project-workspace";
 const api=vi.hoisted(()=>({preflight:vi.fn().mockResolvedValue(undefined),request:vi.fn(),caps:vi.fn(),upload:vi.fn()}));
 vi.mock("@/lib/project-execution",async original=>({...await original<object>(),preflightProjectWorkspace:api.preflight}));
@@ -36,7 +36,9 @@ beforeEach(()=>{
  localStorage.clear();vi.clearAllMocks();api.caps.mockResolvedValue({version:3,taskIdentity:true});
  useProjectsStore.setState({projects:[structuredClone(project)],persistError:null,persisting:false,draftPermissions:{}});
  useSessionsStore.setState({independent:[],drafts:{}});usePermissionModeStore.setState(usePermissionModeStore.getInitialState());
- useOrgSessionStore.setState({boundaryRevision:1,session:{loggedIn:true,accountId:"account",accountGeneration:1,serverUrl:"https://example.test",user:{id:"a",username:"a",displayName:"A",role:"member",clearance:0}}});
+ // Pending files live in a separate in-memory store until the account changes.
+ // Start a new session even if the previous test stopped before acknowledging a send.
+ useOrgSessionStore.setState({hydrated:true,boundaryRevision:useOrgSessionStore.getState().boundaryRevision+1,session:{loggedIn:true,accountId:"account",accountGeneration:1,serverUrl:"https://example.test",user:{id:"a",username:"a",displayName:"A",role:"member",clearance:0}}});
  api.request.mockResolvedValue(structuredClone(snapshot));
 });
 
@@ -46,7 +48,13 @@ const docCaps = {
     inputServices:{analysis:true,documents:true,chat:"main.org"},
     documentCapabilities:{status:"verified" as const,revision:"a".repeat(64),host:"main.org",model:"chat",mainImages:2,scopedPdf:false}},
 };
-it("群聊重试沿用原授权和请求标识，取消分析后保留群文件并换用新标识", async () => {
+async function enterProjectChat() {
+  fireEvent.click(await screen.findByLabelText("项目群", {selector:"button"}));
+  return screen.findByLabelText("项目消息", {selector:"textarea"});
+}
+const sendProjectChat = () => screen.getByLabelText("发送项目消息", {selector:"button"});
+
+async function failGroupAttachmentSend() {
   api.caps.mockResolvedValue({ version:6, projectConversation:true, projectChatFiles:true,
     ...docCaps, projectEchoRevision:76 });
   const sends: Record<string, unknown>[] = [];
@@ -57,32 +65,147 @@ it("群聊重试沿用原授权和请求标识，取消分析后保留群文件�
     if (action === "conversationSettings") return docCaps.documentSettings;
     if (action === "sendConversationMessage") {
       sends.push(body);
-      if (sends.length < 3) throw new Error("连接中断 " + sends.length);
+      if (sends.length === 1) throw new Error("连接中断");
       return {id:"msg", author:{id:"a",name:"我",kind:"human"}};
     }
     throw new Error("Unexpected action " + action);
   });
-  render(<ProjectDetailView project={project} models={models} picker={picker} onBack={vi.fn()} />);
-  fireEvent.click(screen.getByRole("button", {name:"项目群"}));
-  const input = await screen.findByRole("textbox", {name:"项目消息"});
+  render(<ProjectDetailView project={project} models={models} picker={picker} onBack={vi.fn()} onCloseEmbeddedGroup={vi.fn()} />);
+  const input = await screen.findByLabelText("项目消息", {selector:"textarea"});
   fireEvent.change(input, {target:{value:"@Echo 读文件"}});
   fireEvent.drop(input, {dataTransfer:{files:[new File(["abc"], "资料.txt")]}});
-  await screen.findByText("资料.txt");
-  const send = screen.getByRole("button", {name:"发送项目消息"});
+  await screen.findByText(/^附件分析 · 1 项/);
+  const send = sendProjectChat();
+  await waitFor(() => expect(send).toBeEnabled());
   fireEvent.click(send);
-  await screen.findByText("连接中断 1");
+  await screen.findByText("连接中断");
   expect(sends[0]).toMatchObject({echoRequest:{gatewayRevision:76,inputs:[{source:"upload",index:0}]},
     files:[{name:"资料.txt",mime:"text/plain",base64:"YWJj"}]});
   expect(sends[0]).not.toHaveProperty("pendingFileIds");
-  fireEvent.click(send);
-  await screen.findByText("连接中断 2");
-  expect(sends[1]).toEqual(sends[0]);
-  fireEvent.click(screen.getByRole("button", {name:/附件分析/}));
-  fireEvent.click(screen.getByRole("checkbox", {name:/资料.txt/}));
+  return {input,send,sends};
+}
+
+it("群聊重试沿用原授权和请求标识，不改变附件内容", async () => {
+  const {input,send,sends} = await failGroupAttachmentSend();
   fireEvent.click(send);
   await waitFor(() => expect(input).toHaveValue(""));
-  expect(sends[2]).toMatchObject({echoRequest:{gatewayRevision:76,inputs:[]}, files:sends[0].files});
-  expect(sends[2].clientRequestId).not.toBe(sends[0].clientRequestId);
+  expect(sends).toHaveLength(2);
+  expect(sends[1]).toEqual(sends[0]);
+});
+
+it("群聊取消分析后先核对历史，确认后保留群文件并换用新标识", async () => {
+  const {input,send,sends} = await failGroupAttachmentSend();
+  fireEvent.click(screen.getByText(/^附件分析 · 1 项/));
+  fireEvent.click(screen.getByLabelText("本次交给 Echo · 资料.txt"));
+  const reads = () => api.request.mock.calls.filter(([action]) => action === "conversation").length;
+  const before = reads();
+  fireEvent.click(send);
+  expect(await screen.findByText(/本次修改尚未发送/)).toBeVisible();
+  expect(reads()).toBeGreaterThan(before);
+  expect(sends).toHaveLength(1);
+  expect(input).toHaveValue("@Echo 读文件");
+  fireEvent.click(send);
+  await waitFor(() => expect(input).toHaveValue(""));
+  expect(sends).toHaveLength(2);
+  expect(sends[1]).toMatchObject({echoRequest:{gatewayRevision:76,inputs:[]}, files:sends[0].files});
+  expect(sends[1].clientRequestId).not.toBe(sends[0].clientRequestId);
+});
+
+it.each([
+  new Error("read organization response: interrupted"),
+  new ProjectRequestFailure("unknown","organization response exceeds the response safety limit"),
+  new ProjectRequestFailure("connection","organization server unavailable (HTTP 503): unauthorized"),
+])("群聊丢回执后仅确认已核对的内容，历史读取失败和再次改写都不能直接发送 · %s", async failure => {
+  api.caps.mockResolvedValue({version:6, projectConversation:true});
+  const sends: Record<string, unknown>[] = [];
+  let offline = false;
+  api.request.mockImplementation(async (action, _id, body) => {
+    if (action === "list") return [snapshot];
+    if (action === "snapshot") return snapshot;
+    if (action === "conversation") {
+      if (offline) throw new Error("暂时无法读取");
+      return {messages:sends.length ? [{id:"msg1",sequence:1,createdAt:100,author:{id:"a",name:"我",kind:"human"},text:"原消息"}] : [],experts:[]};
+    }
+    if (action === "sendConversationMessage") {
+      sends.push(body);
+      if (sends.length === 1) throw failure;
+      return {id:"msg2", author:{id:"a",name:"我",kind:"human"}};
+    }
+    throw new Error("Unexpected action " + action);
+  });
+  render(<ProjectDetailView project={project} models={models} picker={picker} onBack={vi.fn()} />);
+  const input = await enterProjectChat();
+  const send = sendProjectChat();
+  const edit = (value:string) => fireEvent.change(input, {target:{value}});
+  edit("原消息");
+  fireEvent.click(send);
+  await screen.findByText(failure.message);
+  offline = true;
+  edit("第二版");
+  fireEvent.click(send);
+  await screen.findByText(/暂时无法核对上次消息/);
+  expect(sends).toHaveLength(1);
+  offline = false;
+  fireEvent.click(send);
+  await screen.findByText(/已刷新历史记录/);
+  expect(screen.getByText("原消息")).toBeVisible();
+  expect(sends).toHaveLength(1);
+  edit("第三版");
+  fireEvent.click(send);
+  await screen.findByText(/已刷新历史记录/);
+  expect(sends).toHaveLength(1);
+  fireEvent.click(send);
+  await waitFor(() => expect(input).toHaveValue(""));
+  expect(sends.map(item => item.text)).toEqual(["原消息","第三版"]);
+  expect(sends[0].clientRequestId).not.toBe(sends[1].clientRequestId);
+});
+
+it("群聊核对中切换账号时丢弃迟到的历史，新账号不能沿用旧草稿和请求标识", async () => {
+  const linked = {...project,sharedProjects:{account:"shared",other:"shared"}};
+  useProjectsStore.setState({projects:[linked]});
+  api.caps.mockResolvedValue({version:6, projectConversation:true});
+  const sends: Record<string, unknown>[] = [];
+  let blockHistory = false;
+  let resolveHistory: ((page:unknown) => void) | undefined;
+  api.request.mockImplementation(async (action, _id, body) => {
+    if (action === "list") return [snapshot];
+    if (action === "snapshot") return snapshot;
+    if (action === "conversation") {
+      if (blockHistory) return new Promise(resolve => { resolveHistory = resolve; });
+      return {messages:[],experts:[]};
+    }
+    if (action === "sendConversationMessage") {
+      sends.push(body);
+      if (sends.length === 1) throw new Error("network timeout");
+      return {id:"msg", author:{id:"b",name:"我",kind:"human"}};
+    }
+    throw new Error("Unexpected action " + action);
+  });
+  render(<ProjectDetailView project={linked} models={models} picker={picker} onBack={vi.fn()} />);
+  const send = () => fireEvent.click(sendProjectChat());
+  const input = await enterProjectChat();
+  fireEvent.change(input, {target:{value:"同一文本"}});
+  send();
+  await screen.findByText("network timeout");
+  blockHistory = true;
+  fireEvent.change(input, {target:{value:"甲的草稿"}});
+  send();
+  await waitFor(() => expect(resolveHistory).toBeDefined());
+  blockHistory = false;
+  const previous = useOrgSessionStore.getState().session!;
+  act(() => useOrgSessionStore.getState().setSession({...previous, accountId:"other",accountGeneration:2,
+    user:{...previous.user!,id:"b",username:"b",displayName:"B"}}));
+  const next = await enterProjectChat();
+  await act(async () => resolveHistory!({messages:[{id:"old",sequence:1,createdAt:100,author:{id:"a",name:"甲",kind:"human"},text:"甲的历史"}],experts:[]}));
+  expect(next).toHaveValue("");
+  expect(screen.queryByText("甲的历史")).toBeNull();
+  expect(sends).toHaveLength(1);
+  fireEvent.change(next, {target:{value:"同一文本"}});
+  send();
+  await waitFor(() => expect(next).toHaveValue(""));
+  expect(sends).toHaveLength(2);
+  expect(sends[0].clientRequestId).not.toBe(sends[1].clientRequestId);
+  expect(useSessionsStore.getState().drafts["project-chat:account:shared"]).toBe("甲的草稿");
 });
 
 it("模型配置变化后可刷新分析能力，保留附件并等用户重新勾选和发送", async () => {
@@ -96,7 +219,7 @@ it("模型配置变化后可刷新分析能力，保留附件并等用户重新�
     if (action === "conversationSettings") return docCaps.documentSettings;
     if (action === "sendConversationMessage") {
       sends.push(body);
-      if (sends.length === 1) throw new Error("组织模型配置已变化，请刷新分析能力并重新确认附件");
+      if (sends.length === 1) throw new ProjectRequestFailure("rejected","组织模型配置已变化，请刷新分析能力并重新确认附件");
       return {id:"msg", author:{id:"a",name:"我",kind:"human"}};
     }
     throw new Error("Unexpected action " + action);
@@ -159,7 +282,7 @@ it.each([false, true])("提取任务只在明确引用时使用临时附件分�
   expect(plans[0]).toEqual({sources:expected.map(({id,revision}) => ({id,revision}))});
 });
 
-it.each(["confirmed","retracted","changed","missing","overlap","separate"])("群文件执行在确认卡锁定本人输入与交付范围 %s", async scenario => {
+it.each(["confirmed","full","retracted","changed","missing","overlap","separate"])("群文件执行在确认卡锁定本人输入与交付范围 %s", async scenario => {
   if (scenario === "overlap" || scenario === "separate") {
     useProjectsStore.setState({projects:[{...project,cwd:"/workspace/a"},
       {...project,id:"other",name:"其他项目",sharedProjects:{},cwd:scenario === "overlap"?"/workspace/a/private":"/workspace/ab"}]});
@@ -199,7 +322,19 @@ it.each(["confirmed","retracted","changed","missing","overlap","separate"])("群
     if (scenario === "separate") expect(dialog.queryByText(/与其他项目.*重叠/)).toBeNull();
     expect(dialog.getByRole("checkbox",{name:/报价.txt/})).not.toBeChecked();
     expect(dialog.getByRole("checkbox",{name:/草稿.txt/})).not.toBeChecked();
+    expect(dialog.queryByRole("checkbox",{name:"全文核对任务附件"})).toBeNull();
     fireEvent.click(dialog.getByRole("checkbox",{name:/报价.txt/}));
+    const full = dialog.getByRole("checkbox",{name:"全文核对任务附件"});
+    expect(full).not.toBeChecked();
+    if (scenario === "full") {
+      expect(full).toHaveAccessibleDescription(/可见正文.*不含图片和版式/);
+      fireEvent.click(dialog.getByText("全文核对"));
+      expect(full).toBeChecked();
+      fireEvent.click(dialog.getByRole("checkbox",{name:/草稿.txt/}));
+      expect(full).not.toBeChecked();
+      fireEvent.click(dialog.getByRole("checkbox",{name:/草稿.txt/}));
+      fireEvent.click(full);
+    }
     return dialog;
   }
   const cancelled = await open();
@@ -224,13 +359,14 @@ it.each(["confirmed","retracted","changed","missing","overlap","separate"])("群
   const refs = [{messageId:"source",revision:4,fileId:"f1"}];
   expect(creates[0]).toMatchObject({mode:"single",sources:[{id:"source",revision:4}],
     tasks:[{executor:"echo",assigneeId:"a",inputResources:[],chatFileInputs:refs}]});
-  expect(JSON.stringify(creates[0])).not.toMatch(/报价\.txt|草稿\.txt|"f2"/);
+  expect(JSON.stringify(creates[0])).not.toMatch(/报价\.txt|草稿\.txt|"f2"|readMode|fullTaskDocuments|read-all/);
   fireEvent.click(submit);
   if (scenario === "missing") {
     await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent(/群附件/));
     expect(start).not.toHaveBeenCalled();
   } else {
     await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(start.mock.calls[0][3].fullTaskDocuments).toBe(scenario === "full" ? true : undefined);
     if (scenario === "overlap" || scenario === "separate") {
       expect(start.mock.calls[0][3].options.cwd).toBe(scenario === "overlap" ? null : "/workspace/a");
     }
@@ -441,22 +577,29 @@ it("does not describe a native-bound shared execution as a former private conver
  render(<ProjectTasks mode="detail" selectedTaskId="t" project={p} account="account" sharedId="shared" workspace={ws} models={models} onOpenSession={vi.fn()} onOpenTeamExecution={vi.fn()}/>);
  expect(screen.queryByRole("button",{name:"打开本机原会话"})).toBeNull();expect(screen.getByRole("button",{name:"打开并继续任务"})).toBeInTheDocument();
 });
-it.each([true,false])("任务详情可回到所选附件，停用后仅保留历史 %s",enabled=>{
- const ws=workspace(), open=vi.fn(), launch=vi.fn();
+it.each([true,false])("任务详情可回到所选附件，停用后仅保留历史 %s",async enabled=>{
+ const ws=workspace(), open=vi.fn(), launch=vi.fn().mockResolvedValue("session");
  ws.snapshot={...snapshot,executionLeases:true,reviewDocuments:true,projectTaskChatFiles:enabled,tasks:[{
    id:"r",title:"生成报告",description:"",acceptance:"",status:"pending",revision:1,assigneeId:"a",assigneeName:"本人",
    updatedAt:100,executor:"echo",assignmentId:"batch",chatFileInputs:[
      {fileId:"file",messageId:"source",revision:3,name:"报价.txt",size:15,mime:"text/plain"}],
  }]};
  render(<ProjectTasks mode="detail" selectedTaskId="shared:r" project={project} account="account" sharedId="shared"
-   workspace={ws} models={models} onOpenSourceMessage={open} onStartTeamWork={launch} executionGrant={()=>"授权入口"}/>);
+   workspace={ws} models={models} defaultModelId="m" onOpenSourceMessage={open} onStartTeamWork={launch} executionGrant={()=>"授权入口"}/>);
  fireEvent.click(screen.getByRole("button",{name:/报价.txt/}));
  expect(open).toHaveBeenCalledWith("source",true);
  expect(launch).not.toHaveBeenCalled();
  if(enabled) {
    expect(screen.getByRole("button",{name:"开始执行"})).toBeEnabled();
    expect(screen.getByText("授权入口")).toBeVisible();
+   const full = screen.getByRole("checkbox",{name:"全文核对任务附件"});
+   expect(full).not.toBeChecked();
+   fireEvent.click(full);
+   fireEvent.click(screen.getByRole("button",{name:"开始执行"}));
+   await waitFor(() => expect(launch).toHaveBeenCalledExactlyOnceWith(ws.snapshot, ws.snapshot?.tasks[0], "m", {fullTaskDocuments:true}));
+   expect(full).not.toBeChecked();
  } else {
+   expect(screen.queryByRole("checkbox",{name:"全文核对任务附件"})).toBeNull();
    expect(screen.getByText(/任务群附件已停用/)).toBeVisible();
    expect(screen.queryByRole("button",{name:"开始执行"})).toBeNull();
    expect(screen.queryByText("授权入口")).toBeNull();
@@ -592,7 +735,7 @@ it("organization switch while choosing a file aborts sharing from the current ma
   render(<ProjectMaterials project={project} account="account" sharedId="shared"
     workspace={workspace()} selectedAssetIds={[]} onUseAsset={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: "添加资料" }));
-  act(() => useOrgSessionStore.setState({ boundaryRevision: 2 }));
+  act(() => useOrgSessionStore.setState(state => ({boundaryRevision:state.boundaryRevision+1})));
   await act(async () => finishPicking(["/private/previous-account.md"]));
   expect(await screen.findByRole("alert")).toHaveTextContent(/账号|组织/);
   expect(projectAssetsUse).not.toHaveBeenCalled();

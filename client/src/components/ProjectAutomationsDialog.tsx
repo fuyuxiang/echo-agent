@@ -121,7 +121,7 @@ export function ProjectAutomationsDialog({ project, seed, data, models, defaultM
       : draft.schedule;
     const saved = await automationsSave({ ...draft, projectId: project.id, projectWeeklyReport: weeklyReport, name: name.trim(), prompt: prompt.trim(), cwds: weeklyReport || !cwd ? [] : [cwd, ...additionalCwds], modelId: modelId || undefined, status: original?.status ?? "ACTIVE", newSessionEachRun: weeklyReport || (original?.newSessionEachRun ?? true),
       skills, connectorIds: weeklyReport ? [] : original?.connectorIds ?? project.connectors.map(c => c.id),
-      schedule });
+      schedule }, original);
     setEditing(saved);
     const latest = useProjectsStore.getState().projects.find(p => p.id === project.id);
     if (latest) { useProjectsStore.getState().updateConfig(project.id, { automationIds: [...new Set([...(latest.automationIds ?? []), saved.id])] }); await flushProjectPersistence(); }

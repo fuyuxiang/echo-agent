@@ -184,6 +184,7 @@ pub(crate) struct TaskChatFiles {
     generation: u64,
     directory: crate::document_render::scratch::Scratch,
     pub(crate) paths: Vec<String>,
+    names: Vec<String>,
     digests: Vec<[u8; 32]>,
     revision: u64,
 }
@@ -205,9 +206,18 @@ impl TaskChatFiles {
             generation,
             directory,
             paths: vec![],
+            names: vec![],
             digests: vec![],
             revision: 0,
         })
+    }
+
+    pub(crate) fn original_name(&self, path: &str) -> Option<&str> {
+        self.paths
+            .iter()
+            .position(|item| item == path)
+            .and_then(|index| self.names.get(index))
+            .map(String::as_str)
     }
 
     pub(crate) fn snapshots(
@@ -256,7 +266,18 @@ impl TaskChatFiles {
         if !safe_name(name) {
             return Err("群附件名称无效".into());
         }
-        let path = self.directory.path().join(format!("{index}-{name}"));
+        // The original display name may already occupy a full filesystem component.
+        let suffix = Path::new(name)
+            .extension()
+            .and_then(|v| v.to_str())
+            .filter(|v| {
+                !v.is_empty() && v.len() <= 16 && v.bytes().all(|c| c.is_ascii_alphanumeric())
+            })
+            .ok_or("任务群附件扩展名无效")?;
+        let path = self
+            .directory
+            .path()
+            .join(format!("input-{index}.{suffix}"));
         let mut file = std::fs::File::create_new(&path).map_err(|_| "无法暂存任务附件")?;
         file.write_all(bytes).map_err(|_| "无法暂存任务附件")?;
         let mut permissions = file
@@ -389,15 +410,71 @@ fn task_files(task: &Value, actor: &str) -> Result<Vec<TaskFile>, String> {
     Ok(files)
 }
 
+async fn verify_task_documents(
+    app: &AppHandle,
+    session: &str,
+    names: &[String],
+    full: bool,
+) -> Result<(), String> {
+    let harness = app.state::<crate::harness::state::HarnessState>();
+    harness.session_workspace(session)?;
+    let tx = harness.tx.lock().unwrap().clone().ok_or("任务服务未就绪")?;
+    let info = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::harness::agent_runtime::session_info(&tx, session),
+    )
+    .await
+    .map_err(|_| "核对任务模型超时")?
+    .map_err(|_| "无法确认任务模型")?;
+    let model = info["model"].as_str().ok_or("尚未选择任务模型")?;
+    crate::document_turn::task::preflight(model, names, full).await?;
+    for file in [crate::office_node::NODE_RELATIVE, "reader.mjs"] {
+        crate::document_export::office_resource(app, file)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn org_preflight_task_documents(
+    app: AppHandle,
+    session_id: String,
+    expected_generation: u64,
+    names: Vec<String>,
+    full: bool,
+) -> Result<(), String> {
+    require_project_account_generation(&app, expected_generation).await?;
+    let binding = project_binding(&session_id)?
+        .filter(|b| b.task_id.is_some())
+        .ok_or("尚未绑定团队任务")?;
+    if names.is_empty() || names.len() > 20 || names.iter().any(|n| !safe_name(n) || n.len() > 1024)
+    {
+        return Err("任务文件清单无效".into());
+    }
+    verify_task_documents(&app, &session_id, &names, full).await?;
+    // Exercise the same private staging directory and file creation before acquiring a lease.
+    let probe = TaskChatFiles::new(&binding, expected_generation)?;
+    probe.write(0, "probe.txt", b"probe")?;
+    require_project_account_generation(&app, expected_generation).await
+}
+
+pub(crate) struct TaskFileRequest<'a> {
+    pub output: &'a mut Option<TaskChatFiles>,
+    pub local: &'a [String],
+    pub full: bool,
+}
+
 /// The native binding supplies the project and task. The server consumes each
 /// file reference under the active claim, then rechecks them all at run admission.
 pub(super) async fn stage_task_files(
-    state: &OrgState,
+    app: &AppHandle,
     binding: &ProjectSessionBinding,
     context: &AccountContext,
     session: &str,
     task: &Value,
+    local: &[String],
+    full: bool,
 ) -> Result<Option<TaskChatFiles>, String> {
+    let state = app.state::<OrgState>();
     let error = "任务会话、版本或群附件授权已变化";
     let actor = {
         let login = state.inner.session.lock().await;
@@ -416,6 +493,15 @@ pub(super) async fn stage_task_files(
     }
     let mut inputs = TaskChatFiles::new(binding, context.generation)?;
     inputs.revision = revision;
+    let names = local
+        .iter()
+        .cloned()
+        .chain(files.iter().map(|file| file.name.clone()))
+        .collect::<Vec<_>>();
+    // A successful download consumes the file at the server for this lease.
+    // Check the whole manifest in the actual mode before the first POST.
+    verify_task_documents(app, session, &names, full).await?;
+    require_account_context(&state.inner, context).await?;
     for (position, file) in files.iter().enumerate() {
         inputs.check_session(session)?;
         let path = format!(
@@ -449,6 +535,7 @@ pub(super) async fn stage_task_files(
         inputs
             .paths
             .push(path.to_str().ok_or("临时目录路径无效")?.to_owned());
+        inputs.names.push(file.name.clone());
         inputs.digests.push(Sha256::digest(&bytes).into());
     }
     Ok(Some(inputs))
@@ -666,6 +753,10 @@ mod tests {
         let path = inputs.write(1, "报告.txt", b"one").unwrap();
         let other = inputs.write(2, "报告.txt", b"two").unwrap();
         assert_ne!(path, other);
+        let full = format!("{}.pdf", "a".repeat(251));
+        let short = inputs.write(3, &full, b"ok").unwrap();
+        assert_eq!(short.file_name().unwrap(), "input-3.pdf");
+        assert!(inputs.write(4, "bad.a b", b"invalid").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"one");
         assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
         assert!(inputs.write(1, "报告.txt", b"replace").is_err());

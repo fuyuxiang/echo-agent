@@ -77,8 +77,12 @@ import {
   type SessionControlAction,
 } from "@/lib/session-control";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { canReadTaskDocuments, taskDocumentFormats } from "@/lib/task-document-reading";
 
-function canReadAllAttachments(paths: readonly string[]): boolean {
+function canReadAllAttachments(paths: readonly string[], sharedTask: boolean): boolean {
+  // Group files are only available to the initial handoff. A follow-up
+  // must supply its own attachments.
+  if (sharedTask) return canReadTaskDocuments(paths);
   return paths.length > 0 && paths.every(path => /\.(pdf|docx|xlsx|pptx|txt|csv|tsv|md|json|jsonl|log)$/i.test(path));
 }
 
@@ -213,6 +217,7 @@ export function Composer({
   commandSessionId,
   workspaceStatus = "ready",
   slashCommandsEnabled = true,
+  sharedTask = false,
   commandRefreshKey,
   onClientSlashCommand,
   /** While a turn is active, submissions go to the durable follow-up queue. */
@@ -351,6 +356,7 @@ export function Composer({
   workspaceStatus?: "checking" | "ready" | "unavailable";
   /** Containers with several Runtime sessions expose their own controls. */
   slashCommandsEnabled?: boolean;
+  sharedTask?: boolean;
   /** Incremented when the runtime publishes available_commands_update. */
   commandRefreshKey?: number;
   /** Execute commands owned by the desktop shell (/new, /settings, /plan, ...). */
@@ -1323,8 +1329,9 @@ export function Composer({
       onToast?.("请在 /json 后说明要输出的内容");
       return;
     }
-    if (slashCommandsEnabled && invocation?.name === "read-all" && !canReadAllAttachments(attachmentsRef.current)) {
-      onToast?.("请先选择可全文核对的文档或纯文本附件");
+    if (slashCommandsEnabled && invocation?.name === "read-all" && !canReadAllAttachments(attachmentsRef.current, sharedTask)) {
+      onToast?.(!sharedTask ? "请先选择可全文核对的文档或纯文本附件" : attachmentsRef.current.length
+        ? taskDocumentFormats : "群附件仅在首次执行时可用。请添加本轮附件，或在新任务启动时勾选全文核对。");
       return;
     }
     if (slashCommandsEnabled && invocation && isClientSlashCommand(invocation.name)) {
@@ -1388,8 +1395,9 @@ export function Composer({
       return;
     }
     const invocation = parseSlashInvocation(t);
-    if (slashCommandsEnabled && invocation?.name === "read-all" && !canReadAllAttachments(attachmentsRef.current)) {
-      onToast?.("请先选择可全文核对的文档或纯文本附件");
+    if (slashCommandsEnabled && invocation?.name === "read-all" && !canReadAllAttachments(attachmentsRef.current, sharedTask)) {
+      onToast?.(!sharedTask ? "请先选择可全文核对的文档或纯文本附件" : attachmentsRef.current.length
+        ? taskDocumentFormats : "群附件仅在首次执行时可用。请添加本轮附件，或在新任务启动时勾选全文核对。");
       return;
     }
     if (slashCommandsEnabled && invocation?.name === "json" && !invocation.args) {
@@ -1769,11 +1777,12 @@ export function Composer({
           <span className="project-document-recipient">{!readingPlan?.allowTransfer ? "仅在本机提取，不发给模型"
             : `本机解析 · ${scope?.caps?.recipient} 可接收${readingPlan.visual === "none" || !scope?.caps?.maxImages ? "文字" : "文字和所选范围图像"} · 不发原件，发送后无法收回`}</span>
         </AttachmentAnalysis>}
-        {slashCommandsEnabled && canReadAllAttachments(attachments) && (!text.trimStart().startsWith("/") ||
+        {slashCommandsEnabled && canReadAllAttachments(attachments, sharedTask) && (!text.trimStart().startsWith("/") ||
           parseSlashInvocation(text)?.name === "read-all") && <div className="composer-blocks composer-blocks--read-all">
           <Button type="button" size="compact" variant="secondary" disabled={disabled || sending}
             aria-pressed={parseSlashInvocation(text)?.name === "read-all"}
-            title="核对每份附件的全部内容，结束时显示核对范围"
+            aria-label={sharedTask ? "全文核对任务附件（仅可见正文）" : undefined}
+            title={sharedTask ? "仅核对本轮已授权任务附件的可见正文，不含图像和版式" : "核对每份附件的全部内容，结束时显示核对范围"}
             onClick={() => {
               const current = textRef.current;
               const command = parseSlashInvocation(current);
@@ -1781,7 +1790,7 @@ export function Composer({
                 ? current.replace(/^\s*\/read-all(?:\s|$)/i, "")
                 : `/read-all ${current}`;
               updateTextAndCaret(next, next.length);
-            }}>全文核对附件</Button>
+            }}>{sharedTask ? "全文核对" : "全文核对附件"}</Button>
         </div>}
 
         {/* "操作类型"黑色标签(首页选中能力分类后插入,× 可删除) */}

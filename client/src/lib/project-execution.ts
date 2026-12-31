@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { flushProjectPersistence } from "@/stores/projects-store";
+import { canReadTaskDocuments, taskDocumentFormats } from "./task-document-reading";
 import { canEditTeamProject, projectConnectionIssue, teamProjectRequest, type TeamProjectOperation, type TeamProjectSnapshot } from "./team-project-client";
 
 export async function preflightProjectWorkspace(projectId: string, cwd: string | null): Promise<void> {
@@ -25,7 +26,31 @@ export async function claimTeamExecution(
   input: { expectedRevision: number; sessionId?: string; grantId?: string; deviceId?: string;
     chatFileInputs?: { messageId: string; fileId: string; revision: number }[] },
   identity: TeamProjectOperation,
+  documents?: { sessionId: string; local: string[]; chat: string[]; full?: boolean },
+  verifyRecipient?: () => Promise<void>,
 ) {
+  if ((input.chatFileInputs?.length ?? 0) !== (documents?.chat.length ?? 0)
+    || (documents && input.sessionId && input.sessionId !== documents.sessionId)) {
+    throw new Error("任务群附件清单或会话不匹配。");
+  }
+  if (documents?.full && (input.grantId || !documents.chat.length ||
+    !canReadTaskDocuments([...documents.local, ...documents.chat]))) {
+    throw new Error(input.grantId ? "自动执行不能启用全文核对" : taskDocumentFormats);
+  }
+  // Local capability checks cannot create a remote lease. Keep errors out of
+  // the ambiguous-claim recovery branch, including timeouts and account changes.
+  if (documents && (documents.local.length || documents.chat.length)) {
+    identity.assertCurrent();
+    const names = [...documents.local.map(path => path.split(/[\\/]/).pop() ?? ""), ...documents.chat];
+    await invoke<void>("org_preflight_task_documents", {
+      sessionId: documents.sessionId, expectedGeneration: identity.expectedGeneration, names, full: documents.full === true,
+    }).catch(error => { throw new Error(String(error)); });
+    identity.assertCurrent();
+  }
+  if (verifyRecipient) {
+    await verifyRecipient();
+    identity.assertCurrent();
+  }
   try {
     return await teamProjectRequest<TeamProjectSnapshot>("claimTask", projectId, input, taskId, identity);
   } catch (error) {

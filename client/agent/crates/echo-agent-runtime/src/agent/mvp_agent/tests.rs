@@ -1828,7 +1828,17 @@ async fn profile_model_request(
                     assert_ne!(client_type, ClientType::Desktop, "model switch must preserve the desktop toolset");
                     let _ = responds_to.send(Some(active.to_owned()));
                 }
-                TestSessionCommand::SetSessionModel { sampling_config, skip_prompt_rewrite, responds_to, .. } => {
+                TestSessionCommand::SetSessionModel {
+                    sampling_config,
+                    rebuild_definition,
+                    skip_prompt_rewrite,
+                    responds_to,
+                    ..
+                } => {
+                    assert!(
+                        rebuild_definition.is_none(),
+                        "must preserve the active automation profile"
+                    );
                     let _ = observed_tx.send(skip_prompt_rewrite);
                     let _ = responds_to.send(Ok(acp::ModelId::new(sampling_config.model)));
                 }
@@ -7905,4 +7915,53 @@ async fn phase5_acp_model_switch_uses_catalog_threshold_on_shared_route() {
     .await
     .expect("model switch did not settle");
     assert_eq!(agent.resident_handle(&sid).unwrap().model_id, target);
+}
+
+#[tokio::test]
+async fn desktop_acp_rejects_model_switch_without_a_successful_commit() {
+    use crate::agent::config::{EndpointsConfig, ModelEntry};
+    for drop_ack in [false, true] {
+        let (agent, mut notifications) = build_agent_with_gateway_rx();
+        *agent.client_type.borrow_mut() = ClientType::Desktop;
+        for id in ["first", "second"] {
+            let mut entry = ModelEntry::fallback(id, &EndpointsConfig::default());
+            entry.info.user_selectable = true;
+            agent.models_manager.insert_test_entry(id, entry);
+        }
+        let sid = acp::SessionId::new("desktop-switch-failure");
+        let (mut handle, _tx, mut rx) = make_live_session_handle(&sid, None);
+        handle.model_id = acp::ModelId::new("first");
+        agent
+            .models_manager
+            .set_current_model_id(handle.model_id.clone());
+        agent.insert_resident(&sid, handle);
+        let request = acp::SetSessionModelRequest::new(sid.clone(), acp::ModelId::new("second"));
+        let (result, ()) = tokio::join!(acp::Agent::set_session_model(&agent, request), async {
+            let Some(TestSessionCommand::SetSessionModel { responds_to, .. }) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected desktop switch command")
+            };
+            if !drop_ack {
+                responds_to
+                    .send(Err(acp::Error::internal_error().data("write failed")))
+                    .unwrap();
+            }
+        });
+        assert!(result.is_err());
+        while let Ok(message) = notifications.try_recv() {
+            if let echo_agent_acp::AcpClientMessage::ExtNotification(args) = message {
+                let body: serde_json::Value =
+                    serde_json::from_str(args.request.params.get()).unwrap();
+                assert_ne!(body["update"]["sessionUpdate"], "model_changed");
+            }
+        }
+        assert_eq!(
+            agent.resident_handle(&sid).unwrap().model_id.0.as_ref(),
+            "first"
+        );
+        assert_eq!(agent.models_manager.current_model_id().0.as_ref(), "first");
+    }
 }

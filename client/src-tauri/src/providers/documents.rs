@@ -251,7 +251,7 @@ pub(crate) fn sample(count: usize) -> Result<(Vec<Image>, Vec<Value>), String> {
     for i in 0..count {
         let token = uuid::Uuid::new_v4();
         let code = format!("{:04}", token.as_u128() % 10000);
-        let left = (i as u8 + flip) % 2 == 0;
+        let left = (i + usize::from(flip)).is_multiple_of(2);
         let mut bitmap = image::RgbImage::from_pixel(480, 144, image::Rgb([255; 3]));
         for (n, digit) in code.bytes().enumerate() {
             let glyph = GLYPHS[(digit - b'0') as usize];
@@ -376,7 +376,7 @@ mod tests {
     fn vision_probe_rejects_text_only_wrong_order_and_stale_proof() {
         let (images, marks) = sample(2).unwrap();
         assert_eq!(images.len(), 2);
-        assert_ne!(marks[0], marks[1]);
+        assert_ne!(marks[0]["side"], marks[1]["side"]);
         assert!(matches_response(
             &serde_json::json!({"marks":marks}).to_string(),
             &marks

@@ -21,6 +21,8 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
   const errorStage = useUpdateStore((state) => state.errorStage);
   const check = useUpdateStore((state) => state.check);
   const download = useUpdateStore((state) => state.download);
+  const cancelDownload = useUpdateStore((state) => state.cancelDownload);
+  const cancelling = useUpdateStore((state) => state.cancelling);
   const install = useUpdateStore((state) => state.install);
   const installing = status === "installing";
   const progress = status === "downloading" && total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : undefined;
@@ -110,7 +112,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
         )}
 
         {status === "ready" && <p className="update-dialog__message">安装会重启应用。你可以等当前任务完成后再安装。</p>}
-        {error && (status === "error" || status === "ready") && <p role="alert" className="update-dialog__error">{error}</p>}
+        {error && (status === "error" || status === "ready" || status === "downloading") && <p role="alert" className="update-dialog__error">{error}</p>}
         {status === "idle" && (
           <p className="update-dialog__message">将从内网发布服务检查签名更新。</p>
         )}
@@ -120,6 +122,11 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
             <MaiaButton variant="default" className="settings-btn settings-btn--primary" onClick={onClose}>知道了</MaiaButton>
           ) : (
             <MaiaButton variant="secondary" className="settings-btn" onClick={onClose}>{status === "downloading" ? "返回工作" : status === "checking" ? "关闭" : "稍后再说"}</MaiaButton>
+          )}
+          {status === "downloading" && (
+            <MaiaButton variant="secondary" className="settings-btn" disabled={cancelling} onClick={cancelDownload}>
+              {cancelling ? "正在取消…" : error ? "重试取消" : "取消下载"}
+            </MaiaButton>
           )}
           {status === "available" && (
             <MaiaButton variant="default" className="settings-btn settings-btn--primary" onClick={() => { void download(); onClose(); }}>

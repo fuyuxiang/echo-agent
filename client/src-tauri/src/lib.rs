@@ -1102,7 +1102,9 @@ pub fn run() {
             harness::commands::agent_clear_session_expert,
             // signed desktop application updates (private organization CA)
             app_updater::app_update_check,
+            app_updater::app_update_reserve_download,
             app_updater::app_update_download,
+            app_updater::app_update_cancel_download,
             app_updater::app_update_install,
             // desktop window lifecycle preferences
             desktop_preferences::desktop_preferences_get,
@@ -1168,6 +1170,7 @@ pub fn run() {
             org::org_sync_model_config,
             org::org_bootstrap,
             org::org_project_request,
+            org::project_workflow::org_preflight_task_documents,
             org::project_workflow::projects_review_revision,
             org::project_workflow::org_project_submit_delivery,
             org::project_workflow::org_project_read_chat_image,
@@ -1433,6 +1436,7 @@ pub fn run() {
             projects::project_assets_use,
             projects::project_asset_remove,
             project_chat::project_conversation_snapshot,
+            project_chat::project_conversation_receipt,
             project_chat::assignment::project_conversation_plan_tasks,
             project_chat::project_conversation_find_documents,
             project_chat::project_conversation_send,

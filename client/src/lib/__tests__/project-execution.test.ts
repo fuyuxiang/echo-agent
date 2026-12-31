@@ -51,6 +51,34 @@ it("checks the exact live claim after a lost reply without creating another sess
   }));
 });
 
+it("checks local reading before claiming and never puts paths or names on the wire", async () => {
+  const chatFileInputs = [{messageId:"m", fileId:"f", revision:1}];
+  const input = {...payload, chatFileInputs};
+  const check = { sessionId:"local", local:["/private/secret.txt"], chat:["群文件.pdf"] };
+  const launch = () => claimTeamExecution("team", "work", "me", input, identity, check);
+  call.mockRejectedValueOnce("文档阅读已关闭");
+  await expect(launch()).rejects.toThrow("文档阅读已关闭");
+  expect(call.mock.calls).toEqual([["org_preflight_task_documents", {
+    sessionId:"local", expectedGeneration:4, names:["secret.txt", "群文件.pdf"], full:false
+  }]]);
+  call.mockResolvedValueOnce(undefined).mockResolvedValueOnce(snapshot);
+  expect(await launch()).toEqual(snapshot);
+  expect(call.mock.lastCall).toEqual(["org_project_request", expect.objectContaining({action:"claimTask", body:input})]);
+  expect(JSON.stringify(call.mock.lastCall)).not.toMatch(/secret|群文件/);
+  await expect(claimTeamExecution("team", "work", "me", input, identity)).rejects.toThrow("清单");
+  expect(call).toHaveBeenCalledTimes(3);
+});
+
+it("stops before claiming if the organization changes during preflight", async () => {
+  call.mockImplementationOnce(async () => {
+    identity.assertCurrent.mockImplementationOnce(() => { throw new Error("已切换组织"); });
+  });
+  await expect(claimTeamExecution("team","work","me",payload,identity,
+    {sessionId:"local", local:["C:\\docs\\test.txt"],chat:[]})).rejects.toThrow("已切换组织");
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(call.mock.calls[0][1]).toMatchObject({names:["test.txt"]});
+});
+
 it("keeps an unresolved claim for manual recovery instead of sending again", async () => {
   call.mockRejectedValueOnce("连接中断").mockRejectedValueOnce("offline");
   await expect(claim()).rejects.toBeInstanceOf(UnconfirmedExecution);
