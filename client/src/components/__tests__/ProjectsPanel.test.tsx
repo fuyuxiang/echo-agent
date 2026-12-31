@@ -131,14 +131,14 @@ describe("ProjectsPanel 项目操作菜单", () => {
   it.each([
     { id: project.id, action: "邀请同事" },
     { id: `shared:${shared.id}`, action: "项目群" },
-  ])("项目页的「资料与成果」和「$action」只显示图标，悬停显示名称", async ({ id, action }) => {
+  ])("项目页的「项目文件」和「$action」只显示图标，悬停显示名称", async ({ id, action }) => {
     login();
     const snapshot = { ...shared, unreadCount: 123 };
     vi.mocked(teamProjectRequest).mockImplementation(async request => request === "list" ? [snapshot] : snapshot);
     render(<><ProjectsPanel /><GlobalTooltip /></>);
     await openFromSidebar(id);
 
-    for (const name of ["资料与成果", action]) {
+    for (const name of ["项目文件", action]) {
       const button = await screen.findByRole("button", { name });
       expect(button.querySelector("svg")).toBeVisible();
       expect(button).not.toHaveTextContent(name);
@@ -261,7 +261,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
   it.each(["group", "workbench"])("saves the shared model and scope through the %s entry", async entry => {
     login();
     let projectSettings: ProjectConversationSettings = {
-      inputServices: { analysis: true, chat: "chat.example", vision: "image.example", ocr: "ocr.example", documents: true },
+      inputServices: { analysis: true, chat: "chat.example", documents: true },
       modelId: null, activeModelId: "default", modelOptions: [{ id: "default", label: "组织默认模型" }, { id: "review", label: "核验模型" }],
       scopeIds: [], scopeOptions: [{ id: "standards", name: "组织验收标准" }], revision: 1, canManage: true,
     };
@@ -294,7 +294,7 @@ describe("ProjectsPanel 项目操作菜单", () => {
     }
     const dialog = await screen.findByRole("dialog", { name: entry === "workbench" ? "共享对话设置" : "群设置" });
     const model = await within(dialog).findByRole("combobox", { name: "共享对话模型" });
-    expect(within(dialog).getByText(/chat.example.*image.example.*ocr.example.*未实测/)).toBeVisible();
+    expect(within(dialog).getByText(/chat.example.*升级组织服务/)).toBeVisible();
     expect(within(dialog).getByRole("checkbox", { name: /项目文档/ })).toBeChecked();
     await user.click(model);
     const menu = await screen.findByRole("listbox", { name: "共享对话模型" });
@@ -402,8 +402,8 @@ describe("ProjectsPanel 项目操作菜单", () => {
     fireEvent.click(screen.getByRole("button", { name: /更多操作$/ }));
     expect(screen.getByRole("menuitem", { name: "问项目" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    fireEvent.click(screen.getByRole("button", { name: "资料与成果" }));
-    expect(within(screen.getByRole("complementary", { name: "资料与成果" })).getByRole("button", { name: asset.name })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "项目文件" }));
+    expect(within(screen.getByRole("dialog", { name: "项目文件" })).getByRole("button", { name: asset.name })).toBeVisible();
     expect(screen.getByRole("button", { name: "添加资料" })).toBeDisabled();
   });
 
@@ -475,8 +475,8 @@ describe("ProjectsPanel 项目操作菜单", () => {
     await openFromSidebar(linked.id);
     expect(await screen.findByText("共享项目已删除")).toBeVisible();
     expect(screen.queryByRole("button", { name: "问项目" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "资料与成果" }));
-    expect(within(screen.getByRole("complementary", { name: "资料与成果" })).getByRole("button", { name: asset.name })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "项目文件" }));
+    expect(within(screen.getByRole("dialog", { name: "项目文件" })).getByRole("button", { name: asset.name })).toBeVisible();
     expect(screen.getByRole("button", { name: "添加资料" })).toBeEnabled();
     expect(useProjectsStore.getState().projects[0]).toMatchObject({ id: linked.id, assets: [asset], deletedSharedProjects: { org: shared.id } });
     expect(sharedProjectId(useProjectsStore.getState().projects[0], "org")).toBeUndefined();

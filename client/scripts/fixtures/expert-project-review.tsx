@@ -61,6 +61,27 @@ if (taskReview && params.has("chatFiles")) {
   {id:"review-confirm",sequence:4,createdAt:Date.now()-60000,author:{id:"a",name:"项目负责人",kind:"human"},text:"可以，我整理一下，发张截图给大家确认。"}
  );
 }
+const handoff = params.has("handoff");
+if (handoff) {
+  project.name=shared.name="123";
+  const stats=document.createElement("canvas");
+  stats.width=420; stats.height=110;
+  const context=stats.getContext("2d")!;
+  context.fillStyle="#eff4ff"; context.fillRect(0,0,420,110);
+  context.fillStyle="#233258"; context.font="bold 22px system-ui";
+  context.fillText("周末活动  /  到场 468 人",22,44);
+  context.fillStyle="#2658ed"; context.fillRect(22,65,340,14);
+  groupImages.set("stats",Uint8Array.from(atob(stats.toDataURL().split(",")[1]),c=>c.charCodeAt(0)).buffer);
+  Object.assign(shared,{projectTaskChatFiles:true,projectTaskReplyFiles:true,projectChatFileList:true,projectChatFilePromotion:true,
+    executionLeases:true,assignmentBatches:true,reviewDocuments:true});
+  const stamp=Date.now();
+  groupMessages.push({id:"recap",sequence:5,revision:1,text:"@Echo 看下活动数据",createdAt:stamp-1000,
+    author:{id:"a",kind:"human",name:"项目负责人"},files:[
+      {id:"stats",name:"到场统计.png",size:131072,mime:"image/png"},
+      {id:"brief",name:"周末活动复盘.pdf",size:1850368,mime:"application/pdf"}]},
+    {id:"answer",replyTo:"recap",sequence:6,revision:2,createdAt:stamp,author:{id:"echo",kind:"echo",name:"Echo"},
+      text:"共到场 468 人，完成率 90%，还差 52 人。林晨今天 15:00 前在群里发未签到名单。"});
+}
 if(workspaceReview){
  project.name="客户洞察与产品规划";project.description="汇总客户反馈，形成有依据、可落地的产品规划与交付文档。";
  project.skills=[{id:"/review/skills/analysis",name:"数据分析"}];
@@ -75,7 +96,7 @@ const deletedProjects = new Set(params.has("linkedDeleted") ? [shared.id] : []);
 const callbacks = new Map<number, unknown>();
 Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:boolean)=>{organizationOffline=offline;},__TAURI_INTERNALS__:{metadata:{currentWindow:{label:"main"},currentWebview:{label:"main"}},transformCallback:(callback:unknown)=>{const id=callbacks.size+1;callbacks.set(id,callback);return id;},unregisterCallback:(id:number)=>callbacks.delete(id),invoke:async(command:string,args:any={})=>{
  calls.push({command,args});
- if(assignment && ["org_project_publish_discussion_output", "read_text_file", "org_preview_document"].includes(command)){
+ if(assignment && ["projects_review_revision", "org_project_submit_delivery", "org_project_read_delivery", "read_text_file", "org_preview_document"].includes(command)){
    return assignment(command,args.request ?? args,args.resourceId);
  }
  switch(command){
@@ -95,14 +116,18 @@ Object.assign(window,{reviewCalls:calls,reviewSetOrganizationOffline:(offline:bo
    if(organizationOffline)throw new Error("refresh organization session: error sending request for url (https://isolated.example/api/v1/auth/refresh)");
    if(params.get("service")==="unsupported")throw new Error("接口不存在");
    if(args.action==="list")return structuredClone([...(created?[shared]:[]),remote].filter(project=>!deletedProjects.has(project.id)));
+   if(args.action==="listChatFiles" && handoff) return {total:2,items:groupMessages.find(m=>m.id==="recap")!.files!.map(f=>({
+     ...f, authorId:"a",authorName:"项目负责人",messageId:"recap",revision:1,createdAt:Date.now(),canPromote:true
+   }))};
    if(args.action==="capabilities")return {version:6,projectChatFiles:params.has("chatFiles"),
-    ...(params.has("echoAnalysis") && {projectEchoAnalysis:true, projectEchoVision:"vision", projectEchoRevision:1, projectEchoOcrFallback:"ocr.example"}),
-    ...(params.has("documentPlan") && {documentPlanVersion:1,projectEchoDocuments:true}),
-    projectConversationSettings:params.has("groupSettings"),assignmentBatches:!!assignment,taskDependencies:!!assignment,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
+    ...(params.has("echoAnalysis") && {projectEchoAnalysis:true, projectEchoRevision:1}),
+    ...(params.has("documentPlan") && {documentPlanVersion:1,projectEchoDocuments:true,projectEchoMainOnly:true}),
+    ...(assignment && {reviewDocuments:true,projectEchoMainOnly:true,projectDocumentStates:true}),
+    projectConversationSettings:params.has("groupSettings"),projectTaskChatFiles:handoff,projectTaskReplyFiles:handoff,executionLeases:handoff,assignmentBatches:!!assignment||handoff,taskDependencies:!!assignment,memberSearch:true,memberRoles:true,idempotentCreate:true,taskIdentity:true,projectComments:true,decisionRevisions:true,projectDeletion:true,projectConversation:scopeReview};
    if(args.action==="conversationSettings" && params.has("groupSettings"))return {
     revision:1, canManage:(args.projectId===remote.id?remote:shared).role==="admin", modelId:null, activeModelId:"organization/model",
-    ...(params.has("echoAnalysis") && {inputServices:{analysis:true,documents:params.has("documentPlan"),chat:"chat.example",vision:"image.example",ocr:"ocr.example"}}),
-    ...(params.has("documentPlan") && {documentCapabilities:{revision:"a".repeat(64),model:"organization/model",host:"chat.example",status:"verified",mainImages:2,scopedPdf:false}}),
+    ...(params.has("echoAnalysis") && {inputServices:{analysis:true,documents:params.has("documentPlan"),chat:"chat.example"}}),
+    ...(params.has("documentPlan") && {projectEchoMainOnly:true,documentCapabilities:{revision:"a".repeat(64),model:"organization/model",host:"chat.example",status:"verified",mainImages:2,scopedPdf:false}}),
     modelOptions:[{id:"organization/model",label:"组织推理模型"}],scopeOptions:[{id:"design", name:"团队设计规范"}],scopeIds:["design"],
    };
    if (assignment && args.projectId === shared.id) {
@@ -207,7 +232,7 @@ function ProjectTaskReview() {
   <ChatView title="整理评审材料" cwd={project.cwd} modelId={models[0].id} models={models} apiReady
    onCancel={() => {}} onSend={() => {}} projectGroup={{unread:1,canShare:true,onClose:closeGroup,
     onToggle:() => setGroupOpen(open => !open), panel:isGroupOpen ? drawer => <ProjectTaskGroup project={project}
-     onBack={closeGroup} onCloseEmbeddedGroup={closeGroup} embeddedDrawer={drawer} models={models} defaultModelId={models[0].id} /> : undefined}} />
+     onStartTeamWork={handoff ? async()=>"preview-session" : undefined} onBack={closeGroup} onCloseEmbeddedGroup={closeGroup} embeddedDrawer={drawer} models={models} defaultModelId={models[0].id} /> : undefined}} />
  </main>;
 }
 

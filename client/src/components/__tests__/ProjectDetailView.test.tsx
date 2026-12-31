@@ -78,7 +78,7 @@ it("reports the actual project tab for navigation and clears selection on unmoun
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "conversation" });
 
   view.rerender(<ProjectDetailView {...props} initialTab="asset" navigationRequest={1} />);
-  expect(screen.getByRole("button", { name: "资料与成果" })).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("button", { name: "项目文件" })).toHaveAttribute("aria-expanded", "true");
   expect(onViewChange).toHaveBeenLastCalledWith({ projectId: "p1", tab: "asset" });
   expect(onViewChange.mock.calls.every(([selection]) => selection !== null)).toBe(true);
 
@@ -211,9 +211,10 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
       return "s-asset";
     });
     render(<ProjectDetailView project={project} onBack={vi.fn()} onStartConversation={start} models={models} defaultModelId="model-a" picker={picker} />);
-    fireEvent.click(screen.getByRole("button", { name: "资料与成果" }));
-    const row = within(screen.getByRole("complementary", { name: "资料与成果" })).getByText("A.md", { exact: true }).closest("article")!;
-    fireEvent.click(within(row).getByRole("button", { name: "用于任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "项目文件" }));
+    const row = within(screen.getByRole("dialog", { name: "项目文件" })).getByText("A.md", { exact: true }).closest("article")!;
+    fireEvent.click(within(row).getByRole("button", { name: "A.md 更多操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "用于任务" }));
     const composer = screen.getByRole("textbox", { name: "输入问题或任务" }).closest(".echo-composer") as HTMLElement;
     expect(within(composer).getByRole("button", { name: "移除本次资料 A.md" })).toBeInTheDocument();
     expect(within(composer).getByRole("textbox")).toHaveAttribute("placeholder", "如何处理此文件？");
@@ -492,9 +493,9 @@ describe("ProjectDetailView 项目 composer 接入首页 Composer", () => {
     expect(useSessionsStore.getState().drafts["project:p1"]).toBe("草稿 A");
     expect(composer).toHaveValue("草稿 A");
 
-    fireEvent.click(screen.getByRole("button", { name: "资料与成果" }));
+    fireEvent.click(screen.getByRole("button", { name: "项目文件" }));
     expect(screen.queryByPlaceholderText(/Shift\+Enter/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "关闭资料与成果" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭项目文件" }));
     expect(screen.getByRole("textbox", { name: "输入问题或任务" })).toHaveValue("草稿 A");
   });
 

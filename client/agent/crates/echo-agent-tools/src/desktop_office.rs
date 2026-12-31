@@ -19,9 +19,65 @@ pub fn register(
         .map_err(|_| "本地办公工具已注册".to_owned())
 }
 
+/// The history and hooks receive only a receipt. Actual evidence is overlaid
+/// on the current model request after checking the live turn and permissions.
+#[derive(Clone)]
+pub struct TaskEvidence {
+    pub id: String,
+    pub text: std::sync::Arc<str>,
+    pub images: Vec<std::sync::Arc<str>>,
+}
+
+type EvidenceReply = Pin<Box<dyn Future<Output = Vec<TaskEvidence>> + Send>>;
+type EvidenceReader = dyn Fn(String, String) -> EvidenceReply + Send + Sync;
+static TASK_EVIDENCE: OnceLock<Box<EvidenceReader>> = OnceLock::new();
+
+pub fn register_task_evidence(
+    handler: impl Fn(String, String) -> EvidenceReply + Send + Sync + 'static,
+) -> Result<(), String> {
+    TASK_EVIDENCE.set(Box::new(handler)).map_err(|_| "任务阅读器已注册".into())
+}
+
+pub async fn task_evidence(session: String, model: String) -> Vec<TaskEvidence> {
+    match TASK_EVIDENCE.get() {
+        Some(handler) => handler(session, model).await,
+        None => vec![],
+    }
+}
+
+/// Capabilities are supplied by the desktop host. The tool has no path, URL,
+/// recipient, model or output argument and cannot authorize its own scope.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TaskDocumentQuery {
+    pub file_id: String,
+    pub question: String,
+    pub pages: Option<Vec<u32>>,
+}
+
+impl TaskDocumentQuery {
+    pub fn parse(args: &Value) -> Option<Self> {
+        let query = serde_json::from_value::<Self>(args.clone()).ok()?;
+        if uuid::Uuid::parse_str(&query.file_id).is_err()
+            || query.question.trim().is_empty()
+            || query.question.len() > 4096
+            || query.pages.as_ref().is_some_and(|pages| {
+                !(1..=12).contains(&pages.len())
+                    || pages.contains(&0)
+                    || pages.windows(2).any(|pair| pair[0] >= pair[1])
+            })
+        {
+            return None;
+        }
+        Some(query)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct OfficeCall {
     pub session: String,
+    /// Set from PreparedToolCall only, never from model arguments.
+    pub model_id: Option<String>,
     pub root: PathBuf,
     pub name: String,
     pub args: Value,
@@ -79,7 +135,8 @@ impl OfficeCall {
                 .is_some_and(|name| {
                     matches!(
                         name,
-                        "office_calculate"
+                        "office_read_task_document"
+                            | "office_calculate"
                             | "office_check_invoice_amounts"
                             | "office_verify"
                             | "office_document_read"
@@ -116,6 +173,9 @@ impl OfficeCall {
         let mut reads = vec![];
         let mut output = None;
         match name {
+            "office_read_task_document" => {
+                TaskDocumentQuery::parse(args)?;
+            }
             "office_calculate" | "office_check_invoice_amounts" => (),
             "office_verify" | "office_document_read" => {
                 reads.push(clean_path(root, args["path"].as_str()?)?)
@@ -199,6 +259,7 @@ impl OfficeCall {
         }
         Some(Self {
             session: session.into(),
+            model_id: None,
             root: root.into(),
             name: name.into(),
             args: args.clone(),
@@ -311,6 +372,32 @@ pub fn safe_file_title(title: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn task_document_calls_cannot_select_paths_models_or_permissions() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let name = "echoagent-office__office_read_task_document";
+        let valid =
+            json!({"fileId":uuid::Uuid::now_v7().to_string(),"question":"版式","pages":[1,3]});
+        let call = OfficeCall::classify("s", root, name, &valid, "turn").unwrap();
+        assert!(call.reads.is_empty() && call.output.is_none() && call.model_id.is_none());
+        for (key, value) in [
+            ("path", json!("/tmp/local")),
+            ("outputPath", json!("out.pdf")),
+            ("modelId", json!("other")),
+            ("allowTransfer", json!(true)),
+            ("fileId", json!("../private.pdf")),
+            ("pages", json!([0])),
+            ("pages", json!([1, 1])),
+            ("pages", json!([3, 1])),
+            ("pages", json!([])),
+        ] {
+            let mut args = valid.clone();
+            args[key] = value;
+            assert!(OfficeCall::classify("s", root, name, &args, "turn").is_none());
+        }
+    }
 
     #[test]
     fn slide_images_are_bound_to_the_local_office_read_scope() {

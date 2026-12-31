@@ -70,6 +70,7 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
   };
 
   const services = original?.inputServices;
+  const status = original?.documentCapabilities?.status ?? "unknown";
   const toggleScope = (id: string) => setScopeIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
   const unavailable = scopeIds.filter(id => !original?.scopeOptions.some(option => option.id === id));
   return <><div className="modal-overlay" onClick={requestClose}>
@@ -119,9 +120,11 @@ export function ProjectConversationSettingsDialog({ projectId, scope, group, onC
             {!group && <p className="project-workspace-hint">可以补充所有项目成员均有权阅读的组织知识；成员和资料权限变化后，服务会重新检查来源。</p>}
           </fieldset>
           {services && <div className="project-settings-field">组织接收服务
-            <small>对话 {services.chat ?? "未配置"}。{services.analysis
-              ? `识图 ${services.vision ?? "未配置"}，独立 OCR ${services.ocr ?? "未配置"}，文档分析${services.documents ? "已开启" : "已关闭"}。`
-              : "组织已关闭附件分析。"}群内问答不会自动执行任务。以上为配置状态，未实测。</small>
+            <small>对话 {services.chat ?? "未配置"}。{!services.analysis || !services.documents
+              ? "组织已关闭附件分析。" : !original.projectEchoMainOnly
+              ? "请升级组织服务后再分析附件。"
+              : ({verified:"主模型已验证可识图。",unsupported:"主模型仅支持文字。",unknown:"主模型识图能力尚未验证。",temporary:"主模型识图暂不可用。"} as const)[status]}
+              群内问答不会自动执行任务。</small>
           </div>}
           <div className="project-settings-field">公开搜索
             <small>{original.publicSearch

@@ -197,6 +197,13 @@ pub fn serve(app: AppHandle) -> Result<(), String> {
             static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
             REGISTERED
                 .get_or_init(|| {
+                    let host = app.clone();
+                    echo_agent_tools::desktop_office::register_task_evidence(move |session, model| {
+                        let app = host.clone();
+                        Box::pin(async move {
+                            crate::document_turn::task::evidence(&app, &session, &model).await.unwrap_or_default()
+                        })
+                    })?;
                     echo_agent_tools::desktop_office::register(move |call| {
                         let app = app.clone();
                         Box::pin(async move { dispatch_local(&app, call).await })
@@ -293,7 +300,17 @@ async fn handle_post(
             {
                 assistant_tools()
             } else {
-                office_tools()
+                let mut tools = office_tools();
+                if crate::providers::documents::enabled("ECHO_DOCUMENT_PLANNER") {
+                    tools["tools"].as_array_mut().expect("bundled Office tools").push(json!({
+                        "name":"office_read_task_document",
+                        "description":"按本轮任务提供的 fileId 阅读已授权附件，返回可引用的文字、图片和未覆盖项。不得把路径作为文件标识。仅整页图可用于核对版式。",
+                        "inputSchema":{"type":"object","additionalProperties":false,"required":["fileId","question"],
+                            "properties":{"fileId":{"type":"string","format":"uuid"},"question":{"type":"string","minLength":1,"maxLength":4096},
+                                "pages":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":true,"items":{"type":"integer","minimum":1}}}}
+                    }));
+                }
+                tools
             }
         }
         "tools/call" => match call_tool(&state.app, &session_id, &request.params).await {
@@ -334,6 +351,18 @@ async fn dispatch_local(
         return Err("助理会话工作目录不匹配".into());
     }
     let access = app.state::<crate::shell_fs::FilesystemAccess>();
+    if op.name == "office_read_task_document" {
+        if dunce::simplified(&access.require_workspace(&cwd.to_string_lossy())?) != op.root {
+            return Err("任务目录授权已变化".into());
+        }
+        return crate::document_turn::task::read(
+            app,
+            session,
+            op.model_id.as_deref().ok_or("缺少任务接收方")?,
+            &op.args,
+        )
+        .await;
+    }
     if (!op.reads.is_empty() || op.output.is_some())
         && dunce::simplified(&access.require_workspace(&cwd.to_string_lossy())?) != op.root
     {
@@ -387,6 +416,9 @@ async fn dispatch_local(
 
 async fn call_tool(app: &AppHandle, session_id: &str, params: &Value) -> Result<Value, String> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    if name == "office_read_task_document" {
+        return Err("任务文档仅可从本轮绑定的桌面进程读取".into());
+    }
     if name.starts_with("assistant_") {
         return crate::assistant::call_tool(
             app,

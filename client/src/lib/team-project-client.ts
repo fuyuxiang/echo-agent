@@ -30,11 +30,12 @@ export const TEAM_TASK_LABELS: Record<TeamTaskStatus, string> = { pending: "待�
 export interface ProjectReadState { unreadCount: number; lastReadSequence: number; latestSequence: number }
 export interface TeamProject extends Partial<ProjectReadState> { syncWarning?: string; id: string; name: string; goal: string; scopeId: string; ownerId: string; revision: number; updatedAt: number; role: ProjectRole }
 export interface ProjectConversationSettings {
+  projectEchoMainOnly?: boolean;
   documentCapabilities?: {
     revision:string; model:string | null; host?:string; checkedAt?:number;
     status:"unknown" | "verified" | "temporary" | "unsupported"; mainImages:number; scopedPdf:boolean;
   };
-  inputServices?: { chat?: string; vision?: string; ocr?: string; analysis: boolean; documents: boolean };
+  inputServices?: { chat?: string; analysis: boolean; documents: boolean };
   publicSearch?: { host: string; revision: string };
   modelId: string | null;
   activeModelId: string | null;
@@ -47,6 +48,9 @@ export interface ProjectConversationSettings {
 export interface ProjectMember { userId: string; username: string; displayName: string; role: ProjectRole; status: string }
 export interface ProjectMemberCandidate { userId: string; username: string; displayName: string }
 export interface ProjectWorkflowFeatures {
+  projectChatFileList?: boolean;
+  projectChatFilePromotion?: boolean;
+  projectTaskReplyFiles?: boolean;
   projectTaskChatFiles?: boolean;
   assignmentBatches?: boolean;
   taskDependencies?: boolean;
@@ -60,8 +64,8 @@ export interface ProjectEchoCapabilities {
   projectEchoAnalysis?: boolean;
   projectEchoRevision?: number;
   projectEchoDocuments?: boolean;
-  projectEchoOcrFallback?: string;
-  projectEchoVision?: "vision" | "ocr" | "none";
+  projectEchoMainOnly?: boolean;
+  projectDocumentStates?: boolean;
 }
 export interface ProjectCollaborationCapabilities extends ProjectWorkflowFeatures, ProjectEchoCapabilities { automaticProjectMemory?: boolean; taskIdentity?: boolean; projectComments?: boolean; decisionRevisions?: boolean; projectDeletion?: boolean; projectConversation?: boolean; projectChatFiles?: boolean; projectConversationSettings?: boolean; projectUnread?: boolean; version: number; memberSearch: boolean; memberRoles: boolean; idempotentCreate: boolean }
 export const PROJECT_DELETED_MESSAGE = "共享项目已删除";
@@ -85,6 +89,8 @@ export interface ProjectDelivery {
 }
 export interface TaskDocument { id: string; title: string; version?: number }
 export interface TeamTask {
+  sourceText?: string;
+  activeExecution?: {actorId: string; sessionId: string; expiresAt: number; runId?: string};
   chatFileInputs?: {messageId:string; revision:number; fileId:string; name:string; size:number; mime:string}[];
   assignmentSources?: { id: string; revision: number }[];
   assignmentId?: string; assignmentItemId?: string; creatorId?: string; reviewerId?: string;
@@ -95,8 +101,13 @@ export interface TeamTask {
   executionGrant?: { id: string; deviceId: string; expiresAt: number; revision: number };
   id: string; title: string; description: string; acceptance: string; assigneeId: string | null; assigneeName: string | null; status: TeamTaskStatus; revision: number; updatedAt: number; sourceMessageId?: string | null; reviewNote?: string }
 export interface ProjectDecision { id: string; content: string; rationale: string; status: "proposed" | "active" | "superseded" | "retired"; sourceTaskId: string | null; sourceDocumentId: string | null; supersedesId: string | null; revision: number; sourceMessageId?: string | null; history?: {content: string; rationale: string; updatedAt: number; revision: number; status: string}[] }
-export interface SharedAsset { id: string; familyId: string; title: string; version: number; status: string; failReason?: string; ftsStatus: string; byteSize: number; currentDocumentId: string | null; updatedAt: number }
-export interface ProjectRun { id: string; taskId: string; actorId: string; sessionId: string; status: "running" | "completed" | "failed" | "cancelled"; modelId: string | null; expertName: string | null; expertVersion: string | null; summary: string; updatedAt: number }
+export interface SharedAsset {
+  ownerName?: string; canReindex?: boolean;
+  storageStatus?: "saved"; indexStatus?: "pending" | "indexing" | "ready" | "partial" | "unavailable" | "failed";
+  visualStatus?: "not_required" | "unavailable" | "unverified";
+  chatSource?: {messageId:string;fileId:string;revision:number};
+  id: string; familyId: string; title: string; version: number; status: string; failReason?: string; ftsStatus: string; byteSize: number; currentDocumentId: string | null; updatedAt: number }
+export interface ProjectRun { executionExpired?: boolean; id: string; taskId: string; actorId: string; sessionId: string; status: "running" | "completed" | "failed" | "cancelled"; modelId: string | null; expertName: string | null; expertVersion: string | null; summary: string; updatedAt: number }
 /** Returned only by the authorized project snapshot. Native execution pins
  * IDs and revisions, never a rendering-side copy in the personal project. */
 export interface AutomaticProjectMemory {
@@ -106,9 +117,9 @@ export interface AutomaticProjectMemory {
 export interface TeamProjectSnapshot extends TeamProject, ProjectWorkflowFeatures { automaticMemories?: AutomaticProjectMemory[]; comments?: {id: string; content: string; createdAt: number; actorName: string}[]; runs?: ProjectRun[]; members: ProjectMember[]; tasks: TeamTask[]; decisions: ProjectDecision[]; assets: SharedAsset[]; events: { id: string; kind: string; resourceId: string; createdAt: number; actorName: string }[] }
 export interface ProjectCitation { id: string; title: string; quote: string; resourceId: string; kind: string; openUrl: string }
 export interface ProjectAnswer { answer: string; verification: string; insufficient: boolean; projectRevision: number; updatedAt: number; gaps: string[]; citations: ProjectCitation[] }
-export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { autoGrant?: {id: string; deviceId: string; assertCurrent: () => void}; expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
+export type StartTeamWork = (project: TeamProjectSnapshot, task: TeamTask, modelId: string, capability?: { background?: boolean; executionDirectory?: string | null; autoGrant?: {id: string; deviceId: string; assertCurrent: () => void}; expert?: AgentEntry; team?: TeamTemplate; modelOverride?: string; localProjectId?: string; options?: ProjectConversationOptions }) => Promise<string>;
 export type OpenTeamExecution = (project: TeamProjectSnapshot, run: ProjectRun) => Promise<void>;
-export type ProjectAction = "planAssignments" | "createAssignments" | "updateTaskDependencies"
+export type ProjectAction = "listChatFiles" | "promoteChatFile" | "reindexProjectAsset" | "planAssignments" | "createAssignments" | "updateTaskDependencies"
   | "grantExecution" | "revokeExecution" | "projectEvents"
   | "submitDelivery" | "reviewDelivery" | "publishDelivery" | "createComment" | "capabilities" | "memberCandidates" | "updateMember" | "list" | "create" | "snapshot" | "update" | "delete" | "addMember" | "removeMember" | "createTask" | "updateTask" | "claimTask" | "createDecision" | "updateDecision" | "ask" | "conversation" | "sendConversationMessage" | "searchConversationDocuments" | "setConversationExpert" | "removeConversationExpert" | "clearConversationExpertMemory" | "retryConversationReply" | "editConversationMessage" | "retractConversationMessage" | "conversationSettings" | "updateConversationSettings" | "readConversation";
 export function teamProjectRequest<T>(action: ProjectAction, projectId?: string, body?: unknown, resourceId?: string, operation = captureTeamProjectOperation()): Promise<T> {
@@ -121,16 +132,12 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     const value = await teamProjectRequest<ProjectCollaborationCapabilities>("capabilities", undefined, undefined, undefined, operation);
     if (!value || !Number.isInteger(value.version) || value.version < 1) throw new Error("协作服务返回的功能版本不兼容，请联系管理员更新服务。");
     const capabilities = { version: value.version, memberSearch: value.memberSearch === true, memberRoles: value.memberRoles === true, idempotentCreate: value.idempotentCreate === true } as ProjectCollaborationCapabilities;
-    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectTaskChatFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
+    for (const feature of ["automaticProjectMemory", "taskIdentity", "projectComments", "decisionRevisions", "projectDeletion", "projectConversation", "projectChatFiles", "projectTaskChatFiles", "projectChatFileList", "projectChatFilePromotion", "projectTaskReplyFiles", "projectEchoAnalysis", "projectEchoDocuments", "projectEchoMainOnly", "projectDocumentStates", "projectConversationSettings", "projectUnread", "assignmentBatches", "taskDependencies", "reviewDocuments", "executionLeases", "deliveryEvents"] as const) {
       if (value[feature] === true) capabilities[feature] = true;
     }
     if (value.documentPlanVersion === 1) capabilities.documentPlanVersion = 1;
     const revision = value.projectEchoRevision;
     if (revision !== undefined && Number.isSafeInteger(revision) && revision > 0) capabilities.projectEchoRevision = revision;
-    const host = value.projectEchoOcrFallback;
-    if (typeof host === "string" && /^[a-z0-9.:[\]-]{1,300}$/i.test(host)) capabilities.projectEchoOcrFallback = host;
-    const vision = value.projectEchoVision;
-    if (vision === "vision" || vision === "ocr" || vision === "none") capabilities.projectEchoVision = vision;
     return capabilities;
   }
   catch (error) {
@@ -142,11 +149,14 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
 }
 export const teamProjectUpload = (projectId: string, filePath: string, asset?: SharedAsset, operation = captureTeamProjectOperation(), discussion?: { sourceMessageId: string; clientRequestId: string }) => {
   operation.assertCurrent();
-  if (discussion) return invoke<{ docId: string; familyId?: string; status: string }>("org_project_publish_discussion_output", {
-    request: { projectId, filePath, ...discussion }, expectedGeneration: operation.expectedGeneration,
-  });
-  return invoke<{ docId: string; familyId?: string; status: string }>("org_project_upload", {
-    projectId, filePath, familyId: asset?.familyId ?? null, expectedVersion: asset?.version ?? null, expectedGeneration: operation.expectedGeneration,
+  return projectCollaborationCapabilities(operation).then(caps => {
+    operation.assertCurrent();
+    if (!caps.projectEchoMainOnly) throw new Error("请先升级组织服务，确认文件只由主模型处理后再上传。");
+    const request = discussion
+      ? { request: { projectId, filePath, ...discussion }, expectedGeneration: operation.expectedGeneration }
+      : { projectId, filePath, familyId: asset?.familyId ?? null, expectedVersion: asset?.version ?? null, expectedGeneration: operation.expectedGeneration };
+    return invoke<{ docId: string; familyId?: string; status: string }>(
+      discussion ? "org_project_publish_discussion_output" : "org_project_upload", request);
   });
 };
 export const bindTeamProjectSession = (sessionId: string, projectId: string, taskId?: string, operation = captureTeamProjectOperation()) => {
@@ -155,7 +165,7 @@ export const bindTeamProjectSession = (sessionId: string, projectId: string, tas
 };
 
 export async function teamSubmitDelivery(projectId: string, taskId: string, filePath: string,
-  body: { expectedRevision: number; clientRequestId: string; note?: string }, operation = captureTeamProjectOperation()) {
+  body: { expectedRevision: number; clientRequestId: string; expectedFileRevision?: string; note?: string }, operation = captureTeamProjectOperation()) {
   operation.assertCurrent();
   const result = await invoke<{ delivery: ProjectDelivery; revision: number }>("org_project_submit_delivery", {
     request: { projectId, taskId, filePath, ...body }, expectedGeneration: operation.expectedGeneration,

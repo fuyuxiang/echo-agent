@@ -67,7 +67,9 @@ pub(super) async fn dispatch_tool(
             ));
         }
         let target = format!("echoagent-office__{}", op.name);
-        let (output, prompt_text) = match op.clone().execute().await {
+        let mut local = op.clone();
+        local.model_id = Some(prepared.model_id.clone());
+        let (output, prompt_text) = match local.execute().await {
             Ok(value) => {
                 let text = value.to_string();
                 (

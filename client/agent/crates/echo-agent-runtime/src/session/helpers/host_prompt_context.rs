@@ -165,9 +165,91 @@ pub(crate) fn apply_project_context(items: &mut Vec<ConversationItem>, context: 
     }
 }
 
+/// Only mutate the outgoing request copy. Missing, stale and duplicate
+/// receipts must never bring material from a prior task into a new turn.
+pub(crate) fn apply_task_evidence(
+    items: &mut [ConversationItem],
+    mut evidence: Vec<echo_agent_tools::desktop_office::TaskEvidence>,
+    allow_images: bool,
+) {
+    for item in items.iter_mut().rev() {
+        let ConversationItem::ToolResult(result) = item else {
+            continue;
+        };
+        if evidence.is_empty() {
+            break;
+        }
+        if !result.content.contains("\"documentReceipt\"") {
+            continue;
+        }
+        let Ok(receipt) = serde_json::from_str::<Value>(&result.content) else {
+            continue;
+        };
+        let Some(index) = evidence
+            .iter()
+            .position(|entry| receipt["documentReceipt"] == entry.id)
+        else {
+            continue;
+        };
+        let entry = evidence.swap_remove(index);
+        result.content = entry.text;
+        if allow_images {
+            result.images = entry
+                .images
+                .into_iter()
+                .map(|url| ContentPart::Image { url })
+                .collect();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_receipts_are_rehydrated_once_only_on_the_authorized_request_copy() {
+        let receipt = r#"{"documentReceipt":"current"}"#;
+        let prior = r#"{"documentReceipt":"other"}"#;
+        let history = vec![
+            ConversationItem::tool_result("old", prior),
+            ConversationItem::tool_result("first", receipt),
+            ConversationItem::tool_result("repeat", receipt),
+        ];
+        let grant = echo_agent_tools::desktop_office::TaskEvidence {
+            id: "current".into(),
+            text: "SELECTED".into(),
+            images: vec!["data:image/png;base64,AAAA".into()],
+        };
+        for (authorized, vision) in [(true, true), (true, false), (false, true)] {
+            let mut request = history.clone();
+            let grants = if authorized {
+                vec![grant.clone()]
+            } else {
+                vec![]
+            };
+            apply_task_evidence(&mut request, grants, vision);
+            for (index, item) in request.iter().enumerate() {
+                let ConversationItem::ToolResult(result) = item else {
+                    panic!()
+                };
+                assert_eq!(
+                    result.content.as_ref() == "SELECTED",
+                    authorized && index == 2
+                );
+                assert_eq!(
+                    !result.images.is_empty(),
+                    authorized && vision && index == 2
+                );
+            }
+        }
+        for item in history {
+            let ConversationItem::ToolResult(result) = item else {
+                panic!()
+            };
+            assert!(result.content.contains("documentReceipt") && result.images.is_empty());
+        }
+    }
 
     #[test]
     fn current_project_guidance_is_request_local_across_project_moves() {

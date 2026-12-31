@@ -27,6 +27,7 @@ export function projectTaskState(row: UnifiedTask, summary?: SessionSummary): Pr
     ? "waiting" : row.remote?.dependencyIssue ? "blocked" : "pending";
   if (row.remote) {
     if (row.remote.status === "in_progress" && summary?.status?.startsWith("awaiting_")) return "attention";
+    if (row.executionExpired && !["working", "planning", "pausing", "stopping"].includes(summary?.status ?? "")) return "unknown";
     return ({ pending, in_progress: "running", blocked: "blocked", review: "review", accepted: "completed" } as const)[row.remote.status] ?? "unknown";
   }
   if (summary?.status && ["working", "planning", "pausing", "stopping"].includes(summary.status)) return "running";

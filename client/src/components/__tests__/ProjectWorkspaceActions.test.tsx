@@ -153,7 +153,7 @@ describe("项目工作台的任务与资料", () => {
       sizeBytes: 12,
       updatedAt: new Date().toISOString(),
     }]));
-    await waitFor(() => expect(within(screen.getByRole("complementary", { name: "资料与成果" })).getByRole("button", { name: "report.pdf" })).toBeInTheDocument());
+    await waitFor(() => expect(within(screen.getByRole("dialog", { name: "项目文件" })).getByRole("button", { name: "report.pdf" })).toBeInTheDocument());
     expect(useProjectsStore.getState().projects[0].assets).toHaveLength(1);
     await waitFor(() => expect(add).toBeEnabled());
   });

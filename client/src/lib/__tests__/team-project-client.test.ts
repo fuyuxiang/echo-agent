@@ -13,6 +13,7 @@ beforeEach(() => {
 it("binds requests and uploads to the native account generation captured before an operation", async () => {
  const operation = captureTeamProjectOperation();
  await teamProjectRequest("snapshot", "project", undefined, undefined, operation);
+ vi.mocked(invoke).mockResolvedValueOnce({version:6,projectEchoMainOnly:true});
  await teamProjectUpload("project", "/authorized/file.md", undefined, operation);
  expect(invoke).toHaveBeenCalledWith("org_project_request", expect.objectContaining({ expectedGeneration: 7 }));
  expect(invoke).toHaveBeenCalledWith("org_project_upload", expect.objectContaining({ expectedGeneration: 7 }));
@@ -26,8 +27,9 @@ it("rejects an old multi-step operation before sending any request under a new i
 
 it("publishes a discussion output with its source and retry identity in the authorized request", async () => {
  const discussion = { sourceMessageId: "source-message", clientRequestId: "output-receipt" };
+ vi.mocked(invoke).mockResolvedValueOnce({version:6,projectEchoMainOnly:true});
  await teamProjectUpload("project", "/authorized/file.md", undefined, captureTeamProjectOperation(), discussion);
- expect(invoke).toHaveBeenCalledExactlyOnceWith("org_project_publish_discussion_output", {
+ expect(invoke).toHaveBeenLastCalledWith("org_project_publish_discussion_output", {
   request: { projectId: "project", filePath: "/authorized/file.md", ...discussion }, expectedGeneration: 7,
  });
 });
@@ -43,11 +45,11 @@ it("accepts an explicit task file capability independently of analysis permissio
  expect(await projectCollaborationCapabilities()).toHaveProperty("projectTaskChatFiles",true);
  expect(await projectCollaborationCapabilities()).not.toHaveProperty("projectTaskChatFiles");
 });
-it("only accepts explicit Echo capabilities and known image processing modes", async () => {
+it("only accepts explicit main-only guarantees and ignores legacy services", async () => {
  const basic = {version: 6, memberSearch: false, memberRoles: false, idempotentCreate: false};
- const enabled = { ...basic, documentPlanVersion:1, projectEchoAnalysis: true, projectEchoDocuments: true, projectEchoVision: "vision", projectEchoOcrFallback: "ocr.example:1234", projectEchoRevision: 42 };
+ const enabled = { ...basic, documentPlanVersion:1, projectEchoAnalysis: true, projectEchoDocuments: true, projectEchoMainOnly:true, projectDocumentStates:true, projectEchoRevision: 42 };
  vi.mocked(invoke).mockResolvedValueOnce(enabled).mockResolvedValueOnce({
-   ...basic, documentPlanVersion:"1", projectEchoAnalysis: "true", projectEchoDocuments: 1, projectEchoVision: "unknown", projectEchoOcrFallback: "https://host/private?key",
+   ...basic, documentPlanVersion:"1", projectEchoAnalysis: "true", projectEchoDocuments: 1, projectEchoMainOnly:"true", projectEchoVision: "vision", projectEchoOcrFallback: "https://host/private?key",
  });
  await expect(projectCollaborationCapabilities()).resolves.toEqual(enabled);
  await expect(projectCollaborationCapabilities()).resolves.toEqual(basic);
@@ -60,4 +62,10 @@ it("reports an unsupported service in user terms and never attempts a write duri
  vi.mocked(invoke).mockRejectedValueOnce(new Error("接口不存在")).mockRejectedValueOnce(new Error("接口不存在"));
  await expect(projectCollaborationCapabilities()).rejects.toThrow("个人项目仍可正常使用");
  expect(vi.mocked(invoke).mock.calls.map(([,args])=>(args as {action:string}).action)).toEqual(["capabilities","list"]);
+});
+
+it("rejects project indexing on older services before sending bytes", async () => {
+ vi.mocked(invoke).mockResolvedValueOnce({version:6,projectEchoVision:"vision"});
+ await expect(teamProjectUpload("project","/private.docx")).rejects.toThrow(/升级/);
+ expect(invoke).toHaveBeenCalledTimes(1);
 });

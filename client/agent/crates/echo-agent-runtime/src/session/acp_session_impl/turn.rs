@@ -3894,6 +3894,22 @@ impl SessionActor {
                     &project_context,
                 );
             }
+            if automation_mode == AutomationTurnMode::SharedTask
+                && !self.startup_hints.is_subagent
+                && request.items.iter().any(|item| matches!(item,
+                    ConversationItem::ToolResult(result) if result.content.contains("\"documentReceipt\"")))
+            {
+                let evidence = echo_agent_tools::desktop_office::task_evidence(
+                    self.session_id_string(),
+                    self.current_model_id().await,
+                )
+                .await;
+                crate::session::helpers::host_prompt_context::apply_task_evidence(
+                    &mut request.items,
+                    evidence,
+                    !self.is_cursor_harness(),
+                );
+            }
             request.x_echo_agent_session_id = Some(self.session_info.id.to_string());
             request.x_echo_agent_turn_idx =
                 Some(self.chat_state_handle.get_prompt_index().await.to_string());

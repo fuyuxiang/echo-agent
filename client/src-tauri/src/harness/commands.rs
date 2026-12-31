@@ -873,6 +873,7 @@ pub async fn agent_init(
     // once. Serializing the whole lifecycle keeps one initialization's spawn,
     // handshake and cleanup from interleaving with another's.
     let _init_guard = state.init_lock.lock().await;
+    crate::document_render::scratch::recover();
     if crate::EXIT_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire) {
         return Err("应用正在退出，Agent 未启动".into());
     }
@@ -2269,7 +2270,7 @@ async fn agent_send_impl(
                 .map_err(|_| "助理正在处理上一条消息，请稍候")
         })
         .transpose()?;
-    let local_inputs = state
+    let mut local_inputs = state
         .prepare_inputs(
             &app.state::<crate::shell_fs::FilesystemAccess>(),
             &session_id,
@@ -2347,7 +2348,8 @@ async fn agent_send_impl(
     // Retain the private directory for this turn only. It is deliberately
     // excluded from recovery_inputs, reusable goals and the project library.
     let mut task_files = None;
-    let team_context = if let Some((context, scope, generation)) =
+    let mut task_document_guard = None;
+    let team_context = if let Some((mut context, scope, generation)) =
         crate::org::project_session_context(
             &app,
             &session_id,
@@ -2371,13 +2373,44 @@ async fn agent_send_impl(
             generation,
         )
         .await?;
+        if shared && (task_files.is_some() || !attachments.is_empty()) {
+            let info = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                agent_runtime::session_info(&tx, &session_id),
+            )
+            .await
+            .map_err(|_| "核对任务模型超时")?
+            .map_err(|_| "无法确认任务模型")?;
+            let model = info["model"].as_str().ok_or("尚未选择任务模型")?.to_owned();
+            let snapshots = local_inputs
+                .take()
+                .map(|v| v.snapshots())
+                .unwrap_or_default();
+            let (guard, instructions) = crate::document_turn::task::admit(
+                &app,
+                &session_id,
+                prompt_id.as_deref().ok_or("任务消息缺少标识")?,
+                model,
+                display,
+                snapshots,
+                task_files.as_ref(),
+            )
+            .await?;
+            if context.len() + instructions.len()
+                > echo_agent_runtime::session::helpers::host_prompt_context::MAX_CONTEXT_BYTES
+            {
+                return Err("本轮任务资料过多，请减少附件后重试".into());
+            }
+            context.push_str(&instructions);
+            task_document_guard = Some(guard);
+            // Supply opaque per-turn identifiers. Neither agent prompt preparation
+            // nor recovery may expose or persist these inputs as ordinary paths.
+            attachments.clear();
+        }
         Some(context)
     } else {
         None
     };
-    if let Some(files) = &task_files {
-        attachments.extend(files.paths.iter().cloned());
-    }
     if attachments.iter().any(|attachment| {
         crate::harness::agent_runtime::image_mime(Path::new(attachment)).is_some()
     }) {
@@ -2479,6 +2512,7 @@ async fn agent_send_impl(
             && continuation_of.is_none()
             && reply_quotes.as_ref().is_none_or(Vec::is_empty)
             && attachments.is_empty()
+            && task_document_guard.is_none()
             && text.trim() == display;
         crate::project_personal_memory::prepare(&app, &session_id, display, context, direct).await
     } else {
@@ -2792,6 +2826,7 @@ async fn agent_send_impl(
         Ok(response) => response.await.map_err(|error| error.to_string()),
         Err(error) => Err(error),
     };
+    drop(task_document_guard);
     tracing::debug!(%session_id, runtime_generation, prompt_id = ?admitted_prompt_id,
         accepted = result.is_ok(), "agent prompt response");
     if let Err(error) = &result {

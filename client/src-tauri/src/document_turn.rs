@@ -15,6 +15,8 @@ use std::{
 };
 use tauri::AppHandle;
 
+pub(crate) mod task;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Mode {
@@ -93,6 +95,10 @@ struct Reading {
     render_safe: bool,
     render_bytes: Option<String>,
     render_text: Option<String>,
+    #[serde(default)]
+    render_prefix: bool,
+    #[serde(default)]
+    render_text_only: bool,
     page_count: Option<u32>,
     totals: Option<Value>,
 }
@@ -172,7 +178,94 @@ fn label(page: Option<u32>) -> String {
     page.map(|n| format!("第 {n} 页")).unwrap_or_default()
 }
 
+fn can_render(name: &str, per_file: usize) -> bool {
+    let enabled = if name.to_ascii_lowercase().ends_with(".docx") {
+        enabled("ECHO_WORD_PAGE_RENDER")
+    } else {
+        per_file > 0
+    };
+    enabled && crate::document_render::ready(name)
+}
+
 impl Materials {
+    async fn render(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        reading: &mut Reading,
+        per_file: usize,
+        index: usize,
+    ) -> Result<(), String> {
+        let word = name.to_ascii_lowercase().ends_with(".docx");
+        if !reading.render_pages.is_empty() {
+            let pages = &reading.render_pages;
+            let text_only = word && reading.render_text_only && !reading.render_prefix;
+            if !can_render(name, per_file)
+                || (!reading.allow_transfer && !text_only)
+                || !reading.render_safe
+                || (!text_only && pages.len() + reading.images.len() > per_file)
+                || pages
+                    .iter()
+                    .any(|p| *p == 0 || reading.page_count.is_some_and(|n| *p > n))
+                || pages.iter().collect::<HashSet<_>>().len() != pages.len()
+            {
+                return Err("本轮未授权这些页面的转换".into());
+            }
+            let sanitized = reading
+                .render_bytes
+                .as_ref()
+                .map(|b| STANDARD.decode(b))
+                .transpose()
+                .map_err(|_| "转换副本无效")?;
+            if word && (sanitized.is_none() || reading.render_text.is_none()) {
+                return Err("Word 可见副本未经核验".into());
+            }
+            match crate::document_render::render(
+                sanitized.as_deref().unwrap_or(bytes),
+                name,
+                pages,
+                reading.page_count,
+                reading
+                    .render_text
+                    .as_deref()
+                    .map(|text| crate::document_render::WordCheck {
+                        text,
+                        prefix: reading.render_prefix,
+                        text_only,
+                    }),
+            )
+            .await
+            {
+                Ok(result) => {
+                    reading.page_count = Some(result.count);
+                    if word {
+                        reading
+                            .notices
+                            .push(format!("本次 Writer 分页共 {} 页。", result.count));
+                        if reading.render_prefix && result.count as usize > result.images.len() {
+                            reading
+                                .notices
+                                .push(format!("第 {} 页起未核对版式。", result.images.len() + 1));
+                        }
+                        reading
+                            .parts
+                            .extend(result.text.into_iter().map(|(page, text)| Part {
+                                page: Some(page),
+                                text,
+                            }));
+                    }
+                    for (page, image) in pages.iter().zip(result.images) {
+                        self.labels
+                            .push(format!("D{}-P{page} 第 {page} 页整图", index));
+                        self.images.push(image);
+                    }
+                }
+                Err(reason) => reading.notices.push(reason),
+            }
+        }
+        Ok(())
+    }
+
     fn append(
         &mut self,
         index: usize,
@@ -367,10 +460,7 @@ impl Request {
                 .file_name()
                 .and_then(|v| v.to_str())
                 .ok_or("文件名无效")?;
-            let word = name.to_ascii_lowercase().ends_with(".docx");
-            let render = per_file > 0
-                && (!word || enabled("ECHO_WORD_PAGE_RENDER"))
-                && crate::document_render::ready(name);
+            let render = can_render(name, per_file);
             let metadata = json!({"name":name,"question":question,"full":self.full,"mode":mode,
                 "maxImages":per_file,"render":render,"multiFile":files.len()>1,
                 "tablePair":files.len()==2 && (i==0 || prior_totals.is_some()), "priorTotals":prior_totals.take()});
@@ -386,59 +476,8 @@ impl Request {
                 }
             };
             authorize()?;
-            if !reading.render_pages.is_empty() {
-                let pages = &reading.render_pages;
-                if !render
-                    || !reading.allow_transfer
-                    || !reading.render_safe
-                    || pages.len() + reading.images.len() > per_file
-                    || pages
-                        .iter()
-                        .any(|p| *p == 0 || reading.page_count.is_some_and(|n| *p > n))
-                    || pages.iter().collect::<HashSet<_>>().len() != pages.len()
-                {
-                    return Err("本轮未授权这些页面的转换".into());
-                }
-                let sanitized = reading
-                    .render_bytes
-                    .as_ref()
-                    .map(|b| STANDARD.decode(b))
-                    .transpose()
-                    .map_err(|_| "转换副本无效")?;
-                if word && (sanitized.is_none() || reading.render_text.is_none()) {
-                    return Err("Word 可见副本未经核验".into());
-                }
-                match crate::document_render::render(
-                    sanitized.as_deref().unwrap_or(&bytes),
-                    name,
-                    pages,
-                    reading.page_count,
-                    reading.render_text.as_deref(),
-                )
-                .await
-                {
-                    Ok(images)
-                        if images.len() == pages.len()
-                            || (word
-                                && !images.is_empty()
-                                && images.len() < pages.len()
-                                && pages.iter().copied().eq(1..=pages.len() as u32)) =>
-                    {
-                        if images.len() < pages.len() {
-                            reading.notices.push(format!(
-                                "本次转换仅有 {} 页，未读取不存在的页码。",
-                                images.len()
-                            ));
-                        }
-                        for (page, image) in pages.iter().zip(images) {
-                            data.labels
-                                .push(format!("D{}-P{page} 第 {page} 页整图", i + 1));
-                            data.images.push(image);
-                        }
-                    }
-                    _ => reading.notices.push("转换失败，未核对整页。".into()),
-                }
-            }
+            data.render(name, &bytes, &mut reading, per_file, i + 1)
+                .await?;
             prior_totals = reading.take_totals(files.len(), i);
             data.append(i + 1, files.len(), reading, per_file)?;
         }

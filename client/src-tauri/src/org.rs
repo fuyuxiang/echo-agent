@@ -2610,6 +2610,9 @@ pub async fn org_project_request(
     ) {
         path = project_member_search_path(&path, body.as_ref())?;
         None
+    } else if action == "listChatFiles" {
+        path = project_chat_files_path(&path, body.as_ref())?;
+        None
     } else if action == "conversation" {
         if let Some(before) = body.as_ref().and_then(|value| value.get("before")) {
             let sequence = before
@@ -2836,6 +2839,17 @@ fn project_request_route(
         "createDecision" => (Method::POST, format!("{base}/decisions")),
         "createComment" => (Method::POST, format!("{base}/comments")),
         "ask" => (Method::POST, format!("{base}/ask")),
+        "listChatFiles" => (Method::GET, format!("{base}/chat-files")),
+        "promoteChatFile" | "reindexProjectAsset" => {
+            let file = uuid::Uuid::parse_str(resource.ok_or("缺少文件 ID")?)
+                .map_err(|_| "文件 ID 无效")?;
+            let path = if action == "promoteChatFile" {
+                format!("{base}/chat-files/{file}/promote")
+            } else {
+                format!("{base}/assets/{file}/reindex")
+            };
+            (Method::POST, path)
+        }
         "conversation" => (Method::GET, format!("{base}/conversation")),
         "conversationSettings" => (Method::GET, format!("{base}/conversation/settings")),
         "updateConversationSettings" => (Method::PATCH, format!("{base}/conversation/settings")),
@@ -2892,6 +2906,48 @@ fn project_request_route(
         _ => return Err("不支持的项目操作".into()),
     };
     Ok(route)
+}
+
+fn project_chat_files_path(base: &str, body: Option<&Value>) -> Result<String, String> {
+    let Some(body) = body else {
+        return Ok(base.to_owned());
+    };
+    let error = "群聊文件筛选条件无效";
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    for (field, value) in body.as_object().ok_or(error)? {
+        if field == "limit" {
+            let limit = value
+                .as_u64()
+                .filter(|n| (1..=100).contains(n))
+                .ok_or(error)?;
+            query.append_pair(field, &limit.to_string());
+            continue;
+        }
+        let text = value.as_str().ok_or(error)?;
+        let valid = match field.as_str() {
+            "q" => text.trim().encode_utf16().count() <= 255,
+            "type" => matches!(text, "image" | "document"),
+            "memberId" => uuid::Uuid::parse_str(text).is_ok(),
+            "cursor" => text.split_once(':').is_some_and(|(sequence, index)| {
+                (1..=16).contains(&sequence.len())
+                    && !sequence.starts_with('0')
+                    && sequence.bytes().all(|c| c.is_ascii_digit())
+                    && index.len() == 1
+                    && index.as_bytes()[0].is_ascii_digit()
+            }),
+            _ => false,
+        };
+        if !valid {
+            return Err(error.into());
+        }
+        query.append_pair(field, text.trim());
+    }
+    let query = query.finish();
+    Ok(if query.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}?{query}")
+    })
 }
 
 fn project_member_search_path(base: &str, body: Option<&Value>) -> Result<String, String> {
@@ -7909,6 +7965,61 @@ mod tests {
             |_| panic!("pin overwrite")
         )
         .is_err());
+    }
+
+    #[test]
+    fn project_chat_library_limits_routes_to_one_project_and_one_resource() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let file = "00000000-0000-4000-8000-000000000002";
+        let base = format!("/api/v1/projects/{id}");
+        assert_eq!(
+            project_request_route("listChatFiles", Some(id), None).unwrap(),
+            (Method::GET, format!("{base}/chat-files"))
+        );
+        for (action, suffix) in [
+            ("promoteChatFile", format!("chat-files/{file}/promote")),
+            ("reindexProjectAsset", format!("assets/{file}/reindex")),
+        ] {
+            assert_eq!(
+                project_request_route(action, Some(id), Some(file)).unwrap(),
+                (Method::POST, format!("{base}/{suffix}"))
+            );
+            assert!(project_request_route(action, Some(id), None).is_err());
+            assert!(project_request_route(action, Some(id), Some("../files")).is_err());
+            assert!(project_request_route(action, Some("../admin"), Some(file)).is_err());
+        }
+    }
+
+    #[test]
+    fn project_chat_library_bounds_filters_and_preserves_encoded_names() {
+        let base = "/projects/id/chat-files";
+        let member = "00000000-0000-4000-8000-000000000003";
+        assert_eq!(project_chat_files_path(base, None).unwrap(), base);
+        let filters = json!({"q":" 评审 &limit=500 ", "type":"image", "memberId":member,
+            "limit":30, "cursor":"27:0"});
+        let path = project_chat_files_path(base, Some(&filters)).unwrap();
+        let url = Url::parse(&format!("http://local{path}")).unwrap();
+        let pairs: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(url.path(), base);
+        assert_eq!(pairs.len(), 5);
+        assert_eq!(pairs["q"], "评审 &limit=500");
+        assert_eq!(pairs["cursor"], "27:0");
+        assert_eq!(pairs["memberId"], member);
+        assert_eq!(pairs["limit"], "30");
+        assert_eq!(pairs["type"], "image");
+        for input in [
+            json!({"q":"人".repeat(256)}),
+            json!({"type":"*"}),
+            json!({"limit":101}),
+            json!({"memberId":"../me"}),
+            json!({"cursor":"01:0"}),
+            json!({"cursor":"2:10"}),
+            json!({"filePath":"/tmp/test"}),
+            json!({"limit":0}),
+            json!(["q"]),
+        ] {
+            assert!(project_chat_files_path(base, Some(&input)).is_err());
+        }
     }
 
     #[test]

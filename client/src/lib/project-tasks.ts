@@ -30,6 +30,7 @@ export interface UnifiedTask {
   id: string; title: string; local?: TaskItem; remote?: TeamTask; remoteId?: string; sessionId?: string; private: boolean;
   dependencyStatus?: { total: number; completed: number; issue?: string };
   needsDeliveryCheck?: boolean;
+  executionExpired?: boolean;
 }
 
 /** A return, handoff or resubmission can happen on another device while this one is offline. */
@@ -174,12 +175,19 @@ export function projectTaskRows(project: ProjectMeta, snapshot: TeamProjectSnaps
     return true;
   });
   function executionFor(taskId: string) {
+    const remote = remoteTasks.get(taskId);
+    const lease = remote?.activeExecution;
+    const candidates = executions.get(taskId) ?? [];
+    if (remote?.executionBusy && lease && lease.actorId === actorId && lease.expiresAt > Date.now()) {
+      // An acknowledged lease can exist before the first run. Only match a
+      // local conversation already bound to this project, account and task.
+      return { local: candidates.find(item => item.sessionId === lease.sessionId) };
+    }
     const runs = ownedRuns.get(taskId) ?? [];
     const ownRun = runs.reduce<ProjectRun | undefined>((last, run) =>
       !last || run.updatedAt > last.updatedAt ? run : last, undefined);
     // After a transfer the server retains the old session ID. Only use
     // a remapped local ID when its task and execution are unambiguous.
-    const candidates = executions.get(taskId) ?? [];
     const local = ownRun && (candidates.find(task => task.sessionId === ownRun.sessionId)
       ?? (runs.length === 1 && candidates.length === 1 ? candidates[0] : undefined));
     return { ownRun, local };
@@ -226,7 +234,14 @@ export function projectTaskRows(project: ProjectMeta, snapshot: TeamProjectSnaps
       };
     }
   }
-  rows.forEach(projectSharedDelivery);
+  for (const row of rows) {
+    const task = row.remote;
+    if (snapshot?.executionLeases && task?.assignmentId && task.status === "in_progress"
+      && !task.executionBusy && !snapshot.runs?.some(run => run.taskId === task.id && run.status === "running" && !run.executionExpired)) {
+      row.executionExpired = true;
+    }
+    projectSharedDelivery(row);
+  }
   resolveDependencies(rows, summaries);
   return rows;
 }

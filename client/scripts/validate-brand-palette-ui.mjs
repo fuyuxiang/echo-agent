@@ -6,7 +6,7 @@ import { createUiReviewServer, reviewChromium, reviewOutput } from "./ui-review-
 import { inspectButtonBackgrounds, assertButtonBackgrounds } from "./ui-button-audit.mjs";
 
 const output = reviewOutput(mkdtempSync(join(tmpdir(), "echo-brand-palette-")));
-const selectedProjectFilter = '.project-state-filters button[aria-pressed="true"]';
+const selectedProjectFilter = '.project-file-tabs button[aria-selected="true"]';
 let server, browser;
 const evidence = [];
 console.log(`Brand palette screenshots: ${output}`);
@@ -32,7 +32,7 @@ async function inspectPalette(page) {
     const switchThumb = token("--echo-palette-white-100");
     const selected = token("--echo-control-selected-bg");
     const selectedFg = token("--echo-control-selected-fg");
-    const projectSelected = token("--echo-search-selected");
+    const projectSelected = rgba("rgba(0, 0, 0, 0)");
     const projectFg = token("--echo-search-text");
     const primary = token("--echo-button-primary-bg");
     const primaryFg = token("--echo-button-primary-fg");
@@ -76,7 +76,13 @@ async function inspectPalette(page) {
       return !allowedBackgrounds.some(state => close(control.background, state)) || !close(control.color, foreground);
     });
     const branded = controls.filter(control => control.selectedKind !== null || [...states, ...primaryStates].some(state => close(control.background, state)));
-    const unreadable = branded.filter(control => contrast(control.background, control.color) < 4.5);
+    // The selected file tab paints only an underline. Its text sits on the dialog surface.
+    const dialog = document.querySelector(".project-files-dialog");
+    const surface = dialog && rgba(getComputedStyle(dialog).backgroundColor);
+    const unreadable = branded.filter(control => {
+      const background = control.selectedKind === "project" && surface && !control.background[3] ? surface : control.background;
+      return contrast(background, control.color) < 4.5;
+    });
     const switches = [...document.querySelectorAll("[data-slot=switch][data-checked]")]
       .filter(el => el.checkVisibility()).map(el => {
         const thumb = el.querySelector("[data-slot=switch-thumb]");
@@ -172,9 +178,9 @@ try {
     await page.screenshot({ path: join(output, `schedules-large-text-${theme}.png`) });
 
     await page.goto(`${routes}/enterprise-theme-review?surface=project&theme=${theme}`, { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: "资料与成果", exact: true }).click();
-    await page.locator('.project-side-panel[aria-label="资料与成果"]')
-      .getByRole("button", { name: "参考资料", exact: true }).click();
+    await page.getByRole("button", { name: "项目文件", exact: true }).click();
+    await page.locator('.project-files-dialog')
+      .getByRole("tab", { name: /项目文档/ }).click();
     await checkSelectedStates(page, "project", selectedProjectFilter, 1, theme);
 
     await page.goto(`${base}?surface=workbench&state=plan&theme=${theme}`, { waitUntil: "networkidle" });

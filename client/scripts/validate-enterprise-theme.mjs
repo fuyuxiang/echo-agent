@@ -139,9 +139,9 @@ try {
     await page.getByRole("textbox", { name: "项目消息" }).waitFor();
     await capture("project-对话");
     await page.getByRole("button", { name: "关闭本机讨论", exact: true }).click();
-    await page.getByRole("button", { name: "资料与成果", exact: true }).click();
-    await capture("project-资料与成果");
-    await page.getByRole("button", { name: "关闭资料与成果" }).click();
+    await page.getByRole("button", { name: "项目文件", exact: true }).click();
+    await capture("project-项目文件");
+    await page.getByRole("button", { name: "关闭项目文件" }).click();
     await page.locator(".project-surface-heading").getByRole("button", { name: /更多操作$/ }).click();
     const settingsItem = page.getByRole("menuitem", { name: "项目设置", exact: true });
     await settingsItem.waitFor();

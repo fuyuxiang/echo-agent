@@ -130,3 +130,9 @@ describe("blobToBytes", () => {
     await expect(blobToBytes(blob)).rejects.toThrow("disk fail");
   });
 });
+
+it("prefers real files over anonymous preview bitmaps while preserving named images", () => {
+  const item = (name: string, type: string) => new FakeDataTransferItem("file", type, new FakeFile(name,type));
+  expect(extractFilesFromClipboard([item("资料.pdf","application/pdf"),item("","image/png"),item("实拍.png","image/png")])
+    .map(f=>f.suggestedName)).toEqual(["资料.pdf","实拍.png"]);
+});

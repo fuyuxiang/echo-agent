@@ -73,7 +73,8 @@ it("团队选择文件后须确认，取消不导入也不上传", async () => {
 
 it("上传新版前核对已导入副本，保留服务端版本约束", async () => {
   setup(project, true);
-  fireEvent.click(screen.getByRole("button", { name: "更新版本" }));
+  fireEvent.click(screen.getByRole("button", { name: "报价.xlsx 更多操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "更新版本" }));
   const dialog = within(await screen.findByRole("dialog", { name: "更新「报价.xlsx」的共享版本？" }));
   expect(dialog.getByText(/当前版本为 v3/)).toBeVisible();
   fireEvent.click(dialog.getByRole("button", { name: "上传新版本" }));
@@ -85,7 +86,8 @@ it("上传新版前核对已导入副本，保留服务端版本约束", async (
 it("本机副本发生变化时阻止共享", async () => {
   setup({ ...project, assets: [{ id: "local-doc", ...copy }] }, true);
   vi.mocked(projectAssetsUse).mockRejectedValueOnce(new Error("项目资料内容已变化"));
-  fireEvent.click(screen.getByRole("button", { name: "共享到项目" }));
+  fireEvent.click(within(screen.getByText(/仅自己可见/).closest("article")!).getByRole("button", { name: "报价.xlsx 更多操作" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "共享到项目" }));
   fireEvent.click(screen.getByRole("button", { name: "共享文件" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("内容已变化");
   expect(projectAssetsUse).toHaveBeenCalledWith("p", [copy.path], "share", { [copy.path]: copy.fileRevision });
@@ -100,7 +102,7 @@ it("只根据任务关联的输入文件修订提示成果可能需要更新，�
       { id: "result", name: "投标.md", kind: "file", purpose: "output", sourceSessionId: "session", path: "/local/投标.md" }],
   };
   const { props, view } = setup(p);
-  fireEvent.click(screen.getByRole("button", { name: "交付成果" }));
+  fireEvent.click(screen.getByRole("tab", { name: /任务成果/ }));
   expect(screen.getByText("来源任务 · 核对报价")).toBeVisible();
   expect(screen.queryByText(/成果可能需要更新/)).toBeNull();
   expect(projectAssetsUse).not.toHaveBeenCalled();
@@ -131,4 +133,45 @@ it("明确标记新旧团队文件，旧版保留独立打开入口", async () =
   fireEvent.click(screen.getByRole("button", { name: "报价.xlsx 更多操作" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "打开本机旧版" }));
   await waitFor(() => expect(openLocalPath).toHaveBeenCalledWith(copy.path));
+});
+
+it("本机项目收起群文件，团队按来源和权限展示三类文件并可重新索引", async () => {
+  const { props, view } = setup(project, false);
+  expect(screen.queryByRole("tab", { name: /群聊文件/ })).toBeNull();
+  view.unmount();
+  const team = setup(props.project, true);
+  const snapshot = team.workspace.snapshot!;
+  snapshot.role = "collaborator";
+  snapshot.assets = [{ ...shared, indexStatus:"failed", canReindex:true, chatSource:{ messageId:"src",fileId:"f",revision:1 } }];
+  snapshot.tasks = [{ id:"job", title:"评审", description:"", acceptance:"", status:"review", assigneeId:null, assigneeName:null, revision:1, updatedAt:1,
+    deliveries: ["other","owner"].map((submitterId,i)=>({id:"d"+i,title:submitterId+".pdf",submitterId,version:i+1,submittedAt:1,status:"submitted",byteSize:34})) }];
+  const locate = vi.fn();
+  team.view.rerender(<ProjectMaterials {...team.props} actorId="owner" mainOnly onLocate={locate}/>);
+  expect(screen.getAllByRole("tab")).toHaveLength(3);
+  expect(screen.getByText(/索引失败/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"定位原消息"}));
+  expect(locate).toHaveBeenCalledWith("src");
+  fireEvent.click(screen.getByRole("button",{name:"报价.xlsx 更多操作"}));
+  fireEvent.click(await screen.findByRole("menuitem",{name:"重新索引"}));
+  await waitFor(()=>expect(team.workspace.mutate).toHaveBeenCalledWith("reindexProjectAsset",{version:3},"doc"));
+  fireEvent.click(screen.getByRole("tab",{name:/任务成果/}));
+  expect(screen.getByText("owner.pdf")).toBeVisible();
+  expect(screen.queryByText("other.pdf")).toBeNull();
+});
+
+it("不同页签分别保留筛选和滚动位置，退出授权后立刻收起旧团队条目",()=>{
+  const {view,props,workspace}=setup(project,true);
+  const search=()=>screen.getByRole("searchbox");
+  const list=()=>screen.getByRole("tabpanel").querySelector(".project-files-list")!;
+  fireEvent.change(search(),{target:{value:"报价"}});
+  list().scrollTop=115;
+  fireEvent.click(screen.getByRole("tab",{name:/任务成果/}));
+  expect(search()).toHaveValue("");
+  fireEvent.change(search(),{target:{value:"复盘"}});
+  fireEvent.keyDown(screen.getByRole("tab",{name:/任务成果/}),{key:"Home"});
+  expect(search()).toHaveValue("报价");
+  expect(list().scrollTop).toBe(115);
+  view.rerender(<ProjectMaterials {...props} workspace={{...workspace,snapshot:null,error:"无权访问"}}/>);
+  expect(screen.queryByText("报价.xlsx")).toBeNull();
+  expect(screen.getByText("无权访问")).toBeVisible();
 });

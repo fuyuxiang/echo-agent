@@ -26,6 +26,8 @@ try {
     assert.equal(await page.evaluate(() => window.__attachmentCalls.some(call => call.command === "attachment_preview_data")), false);
     await input.fill("逐项核对内容，关闭预览后继续编辑。");
     const trigger = page.getByRole("button", { name: "预览附件 界面截图.png" });
+    const chip = await trigger.boundingBox();
+    assert.ok(chip.height >= 56 && Math.abs(chip.width - chip.height) < 2, "草稿图片显示为方形缩略图");
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: "界面截图.png" });
     await dialog.waitFor();

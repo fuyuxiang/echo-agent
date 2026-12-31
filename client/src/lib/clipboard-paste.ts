@@ -95,7 +95,11 @@ export function extractFilesFromClipboard(
     const kind = classifyAttachment(suggestedName);
     out.push({ blob, mime, suggestedName, kind });
   }
-  return out;
+  // Finder can provide a generated, nameless bitmap alongside a copied document.
+  // Keep independently named pictures, including mixed selections.
+  return out.some(item => (item.blob as File).name && !item.mime.startsWith("image/"))
+    ? out.filter(item => (item.blob as File).name || !item.mime.startsWith("image/"))
+    : out;
 }
 
 /** 把 Blob 转成可直接通过 Tauri 命令发送的 `Uint8Array`。 */

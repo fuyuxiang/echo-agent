@@ -49,6 +49,10 @@ export interface PromptField {
 
 export interface PromptOptions extends DialogBaseOptions {
   fields: PromptField[];
+  titleSuffix?: ReactNode;
+  renderPrompt?: (form: {
+    values: Record<string,string>; set: (key:string,value:string)=>void; busy:boolean; close:()=>void;
+  })=>ReactNode;
   validate?: (values: Record<string, string>) => string | null | undefined;
   action: (values: Record<string, string>) => void | Promise<void>;
 }
@@ -177,7 +181,7 @@ function AppActionDialog({
 
   const cancel = useCallback(() => {
     if (submittingRef.current) return;
-    if (request.kind === "prompt" && request.fields.some((field) => values[field.name] !== (field.defaultValue ?? ""))) {
+    if (request.kind === "prompt" && !request.renderPrompt && request.fields.some((field) => values[field.name] !== (field.defaultValue ?? ""))) {
       confirmDiscard({
         title: "舍弃未保存的修改？",
         description: "关闭后将丢失本次修改。",
@@ -263,7 +267,7 @@ function AppActionDialog({
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (
-            request.kind === "prompt"
+            request.kind === "prompt" && !request.renderPrompt
             && event.key === "Enter"
             && !event.shiftKey
             && !event.nativeEvent.isComposing
@@ -279,6 +283,7 @@ function AppActionDialog({
       >
         <header className="app-dialog__header">
           <DialogTitle id={titleId} className="app-dialog__title">{request.title}</DialogTitle>
+          {request.kind==="prompt" && request.titleSuffix}
           <IconButton label="关闭对话框" className="app-dialog__close" onClick={cancel} disabled={busy}>×</IconButton>
         </header>
         <div className="app-dialog__body">
@@ -286,7 +291,13 @@ function AppActionDialog({
           <div id={descriptionId} className="app-dialog__description">{request.description}</div>
         )}
 
-        {request.kind === "prompt" && (
+        {request.kind === "prompt" && (request.renderPrompt ? request.renderPrompt({
+          values, busy, close: cancel, set: (key, value) => {
+            if (submittingRef.current) return;
+            setValues(current => ({ ...current, [key]:value }));
+            setError(null);
+          },
+        }) :
           <div className="app-dialog__fields">
             {request.fields.map((field, index) => {
               const inputId = `${titleId}-${field.name}`;

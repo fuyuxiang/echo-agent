@@ -1,7 +1,7 @@
 import { InlineButton } from "@/components/Button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, Plus } from "lucide-react";
 import { flushProjectPersistence, useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 import { useSessionsStore } from "@/stores/sessions-store";
@@ -81,11 +81,11 @@ export function ProjectActivity({ project, sharedId, workspace, onOpenTask, draf
   </div>;
 }
 
-export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose, sourceTask, onOpenTask, sourceMessage, selectedDecision, onOpenSource, onUseDecision, documents, initialTab = "memory" }: {
+export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose, sourceTask, onOpenTask, sourceMessage, selectedDecision, onOpenSource, onUseDecision }: {
   project: ProjectMeta; sharedId?: string; workspace: ProjectWorkspace; onClose: () => void;
   onUseDecision?: (entry: DecisionEntry) => void;
   sourceTask?: UnifiedTask; onOpenTask?: (id: string) => void;
-  sourceMessage?: ProjectChatMessage; selectedDecision?: string; onOpenSource?: (id: string) => void; documents?: ReactNode; initialTab?: "memory" | "documents";
+  sourceMessage?: ProjectChatMessage; selectedDecision?: string; onOpenSource?: (id: string) => void;
 }) {
   const { requestInput, requestConfirmation, dialog } = useAppDialog(`${project.id}:decisions`);
   const [busy, setBusy] = useState(false);
@@ -166,7 +166,6 @@ export function ProjectDecisionsDialog({ project, sharedId, workspace, onClose, 
       }
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
-  if (initialTab === "documents") return <TaskDrawer title="项目文档" onClose={onClose}>{documents}</TaskDrawer>;
   return <><TaskDrawer title="项目决定与经验" onClose={onClose}>
     <div className="project-material-search">
       <Input embedded className="pd-search-inline" aria-label="搜索项目决定" placeholder="搜索决定与依据…" value={query} onChange={event => setQuery(event.target.value)} />

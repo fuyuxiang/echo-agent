@@ -1,25 +1,33 @@
 // @vitest-environment jsdom
-// The previous document protocol is S 95d3620. Do not point this at the v33
-// migration fixture. Only the Tauri bridge and model transport are replaced.
+// Exercise the last V1, mixed-recipient V2 and main-only builds. The v33
+// migration fixture belongs to project-echo-upgrade. No live providers.
 import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const previous = process.env.ECHO_TEST_PRE_DOCUMENT_SERVER_DIST;
+const mixed = process.env.ECHO_TEST_PRE_MAIN_ONLY_SERVER_DIST;
 const current = process.env.ECHO_TEST_SERVER_DIST;
 const require = createRequire(import.meta.url);
 
-function desktop(dir, modern) {
+function desktop(root, revision) {
+  const dir = join(root, "src/lib");
+  mkdirSync(dir, {recursive:true});
   const modules = ["team-project-client", "project-chat-files", "project-conversation"];
-  for (const name of modules) {
-    const path = "src/lib/" + name + ".ts";
-    writeFileSync(join(dir, name + ".ts"), modern ? readFileSync(path) : execFileSync("git", ["show", "4197ec4e8:" + path]));
+  const copy = path => writeFileSync(join(root, path),
+    revision === "current" ? readFileSync(path) : execFileSync("git", ["show", revision + ":" + path]));
+  if (revision !== "4197ec4e8") {
+    modules.push("project-document-request");
+    const vendor = "scripts/vendor/echo-document-core/";
+    mkdirSync(join(root, vendor), {recursive:true});
+    for (const name of ["plan","locations","scope"]) copy(vendor + name + ".ts");
   }
+  for (const name of modules) copy("src/lib/" + name + ".ts");
   const bridge = join(dir, "bridge.ts");
   writeFileSync(bridge, `
     export let invoke;
@@ -45,10 +53,13 @@ function desktop(dir, modern) {
   return require(outfile);
 }
 
-for (const modern of [false,true]) for (const upgraded of [false,true]) {
-  const title = (modern ? "current" : "4197ec4e8") + " desktop × " + (upgraded ? "current" : "95d3620") + " server";
-  it.skipIf(!previous || !current)(title + " shares without analysis and negotiates the supported document request", async () => {
-    const load = createRequire(resolve(upgraded ? current : previous, "app.js"));
+for (const revision of ["4197ec4e8","b5be6b9ea","current"]) for (const [version,dist] of [
+  ["95d3620",previous], ["e85799c",mixed], ["current",current]
+]) {
+  const modern = revision === "current", upgraded = version === "current";
+  const title = revision + " desktop × " + version + " server";
+  it.skipIf(!dist)(title + " shares normally and sends only within the negotiated grant", async () => {
+    const load = createRequire(resolve(dist, "app.js"));
     const root = mkdtempSync(join(tmpdir(),"echo-document-compat-"));
     const db = load("./db/index.js").openDb({path:":memory:"});
     let app, hook;
@@ -59,7 +70,7 @@ for (const modern of [false,true]) for (const upgraded of [false,true]) {
       return Response.json({choices:[{message:{content}}]});
     });
     try {
-      const client = desktop(root,modern);
+      const client = desktop(root,revision);
       const password = randomUUID();
       load("./server.js").ensureOrgScope(db);
       await load("./dao/users.js").createUser(db,{username:"tester",password,role:"member"});
@@ -70,6 +81,7 @@ for (const modern of [false,true]) for (const upgraded of [false,true]) {
       const headers = {authorization:"Bearer " + login.json().data.accessToken};
       const call = async (method, suffix, payload) => {
         const response = await app.inject({method, url:"/api/v1/projects" + suffix, headers, payload});
+        if (response.statusCode === 409) throw new Error(response.json().msg);
         expect(response.statusCode,response.body).toBe(200);
         return response.json().data;
       };
@@ -90,8 +102,10 @@ for (const modern of [false,true]) for (const upgraded of [false,true]) {
       const caps = await client.projectCollaborationCapabilities();
       const settings = await client.teamProjectRequest("conversationSettings",id);
       expect(caps.projectChatFiles).toBe(true);
-      expect(caps.documentPlanVersion).toBe(modern && upgraded ? 1 : undefined);
-      expect(Boolean(settings.documentCapabilities)).toBe(upgraded);
+      expect(caps.documentPlanVersion).toBe(revision !== "4197ec4e8" && version !== "95d3620" ? 1 : undefined);
+      expect(Boolean(settings.documentCapabilities)).toBe(version !== "95d3620");
+      expect(caps.projectEchoMainOnly).toBe(modern && upgraded ? true : undefined);
+      expect(Boolean(settings.projectEchoMainOnly)).toBe(upgraded);
       const scope = "account:" + id;
       const files = ["UNSELECTED_MATERIAL","VISIBLE_ORDER"].map((text,i) => ({
         id:randomUUID(),name:"file" + i + ".txt",size:text.length,mime:"text/plain",base64:Buffer.from(text).toString("base64")
@@ -112,22 +126,31 @@ for (const modern of [false,true]) for (const upgraded of [false,true]) {
 
       const legacy = {version:1,gatewayRevision:caps.projectEchoRevision,intent:"auto",coverage:"question",publicSearch:"off",
         inputs:[{source:"upload",index:1}]};
-      let echoRequest = legacy;
-      if (modern) {
-        const { documentRequest } = await import("../src/lib/project-document-request");
-        if (caps.documentPlanVersion === 1) echoRequest = documentRequest(legacy,settings,"text");
-        else {
-          // The old service cannot express the restriction. Confirm no post
-          // occurred before making a separate, unrestricted V1 request.
-          expect(() => documentRequest(legacy,settings,"text")).toThrow();
-          expect(sent).toHaveLength(1);
-        }
+      const assertUnsent = () => {
+        expect(requests).toHaveLength(0);
+        expect(db.prepare("SELECT count(*) FROM project_echo_inputs").pluck().get()).toBe(0);
+        expect(db.prepare("SELECT count(*) FROM project_chat_files").pluck().get()).toBe(2);
+      };
+      if (modern && !upgraded) {
+        // Even a V2 service with no main-only assurance must not get an attachment request.
+        expect(() => client.documentRequest(legacy,settings,"text")).toThrow(/升级组织服务/);
+        await expect(client.teamProjectUpload(id,"/not-read.txt")).rejects.toThrow(/升级组织服务/);
+        expect(sent).toHaveLength(1);
+        return assertUnsent();
+      }
+      const echoRequest = caps.documentPlanVersion ? client.documentRequest(legacy,settings,"text") : legacy;
+      if (upgraded && !modern) {
+        const stale = revision === "4197ec4e8" ? legacy : client.documentRequest(legacy,
+          {...settings,inputServices:{...settings.inputServices,vision:"old.invalid"}},"auto","读图",true);
+        await expect(send({text:"@Echo 旧授权",mentionIds:["echo"],echoRequest:stale})).rejects.toThrow(/升级客户端/);
+        assertUnsent();
+        if (revision === "4197ec4e8") return;
       }
       const prompt = await send({text:"@Echo 请概括文件",mentionIds:["echo"],echoRequest});
-      expect(sent[1].echoRequest.version).toBe(modern && upgraded ? 2 : 1);
-      expect(sent[1]).not.toHaveProperty("pendingFileIds");
-      if (modern && upgraded) {
-        expect(sent[1].echoRequest).toMatchObject({documentMode:"text",allowedTransfers:[{index:0,recipient:"main",forms:["text"]}]});
+      expect(sent.at(-1).echoRequest.version).toBe(caps.documentPlanVersion ? 2 : 1);
+      expect(sent.at(-1)).not.toHaveProperty("pendingFileIds");
+      if (caps.documentPlanVersion) {
+        expect(sent.at(-1).echoRequest).toMatchObject({documentMode:"text",allowedTransfers:[{index:0,recipient:"main",forms:["text"]}]});
       }
       await vi.waitFor(async () => {
         const history = await client.teamProjectRequest("conversation",id);
@@ -137,7 +160,7 @@ for (const modern of [false,true]) for (const upgraded of [false,true]) {
       expect(JSON.stringify(requests)).not.toContain("UNSELECTED_MATERIAL");
       expect(JSON.stringify(requests)).not.toContain(files[0].base64);
       expect(db.prepare("SELECT COUNT(*) AS n FROM project_echo_inputs").get().n).toBe(1);
-      expect(sent).toHaveLength(2);
+      expect(sent).toHaveLength(upgraded && !modern ? 3 : 2);
     } finally {
       hook?.unmount();
       await app?.close();

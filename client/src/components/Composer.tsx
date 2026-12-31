@@ -42,7 +42,7 @@ import { atTokenAtCursor, hasRelativeWorkspaceMention, replaceAtToken } from "@/
 import { InputAddMenu } from "./InputAddMenu";
 import { ComposerCapabilityNavigation } from "@/lib/capability-navigation";
 import { AttachmentList } from "./AttachmentList";
-import { DocumentReadingMode } from "./DocumentReadingMode";
+import { AttachmentAnalysis, DocumentReadingMode } from "./DocumentReadingMode";
 import { planReading } from "../../scripts/vendor/echo-document-core/plan";
 import { ExpandedDraftEditor } from "./ExpandedDraftEditor";
 import { ComposerSkillEditor, skillReferences, type ComposerSkillEditorHandle } from "./ComposerSkillEditor";
@@ -1758,13 +1758,17 @@ export function Composer({
             updateAttachments(prev => prev.filter(item => item !== path));
             if (attachments.length === 1) inputElement()?.focus({ preventScroll: true });
           }} />
-        {documentKey && (documentBlock || reading) && <div className="composer-blocks project-chat-echo">
-          {reading && <DocumentReadingMode mode={reading.mode} disabled={disabled || sending} onChange={setReadingMode} />}
-          <small className="project-document-recipient">{documentBlock || (!readingPlan?.allowTransfer
-            ? "仅在本机提取，不发给模型"
-            : `本机解析 · ${scope?.caps?.recipient} 可接收${readingPlan.visual === "none" || !scope?.caps?.maxImages ? "文字" : "文字和所选范围图像"} · 不发原件，发送后无法收回`)}</small>
+        {documentBlock && <div className="composer-blocks project-chat-echo">
+          <small className="project-document-recipient">{documentBlock}</small>
           {scope?.error && <Button type="button" size="compact" onClick={() => setDocumentRetry(n => n + 1)}>重新核对</Button>}
         </div>}
+        {reading && !documentBlock && <AttachmentAnalysis key={documentKey} count={attachments.length}
+          summary={!readingPlan?.allowTransfer ? "仅在本机" : readingPlan.visual === "none" || !scope?.caps?.maxImages
+            ? "仅文字" : reading.mode === "layout" ? "核对版式" : "自动"}>
+          <DocumentReadingMode mode={reading.mode} disabled={disabled || sending} onChange={setReadingMode} />
+          <span className="project-document-recipient">{!readingPlan?.allowTransfer ? "仅在本机提取，不发给模型"
+            : `本机解析 · ${scope?.caps?.recipient} 可接收${readingPlan.visual === "none" || !scope?.caps?.maxImages ? "文字" : "文字和所选范围图像"} · 不发原件，发送后无法收回`}</span>
+        </AttachmentAnalysis>}
         {slashCommandsEnabled && canReadAllAttachments(attachments) && (!text.trimStart().startsWith("/") ||
           parseSlashInvocation(text)?.name === "read-all") && <div className="composer-blocks composer-blocks--read-all">
           <Button type="button" size="compact" variant="secondary" disabled={disabled || sending}

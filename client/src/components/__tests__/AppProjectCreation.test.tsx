@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps, ReactNode } from "react";
+import type { StartTeamWork, TeamProjectSnapshot, TeamTask } from "@/lib/team-project-client";
 import { invoke } from "@tauri-apps/api/core";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => null) }));
@@ -13,12 +14,14 @@ vi.mock("@/stores/projects-store", async (original) => ({
 vi.mock("@/components/ThemeProvider", () => ({ ThemeProvider: ({ children }: { children: ReactNode }) => children }));
 vi.mock("@/components/TitleBar", () => ({ TitleBar: () => null }));
 vi.mock("@/components/HomePage", () => ({HomePage: () => <div>首页</div>}));
-vi.mock("@/components/PlaceholderPage", () => ({PlaceholderPage: (props: ComponentProps<typeof import("@/components/PlaceholderPage").PlaceholderPage>) =>
-  <button onClick={() => void props.onStartProjectConversation?.("project-no-cwd", "项目任务", "model-a", {
+const teamStart = vi.hoisted(() => vi.fn<(start?: StartTeamWork) => void>());
+vi.mock("@/components/PlaceholderPage", () => ({PlaceholderPage: (props: ComponentProps<typeof import("@/components/PlaceholderPage").PlaceholderPage>) => {
+  teamStart(props.onStartTeamWork);
+  return <button onClick={() => void props.onStartProjectConversation?.("project-no-cwd", "项目任务", "model-a", {
     cwd: useProjectsStore.getState().projects[0]?.cwd ?? null,
     expectedPermissionMode: "ask",
     teamContext: useProjectsStore.getState().projects[0]?.originShared,
-  }).catch(error => props.onToast?.(`发送失败：${String(error).replace(/^Error:\s*/, "")}`))}>发送项目草稿</button>}));
+  }).catch(error => props.onToast?.(`发送失败：${String(error).replace(/^Error:\s*/, "")}`))}>发送项目草稿</button>; }}));
 vi.mock("@/components/TasksPanel", () => ({ TasksPanel: () => null }));
 vi.mock("@/components/TopbarActions", () => ({ TopbarActions: () => null }));
 vi.mock("@/components/FolderTrustDialog", () => ({ FolderTrustDialog: () => null }));
@@ -42,6 +45,8 @@ vi.mock("@/lib/agent-client", async (original) => ({
   agentsValidateReferences: vi.fn(async () => {}),
   agentPrepareTaskWorkspace: vi.fn(async () => "/workspace/Tasks/default-task"),
   agentNewSession: vi.fn(async () => "new-session"),
+  agentDeleteSession: vi.fn(async () => ({})),
+  agentSessionInfo: vi.fn(async () => ({ model: "model-a" })),
   agentRecoverSession: vi.fn(async () => ({ modelId: "model-a" })), agentSend: vi.fn(async () => {}), projectsSave: vi.fn(async () => {}),
   internalReload: vi.fn(async () => {}), subscribeAgentEvents: vi.fn(async () => () => {}),
   replayPendingAgentInteractions: vi.fn(async () => {}),
@@ -174,5 +179,56 @@ describe("发送项目草稿与创建恢复", () => {
     await sendProjectDraft();
     await waitFor(() => expect(client.agentNewSession).toHaveBeenCalledWith("/manual-repository", "model-a", undefined, "ask", undefined, "project-no-cwd"));
     expect(client.agentPrepareTaskWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("群聊交办的本机执行", () => {
+  async function handoff(mode: "recover" | "offline" | "denied" | "overlap") {
+    await start();
+    act(() => {
+      useOrgSessionStore.getState().setSession({ loggedIn: true, accountId: "account", accountGeneration: 1,
+        user: { id: "me", username: "me", displayName: "Me", role: "member", clearance: 1 } });
+      useProjectsStore.setState({ projects: useProjectsStore.getState().projects.map(p => ({
+        ...p, sharedProjects: { account: "shared" },
+      })) });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "查看项目" }));
+    await screen.findByRole("button", { name: "发送项目草稿" });
+    const task: TeamTask = {id:"task", title:"汇总材料",description:"产出报告",acceptance:"来源明确",status:"pending",
+      executor:"echo", assigneeId:"me", assigneeName:"Me",revision:1, updatedAt:0, sourceText:"只应出现在原生受限依据中"};
+    const snapshot: TeamProjectSnapshot = {id:"shared", role:"collaborator", scopeId:"scope", name:"项目", goal:"",
+      ownerId:"me",revision:1,updatedAt:1,tasks:[task],members:[],decisions:[],assets:[],events:[],executionLeases:true};
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "projects_preflight_workspace" && mode === "overlap") throw new Error("目录重叠");
+      if (command !== "org_project_request") return null;
+      if ((args as {action:string}).action === "claimTask") throw new Error(mode === "denied" ? "已由其他执行接手" : "network timeout");
+      if (mode === "offline") throw new Error("offline");
+      return {...snapshot, tasks:[{...task,status:"in_progress",revision:2,executionBusy:true,
+        activeExecution:{ actorId:"me", sessionId:"new-session", expiresAt:Date.now()+60_000 }}]};
+    });
+    return () => teamStart.mock.lastCall![0]!(snapshot,task,"model-a", { localProjectId:"project-no-cwd",
+      background:true, options:{ cwd:"/one-time",expectedPermissionMode:"ask" } });
+  }
+
+  it("接手超时后只认本机租约，启动一次且保留群聊位置", async () => {
+    const launch = await handoff("recover");
+    await act(async () => { expect(await launch()).toBe("new-session"); });
+    await waitFor(() => expect(client.agentSend).toHaveBeenCalledOnce());
+    expect(client.agentPrepareTaskWorkspace).not.toHaveBeenCalled();
+    expect(vi.mocked(client.agentNewSession).mock.calls[0][0]).toBe("/one-time");
+    expect(vi.mocked(client.agentSend).mock.calls[0][1]).not.toContain("只应出现在原生受限依据中");
+    expect(screen.getByRole("button", {name:"发送项目草稿"})).toBeTruthy();
+    expect(useSessionsStore.getState().currentSessionId).toBeNull();
+    expect(useProjectsStore.getState().projects[0].conversations[0].originShared).toMatchObject({projectId:"shared",taskId:"task"});
+  });
+
+  it.each(["offline","denied","overlap"] as const)("启动中断时按远端确认状态处理本机记录 %s", async mode => {
+    const launch = await handoff(mode);
+    await act(async () => { await expect(launch()).rejects.toThrow(); });
+    expect(client.agentSend).not.toHaveBeenCalled();
+    expect(client.agentNewSession).toHaveBeenCalledTimes(mode === "overlap" ? 0 : 1);
+    expect(client.agentDeleteSession).toHaveBeenCalledTimes(mode === "denied" ? 1 : 0);
+    expect(useProjectsStore.getState().projects[0].conversations).toHaveLength(mode === "offline" ? 1 : 0);
   });
 });

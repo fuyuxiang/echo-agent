@@ -1,0 +1,31 @@
+.project-document-receipts {
+  min-width: 0;
+  max-width: min(100%, 34rem);
+  font-size: var(--echo-caption-size);
+  color: var(--echo-text-medium);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.project-document-receipts > button {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  width: fit-content;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  border-radius: var(--echo-radius-md);
+}
+.project-document-receipts > button:focus-visible { outline: var(--echo-focus-outline-width) solid var(--echo-focus-ring); }
+.project-document-receipts > button[aria-expanded="true"] svg { transform: rotate(90deg); }
+.project-document-receipts > section {
+  margin-top: .5rem;
+  padding-inline-start: .75rem;
+  border-inline-start: 2px solid var(--echo-border-default);
+}
+.project-document-receipts strong { color: var(--echo-search-text); font-weight: 500; }
+.project-document-receipts ul { padding-inline-start: 1.25rem; margin: .25rem 0 0; }

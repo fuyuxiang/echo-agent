@@ -15,7 +15,7 @@ export function deliveryOptions(row: UnifiedTask, current: () => ProjectTasksPro
       ? "请选择已验收的团队资料，作为本机后续任务的输入。不会修改共享文件或通知成员。"
       : row.remote ? "选中的共享资料会发到「" + project.name + "」团队讨论，项目成员可见，并提交任务验收。"
         : "从本机项目资料中选择交付文件，不会上传到团队。"
-      : "暂无可用文件，请先在资料与成果中添加" + (row.remote ? "共享资料。" : "项目资料。"),
+      : "暂无可用文件，请先在项目文件中添加" + (row.remote ? "共享资料。" : "项目资料。"),
     fields: [{ name: "id", label: "交付文件", required: true, options: choices.map(file => ({
       value: file.id, label: file.title + (file.version ? " · V" + file.version : ""),
     })) }],

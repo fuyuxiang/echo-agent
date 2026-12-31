@@ -259,6 +259,10 @@ if [[ $BUILD_RC -eq 0 ]]; then
         exit 1
     fi
 
+    if [[ "$ARCH" == "arm64" ]]; then
+        node scripts/test-macos-document-render.mjs "$APP_BUNDLE" "$EXECUTABLE_NAME"
+    fi
+
     PLATFORM_SIGNING_OK=1
     if ! codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"; then
         PLATFORM_SIGNING_OK=0

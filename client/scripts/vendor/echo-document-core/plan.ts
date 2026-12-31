@@ -7,7 +7,7 @@ export function onlyText(q: string) {
 }
 
 export function needsLocalOnly(q: string) {
-  return /(?:仅|只)(?:在|允许)?本[地机]|(?:不|别|禁止|不可|无需|请勿)(?:要|得|允许)?(?:向外|对外)?(?:上传|外发|联网|发给模型|传出|发送|调用模型)(?!图)|local[ -]only|do not upload/i.test(q)
+  return /(?:仅|只)(?:在|限|允许)?本[地机]|(?:不|别|禁止|不可|无需|请勿)(?:要|得|能|允许)?(?:把|将)?(?:这[份个张])?(?:文件|文档|附件|材料|内容|原件)?(?:向外|对外)?(?:上传|外发|外传|联网|发给|传出|发送|调用模型)(?!图)|(?:local|offline)[ -]only|do not (?:upload|send|share)/i.test(q)
 }
 
 export function planReading({ question, mode, pages, multiFile }: Request): ReadingPlan {
@@ -30,11 +30,9 @@ export function planReading({ question, mode, pages, multiFile }: Request): Read
 }
 
 // The host intersects actual capabilities, grant, limits and remaining budget before calling.
-export function pickVisual(input: { need: Need; main: boolean; vision: boolean; ocr: boolean }) {
+export function pickVisual(input: { need: Need; main: boolean }) {
   if (input.need === 'none') return 'skip'
-  if (input.main) return 'main'
-  if (input.need === 'ocr' && input.ocr) return 'ocr'
-  return input.vision ? 'vision' : 'gap'
+  return input.main ? 'main' : 'gap'
 }
 
 export function visualPages(plan: ReadingPlan, pages: Page[], full = false) {

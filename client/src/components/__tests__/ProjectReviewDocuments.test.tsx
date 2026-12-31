@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ProjectResourcePreview } from "../ProjectResourcePreview";
 import { ProjectTasks, type ProjectTasksProps } from "../ProjectTasks";
 import { useProjectsStore, type ProjectMeta } from "@/stores/projects-store";
 import { useSessionsStore } from "@/stores/sessions-store";
@@ -7,8 +8,9 @@ import { useOrgSessionStore } from "@/stores/org-session-store";
 import type { ProjectDelivery, TeamProjectSnapshot, TeamTask } from "@/lib/team-project-client";
 
 const api = vi.hoisted(() => ({
-  read: vi.fn(), save: vi.fn(), upload: vi.fn(), pick: vi.fn(), mutate: vi.fn(), refresh: vi.fn(), discussion: vi.fn(), asset: vi.fn(),
+  invoke:vi.fn(), read: vi.fn(), save: vi.fn(), upload: vi.fn(), pick: vi.fn(), mutate: vi.fn(), refresh: vi.fn(), discussion: vi.fn(), asset: vi.fn(),
 }));
+vi.mock("@tauri-apps/api/core",async original=>({...await original<object>(), invoke:api.invoke}));
 vi.mock("@/lib/team-project-client", async original => ({
   ...await original<typeof import("@/lib/team-project-client")>(),
   teamReadDelivery: api.read, teamSaveDelivery: api.save, teamSubmitDelivery: api.upload,
@@ -55,6 +57,7 @@ function closed() { return waitFor(() => expect(screen.queryByRole("dialog")).to
 beforeEach(() => {
   vi.clearAllMocks();
   api.mutate.mockReset();
+  api.upload.mockReset();
   useProjectsStore.setState({ projects: [structuredClone(project)], persistError: null });
   useSessionsStore.setState({ independent: [], drafts: {} });
   signIn("owner");
@@ -235,4 +238,54 @@ it("blocks takeover, transfer, input edits and upload while a grant or an execut
   next.rerender(panel({ ...team, tasks: [{ ...pending, executionBusy: true }] }));
   expect(screen.getByText(/执行权已占用/)).toBeVisible();
   expect(screen.queryByRole("button", { name: "开始执行" })).toBeNull();
+});
+
+it("仅确认送审发送预览版本，重复点击与回执丢失后重试共用请求号", async()=>{
+  const output={id:"f",path:"方案.docx",cwd:"/job",kind:"edit",sessionId:"s",sessionTitle:"方案",
+    title:"write",toolCallId:"tool",status:"completed",verifiedOutput:true,updatedAt:30} as const;
+  const state:TeamProjectSnapshot={...snapshot,runs:[{id:"run",taskId:"task",actorId:"owner",sessionId:"s",
+    status:"completed",summary:"",updatedAt:35,modelId:null,expertName:null,expertVersion:null}]};
+  const props={mode:"review" as const,reviewOutput:output,outputs:[output]};
+  const page=render(panel(state,props));
+  expect(screen.queryByText("确认送审")).toBeNull();
+  const verifiedOutput={absolute:"/job/方案.docx",revision:"a".repeat(64)};
+  page.rerender(panel(state,{...props,verifiedOutput}));
+  expect(screen.getByText("提交给小王")).toBeVisible();
+  expect(api.upload).not.toHaveBeenCalled();
+  api.upload.mockRejectedValueOnce(new Error("文件已变化")).mockResolvedValueOnce({delivery:file,revision:6});
+  const send=screen.getByRole("button",{name:"确认送审"});
+  fireEvent.click(send);fireEvent.click(send);
+  expect(await screen.findByRole("alert")).toHaveTextContent("文件已变化");
+  expect(api.upload).toHaveBeenCalledTimes(1);
+  fireEvent.click(send);
+  await screen.findByText(/已送审/);
+  expect(api.upload).toHaveBeenCalledWith("team","task",verifiedOutput.absolute,{
+    expectedRevision:5,expectedFileRevision:verifiedOutput.revision,clientRequestId:expect.any(String),
+  },expect.anything());
+  expect(api.upload.mock.calls[1][3]).toEqual(api.upload.mock.calls[0][3]);
+  expect(api.mutate).not.toHaveBeenCalled();
+  expect(api.refresh).toHaveBeenCalledOnce();
+});
+
+it.each([true,false])("预览前后核对同一授权文件，变更时禁止送审 %s",async changed=>{
+  let reads=0;
+  api.invoke.mockImplementation(async(command)=>{
+    if(command==="path_stat") return {exists:true,kind:"file",absolute:"/job/file.txt"};
+    if(command==="projects_review_revision") return (++reads===2 && changed ? "b":"a").repeat(64);
+    if(command==="read_text_file") return "样例正文";
+    throw new Error(command);
+  });
+  const output={id:"f",path:"file.txt",cwd:"/job",kind:"edit",sessionId:"s",sessionTitle:"任务",
+    title:"write",toolCallId:"tool",status:"completed",verifiedOutput:true,updatedAt:30} as const;
+  const show=vi.fn(()=>null);
+  render(<ProjectResourcePreview resource={{output}} project={project} onClose={vi.fn()} verifyForReview reviewActions={show}/>);
+  if (changed) {
+    expect(await screen.findByRole("alert")).toHaveTextContent(/文件在读取期间发生变化/);
+    expect(show).not.toHaveBeenCalled();
+  } else {
+    expect(await screen.findByText("样例正文")).toBeVisible();
+    expect(show).toHaveBeenCalledWith({absolute:"/job/file.txt",revision:"a".repeat(64)});
+  }
+  expect(reads).toBe(2);
+  expect(api.upload).not.toHaveBeenCalled();
 });

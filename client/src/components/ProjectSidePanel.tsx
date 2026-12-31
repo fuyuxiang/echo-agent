@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { InlineButton } from "@/components/Button";
 import { useEffect, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, X } from "lucide-react";
@@ -26,10 +27,10 @@ export function useProjectDrawer(root: RefObject<HTMLDivElement>) {
 }
 
 /** Docked context stays keyboard-accessible alongside the conversation. Only the drawer traps focus. */
-export function ProjectSidePanel({ title, titleSuffix, drawer, children, onClose, onBack, autoFocus, headerActions, hidden, className = "" }: {
+export function ProjectSidePanel({ title, titleSuffix, drawer, children, onClose, onBack, autoFocus, headerActions, hidden, centered, className = "" }: {
   title: string; drawer: boolean; children: ReactNode; onClose: () => void;
   onBack?: () => void; autoFocus: boolean;
-  headerActions?: ReactNode; titleSuffix?: ReactNode; hidden?: boolean; className?: string;
+  headerActions?: ReactNode; titleSuffix?: ReactNode; hidden?: boolean; centered?: boolean; className?: string;
 }) {
   const ref = useModalFocus<HTMLElement>(drawer && !hidden, onClose, undefined, undefined, target =>
     target instanceof HTMLTextAreaElement && target.matches('.project-conversation textarea[aria-activedescendant]'));
@@ -59,5 +60,9 @@ export function ProjectSidePanel({ title, titleSuffix, drawer, children, onClose
     </header>
     <div className="project-panel-content">{children}</div>
   </aside>;
+  if (centered) return createPortal(<div className="modal-overlay project-file-overlay project-hub project-centered-panel" onClick={event=>{
+    event.stopPropagation();
+    if(event.target === event.currentTarget) onClose();
+  }}>{content}</div>, document.body);
   return drawer ? <div className="project-panel-overlay" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>{content}</div> : content;
 }

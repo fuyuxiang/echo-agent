@@ -256,7 +256,7 @@ it("保存任务成果到项目，明确共享后将版本化资料加入群草�
       switch (args.action) {
         case "list": return [snapshot];
         case "snapshot": return snapshot;
-        case "capabilities": return {version:3, taskIdentity:true, projectConversation:true};
+        case "capabilities": return {version:3, taskIdentity:true, projectConversation:true, projectEchoMainOnly:true};
         case "conversation": return {messages:[], experts:[]};
       }
     }
@@ -618,7 +618,7 @@ it("把项目页面的实际位置传到侧栏，离开页面后清理选中位�
   expect(location).toHaveTextContent("project-no-cwd:overview");
   expect(useProjectsStore.getState().activeProjectId).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "资料与成果" }));
+  fireEvent.click(screen.getByRole("button", { name: "项目文件" }));
   expect(location).toHaveTextContent("project-no-cwd:asset");
   fireEvent.click(screen.getByRole("button", { name: "Project 更多操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "本机讨论" }));

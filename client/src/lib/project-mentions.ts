@@ -30,8 +30,9 @@ export function moveMentions(mentions: SelectedMention[], before: string, after:
 }
 
 /** A chosen identity must never be silently replaced by a namesake after a roster change. */
-export function mentionRecipients(text: string, members: ProjectChatAuthor[], selected: SelectedMention[]) {
-  if (!text.includes("@")) return [];
+export function resolveProjectMentions(text: string, members: ProjectChatAuthor[], selected: SelectedMention[]) {
+  const ranges: SelectedMention[] = [];
+  if (!text.includes("@")) return { ids: [], ranges };
   const groups = new Map<string, ProjectChatAuthor[]>();
   for (const member of members) {
     if (!member.name.trim()) continue;
@@ -46,7 +47,6 @@ export function mentionRecipients(text: string, members: ProjectChatAuthor[], se
       throw new Error("已提及的成员或专家已不可用，请移除标记后重新选择。");
     }
   }
-  const ids = new Set<string>();
   // Match complete display names, including spaces, without compiling a regex
   // with the entire team directory on every keystroke.
   for (const match of text.matchAll(/@/gu)) {
@@ -54,7 +54,7 @@ export function mentionRecipients(text: string, members: ProjectChatAuthor[], se
     if (start > 0 && !prefix.test(text[start - 1])) continue;
     const chosen = selected.find(mention => mention.start === start);
     if (chosen) {
-      ids.add(chosen.id);
+      ranges.push(chosen);
       continue;
     }
     const body = text.slice(start + 1).toLocaleLowerCase();
@@ -68,9 +68,9 @@ export function mentionRecipients(text: string, members: ProjectChatAuthor[], se
     if (!longest) continue;
     const candidates = groups.get(longest)!;
     if (candidates.length > 1) throw new Error("「" + candidates[0].name + "」有重名，请用提及菜单选择具体成员。");
-    ids.add(candidates[0].id);
+    ranges.push({ id: candidates[0].id, start, end: start + 1 + longest.length });
   }
-  return [...ids];
+  return { ids: [...new Set(ranges.map(mention => mention.id))], ranges };
 }
 
 /** Only the user's own explicit planning request can open a proposal. */

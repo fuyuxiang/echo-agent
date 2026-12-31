@@ -1,13 +1,13 @@
-import { InlineButton } from "@/components/Button";
+import { ShieldCheck } from "lucide-react";
+import { Button, InlineButton } from "@/components/Button";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, FileText } from "lucide-react";
 import { useAppDialog } from "./AppDialog";
 import { ProjectDeliveryPreview } from "./ProjectResourcePreview";
 import type { ProjectTasksProps } from "./ProjectTasks";
 import { sameDocument, taskDocuments, taskExecutionReserved } from "./ProjectTaskContext";
-import { filesystemPickFiles, projectAssetsUse } from "@/lib/agent-client";
+import { filesystemPickFiles } from "@/lib/agent-client";
 import type { TaskArtifact } from "@/lib/artifact-catalog";
-import { importProjectOutput } from "@/lib/project-files";
 import { sameTaskOutput, taskIsWaiting, type UnifiedTask } from "@/lib/project-tasks";
 import {
   canEditTeamProject, captureTeamProjectOperation, teamSubmitDelivery,
@@ -67,6 +67,9 @@ export function ProjectReviewDocuments(props: Props) {
   const { requestInput, requestConfirmation, dialog } = useAppDialog(scope);
   const [error, setError] = useState("");
   const [choosing, setChoosing] = useState(false);
+  const requestForPreview = useRef(requestKey());
+  const uploading = useRef(false);
+  const [submitted, setSubmitted] = useState(false);
   const allowed = deliveryPermissions(snapshot, task, actor);
   const person = (id?: string | null) => snapshot.members.find(member => id === member.userId)?.displayName ?? "项目成员";
   const reviewer = task.reviewerId ? person(task.reviewerId) : "项目管理员";
@@ -94,11 +97,11 @@ export function ProjectReviewDocuments(props: Props) {
     }
     await config.workspace.refresh();
   }
-  function submit(source: { path: string } | { output: TaskArtifact } | { shared: true }) {
+  function submit(source: { path: string } | { shared: true }) {
     const requestId = requestKey();
     const shared = "shared" in source;
     const choices = shared ? taskDocuments(config.project, snapshot) : [];
-    const name = shared ? "" : filename("output" in source ? source.output.path : source.path);
+    const name = shared ? "" : filename(source.path);
     requestInput({
       title: "提交成果审核",
       description: shared ? "已共享的资料仍对项目成员可见。审核人是" + reviewer + "。"
@@ -122,22 +125,7 @@ export function ProjectReviewDocuments(props: Props) {
           identity.assertCurrent();
           return finish(receipt, "submitted");
         }
-        let path: string;
-        if ("output" in source) {
-          if (!active.outputs.some(file => sameTaskOutput(file, source.output))) throw new Error("执行成果已变化，请重新选择。");
-          const copy = await importProjectOutput(config.project.id, source.output, { projectId: snapshot.id, account: config.account });
-          identity.assertCurrent();
-          check("submit");
-          if (!copy?.path || copy.originShared?.projectId !== snapshot.id || copy.originShared.account !== config.account) {
-            throw new Error("无法核对成果副本，请重新授权。");
-          }
-          const [granted] = await projectAssetsUse(config.project.id, [copy.path], "share",
-            copy.fileRevision ? { [copy.path]: copy.fileRevision } : undefined);
-          if (!granted || !check("submit").outputs.some(file => sameTaskOutput(file, source.output))) {
-            throw new Error("成果授权或内容已变化，请重新选择。");
-          }
-          path = granted;
-        } else path = source.path;
+        const path = source.path;
         identity.assertCurrent();
         const receipt = await teamSubmitDelivery(snapshot.id, task.id, path, body, identity);
         identity.assertCurrent();
@@ -212,9 +200,34 @@ export function ProjectReviewDocuments(props: Props) {
   };
   if (config.mode === "review") {
     const file = outputs.find(item => config.reviewOutput && sameTaskOutput(item, config.reviewOutput));
-    return allowed.submit && file ? <div className="project-task-actions project-task-review">
-      <InlineButton type="button" className="pd-btn pd-btn--primary" disabled={waiting} onClick={() => submit({ output: file })}>提交审核</InlineButton>{dialog}
-    </div> : null;
+    const verified=config.verifiedOutput;
+    if (submitted || current?.status==="submitted" && actor===current.submitterId && file) return <p role="status">已送审，仅提交人和审核人可见。</p>;
+    if (!file || !allowed.submit || !verified) return null;
+    const send = async () => {
+      if (uploading.current) return;
+      uploading.current = true; setChoosing(true); setError("");
+      try {
+        const identity=captureTeamProjectOperation();
+        const active=check("submit");
+        if (!active.outputs.some(item=>sameTaskOutput(item,file)) || active.config.verifiedOutput?.revision!==verified.revision ||
+            active.config.verifiedOutput?.absolute!==verified.absolute) throw new Error("文件已更改，请重新预览后再送审。");
+        const key=JSON.stringify([snapshot.id,task.id,task.revision,verified.absolute,verified.revision]);
+        const receipt=await teamSubmitDelivery(snapshot.id,task.id,verified.absolute,{
+          expectedRevision:task.revision,expectedFileRevision:verified.revision,clientRequestId:requestForPreview.current(key),
+        },identity);
+        identity.assertCurrent();
+        await finish(receipt,"submitted");
+        setSubmitted(true);
+      } catch(err) { setError(String(err).replace(/^Error:\s*/,"")); }
+      finally { uploading.current=false; setChoosing(false); }
+    };
+    return <div className="project-task-review project-confirm-review">
+      <div>提交给{reviewer}<small>送审后不会直接发布到群里</small></div>
+      <Button variant="primary" disabled={waiting || choosing} loading={choosing} onClick={()=>void send()}>
+        <ShieldCheck size={16}/>确认送审
+      </Button>
+      {error && <p role="alert">{error}</p>}
+    </div>;
   }
   if (previewId) {
     const file = history.find(item => item.id === previewId);
@@ -245,8 +258,8 @@ export function ProjectReviewDocuments(props: Props) {
       : task.status === "review" && <small>{task.assignmentId ? "本轮执行已结束，等待负责人提交审核文件。"
         : "此任务沿用原审核流程，项目管理员可直接验收或退回。" + (task.assigneeId ? "负责人也可先提交审核文件。" : "")}</small>}
     {allowed.submit && <>
-      {task.status === "review" && outputs.map(output => <InlineButton type="button" key={output.id} className="project-task-link"
-        disabled={waiting} onClick={() => submit({ output })}>提交审核 · {filename(output.path)}<ArrowUpRight size={15} /></InlineButton>)}
+      {task.status === "review" && config.onPreviewOutput && outputs.map(output => <InlineButton type="button" key={output.id} className="project-task-link"
+        disabled={waiting} onClick={() => config.onPreviewOutput?.(output)}>预览并送审 · {filename(output.path)}<ArrowUpRight size={15} /></InlineButton>)}
       <div className="project-task-actions">
         <InlineButton type="button" className="pd-btn" disabled={waiting || choosing} onClick={() => void pickFile()}>
           {current?.status === "returned" ? "提交新版本" : "提交本机文件"}

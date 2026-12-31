@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { InlineButton } from "@/components/Button";
 import { type ReactNode, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { openLocalPath } from "@/lib/markdown-host";
@@ -87,8 +88,9 @@ export function ProjectDeliveryPreview({ projectId, taskId, file, onBack, childr
   </div>;
 }
 
-export function ProjectResourcePreview({ project, resource, organization, onClose, onUse, onUseForTeam, onOpenSession, onTask, onDiscussion, onReview, onQuote, inputs, onInput, reviewActions }: {
-  reviewActions?: ReactNode;
+export function ProjectResourcePreview({ project, resource, organization, onClose, onUse, onUseForTeam, onOpenSession, onTask, onDiscussion, onReview, onQuote, inputs, onInput, reviewActions, verifyForReview }: {
+  verifyForReview?: boolean;
+  reviewActions?: (file?: {absolute:string; revision:string})=>ReactNode;
   onTask?: () => void; onDiscussion?: () => void; onReview?: () => void; onQuote?: () => void;
   inputs?: ProjectChatAttachment[]; onInput?: (id: string) => void;
   project: ProjectMeta; resource: ProjectResource; onClose: () => void;
@@ -99,14 +101,28 @@ export function ProjectResourcePreview({ project, resource, organization, onClos
   const name = resource.output ? resource.output.path.replace(/\\/g, "/").split("/").pop()! : resource.asset.name;
   const [content, setContent] = useState<string>();
   const [error, setError] = useState("");
+  const [verified, setVerified] = useState<{absolute:string; revision:string}>();
   const [unauthorized, setUnauthorized] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const operation = useRef(false);
   useEffect(() => {
-    let active = true; setContent(undefined); setError(""); setUnauthorized(false);
+    let active = true; setContent(undefined); setError(""); setUnauthorized(false); setVerified(undefined);
     void (async () => {
-      if (resource.output) { await authorizeDocumentArtifact(resource.output.sessionId, resource.output); return loadAttachmentPreview(resource.output.canonicalPath ?? resource.output.path, resource.output.cwd); }
+      if (resource.output) {
+        const output=resource.output;
+        const path=output.canonicalPath ?? output.path;
+        await authorizeDocumentArtifact(output.sessionId, output);
+        if (!verifyForReview) return loadAttachmentPreview(path,output.cwd);
+        const {absolute}=await invoke<{absolute:string}>("path_stat",{path,cwd:output.cwd ?? null});
+        const readRevision=()=>invoke<string>("projects_review_revision",{path,cwd:output.cwd ?? null});
+        const revision=await readRevision();
+        if (!/^[0-9a-f]{64}$/.test(revision)) throw new Error("无法核对文件版本，请更新桌面端后重试。");
+        const data=await loadAttachmentPreview(absolute);
+        if (revision!==await readRevision()) throw new Error("文件在读取期间发生变化，请重新预览。");
+        if (active) setVerified({absolute,revision});
+        return data;
+      }
       if (resource.asset.remote) {
         if (!organization) throw new Error("共享资料所属账号未确认，请重新打开预览");
         organization.assertCurrent();
@@ -122,7 +138,7 @@ export function ProjectResourcePreview({ project, resource, organization, onClos
       return loadAttachmentPreview(resource.asset.local.path);
     })().then(value => { if (active) setContent(value); }).catch(e => { if (active) { setError(String(e).replace(/^Error:\s*/, "")); setUnauthorized(!!resource.output && isUnauthorizedPathError(e)); } });
     return () => { active = false; };
-  }, [project.id, resource, name, attempt, organization]);
+  }, [project.id, resource, name, attempt, organization, verifyForReview]);
   const use = async (apply = onUse) => {
     if (!apply || operation.current) return; operation.current = true; setBusy(true); setError("");
     try { organization?.assertCurrent(); await apply(resource); } catch (e) { setError(String(e).replace(/^Error:\s*/, "")); }
@@ -154,7 +170,7 @@ export function ProjectResourcePreview({ project, resource, organization, onClos
     <div className="project-resource-preview__body">{content !== undefined ? <Suspense fallback={<p role="status">正在准备文档预览…</p>}><FilePreview filename={name} content={content} path={resource.output?.canonicalPath ?? resource.output?.path ?? (resource.asset?.remote ? undefined : resource.asset?.local?.path)} onReload={() => setAttempt(n => n + 1)} /></Suspense> : !error && <p role="status">正在读取文件…</p>}{error && <div className="project-preview-error" role="alert"><p>{error}</p><InlineButton className="pd-btn" onClick={() => setAttempt(n => n + 1)}><RotateCw size={14} />重新加载</InlineButton>{unauthorized && resource.output && <InlineButton className="pd-btn" onClick={() => { void authorizeArtifactFile(resource.output.canonicalPath ?? resource.output.path, resource.output.cwd).then(result => { if (result === "authorized") setAttempt(n => n + 1); else if (result === "mismatch") setError("所选文件与成果不一致，请重试"); }).catch(e => setError(String(e))); }}>选择并授权原文件</InlineButton>}</div>}</div>
     {!!inputs?.length && <details className="project-preview-inputs"><summary>来源资料 · {inputs.length}</summary>
       {inputs.map(input => <InlineButton className="project-context-file" key={input.id} onClick={() => onInput?.(input.id)}>{input.title}{input.version ? ` · v${input.version}` : ""}</InlineButton>)}</details>}
-    {!error && content !== undefined && reviewActions}
+    {!error && content !== undefined && reviewActions?.(verified)}
     <footer>
       {onTask ? <InlineButton className="pd-btn" onClick={onTask}>查看来源任务<ArrowUpRight size={14} /></InlineButton>
         : sourceSessionId && onOpenSession && <InlineButton className="pd-btn" onClick={() => { onClose(); onOpenSession(sourceSessionId, resource.output?.cwd); }}>查看来源任务<ArrowUpRight size={14} /></InlineButton>}

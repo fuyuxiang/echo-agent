@@ -52,7 +52,7 @@ try {
   await page.getByRole('button',{name:'保存',exact:true}).click();
   await page.getByRole('dialog').waitFor({state:'hidden'});
   assert(await page.evaluate(()=>window.reviewCalls.some(call=>call.command==='agents_configure_definition'&&call.args.settings.skills.includes('analysis')&&call.args.settings.model==='organization/model')));
-  await page.goto(base+'&surface=projects&discussionScopes=1&groupSettings');
+  await page.goto(base+'&surface=projects&discussionScopes=1&groupSettings&documentPlan');
   await page.getByRole('heading',{name:'项目',exact:true}).waitFor();
   await page.getByText('从侧边栏打开或新建项目。', {exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'新建团队项目'}).count(),0);
   await page.screenshot({path:join(output,`${width}-${theme}-projects.png`),fullPage:true});
@@ -114,13 +114,14 @@ try {
   await selection.waitFor({state:'hidden'});
   assert.equal(await page.evaluate(()=>window.reviewCalls.filter(c=>c.command==='org_project_request'&&c.args.action==='createTask').length),taskCreatesBefore);
   await closeParticipants(page);
-  await page.getByRole('button',{name:'资料与成果',exact:true}).click();
-  assert.equal(await page.locator('.project-material-row').filter({hasText:'需求说明.md'}).count(),1);
-  await page.locator('.project-material-row').filter({hasText:'需求说明.md'}).getByText(/项目成员可见.*v1.*已就绪/).waitFor();
+  await page.getByRole('button',{name:'项目文件',exact:true}).click();
+  assert.equal(await page.locator('.project-library-row').filter({hasText:'需求说明.md'}).count(),1);
+  await page.locator('.project-library-row').filter({hasText:'需求说明.md'}).getByText(/项目成员可见.*v1.*已就绪/).waitFor();
   await page.screenshot({path:join(output,`${width}-${theme}-materials.png`),fullPage:true});
   await page.getByRole('button',{name:'工作文件',exact:true}).click();
   await page.getByRole('region',{name:'本机工作目录'}).getByRole('button',{name:'打开目录'}).waitFor();
-  assert.equal(await page.locator('.project-unified-materials').evaluate(el=>el.scrollWidth>el.clientWidth+1),false,`${width} ${theme}: workspace files overflow`);
+  assert.equal(await page.locator('.project-files-dialog').evaluate(el=>el.scrollWidth>el.clientWidth+1),false,`${width} ${theme}: workspace files overflow`);
+  await page.getByRole('button',{name:'关闭项目文件'}).click();
   await page.locator('.project-surface-heading').getByRole('button',{name:'产品需求梳理 更多操作',exact:true}).click();
   assert.equal(await page.getByRole('menuitem',{name:'我的工作目录',exact:true}).count(),0);
   await page.getByRole('menuitem',{name:'项目设置',exact:true}).click();

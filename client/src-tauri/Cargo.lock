@@ -4250,6 +4250,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "bytes",
+ "cc",
  "chrono",
  "core-foundation",
  "core-graphics",

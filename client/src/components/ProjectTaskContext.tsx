@@ -56,7 +56,7 @@ function checkDependencies(tasks: { id: string; dependencyIds?: string[] }[], ro
 
 /** A claim can precede a run by several seconds. A grant reserves execution even earlier. */
 export function taskExecutionReserved(snapshot: TeamProjectSnapshot | null, task: TeamTask) {
-  return !!task.executionGrant || !!task.executionBusy || !!snapshot?.runs?.some(run => run.taskId === task.id && run.status === "running");
+  return !!task.executionGrant || !!task.executionBusy || !!snapshot?.runs?.some(run => run.taskId === task.id && run.status === "running" && !run.executionExpired);
 }
 
 export function canChangeTaskInputs(snapshot: TeamProjectSnapshot, task: TeamTask, actor?: string) {

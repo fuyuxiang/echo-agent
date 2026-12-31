@@ -11,7 +11,7 @@ import type { EchoInput, ProjectChatMessage } from "@/lib/project-conversation";
 import type { ProjectEchoCapabilities } from "@/lib/team-project-client";
 import { planReading } from "../../scripts/vendor/echo-document-core/plan";
 import { pageList } from "../../scripts/vendor/echo-document-core/scope";
-import { DocumentReadingMode } from "./DocumentReadingMode";
+import { AttachmentAnalysis, DocumentReadingMode } from "./DocumentReadingMode";
 import { InlineButton, IconButton } from "./Button";
 
 export function useProjectFileDrop(enabled: boolean, add: (sources: string[]) => void) {
@@ -57,17 +57,17 @@ export function useChatEchoInputs(scope: string, draft: ChatFileDraft, addressed
   caps?: ProjectEchoCapabilities, reply?: ProjectChatMessage, currentUserId?: string, question = "") {
   const gatewayRevision = caps?.projectEchoAnalysis === true ? caps.projectEchoRevision : undefined;
   const enabled = addressed && gatewayRevision !== undefined;
-  const v2 = caps?.documentPlanVersion === 1;
-  const settings = v2 ? caps.documentSettings : undefined;
+  const v2 = caps?.documentPlanVersion === 1 && caps.projectEchoMainOnly === true && caps.documentSettings?.projectEchoMainOnly === true;
+  const settings = v2 ? caps?.documentSettings : undefined;
   const connection = settings?.documentCapabilities;
   const direct = connection?.status === "verified" && connection.mainImages > 0;
   const services = settings?.inputServices;
   const mode = draft.documentMode ?? "auto";
-  const binding = v2 ? JSON.stringify([settings?.revision, connection?.revision, services?.chat, services?.vision, services?.ocr]) : undefined;
+  const binding = v2 ? JSON.stringify([settings?.revision, connection?.revision, services?.chat, connection?.model, connection?.status, connection?.mainImages]) : undefined;
   const hasSelection = !!draft.reply || draft.files.some(file => file.echoSelected);
   const documentBinding = hasSelection ? draft.documentBinding : binding;
-  const images = enabled && (direct || caps?.projectEchoVision === "vision" || caps?.projectEchoVision === "ocr");
-  const documents = enabled && caps?.projectEchoDocuments === true;
+  const documents = enabled && v2 && caps?.projectEchoDocuments === true && !!services?.analysis && !!services.documents && !!connection;
+  const images = documents && direct;
   const allowed = (file: ChatFile) => file.mime.startsWith("image/") ? images : documents;
   const source = reply?.author.kind === "human" && reply.author.id === currentUserId && !reply.retracted && reply.revision !== undefined
     ? { messageId: reply.id, revision: reply.revision, files: reply.files ?? [] } : undefined;
@@ -110,68 +110,85 @@ export function useChatEchoInputs(scope: string, draft: ChatFileDraft, addressed
     : inputs.length && documentBinding !== binding ? "阅读授权已变化，请取消勾选后重新选择附件。"
     : inputs.length > 10 ? "一次最多交给 Echo 分析 10 个附件，请取消部分勾选。" : undefined;
   const hasDocuments = rows.some(row => row.checked && !row.file.mime.startsWith("image/"));
+  const onlyTextFiles = inputs.length > 0 && rows.every(row => !row.checked || row.file.mime.startsWith("text/"));
   const plan = planReading({question,mode,full:draft.full,multiFile:inputs.length>1});
-  const auxiliaryHost = v2 && plan.visual !== "none" && (services?.vision || services?.ocr);
-  const [authorization, setAuthorization] = useState<string>();
-  const key = JSON.stringify([scope,gatewayRevision,binding,mode,plan.pages,plan.visual,draft.full,inputs,rows.filter(r=>r.checked).map(r=>r.file.id)]);
-  useLayoutEffect(() => setAuthorization(undefined), [key]);
-  const auxiliary = !!auxiliaryHost && key === authorization;
-  const fallbackHost = inputs.length && (!v2 || auxiliary) && caps?.projectEchoVision === "vision" ? caps.projectEchoOcrFallback : undefined;
-  const consentKey = fallbackHost && JSON.stringify([key, fallbackHost]);
-  const [consent, setConsent] = useState<string>();
-  useLayoutEffect(() => setConsent(undefined), [consentKey]);
-  return { v2, connection, plan, direct, mode, auxiliary, auxiliaryHost, authorize:(value:boolean) => setAuthorization(value ? key : undefined),
-    fallbackHost, ocrFallbackHost: consent && consent === consentKey ? fallbackHost : undefined,
-    allowFallback: (value: boolean) => setConsent(value ? consentKey : undefined),
-    enabled, gatewayRevision, allowed, rows, inputs, error, vision: caps?.projectEchoVision, hasDocuments, full: hasDocuments && draft.full === true,
+  return { v2, connection, plan, direct, mode, onlyTextFiles, enabled, gatewayRevision, allowed, rows, inputs, error,
+    hasDocuments, full: hasDocuments && draft.full === true,
     restricted: enabled && !!reply?.files?.length && !source && !reply.retracted };
+}
+
+export function ChatFileLabel({ name, size, version }: { name: string; size?: number; version?: number }) {
+  const ext = name.includes(".") ? name.split(".").pop()!.toUpperCase() : "";
+  return <>
+    <span className="project-chat-glyph" data-ext={ext}><FileTypeIcon name={name} kind="file" size={21} /></span>
+    <span className="project-chat-filename" title={name}>
+      <strong>{name}</strong>
+      <small>{size == null ? "项目资料" + (version != null ? " · 版本 " + version : "")
+        : [ext, attachmentSizeLabel(size)].filter(Boolean).join(" · ")}</small>
+    </span>
+  </>;
+}
+
+function analysisSummary(selection: ReturnType<typeof useChatEchoInputs>) {
+  if (!selection.inputs.length) return "选择附件";
+  if (selection.onlyTextFiles) return "仅文字";
+  if (!selection.connection) return "待确认";
+  if (selection.plan.visual === "none") return "仅文字";
+  if (!selection.direct) return selection.connection.status === "temporary" ? "识图暂不可用"
+    : selection.connection.status === "unknown" ? "识图未验证" : "仅文字";
+  return selection.mode === "layout" ? "核对版式" : "自动";
 }
 
 export function ChatFileDrafts({ selection, scope, pending, preview }: {
   selection: ReturnType<typeof useChatEchoInputs>; scope: string; pending: boolean; preview: Preview;
 }) {
-  const { enabled, allowed, rows, inputs, vision, full, restricted, hasDocuments } = selection;
-  const images = rows.some(row => row.checked && row.file.mime.startsWith("image/"));
+  const { enabled, allowed, rows, inputs, full, restricted, hasDocuments } = selection;
+  const uploads = rows.filter(row => !row.quoted);
+  const canChoose = rows.some(row => row.checked || allowed(row.file));
+
   return <>
-    {enabled && rows.some(row => allowed(row.file)) && <div className="project-chat-echo">
-      <span role="status">{inputs.length ? `组织模型将分析 ${inputs.length} 项，可取消勾选。` : "勾选后交给组织模型分析。"}
-        {images && vision === "ocr" && "图片仅识别文字。"}
-        {rows.some(row => row.checked && row.file.mime === "image/gif") && "GIF 仅读取首帧。"}
-        {full && "仅分析可读部分，未读内容会单独说明。"}</span>
-      {selection.v2 && !!inputs.length && <>
-        <DocumentReadingMode mode={selection.mode} disabled={pending}
-          onChange={documentMode => updateChatFileDraft(scope, {documentMode})} />
-        <span className="project-document-recipient">{selection.connection
-          ? [selection.plan.pages ? "第 " + pageList(selection.plan.pages) + " 页" : full ? "逐项" : "按问题选取",
-            selection.connection.model, selection.connection.host, selection.plan.visual === "none" ? "仅读文字"
-              : selection.direct ? "已验证识图，按需发送图片" : "主模型仅接收文字"].join(" · ")
-          : "接收服务待确认，请刷新分析能力。"} 已外发的材料无法通过撤回收回。</span>
-        {selection.auxiliaryHost && <label><input type="checkbox" disabled={pending} checked={selection.auxiliary}
-          onChange={event => selection.authorize(event.target.checked)} />允许 {selection.auxiliaryHost} 辅助识图</label>}
-      </>}
-      {selection.fallbackHost && <label><input type="checkbox" checked={!!selection.ocrFallbackHost} disabled={pending}
-        onChange={event => selection.allowFallback(event.target.checked)} />识图结果为空时，允许 {selection.fallbackHost} 补充识别文字</label>}
-      {hasDocuments && <label><input type="checkbox" checked={full} disabled={pending}
-        onChange={event => updateChatFileDraft(scope, { full: event.target.checked })} />逐项分析</label>}
-    </div>}
-    {restricted && <small className="project-conversation__status">仅能选择自己发送的附件交给 Echo。</small>}
-    {!!rows.length && <div className="project-chat-drafts" aria-label="待发群附件">
-      {rows.map(({ file, checked, quoted, change }) => {
+    {!!uploads.length && <div className="project-chat-drafts" aria-label="待发群附件">
+      {uploads.map(({ file }) => {
         const src = "base64" in file && file.mime.startsWith("image/") ? "data:" + file.mime + ";base64," + file.base64 : "";
-        return <div key={file.id} className="project-chat-draft">
-          <div>{src ? <InlineButton type="button" className="project-chat-thumbnail" aria-label={"预览" + file.name} onClick={() => preview(file, src)}>
+        return <div key={file.id} className="project-chat-draft" data-image={!!src || undefined}>
+          {src ? <InlineButton type="button" className="project-chat-thumbnail" title={file.name}
+            aria-label={"预览" + file.name} onClick={() => preview(file, src)}>
             <img src={src} alt="" />
-          </InlineButton> : <FileTypeIcon name={file.name} kind="file" size={34} />}
-            {!quoted && <IconButton label={"移除" + file.name} disabled={pending} onClick={() => removeChatFiles(scope, [file.id])}><X size={12} /></IconButton>}
-          </div>
-          <span><strong title={file.name}>{quoted && "引用 · "}{file.name}</strong>
-            {checked || allowed(file) ? <label><input type="checkbox" disabled={pending} checked={checked}
-              aria-label={`本次交给 Echo · ${quoted ? "引用 " : ""}${file.name}`}
-              onChange={event => change(event.target.checked)} />本次交给 Echo{!checked && <small>仅群内分享</small>}</label>
-            : <small>{enabled ? `仅群内分享 · 未启用${file.mime.startsWith("image/") ? "识图" : "文档分析"}` : "仅自己可见，发送后共享"}</small>}</span>
+          </InlineButton> : <ChatFileLabel name={file.name} size={file.size} />}
+          <IconButton label={"移除" + file.name} disabled={pending} onClick={() => removeChatFiles(scope, [file.id])}>
+            <X size={14} />
+          </IconButton>
         </div>;
       })}
     </div>}
+    {restricted && <small className="project-conversation__status">仅能选择自己发送的附件交给 Echo。</small>}
+    {canChoose && <AttachmentAnalysis count={inputs.length} summary={analysisSummary(selection)}>
+      <span role="status">勾选的附件交给组织模型分析，取消勾选仍会发送到群里。
+        {rows.some(row => row.checked && row.file.mime === "image/gif") && "GIF 仅读取首帧。"}
+        {full && "仅分析可读部分，未读内容会单独说明。"}</span>
+      {rows.map(({ file, checked, quoted, change }) => <label key={file.id} className="project-chat-choice">
+        {(checked || allowed(file)) && <input type="checkbox" disabled={pending} checked={checked}
+          aria-label={`本次交给 Echo · ${quoted ? "引用 " : ""}${file.name}`}
+          onChange={event => change(event.target.checked)} />}
+        <span title={file.name}>{quoted && "引用 · "}{file.name}</span>
+        {!checked && <span>{allowed(file) ? "仅群内分享" : file.mime.startsWith("image/") ? "未启用识图" : "未启用文档分析"}</span>}
+      </label>)}
+      {selection.v2 && !!inputs.length && <>
+        {!selection.onlyTextFiles && <DocumentReadingMode mode={selection.mode} disabled={pending}
+          onChange={documentMode => updateChatFileDraft(scope, {documentMode})} />}
+        <span className="project-document-recipient">{selection.connection
+          ? [selection.plan.pages ? "第 " + pageList(selection.plan.pages) + " 页" : full ? "逐项" : "按问题选取",
+            selection.connection.model, selection.connection.host, selection.onlyTextFiles || selection.plan.visual === "none" ? "仅读文字"
+              : selection.direct ? "已验证识图，按需发送图片" : "主模型仅接收文字"].join(" · ")
+          : "接收服务待确认，请刷新分析能力。"} 已外发的材料无法通过撤回收回。</span>
+      </>}
+      {hasDocuments && <label><input type="checkbox" checked={full} disabled={pending}
+        onChange={event => updateChatFileDraft(scope, { full: event.target.checked })} />逐项分析</label>}
+    </AttachmentAnalysis>}
+    {enabled && rows.length > 0 && !canChoose &&
+      <small className="project-conversation__status">仅群内分享。{!selection.v2 ? "请升级组织服务或刷新分析能力后再分析附件。"
+        : selection.connection?.status === "unknown" ? "尚未确认当前模型能否看图。"
+        : selection.connection?.status === "temporary" ? "识图暂不可用，请稍后重试。" : "当前模型无法分析这些附件。"}</small>}
   </>;
 }
 
@@ -199,7 +216,7 @@ export function ChatMessageFile({ projectId, file, preview }: {projectId: string
     return () => { disposed = true; observer?.disconnect(); if (url) URL.revokeObjectURL(url); };
     // Each poll returns new metadata objects for the same immutable file ID.
   }, [projectId, file.id, image, retry]);
-  return <div ref={wrapper} className="project-chat-attachment">
+  return <div ref={wrapper} className="project-chat-attachment" data-image={image && !error || undefined}>
     {image && !error ? <InlineButton type="button" className="project-chat-thumbnail" aria-label={"查看大图 " + file.name} disabled={!src}
       onClick={() => preview(file, src)}>{src
         ? <img alt={file.name} src={src} onError={() => setError("图片加载失败")} />
@@ -208,9 +225,8 @@ export function ChatMessageFile({ projectId, file, preview }: {projectId: string
         setError("");
         if (image) { setSrc(""); setRetry(value => value + 1); }
         else void saveChatFile(projectId, file).catch(reason => setError(String(reason)));
-      }}><FileTypeIcon name={file.name} kind="file" size={18} />
-        <span>{file.name}<small>{attachmentSizeLabel(file.size)}</small></span>
-        {image ? "重试" : <Download size={15} aria-label="下载" />}</InlineButton>}
+      }}><ChatFileLabel name={file.name} size={file.size} />
+        {image ? "重试" : <Download size={17} aria-label="下载" />}</InlineButton>}
     {error && <small role="alert">{error}</small>}
   </div>;
 }

@@ -26,6 +26,8 @@ const built = await build({
 const result = {exports:{}}
 new Function('module','exports','require',built.outputFiles[0].text)(result,result.exports,createRequire(import.meta.url))
 const { readPresentation, readCsv, planReading, visualPages, pickVisual } = result.exports
+assert.equal(pickVisual({need:"ocr",main:false,vision:true,ocr:true}),"gap")
+assert.equal(planReading({question:"不允许把文件外发"}).allowTransfer,false)
 const fixture = JSON.parse(await readFile(resolve(vendor,'portable.json')))
 const { pages, units } = await readPresentation(Buffer.from(fixture.pptx,'base64'))
 assert.deepEqual(units.map(u => [u.location.page,u.text]),fixture.visible)
@@ -33,7 +35,7 @@ for (const {question,expected} of fixture.cases) {
   const plan = planReading({question})
   assert.deepEqual(visualPages(plan,pages),expected)
   for (const main of [false,true]) {
-    const recipient = pickVisual({need:plan.visual,main,vision:false,ocr:false})
+    const recipient = pickVisual({need:plan.visual,main})
     assert.equal(recipient, plan.visual === 'none' ? 'skip' : main ? 'main' : 'gap')
     assert.deepEqual(visualPages(plan,pages),expected)
   }

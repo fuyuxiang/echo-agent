@@ -1,5 +1,6 @@
 import { Button as MaiaButton } from "@/components/ui/button";
 import { InlineButton } from "@/components/Button";
+import { claimTeamExecution, preflightProjectWorkspace, startTeamExecutionOnce, UnconfirmedExecution } from "@/lib/project-execution";
 import { useExecutionGrants } from "@/lib/project-execution-grants";
 import { assertTaskChatFiles, taskChatFileRefs } from "@/lib/project-task-inputs";
 import { listen as listenDesktopEvent } from "@tauri-apps/api/event";
@@ -3909,12 +3910,15 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     }
   };
 
-  const handleStartTeamWork: StartTeamWork = async (project, task, requestedModel, capability) => {
+  const startTeamWork: StartTeamWork = async (project, task, requestedModel, capability) => {
+    if (task.executionBusy) throw new Error("任务已有执行，请先查看已有会话和进度。");
+    const actor = useOrgSessionStore.getState().session?.user?.id;
+    const background = capability?.background || capability?.autoGrant;
     if (!canEditTeamProject(project.role)) throw new Error(project.role === "viewer" ? "当前项目权限只允许查看，请使用项目问答" : projectRoleUnavailable);
     const identity = captureTeamProjectOperation();
     const chatFileInputs = taskChatFileRefs(task);
     if (chatFileInputs && (!project.projectTaskChatFiles || !project.executionLeases || capability?.team || capability?.expert ||
-      task.executor !== "echo" || task.assigneeId !== useOrgSessionStore.getState().session?.user?.id)) {
+      task.executor !== "echo" || task.assigneeId !== actor)) {
       throw new Error("任务群附件仅能交给本人在当前设备启动的 Echo 会话，请重新核对。");
     }
     const account = projectSharingAccount(useOrgSessionStore.getState().session);
@@ -3937,13 +3941,18 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
     };
     const localProject = currentLocalProject();
     capability?.autoGrant?.assertCurrent();
+    if (localProject) {
+      await preflightProjectWorkspace(localProject.id, capability?.options?.cwd ?? null);
+      identity.assertCurrent();
+      currentLocalProject();
+      capability?.autoGrant?.assertCurrent();
+    }
     const attachments = await capability?.options?.prepareAttachments?.() ?? [];
     identity.assertCurrent();
     const permissionMode = capability?.options?.expectedPermissionMode ?? "ask";
     const cwd = capability?.options?.cwd || await agentPrepareTaskWorkspace(crypto.randomUUID());
     identity.assertCurrent();
     let claimed = false;
-    let claimAttempted = false;
     let sessionId: string | undefined;
     let groupId: string | undefined;
     let executionMemory: ProjectMemorySelection | undefined;
@@ -3958,17 +3967,22 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       identity.assertCurrent();
       currentLocalProject();
       capability?.autoGrant?.assertCurrent();
-      claimAttempted = true;
-      const updated = await teamProjectRequest<TeamProjectSnapshot>("claimTask", project.id, {
+      const updated = await claimTeamExecution(project.id, task.id, actor, {
         expectedRevision: task.revision,
         ...(project.executionLeases && { sessionId: sessionId ?? groupId }),
         ...(chatFileInputs && {chatFileInputs}),
         ...(capability?.autoGrant && { grantId: capability.autoGrant.id, deviceId: capability.autoGrant.deviceId }),
-      }, task.id, identity);
-      identity.assertCurrent();
+      }, identity);
       claimed = true;
+      identity.assertCurrent();
       const current = updated.tasks.find(item => item.id === task.id);
       if (!current) throw new Error("任务已不存在，请刷新项目");
+      const active = current.activeExecution;
+      if (current.dependencyIssue) throw new Error(current.dependencyIssue);
+      if (active && (active.sessionId !== (sessionId ?? groupId) || active.actorId !== actor || active.runId
+        || active.expiresAt <= Date.now() || current.revision !== task.revision + 1)) {
+        throw new Error("执行会话或租约已变化，请核对已有执行。");
+      }
       assertTaskChatFiles(chatFileInputs,current.chatFileInputs);
       if (chatFileInputs && (current.revision !== task.revision + 1 || !current.executionBusy || !updated.projectTaskChatFiles)) {
         throw new Error("任务群附件的执行授权已变化，请重新核对。");
@@ -3976,7 +3990,17 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       executionMemory = memoryFor(updated);
       const feedback = (current.delivery?.status === "returned" ? current.delivery.reviewNote : current.reviewNote)?.trim();
       const goal = updated.goal?.trim();
-      return `项目：${updated.name}${goal ? `\n项目目标：${goal}` : ""}\n任务：${current.title}\n${current.description}\n预期交付：${current.expectedOutputs || "按任务要求完成"}\n验收要求：${current.acceptance || "请与项目负责人确认"}${feedback ? `\n本次返工要求：${feedback}` : ""}\n请先核对项目最新依据，再执行此工作。执行完成后请说明成果文件和待验收事项。本轮公开输出会作为执行报告共享给项目成员；本机文件需要在项目资料中明确发布。`;
+      return `项目：${updated.name}${goal ? `\n项目目标：${goal}` : ""}\n任务：${current.title}\n${current.description}\n预期交付：${current.expectedOutputs || "按任务要求完成"}\n验收要求：${current.acceptance || "请与项目负责人确认"}${feedback ? `\n本次返工要求：${feedback}` : ""}\n请先核对项目最新依据，再执行此工作。执行完成后请说明成果文件和待验收事项。本轮公开输出会作为执行报告共享给项目成员；本机成果需单独送审，通过后再明确发布。不要在共享报告中披露本机路径或私密草稿。`;
+    };
+    const rememberExecution = async (id: string, modelId: string) => {
+      identity.assertCurrent();
+      const local = currentLocalProject();
+      if (!local || local.conversations.some(row => row.sessionId === id)) return;
+      useProjectsStore.getState().addConversation(local.id, {
+        sessionId: id, title: task.title, createdAt: new Date().toISOString(), modelId,
+        originShared: { account, projectId: project.id, taskId: task.id }, executionMemory,
+      });
+      await flushProjectPersistence();
     };
     try {
       if (capability?.team) {
@@ -3993,10 +4017,10 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
         identity.assertCurrent();
         await groupSend(group.id, { id: crypto.randomUUID(), text: prompt, memberIds: [], discussion: false, attachments, replyTo: null });
         identity.assertCurrent();
-        if (!capability?.autoGrant && selectionGenerationRef.current === selection) {
+        if (!background && selectionGenerationRef.current === selection) {
           const selectedGroup = await useGroupStore.getState().select(group.id);
           identity.assertCurrent();
-          if (!capability?.autoGrant && selectionGenerationRef.current === selection) {
+          if (!background && selectionGenerationRef.current === selection) {
             try {
               showProjectCollaboration(requireSelectedGroup(selectedGroup).id);
             } catch (error) {
@@ -4018,27 +4042,30 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
       identity.assertCurrent();
       useKnowledgeStore.getState().setSessionSources(sessionId, ["organization"]);
       useKnowledgeStore.getState().setSessionOrganizationScopeIds(sessionId, [project.scopeId]);
-      if (localProject) useProjectsStore.getState().addConversation(localProject.id, {
-        sessionId, title: task.title, createdAt: new Date().toISOString(), modelId: actualModel,
-        originShared: { account, projectId: project.id, taskId: task.id }, executionMemory,
-      });
-      if (localProject) await flushProjectPersistence();
+      await rememberExecution(sessionId, actualModel);
       identity.assertCurrent();
-      sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectAccount: account, currentModelId: actualModel, permissionMode, status: "working" });
-      if (!capability?.autoGrant && selectionGenerationRef.current === selection) {
+      sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectId: localProject?.id, projectAccount: account, currentModelId: actualModel, permissionMode, status: "working" });
+      if (!background && selectionGenerationRef.current === selection) {
         setTaskProjectGroup(retainedProjectGroup(localProject?.id));
         sessionsStore.getState().setCurrent(sessionId); sessionStore.getState().setSession(sessionId); setCurrentModelId(actualModel); setPlaceholderView(null);
       }
       if (!beginAgentTurn({ sessionId, promptText: prompt, displayText: task.title, attachments, allowBackgroundSession: true })) throw new Error("执行未能发送，请重新打开执行后重试");
       return sessionId;
     } catch (error) {
-      if (!claimed) {
+      const uncertain = error instanceof UnconfirmedExecution;
+      const retain = claimed || (uncertain && project.executionLeases);
+      if (!retain) {
         if (sessionId) await discardUnstartedTask(sessionId, cwd);
         if (groupId) { try { await groupDelete(groupId, false); } catch { /* Keep the local group available for manual cleanup. */ } }
       } else if (sessionId) {
-        sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectAccount: account, currentModelId: model, permissionMode, status: "failed" });
+        // Keep the native binding on ambiguous replies. Never re-send a turn
+        // or write a recovery entry into a newly selected organization.
+        identity.assertCurrent();
+        await rememberExecution(sessionId, model).catch(() => showToast("本机执行已保留，项目记录暂未同步。"));
+        identity.assertCurrent();
+        sessionsStore.getState().upsert({ sessionId, title: `${project.name} · ${task.title}`, cwd, projectId: localProject?.id, projectAccount: account, currentModelId: model, permissionMode, status: "failed" });
       }
-      if (claimed && (sessionId || groupId)) showActionToast("任务已接手，请检查已有执行后继续", [{ label: "打开已有执行", onClick: () => {
+      if (retain && (sessionId || groupId)) showActionToast(uncertain ? "请核对已有执行后继续" : "任务已接手，请检查已有执行后继续", [{ label: "打开已有执行", onClick: () => {
         void (async () => {
           identity.assertCurrent();
           if (groupId) {
@@ -4051,9 +4078,14 @@ function Shell({ uiRestoreDeferred }: { uiRestoreDeferred: boolean }) {
           else if (sessionId) await handleSelectSession(sessionId, cwd, false, true);
         })().catch(error => { if (!(error instanceof SessionNavigationSupersededError)) showToast(friendlyError(error)); });
       } }]);
-      throw new Error(`${claimed ? "任务已接手，执行启动未确认；可打开已有执行检查后继续。" : claimAttempted ? "接手结果未确认，请刷新项目核对负责人后重试。" : "任务尚未接手。"}${friendlyError(error)}`);
+      if (uncertain) throw error;
+      throw new Error(`${claimed ? "任务已接手，执行启动未确认；可打开已有执行检查后继续。" : "任务尚未接手。"}${friendlyError(error)}`);
     }
   };
+
+  const handleStartTeamWork: StartTeamWork = (project, task, modelId, capability) =>
+    startTeamExecutionOnce(projectSharingAccount(useOrgSessionStore.getState().session), project.id, task.id,
+      () => startTeamWork(project, task, modelId, capability));
 
   useExecutionGrants(handleStartTeamWork, error => showToast(`自动启动未确认，请核对任务。${friendlyError(error)}`));
 

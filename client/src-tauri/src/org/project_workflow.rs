@@ -14,12 +14,91 @@ fn delivery_path(project: &str, task: &str, delivery: Option<&str>) -> Result<St
     Ok(path)
 }
 
+fn review_file(
+    access: &crate::shell_fs::FilesystemAccess,
+    path: &Path,
+    cwd: Option<&str>,
+) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        return access.require_authorized_file(path);
+    }
+    let root = access.require_workspace(cwd.ok_or("成果相对路径缺少执行目录")?)?;
+    let file = access.require_authorized_file(&root.join(path))?;
+    if !file.starts_with(root) {
+        return Err("成果不在本次执行目录内，请重新选择文件".into());
+    }
+    Ok(file)
+}
+
+fn review_revision(path: &Path) -> Result<String, String> {
+    let file = crate::shell_fs::open_regular_file_no_follow(path)?;
+    let size_error = "送审文件超过大小限制（最大 100MB）";
+    if file
+        .metadata()
+        .map_err(|e| format!("无法核对成果大小：{e}"))?
+        .len()
+        > MAX_DOCUMENT_UPLOAD_BYTES
+    {
+        return Err(size_error.into());
+    }
+    let mut digest = Sha256::new();
+    let size = std::io::copy(&mut file.take(MAX_DOCUMENT_UPLOAD_BYTES + 1), &mut digest)
+        .map_err(|e| format!("无法核对成果版本：{e}"))?;
+    if size > MAX_DOCUMENT_UPLOAD_BYTES {
+        return Err(size_error.into());
+    }
+    Ok(hex::encode(digest.finalize()))
+}
+
+#[tauri::command]
+pub async fn projects_review_revision(
+    filesystem: State<'_, crate::shell_fs::FilesystemAccess>,
+    path: String,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    let file = review_file(&filesystem, Path::new(&path), cwd.as_deref())?;
+    tokio::task::spawn_blocking(move || review_revision(&file))
+        .await
+        .map_err(|e| format!("无法核对成果版本：{e}"))?
+}
+
+async fn delivery_upload(
+    path: PathBuf,
+    expected: Option<String>,
+) -> Result<MultipartUpload, String> {
+    let max_bytes = MAX_DOCUMENT_UPLOAD_BYTES;
+    let label = "送审文件";
+    let Some(expected) = expected else {
+        return Ok(MultipartUpload::File {
+            path,
+            max_bytes,
+            label,
+        });
+    };
+    // Freeze one checked buffer across authentication retries. Do not reopen
+    // the path after verification or transmit the local revision as a field.
+    tokio::task::spawn_blocking(move || {
+        let data = crate::shell_fs::read_regular_file_bounded(&path, max_bytes)?;
+        if hex::encode(Sha256::digest(&data)) != expected {
+            return Err("送审文件内容已变化，请重新预览并确认本次提交。".to_owned());
+        }
+        Ok(MultipartUpload::Bytes {
+            bytes: data.into(),
+            max_bytes,
+            label,
+        })
+    })
+    .await
+    .map_err(|e| format!("无法准备送审文件：{e}"))?
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeliveryUpload {
     project_id: String,
     task_id: String,
     file_path: String,
+    expected_file_revision: Option<String>,
     expected_revision: u64,
     client_request_id: String,
     note: Option<String>,
@@ -40,6 +119,7 @@ pub async fn org_project_submit_delivery(
         .and_then(|n| n.to_str())
         .ok_or("文件名无效")?
         .to_owned();
+    let upload = delivery_upload(path, request.expected_file_revision).await?;
     let mut fields = vec![
         (
             "expectedRevision".into(),
@@ -55,11 +135,7 @@ pub async fn org_project_submit_delivery(
         &endpoint,
         &fields,
         &name,
-        &MultipartUpload::File {
-            path,
-            max_bytes: MAX_DOCUMENT_UPLOAD_BYTES,
-            label: "送审文件",
-        },
+        &upload,
         Some(&context),
     )
     .await
@@ -106,8 +182,10 @@ struct TaskFile {
 pub(crate) struct TaskChatFiles {
     binding: ProjectSessionBinding,
     generation: u64,
-    directory: tempfile::TempDir,
+    directory: crate::document_render::scratch::Scratch,
     pub(crate) paths: Vec<String>,
+    digests: Vec<[u8; 32]>,
+    revision: u64,
 }
 
 fn safe_name(name: &str) -> bool {
@@ -120,19 +198,26 @@ fn safe_name(name: &str) -> bool {
 
 impl TaskChatFiles {
     fn new(binding: &ProjectSessionBinding, generation: u64) -> Result<Self, String> {
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("echo-project-input-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let directory = builder.tempdir().map_err(|e| e.to_string())?;
+        let directory = crate::document_render::scratch::Scratch::new()
+            .map_err(|_| "无法创建群附件临时目录")?;
         Ok(Self {
             binding: binding.clone(),
             generation,
             directory,
             paths: vec![],
+            digests: vec![],
+            revision: 0,
+        })
+    }
+
+    pub(crate) fn snapshots(
+        &self,
+    ) -> impl Iterator<Item = echo_agent_tools::desktop_outputs::AttachmentSnapshot> + '_ {
+        self.paths.iter().zip(&self.digests).map(|(path, digest)| {
+            echo_agent_tools::desktop_outputs::AttachmentSnapshot {
+                path: path.clone(),
+                sha256: *digest,
+            }
         })
     }
 
@@ -172,10 +257,98 @@ impl TaskChatFiles {
             return Err("群附件名称无效".into());
         }
         let path = self.directory.path().join(format!("{index}-{name}"));
-        std::fs::File::create_new(&path)
-            .and_then(|mut file| file.write_all(bytes))
-            .map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::create_new(&path).map_err(|_| "无法暂存任务附件")?;
+        file.write_all(bytes).map_err(|_| "无法暂存任务附件")?;
+        let mut permissions = file
+            .metadata()
+            .map_err(|_| "无法核对任务附件")?
+            .permissions();
+        permissions.set_readonly(true);
+        file.set_permissions(permissions)
+            .map_err(|_| "无法保护任务附件")?;
         Ok(path)
+    }
+}
+
+#[derive(PartialEq)]
+pub(crate) struct DocumentScope {
+    binding: ProjectSessionBinding,
+    generation: u64,
+    revision: u64,
+    inputs: Value,
+    pub(crate) instructions: Vec<String>,
+}
+
+impl DocumentScope {
+    pub(crate) async fn capture(
+        app: &AppHandle,
+        session: &str,
+        files: Option<&TaskChatFiles>,
+    ) -> Result<Self, String> {
+        let mut scope = Self::current(app, session).await?;
+        if let Some(files) = files {
+            files.check_current(app, session)?;
+            if files.revision != scope.revision {
+                return Err("任务附件已换版".into());
+            }
+        }
+        // Server admission increments exactly once, even on a continuation.
+        scope.revision = scope.revision.checked_add(1).ok_or("任务版本无效")?;
+        Ok(scope)
+    }
+
+    pub(crate) async fn verify(&self, app: &AppHandle, session: &str) -> Result<(), String> {
+        if self != &Self::current(app, session).await? {
+            return Err("任务或附件授权已变化，请重新确认".into());
+        }
+        Ok(())
+    }
+
+    async fn current(app: &AppHandle, session: &str) -> Result<Self, String> {
+        let denied = "本轮项目文档授权已失效";
+        if crate::agents_store::session_profile(session)?.is_some() {
+            return Err(denied.into());
+        }
+        let (binding, context, _, project) = authorized_project_session(app, session)
+            .await?
+            .ok_or(denied)?;
+        Self::from_snapshot(binding, context.generation, &project)
+    }
+
+    fn from_snapshot(
+        binding: ProjectSessionBinding,
+        generation: u64,
+        project: &Value,
+    ) -> Result<Self, String> {
+        let denied = "本轮项目文档授权已失效";
+        let id = binding.task_id.as_deref().ok_or(denied)?;
+        let task = project["tasks"]
+            .as_array()
+            .and_then(|items| items.iter().find(|task| task["id"] == id))
+            .ok_or(denied)?;
+        if task["executionBusy"] != true
+            || task["status"] != "in_progress"
+            || !task["dependencyIssue"].is_null()
+        {
+            return Err(denied.into());
+        }
+        Ok(Self {
+            binding,
+            generation,
+            revision: task["revision"].as_u64().ok_or(denied)?,
+            inputs: json!([
+                task["assigneeId"],
+                task["executor"],
+                task["chatFileInputs"],
+                task["inputResources"]
+            ]),
+            instructions: ["sourceText", "description", "title"]
+                .into_iter()
+                .filter_map(|field| task[field].as_str())
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_owned)
+                .collect(),
+        })
     }
 }
 
@@ -242,6 +415,7 @@ pub(super) async fn stage_task_files(
         return Err(error.into());
     }
     let mut inputs = TaskChatFiles::new(binding, context.generation)?;
+    inputs.revision = revision;
     for (position, file) in files.iter().enumerate() {
         inputs.check_session(session)?;
         let path = format!(
@@ -271,9 +445,11 @@ pub(super) async fn stage_task_files(
             return Err(error.into());
         }
         let path = inputs.write(position + 1, &file.name, &bytes)?;
+        use sha2::{Digest, Sha256};
         inputs
             .paths
             .push(path.to_str().ok_or("临时目录路径无效")?.to_owned());
+        inputs.digests.push(Sha256::digest(&bytes).into());
     }
     Ok(Some(inputs))
 }
@@ -419,6 +595,37 @@ fn check_input(
 mod tests {
     use super::*;
     #[test]
+    fn task_document_scope_includes_account_files_revision_and_user_constraints() {
+        let binding = ProjectSessionBinding {
+            account_id: "a".into(),
+            project_id: "p".into(),
+            task_id: Some("task".into()),
+        };
+        let snapshot = json!({"tasks":[{"id":"task","revision":9,"executionBusy":true,"status":"in_progress",
+            "sourceText":"只看第 2 页","description":"只看文字","chatFileInputs":[{"fileId":"a","revision":1}]}]});
+        let current = |project: &Value, generation| {
+            DocumentScope::from_snapshot(binding.clone(), generation, project)
+        };
+        let grant = current(&snapshot, 1).unwrap();
+        assert!(grant == current(&snapshot, 1).unwrap());
+        assert_eq!(grant.instructions, ["只看第 2 页", "只看文字"]);
+        assert!(grant != current(&snapshot, 2).unwrap());
+        for (key, value) in [
+            ("revision", json!(10)),
+            ("chatFileInputs", Value::Null),
+            ("assigneeId", json!("other")),
+            ("sourceText", Value::Null),
+        ] {
+            let mut changed = snapshot.clone();
+            changed["tasks"][0][key] = value;
+            assert!(grant != current(&changed, 1).unwrap());
+        }
+        let mut ended = snapshot;
+        ended["tasks"][0]["executionBusy"] = false.into();
+        assert!(current(&ended, 1).is_err());
+    }
+
+    #[test]
     fn task_chat_files_require_the_original_owner_and_current_lease() {
         let file = json!({"fileId":Uuid::new_v4().to_string(), "messageId":Uuid::new_v4().to_string(),
             "name":"简报.txt","mime":"text/plain","size":3,"revision":2});
@@ -460,6 +667,7 @@ mod tests {
         let other = inputs.write(2, "报告.txt", b"two").unwrap();
         assert_ne!(path, other);
         assert_eq!(std::fs::read(&path).unwrap(), b"one");
+        assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
         assert!(inputs.write(1, "报告.txt", b"replace").is_err());
         assert!(inputs.write(3, "../other.txt", b"bad").is_err());
         drop(inputs);
@@ -504,5 +712,78 @@ mod tests {
         assert!(check_input(&data, "a", "d", 2).is_err());
         data["role"] = json!("viewer");
         assert!(check_input(&data, "t", "d", 2).is_err());
+    }
+}
+
+#[cfg(test)]
+mod review_revision_tests {
+    use super::*;
+    use crate::shell_fs::FilesystemAccess;
+
+    #[test]
+    fn review_checks_exact_file_grants_workspace_limits_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("draft.docx");
+        let other = dir.path().join("outside.docx");
+        std::fs::write(&file, b"abc").unwrap();
+        std::fs::write(&other, b"not granted").unwrap();
+        let access = FilesystemAccess::default();
+        let cwd = root.to_str();
+        assert!(review_file(&access, &file, None).is_err());
+        access.authorize_workspace(cwd.unwrap()).unwrap();
+        let granted = review_file(&access, Path::new("draft.docx"), cwd).unwrap();
+        assert_eq!(
+            review_revision(&granted).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(review_file(&access, Path::new("draft.docx"), None).is_err());
+        assert!(review_file(&access, &other, None).is_err());
+        access.authorize_file(&other).unwrap();
+        assert!(review_file(&access, &other, None).is_ok());
+        assert!(review_file(&access, Path::new("../outside.docx"), cwd).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("alias.docx");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(review_file(&access, &link, cwd).is_err());
+            assert!(review_revision(&link).is_err());
+        }
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_len(MAX_DOCUMENT_UPLOAD_BYTES + 1)
+            .unwrap();
+        assert!(review_revision(&granted).is_err());
+    }
+
+    #[tokio::test]
+    async fn review_rejects_same_size_replacements_and_sends_only_verified_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.pptx");
+        std::fs::write(&path, b"before").unwrap();
+        let revision = review_revision(&path).unwrap();
+        let old = json!({"projectId":"p","taskId":"t","filePath":path,"expectedRevision":2,"clientRequestId":"c"});
+        let legacy: DeliveryUpload = serde_json::from_value(old.clone()).unwrap();
+        assert!(legacy.expected_file_revision.is_none());
+        let mut new = old;
+        new["expectedFileRevision"] = json!(revision);
+        let request: DeliveryUpload = serde_json::from_value(new).unwrap();
+        let upload = delivery_upload(path.clone(), request.expected_file_revision)
+            .await
+            .unwrap();
+        std::fs::write(&path, b"change").unwrap();
+        let MultipartUpload::Bytes { bytes, .. } = upload else {
+            panic!("upload reopened its path")
+        };
+        assert_eq!(bytes.as_ref(), b"before");
+        assert!(delivery_upload(path.clone(), Some(revision)).await.is_err());
+        assert!(delivery_upload(path.clone(), Some("broken".into()))
+            .await
+            .is_err());
+        assert!(matches!(
+            delivery_upload(path, None).await.unwrap(),
+            MultipartUpload::File { .. }
+        ));
     }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { projectTaskRows, projectAssetRows, unifyProjectTasks } from "../project-tasks";
+import { projectTaskState } from "../project-workspace-model";
 import type { ProjectMeta } from "@/stores/projects-store";
 import type { TeamProjectSnapshot } from "../team-project-client";
 const project: ProjectMeta = { id:"p",name:"历史项目",createdAt:"2026-01-01",tasks:[{id:"t",title:"旧任务",source:"manual",scope:"personal",status:"paused",sessionId:"s"}],conversations:[{sessionId:"s",title:"原会话",createdAt:"2026-01-01"},{sessionId:"old",title:"独立会话",createdAt:"2026-01-02",archived:true}],assets:[],plans:[],experts:[],skills:[],connectors:[],members:[] };
@@ -28,6 +29,27 @@ describe("one task per project session", () => {
   const state={...snapshot,runs:[{id:"run",taskId:"r",actorId:"a",sessionId:"s",status:"completed" as const,summary:"report",modelId:null,expertName:null,expertVersion:null,updatedAt:100}]};
   expect(projectTaskRows(project,state,"account",{},"a")).toHaveLength(2);
   const foreign=projectTaskRows(project,state,"other",{},"b");expect(foreign).toHaveLength(3);expect(foreign[2].sessionId).toBeUndefined();
+ });
+ it("keeps the active local claim on its one shared task before the first run is registered", () => {
+  const originShared = {account:"account",projectId:"shared",taskId:"r"};
+  const activeExecution = {sessionId:"claim",actorId:"a",expiresAt:Date.now()+60_000};
+  const state = {...snapshot,tasks:[{...remote,status:"in_progress" as const,executionBusy:true,activeExecution}]};
+  const data = {...project,tasks:[],conversations:[{sessionId:"claim",title:"启动",createdAt:"2026-01-01",originShared}]};
+  expect(projectTaskRows(data,state,"account",{},"a")).toMatchObject([{sessionId:"claim",remoteId:"r",private:false}]);
+  expect(projectTaskRows(data,state,"account",{},"b")[0].sessionId).toBeUndefined();
+  expect(projectTaskRows({...data,conversations:[]},state,"account",{},"a")[0].sessionId).toBeUndefined();
+ });
+ it("releases an expired assignment for a new claim without overriding current local work", () => {
+  const task = {...remote,assignmentId:"batch",status:"in_progress" as const};
+  const run = {id:"expired",taskId:"r",actorId:"a",sessionId:"previous",status:"running" as const,
+    executionExpired:true,summary:"",modelId:null,expertName:null,expertVersion:null,updatedAt:100};
+  const state = {...snapshot,executionLeases:true,tasks:[task],runs:[run]};
+  const rows = (data: TeamProjectSnapshot) => projectTaskRows(project,data,"account",{},"a").find(row=>row.remoteId==="r")!;
+  expect(projectTaskState(rows(state))).toBe("unknown");
+  expect(projectTaskState(rows({...state,runs:[]}))).toBe("unknown");
+  expect(projectTaskState(rows(state),{sessionId:"previous",status:"working"} as import("../types").SessionSummary)).toBe("running");
+  expect(projectTaskState(rows({...state,tasks:[{...task,executionBusy:true}]}))).toBe("running");
+  expect(projectTaskState(rows({...state,executionLeases:false}))).toBe("running");
  });
  it("does not unlock a pending shared creation or reuse another account's task link",()=>{
   const linked={...project,tasks:[{...project.tasks[0],sharedTasks:{account:{projectId:"shared",requestId:"key"}}}]};

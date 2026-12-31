@@ -218,7 +218,7 @@ function teamSnapshot(): TeamProjectSnapshot {
   };
 }
 
-it("requires explicit sharing by the assigned executor before team review, never accepts on their behalf", () => {
+it("blocks public fallback for team drafts without private review capabilities", () => {
   const snapshot = teamSnapshot();
   const output = artifact("方案", "2026-01-21");
   const publish = vi.fn();
@@ -228,8 +228,9 @@ it("requires explicit sharing by the assigned executor before team review, never
   const page = render(toolbar(snapshot));
   expect(screen.queryByRole("button", { name: "确认验收" })).toBeNull();
   expect(publish).not.toHaveBeenCalled();
-  click("共享给全体成员评审");
-  expect(publish).toHaveBeenCalledWith(output, expect.objectContaining({ remoteId: "r" }));
+  expect(screen.queryByRole("button",{name:"共享给全体成员评审"})).toBeNull();
+  expect(screen.getByText(/尚未开通私密送审/)).toBeVisible();
+  expect(publish).not.toHaveBeenCalled();
   page.rerender(toolbar({ ...snapshot, tasks: [{ ...snapshot.tasks[0], assigneeId: "other" }] }));
   expect(screen.queryByRole("button")).toBeNull();
   page.rerender(toolbar({ ...snapshot, role: "viewer" }));
@@ -293,8 +294,9 @@ it.each([false, true])("drops a stale manual delivery after remote rework and ch
   // The submitting device can miss the entire return and restart sequence while offline.
   page.rerender(panel(state("review", 11)));
   expect(screen.queryByText(/交付文件 · 材料/)).toBeNull();
-  click("共享给全体成员评审");
-  expect(publish).toHaveBeenCalledWith(output, expect.objectContaining({ remoteId: "r" }));
+  expect(screen.queryByRole("button",{name:"共享给全体成员评审"})).toBeNull();
+  expect(screen.getByText(/尚未开通私密送审/)).toBeVisible();
+  expect(publish).not.toHaveBeenCalled();
   const approved = state("accepted", 12);
   expect(() => inputs(approved)).toThrow("尚无可核对的交付文件");
   expect(saved()[0].delivery?.id).toBe("doc");

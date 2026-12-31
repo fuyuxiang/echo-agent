@@ -31,6 +31,10 @@ const projectContract = (name, check, config = {}) => it.skipIf(!dist)(name, asy
   try {
     ensureOrgScope(db);
     app = buildApp({ db, cfg: testConfig({ storageDir: folder, ...config }), serveWeb: false });
+    if (config.directDocumentVision) {
+      const chat = load("models/chat-config").resolveChatConfig(db,app.deps.cfg);
+      load("models/document-capabilities").recordProbe(db,app.deps.cfg,chat,"verified",2);
+    }
     const users = {};
     for (const username of ["owner", "author"]) {
       const password = randomUUID();
@@ -71,6 +75,9 @@ const projectContract = (name, check, config = {}) => it.skipIf(!dist)(name, asy
       switch (action) {
         case "conversation": return request("GET", base + "/conversation" + (body?.before ? "?before=" + body.before : ""));
         case "sendConversationMessage": return request("POST", base + "/conversation", body);
+        case "conversationSettings": return request("GET",base+"/conversation/settings");
+        case "listChatFiles": return request("GET",base+"/chat-files?"+new URLSearchParams(body));
+        case "promoteChatFile": return request("POST",base+"/chat-files/"+resourceId+"/promote",body);
         case "snapshot": return read();
         case "createDecision": return request("POST", base + "/decisions", body);
         case "updateDecision": return request("PATCH", base + "/decisions/" + resourceId, body);
@@ -81,7 +88,12 @@ const projectContract = (name, check, config = {}) => it.skipIf(!dist)(name, asy
       }
     });
 
-    await check({ load, app, id, base, users, request, read, project });
+    const authorize = async (legacy, question) => {
+      const { documentRequest } = await import("../src/lib/project-document-request");
+      const { teamProjectRequest } = await import("../src/lib/team-project-client");
+      return documentRequest(legacy,await teamProjectRequest("conversationSettings",id),"auto",question);
+    };
+    await check({ load, app, id, base, users, request, read, project, authorize });
   } finally {
     vi.unstubAllGlobals();
     await app?.close();
@@ -232,21 +244,38 @@ projectContract("sends local chat drafts once, reads the original screenshot and
     expect(Buffer.from(await preview.arrayBuffer())).toEqual(png);
   });
 
-projectContract("routes only the selected group screenshot through the vision and answer gateways",
-  async ({ id, base, request, read, project }) => {
+// Use a valid raster with known pixels. The server removes metadata and re-encodes it before sending.
+function samplePng() {
+  const { createCanvas } = createRequire(resolve(dist,"app.js"))("@napi-rs/canvas");
+  const canvas = createCanvas(32,32);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "blue";
+  ctx.fillRect(0,0,32,32);
+  return canvas.toBuffer("image/png").toString("base64");
+}
+
+function observe(content, text) {
+  return content.slice(1).filter(part=>part.type==="text").map(part=>{
+    const {id,page} = JSON.parse(part.text);
+    return {id,page,text};
+  });
+}
+
+projectContract("routes the selected group screenshot to the verified main model exactly once",
+  async ({ id, base, request, read, project, authorize }) => {
     const { stageChatFiles, useChatFileDraft, removeChatFiles } = await import("../src/lib/project-chat-files");
     const { useProjectConversation } = await import("../src/lib/project-conversation");
     const { projectCollaborationCapabilities } = await import("../src/lib/team-project-client");
     const capabilities = await projectCollaborationCapabilities();
     expect(capabilities).toMatchObject({
-      projectEchoAnalysis: true, projectEchoRevision: expect.any(Number), projectEchoVision: "vision", projectEchoDocuments: true,
+      projectEchoAnalysis: true, projectEchoRevision: expect.any(Number), projectEchoMainOnly:true, documentPlanVersion:1, projectEchoDocuments:true,
     });
     const calls = [];
     vi.stubGlobal("fetch", async (url, init) => {
       const { messages } = JSON.parse(init.body);
       calls.push({ url, messages });
-      const content = Array.isArray(messages[0].content) ? "候选 MODEL_FROM_PIXELS"
-        : JSON.stringify({ mode: "general", answer: "建议用同一段代码测试 MODEL_FROM_PIXELS。" });
+      const content = JSON.stringify({ mode: "general", answer: "建议用同一段代码测试 MODEL_FROM_PIXELS。",
+        observations:observe(messages.at(-1).content,"候选 MODEL_FROM_PIXELS") });
       return Response.json({ choices: [{ message: { content } }] });
     });
     const scope = "account:" + id;
@@ -254,15 +283,15 @@ projectContract("routes only the selected group screenshot through the vision an
       drafts: useChatFileDraft(scope).files,
       chat: useProjectConversation({ projectId: project.id, sharedId: id, scope, enabled: true, poll: false }),
     }));
-    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+    const png = samplePng();
     await act(() => stageChatFiles(scope, [
       new File(["NOT_SELECTED"], "excluded.txt"), new File([Buffer.from(png, "base64")], "截图.png", { type: "image/png" }),
     ], 0));
     const pendingFileIds = result.current.drafts.map(file => file.id);
     const draft = {
       clientRequestId: randomUUID(), text: "@Echo 图里哪个适合编程？", mentionIds: ["echo"], pendingFileIds,
-      echoRequest: { version: 1, gatewayRevision: capabilities.projectEchoRevision, intent: "auto",
-        inputs: [{ source: "upload", index: 1 }], coverage: "question", publicSearch: "off" },
+      echoRequest: await authorize({ version: 1, gatewayRevision: capabilities.projectEchoRevision, intent: "auto",
+        inputs: [{ source: "upload", index: 1 }], coverage: "question", publicSearch: "off" },"图里哪个适合编程？"),
     };
     let sent;
     await act(async () => {
@@ -275,28 +304,30 @@ projectContract("routes only the selected group screenshot through the vision an
       const { messages } = await request("GET", base + "/conversation", undefined, "author");
       expect(messages.filter(m => m.author.kind === "echo")).toMatchObject([{
         replyTo: sent.id, text: expect.stringContaining("建议用同一段代码测试"),
+        documentReceipts: [{fileId:sent.files[1].id,images:[{form:"embeddedImage",prepared:true,sent:true,checked:true}]}],
         references: [{ kind: "message", id: sent.id, title: expect.stringContaining("截图.png") }],
       }]);
     }, { timeout: 6000 });
-    const vision = calls.filter(c => Array.isArray(c.messages[0].content));
-    expect(vision).toHaveLength(1);
-    expect(vision[0].messages[0].content[1].image_url.url).toBe("data:image/png;base64," + png);
-    const advice = calls.find(c => c.messages[0].content.startsWith?.("你是当前项目的 Echo"));
-    expect(advice.messages[1].content).toContain("MODEL_FROM_PIXELS");
-    expect(advice.messages[1].content).not.toContain(png);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://test.invalid/v1/chat/completions");
+    const parts = calls[0].messages.at(-1).content;
+    expect(parts.map(part=>part.type)).toEqual(["text","text","image_url"]);
+    expect(JSON.parse(parts[1].text).title).toContain("截图.png");
+    expect(parts[2].image_url.url).toBe("data:image/png;base64," + png);
+    expect(parts[0].text).not.toContain(png);
     expect(JSON.stringify(calls)).not.toMatch(/NOT_SELECTED|excluded\.txt/);
     expect(await read()).toMatchObject({ assets: [], automaticMemories: [] });
   }, { projectEchoAnalysis: true, chatModel: "vision-test", chatBaseUrl: "https://test.invalid/v1",
-    chatKey: "not-a-secret", vlmUseChat: true });
+    chatKey: "not-a-secret", documentPlanner:true, directDocumentVision:true });
 
 projectContract("preserves slide order and excludes hidden slides and notes in an actual PPTX upload",
-  async ({ id, base, request, read, project }) => {
+  async ({ id, base, request, read, project, authorize }) => {
     const PptxGenJS = createRequire(import.meta.url)("pptxgenjs");
     const deck = new PptxGenJS();
     const title = deck.addSlide();
     title.addText("项目工具候选清单", { x: 0, y: 0, w: 5, h: 1 });
     title.addNotes("PRIVATE_NOTE");
-    const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+    const image = "data:image/png;base64," + samplePng();
     deck.addSlide().addImage({ data: image, x: 0, y: 0, w: 3, h: 3 });
     deck.addSlide().addTable([["指标", "值"], ["预计时间", "18 小时"]], { x: 0, y: 0, w: 5 });
     const hidden = deck.addSlide();
@@ -307,10 +338,11 @@ projectContract("preserves slide order and excludes hidden slides and notes in a
     let context;
     vi.stubGlobal("fetch", async (_url, init) => {
       const { messages } = JSON.parse(init.body);
-      const input = messages[0].content;
-      if (Array.isArray(input)) images.push(input[1].image_url.url);
-      else if (input.startsWith("你是当前项目的 Echo")) context = JSON.parse(messages[1].content);
-      const content = Array.isArray(input) ? "SLIDE_IMAGE" : JSON.stringify({ mode: "general", answer: "第 3 页为 18 小时。" });
+      const input = messages.at(-1).content;
+      context = JSON.parse(input[0].text);
+      images.push(...input.filter(part=>part.type==="image_url").map(part=>part.image_url.url));
+      const content = JSON.stringify({ mode: "general", answer: "第 3 页为 18 小时。",
+        observations:observe(input,"SLIDE_IMAGE") });
       return Response.json({ choices: [{ message: { content } }] });
     });
     const { stageChatFiles, useChatFileDraft, removeChatFiles } = await import("../src/lib/project-chat-files");
@@ -327,29 +359,31 @@ projectContract("preserves slide order and excludes hidden slides and notes in a
     await act(async () => {
       await result.current.chat.send({
         clientRequestId: randomUUID(), text: "@Echo 逐页分析", mentionIds: ["echo"], pendingFileIds,
-        echoRequest: { version: 1, gatewayRevision: caps.projectEchoRevision, intent: "auto", publicSearch: "off",
-          coverage: "full", inputs: [{ source: "upload", index: 0 }] },
+        echoRequest: await authorize({ version: 1, gatewayRevision: caps.projectEchoRevision, intent: "auto", publicSearch: "off",
+          coverage: "full", inputs: [{ source: "upload", index: 0 }] },"逐页分析"),
       });
       removeChatFiles(scope, pendingFileIds);
     });
     unmount();
     await vi.waitFor(async () => {
       const { messages } = await request("GET", base + "/conversation");
-      expect(messages.find(m => m.author.kind === "echo")?.text).toContain("跳过隐藏页 1 页");
+      const reply = messages.find(m => m.author.kind === "echo");
+      expect(reply?.text).toContain("跳过隐藏页 1 页");
+      expect(reply.documentReceipts).toMatchObject([{textPages:[1,3],textSent:true,
+        images:[{page:2,form:"embeddedImage",checked:true}]}]);
     }, { timeout: 6000 });
     expect(images).toEqual([image]);
     expect(context.attachments).toMatchObject([
       { page: 1, text: expect.stringContaining("项目工具候选清单") },
-      { page: 2, text: expect.stringContaining("SLIDE_IMAGE") },
       { page: 3, text: expect.stringContaining("18 小时") },
     ]);
     expect(JSON.stringify(context)).not.toContain("PRIVATE_");
     expect(await read()).toMatchObject({ assets: [], automaticMemories: [] });
   }, { projectEchoAnalysis: true, chatModel: "vision-test", chatBaseUrl: "https://test.invalid/v1",
-    chatKey: "not-a-secret", vlmUseChat: true });
+    chatKey: "not-a-secret", documentPlanner:true, directDocumentVision:true });
 
 projectContract("confines search keywords and expert review to their separate authorizations",
-  async ({ id, base, request, project, read }) => {
+  async ({ id, base, request, project, read, authorize }) => {
     const { useProjectConversation } = await import("../src/lib/project-conversation");
     const { projectCollaborationCapabilities } = await import("../src/lib/team-project-client");
     const { stageChatFiles, useChatFileDraft, removeChatFiles } = await import("../src/lib/project-chat-files");
@@ -384,8 +418,8 @@ projectContract("confines search keywords and expert review to their separate au
     const pendingFileIds = result.current.files.map(file => file.id);
     const original = {
       clientRequestId:randomUUID(), text:"@Echo PRIVATE_CLIENT 88019", mentionIds:["echo"], pendingFileIds,
-      echoRequest:{version:1,gatewayRevision,intent:"auto",inputs:[{source:"upload",index:0}],coverage:"question",
-        publicSearch:"policy",search:{revision:search.revision,keywords:"TypeScript release"}},
+      echoRequest:await authorize({version:1,gatewayRevision,intent:"auto",inputs:[{source:"upload",index:0}],coverage:"question",
+        publicSearch:"policy",search:{revision:search.revision,keywords:"TypeScript release"}},"PRIVATE_CLIENT 88019"),
     };
     let posted;
     await act(async () => {
@@ -410,7 +444,7 @@ projectContract("confines search keywords and expert review to their separate au
     expect(JSON.stringify(reviews)).not.toMatch(/PRIVATE_CLIENT|88019|PRIVATE_FILE_BODY|PUBLIC_SNIPPET/);
     expect(await read()).toMatchObject({assets:[],automaticMemories:[]});
     unmount();
-  }, {projectEchoAnalysis:true, chatModel:"test", chatBaseUrl:"https://test.invalid/v1", chatKey:"test-key",
+  }, {projectEchoAnalysis:true, documentPlanner:true, chatModel:"test", chatBaseUrl:"https://test.invalid/v1", chatKey:"test-key",
     projectSearchUrl:"https://public.invalid/search"});
 
 projectContract("keeps execution files separate from chat analysis and rechecks withdrawal after a single download",
@@ -454,3 +488,73 @@ projectContract("keeps execution files separate from chat analysis and rechecks 
     expect(result.statusCode).toBeGreaterThanOrEqual(400);
     expect(await read()).toMatchObject({runs:[],assets:[]});
   });
+
+projectContract("keeps a chat image separate until explicit promotion, even across replay and withdrawal",
+  async ({id,base,request,read,load,app}) => {
+    const {projectCollaborationCapabilities,teamProjectRequest} = await import("../src/lib/team-project-client");
+    expect(await projectCollaborationCapabilities()).toMatchObject({
+      projectChatFileList:true,projectChatFilePromotion:true,projectDocumentStates:true,projectEchoMainOnly:true,
+    });
+    const calls = vi.fn();
+    vi.stubGlobal("fetch",calls);
+    const original = await teamProjectRequest("sendConversationMessage",id,{clientRequestId:randomUUID(),text:"仅供讨论",
+      files:[{name:"截图.png",mime:"image/png",base64:samplePng()}]});
+    const list = () => teamProjectRequest("listChatFiles",id,{q:"截图",type:"image"});
+    const {items,total} = await list();
+    expect(total).toBe(1);
+    expect(items[0]).toMatchObject({id:original.files[0].id,messageId:original.id,canPromote:true});
+    expect(items[0]).not.toHaveProperty("base64");
+    expect((await read()).assets).toEqual([]);
+    const body = {clientRequestId:randomUUID(),messageId:original.id,revision:original.revision};
+    const promote = () => teamProjectRequest("promoteChatFile",id,body,items[0].id);
+    const saved = await promote();
+    expect(await promote()).toMatchObject({docId:saved.docId,reused:true});
+    await load("kb/ingest/worker").drain(app.deps);
+    expect((await read()).assets).toMatchObject([{id:saved.docId,chatSource:{fileId:items[0].id},
+      storageStatus:"saved",indexStatus:"unavailable",visualStatus:"unavailable"}]);
+    expect((await list()).items[0]).toMatchObject({canPromote:false,promoted:{docId:saved.docId}});
+    await request("DELETE",base+"/conversation/"+original.id+"?expectedRevision="+original.revision);
+    expect((await list()).items).toEqual([]);
+    const copy = (await read()).assets[0];
+    expect(copy.id).toBe(saved.docId);
+    expect(copy).not.toHaveProperty("chatSource");
+    expect(calls).not.toHaveBeenCalled();
+  });
+
+projectContract("reselects exactly one original attachment when assigning a task from a direct Echo reply",
+  async ({id,base,users,request,read,authorize}) => {
+    const {projectCollaborationCapabilities,teamProjectRequest} = await import("../src/lib/team-project-client");
+    const {confirmTaskChatFiles,taskChatFileRefs} = await import("../src/lib/project-task-inputs");
+    const {sharedChatMessage} = await import("../src/lib/project-conversation");
+    expect(await projectCollaborationCapabilities()).toMatchObject({projectTaskReplyFiles:true,projectTaskChatFiles:true});
+    const requests = [];
+    vi.stubGlobal("fetch",async (url,init)=>{
+      requests.push({url,body:init.body});
+      return Response.json({choices:[{message:{content:JSON.stringify({mode:"general",answer:"任务建议"})}}]});
+    });
+    const {projectEchoRevision:gatewayRevision} = await projectCollaborationCapabilities();
+    const files = ["ANALYSIS_ONLY","TASK_ONLY"].map(text=>({name:"材料.txt",mime:"text/plain",base64:Buffer.from(text).toString("base64")}));
+    const source = sharedChatMessage(await teamProjectRequest("sendConversationMessage",id,{
+      clientRequestId:randomUUID(),text:"@Echo 分析附件",files,mentionIds:["echo"],
+      echoRequest:await authorize({version:1,gatewayRevision,intent:"auto",inputs:[{source:"upload",index:0}],
+        coverage:"question",publicSearch:"off"},"分析附件"),
+    }));
+    const reply = await vi.waitFor(async()=>{
+      const row = (await request("GET",base+"/conversation")).messages.find(m=>m.replyTo===source.id);
+      expect(row?.attachmentAnalysis).toBe(true);
+      return row;
+    },{timeout:6000});
+    expect(JSON.stringify(requests)).toContain("ANALYSIS_ONLY");
+    expect(JSON.stringify(requests)).not.toContain("TASK_ONLY");
+    expect((await read()).tasks).toEqual([]);
+    const actor = users.owner.id;
+    const chatFileInputs = await confirmTaskChatFiles(id,actor,source,new Set([source.files[1].id]));
+    const payload = {clientRequestId:randomUUID(),mode:"single",sources:[{id:reply.id,revision:reply.revision}],
+      tasks:[{id:"report",title:"整理讨论",executor:"echo",sourceMessageIds:[reply.id],assigneeId:actor,chatFileInputs}]};
+    const first = await teamProjectRequest("createAssignments",id,payload);
+    expect((await teamProjectRequest("createAssignments",id,payload)).tasks).toEqual(first.tasks);
+    const {tasks,runs} = await read();
+    expect(tasks).toHaveLength(1);
+    expect(taskChatFileRefs(tasks[0])).toEqual([{messageId:source.id,revision:source.revision,fileId:source.files[1].id}]);
+    expect(runs).toEqual([]);
+  }, {projectEchoAnalysis:true,documentPlanner:true,chatModel:"test",chatBaseUrl:"https://test.invalid/v1",chatKey:"test"});

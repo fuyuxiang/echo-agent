@@ -25,7 +25,8 @@ pub fn allowed(name: &str) -> bool {
 /// Only the workspace-scoped office handlers and a separately checked input
 /// reader may be called from a shared project execution.
 pub fn shared_task(name: &str) -> bool {
-    name == "read_file" || (name.starts_with("echoagent-office__office_") && allowed(name))
+    matches!(name, "read_file" | "echoagent-office__office_read_task_document")
+        || (name.starts_with("echoagent-office__office_") && allowed(name))
 }
 
 pub fn shared_read(session: &str, arguments: &str) -> bool {
@@ -50,6 +51,9 @@ mod tests {
     #[test]
     fn shared_tasks_cannot_dispatch_personal_or_unbounded_tools() {
         assert!(shared_task("echoagent-office__office_create"));
+        assert!(shared_task("echoagent-office__office_read_task_document"));
+        assert!(!allowed("echoagent-office__office_read_task_document"));
+        assert!(!shared_task("echoagent-office__office_read_task_document__extra"));
         assert!(shared_task("read_file"));
         for name in ["use_tool", "search_tool", "bash", "Agent", "echoagent-office__assistant_product",
             "echoagent-office__assistant_files", "echoagent-live-info__search_web",

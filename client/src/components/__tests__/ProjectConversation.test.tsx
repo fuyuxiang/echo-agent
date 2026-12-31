@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { readProjectChatComposition, type ProjectChatMessage } from "@/lib/project-conversation";
 import { ProjectConversation, type ProjectConversationProps } from "../ProjectConversation";
@@ -378,7 +379,7 @@ it("opens the same document version from a card and can locate its quoted source
   expect(screen.getByText("验收口径").tagName).toBe("STRONG");
   fireEvent.click(screen.getByRole("button", { name: /验收要求.md 版本 2/ }));
   expect(onOpenAttachment).toHaveBeenCalledWith("spec-v2");
-  fireEvent.click(screen.getByRole("button", { name: "消息 · 原始讨论" }));
+  fireEvent.click(screen.getByRole("button", { name: "周宁 · " + origin.text }));
   expect(screen.getByText(origin.text).closest("article")).toHaveFocus();
 });
 
@@ -423,7 +424,7 @@ it("separates edit from moderation and hides withdrawn text across the transcrip
   expect(screen.queryByRole("menuitem", { name: "编辑消息" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("menuitem", { name: "撤回消息" }));
   expect(retract).toHaveBeenCalledWith(current);
-  fireEvent.click(screen.getByRole("button", { name: "消息 · 已撤回消息" }));
+  fireEvent.click(screen.getByRole("button", { name: "周宁 · 消息已撤回" }));
   expect(screen.getByText("消息已撤回", { exact: true }).closest("article")).toHaveFocus();
 
   rerender(<Conversation messages={[current]} currentUserId="colleague" onEditMessage={edit} onRetractMessage={retract} />);
@@ -563,6 +564,48 @@ it("links a task through an explicit reply, then removes the secondary link when
   expect(within(screen.getByText(origin.text).closest("article")!).getByText("打开任务 t1")).toBeVisible();
   view.rerender(<Conversation {...props} messages={[origin, { ...link, retracted: true }]} />);
   expect(screen.queryByText("打开任务 t1")).toBeNull();
+});
+
+it("选中的 @Echo 只在正文高亮，退格一次连同自动空格删除，保留附件", async () => {
+  const user = userEvent.setup();
+  const onSend = vi.fn();
+  const { container } = render(<Conversation onSend={onSend}
+    selectedAttachments={[{ id: "spec", title: "需求说明" }]} />);
+  const input = screen.getByRole("textbox", { name: "项目消息" });
+  await user.type(input, "请看 @Ec{Enter}");
+  expect(input).toHaveValue("请看 @Echo ");
+  expect(screen.queryByRole("button", { name: "移除提及 @Echo" })).toBeNull();
+  expect(container.querySelector("mark")).toHaveTextContent("@Echo");
+  expect(screen.queryByRole("button", { name: "交给 Echo 执行" })).toBeNull();
+  await user.keyboard("{Backspace}");
+  expect(input).toHaveValue("请看 ");
+  expect(screen.queryByRole("button", { name: "交给 Echo 执行" })).toBeNull();
+  await user.keyboard("{Enter}");
+  expect(onSend).toHaveBeenCalledWith({ text: "请看", mentionIds: [], attachmentIds: ["spec"] });
+});
+
+it.each([
+  [8, 8, "Backspace"], [3, 3, "Delete"], [5, 5, "Backspace"], [4, 7, "Delete"],
+] as const)("局部删除 @Echo 时保留两侧正文和其他提及 (%i, %i, %s)", async (start, end, key) => {
+  const user = userEvent.setup();
+  const { container } = render(<Conversation draft="前文，@Echo你好 @echo! a@Echo @Echoes" />);
+  const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+  await user.click(input);
+  expect(Array.from(container.querySelectorAll("mark"), node => node.textContent)).toEqual(["@Echo", "@echo"]);
+  input.setSelectionRange(start, end);
+  await user.keyboard(`{${key}}`);
+  expect(input).toHaveValue("前文，你好 @echo! a@Echo @Echoes");
+  expect(input.selectionStart).toBe(3);
+});
+
+it("输入法组字时退格不扩展选区", () => {
+  render(<Conversation draft="@Echo" />);
+  const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+  input.setSelectionRange(5, 5);
+  fireEvent.compositionStart(input);
+  fireEvent.keyDown(input, { key: "Backspace" });
+  expect([input.selectionStart, input.selectionEnd]).toEqual([5, 5]);
+  fireEvent.compositionEnd(input);
 });
 
 it("选择提及后保留用户新选区，替换草稿时不重复插入名字", () => {

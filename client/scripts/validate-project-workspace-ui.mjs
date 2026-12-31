@@ -130,10 +130,10 @@ try {
         await composer.fill('');
       }
       await page.screenshot({ path: join(output, `${width}-${theme}-project-home.png`), fullPage: true });
-      const materialsTrigger = header(page).getByRole('button', { name: '资料与成果' });
+      const materialsTrigger = header(page).getByRole('button', { name: '项目文件' });
       assert.ok(await materialsTrigger.locator('svg').isVisible(), 'The materials icon remains visible on narrow windows');
       await materialsTrigger.click();
-      const materials = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '资料与成果', exact: true });
+      const materials = page.getByRole('dialog', { name: '项目文件', exact: true });
       await materials.getByRole('button', { name: '需求说明.md', exact: true }).click();
       await page.getByRole('dialog', { name: '预览：需求说明.md' }).waitFor();
       if (width >= 880) {
@@ -142,7 +142,7 @@ try {
         await page.getByRole('button', { name: '还原文件预览' }).click();
       }
       await page.getByRole('button', { name: '返回上一级' }).click();
-      await materials.getByRole('button', { name: '关闭资料与成果' }).click();
+      await materials.getByRole('button', { name: '关闭项目文件' }).click();
       await projectAction(page, '本机讨论');
       const group = page.getByRole(width < 880 ? 'dialog' : 'complementary', { name: '本机讨论' });
       await group.waitFor();

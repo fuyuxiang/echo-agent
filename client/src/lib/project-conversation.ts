@@ -26,6 +26,26 @@ export interface ProjectChatAttachment {
   version?: number;
 }
 
+export interface ProjectDocumentReceipt {
+  messageId: string;
+  fileId: string;
+  revision: number;
+  title: string;
+  model: string;
+  requestedPages?: number[];
+  textPages: number[];
+  textLocations?: string[];
+  textSent: boolean;
+  images: Array<{
+    form: "pageImage" | "embeddedImage";
+    page: number;
+    prepared: boolean;
+    sent: boolean;
+    checked: boolean;
+  }>;
+  gaps: string[];
+}
+
 export interface ProjectChatMessage {
   id: string;
   sequence: number;
@@ -38,6 +58,7 @@ export interface ProjectChatMessage {
   attachments?: ProjectChatAttachment[];
   files?: ChatFile[];
   attachmentAnalysis?: true;
+  documentReceipts?: ProjectDocumentReceipt[];
   echoCancelled?: boolean;
   missingDocuments?: boolean;
   revision?: number;
@@ -68,7 +89,6 @@ export interface LegacyDocumentRequest {
     gatewayRevision: number;
     intent: "auto" | "answer";
     inputs: EchoInput[];
-    ocrFallbackHost?: string;
     coverage: "question" | "full";
     publicSearch: "off" | "policy";
     search?: { keywords: string; revision: string };
@@ -77,7 +97,7 @@ export interface LegacyDocumentRequest {
 export type DocumentMode = "auto" | "text" | "layout";
 export interface DocumentTransfer {
   index: number;
-  recipient: "main" | "vision" | "ocr";
+  recipient: "main";
   forms: ("text" | "embeddedImage" | "pageImage" | "scopedPdf")[];
   pages?: number[];
 }

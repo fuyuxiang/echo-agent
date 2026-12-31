@@ -166,11 +166,11 @@ try {
       assert.equal(await askProject.isEnabled(), false);
       await page.keyboard.press("Escape");
       await page.getByText("暂时无法连接组织服务", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "资料与成果" }).click();
-      const materials = page.getByRole(width < 880 ? "dialog" : "complementary", { name: "资料与成果", exact: true });
+      await page.getByRole("button", { name: "项目文件" }).click();
+      const materials = page.getByRole("dialog", { name: "项目文件", exact: true });
       await materials.getByRole("button", { name: "需求说明.md", exact: true }).waitFor();
       await page.screenshot({ path: join(output, `${width}-${theme}-shared-project-offline.png`) });
-      await materials.getByRole("button", { name: "关闭资料与成果" }).click();
+      await materials.getByRole("button", { name: "关闭项目文件" }).click();
       await page.evaluate(() => window.reviewSetOrganizationOffline(false));
       await page.getByRole("button", { name: "重试", exact: true }).click();
       await page.getByText("暂时无法连接组织服务", { exact: true }).waitFor({ state: "hidden" });
@@ -180,7 +180,7 @@ try {
       await page.goto(`${url.replace("organization=offline", "organization=online")}&linked=1&linkedDeleted=1`);
       await openProject(page, "review-local-project");
       await page.getByText("共享项目已删除", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "资料与成果" }).click();
+      await page.getByRole("button", { name: "项目文件" }).click();
       await materials.getByRole("button", { name: "需求说明.md", exact: true }).waitFor();
       assert.equal(await page.evaluate(async () => {
         const { useProjectsStore } = await import("/src/stores/projects-store.ts");
@@ -249,7 +249,7 @@ try {
       await linkedDeletion.getByRole("button", { name: "删除", exact: true }).click();
       await linkedDeletion.waitFor({ state: "hidden" });
       await page.getByText("共享项目已删除", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "资料与成果" }).click();
+      await page.getByRole("button", { name: "项目文件" }).click();
       await materials.getByRole("button", { name: "需求说明.md", exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.reviewCalls.some(call => call.command === "projects_save" && call.args.removedProjectIds?.length)), false);
 

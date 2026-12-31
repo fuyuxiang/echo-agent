@@ -137,6 +137,16 @@ fn main() {
     let manifest_dir = std::path::PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo must set CARGO_MANIFEST_DIR"),
     );
+    if std::env::var("TARGET").as_deref() == Ok("aarch64-apple-darwin") {
+        println!("cargo:rerun-if-changed=src/document_pdf.m");
+        cc::Build::new()
+            .file("src/document_pdf.m")
+            .flag("-fobjc-arc")
+            .compile("echo_document_pdf");
+        for framework in ["Foundation", "CoreGraphics", "ImageIO", "PDFKit"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     check_release_models(&manifest_dir);
     configure_speech_sidecar(&manifest_dir);
     println!("cargo:rerun-if-changed=../src/lib/builtin-capabilities.json");

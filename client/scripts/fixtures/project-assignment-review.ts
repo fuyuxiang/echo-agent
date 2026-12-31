@@ -1,7 +1,7 @@
 import { useProjectsStore, type ProjectMeta } from "../../src/stores/projects-store";
 import { useSessionsStore } from "../../src/stores/sessions-store";
 import { ARTIFACT_CATALOG_EVENT } from "../../src/lib/artifact-catalog";
-import type { TeamProjectSnapshot } from "../../src/lib/team-project-client";
+import type { ProjectDelivery, TeamProjectSnapshot } from "../../src/lib/team-project-client";
 import type { ProjectChatExpert, ProjectChatMessage } from "../../src/lib/project-conversation";
 
 // Isolated UI test double. No production imports, accounts, organization endpoints or model traffic.
@@ -33,6 +33,7 @@ export function assignmentReview(project: ProjectMeta, shared: TeamProjectSnapsh
   const issued = new Map<string, { id: string; tasks: { itemId: string; id: string }[] }>();
   shared.assignmentBatches = true;
   shared.taskDependencies = true;
+  shared.reviewDocuments = true;
   const loseReceipt = new URLSearchParams(location.search).has("loseReceipt");
   const fileName = "项目协作评审简报.md";
   const report = [
@@ -40,6 +41,19 @@ export function assignmentReview(project: ProjectMeta, shared: TeamProjectSnapsh
     "## 技术方案", "任务保留来源消息和执行会话。成员验收后，需再次确认才会共享文件。",
     "## 首期验收标准", "从一段讨论创建三项任务，前两项可以并行。汇总简报应能追溯两份来源材料。",
   ].join("\n\n");
+  const bytes = new TextEncoder().encode(report);
+  const revision = "a".repeat(64);
+  function record(delivery: ProjectDelivery) {
+    const task = shared.tasks[2];
+    task.delivery = delivery;
+    task.deliveries = [delivery];
+    task.deliveryStatus = delivery.status;
+    task.status = delivery.status === "submitted" ? "review" : "accepted";
+    task.revision++;
+    task.updatedAt = Date.now();
+    shared.revision++;
+    return structuredClone({ delivery, revision: task.revision });
+  }
   // This test injects a completed run receipt. It never invokes a model or simulates a running agent.
   Object.assign(window, { reviewLoadSubmission() {
     const task = shared.tasks[2];
@@ -67,7 +81,7 @@ export function assignmentReview(project: ProjectMeta, shared: TeamProjectSnapsh
     store.updateTask(project.id, local.id, { sessionId });
     localStorage.setItem("echoagent.task-artifacts.v1", JSON.stringify([{
       id: "summary-output", path: project.cwd + "/" + fileName, kind: "edit", title: "撰写简报", toolCallId: "summary-write",
-      status: "completed", verifiedOutput: true, sessionId, sessionTitle: task.title, cwd: project.cwd, updatedAt: now,
+      status: "completed", producedAt: now, verifiedOutput: true, sessionId, sessionTitle: task.title, cwd: project.cwd, updatedAt: now,
     }]));
     window.dispatchEvent(new Event(ARTIFACT_CATALOG_EVENT));
     return task.id;
@@ -109,36 +123,51 @@ export function assignmentReview(project: ProjectMeta, shared: TeamProjectSnapsh
         if (loseReceipt) throw new Error("连接中断，未收到回执");
         return { id, tasks };
       }
-      case "updateTask": {
-        const task = shared.tasks.find(row => row.id === resourceId);
-        if (!task || task.status !== "review" || task.revision !== body.expectedRevision || body.status !== "accepted") {
-          throw new Error("Invalid review transition");
-        }
-        task.status = "accepted";
-        task.revision++;
-        shared.revision++;
-        return { id: task.id };
+      case "projects_review_revision":
+        if (body.path !== project.cwd + "/" + fileName) throw new Error("Unexpected local output");
+        return revision;
+      case "org_project_submit_delivery": {
+        const task = shared.tasks[2];
+        if (body.projectId !== shared.id || body.taskId !== task.id || body.expectedRevision !== task.revision ||
+            body.expectedFileRevision !== revision || body.filePath !== project.cwd + "/" + fileName ||
+            task.delivery || task.status !== "review") throw new Error("Unverified submission");
+        return record({ id: crypto.randomUUID(), title: fileName, version: 1, status: "submitted", byteSize: bytes.byteLength,
+          submitterId: "a", reviewerId: task.reviewerId, submittedAt: Date.now() });
+      }
+      case "org_project_read_delivery": {
+        const task = shared.tasks[2];
+        if (body.projectId !== shared.id || body.taskId !== task.id || !task.delivery || body.deliveryId !== task.delivery.id)
+          throw new Error("Unexpected review file");
+        return bytes.slice().buffer;
+      }
+      case "reviewDelivery": {
+        const task = shared.tasks[2], file = task.delivery;
+        if (resourceId !== task.id || body.expectedRevision !== task.revision || task.status !== "review" ||
+            file?.status !== "submitted" || body.deliveryId !== file.id || body.decision !== "accepted")
+          throw new Error("Invalid delivery review");
+        return record({ ...file, status: "accepted", reviewedBy: "a", reviewedAt: Date.now(), reviewNote: body.note });
       }
       case "read_text_file": return report;
       case "org_preview_document": {
         if (body.resourceId !== shared.assets.find(asset => asset.title === fileName)?.id) throw new Error("Unexpected document");
         return { kind: "text", content: report };
       }
-      case "org_project_publish_discussion_output": {
-        const task = shared.tasks[2];
-        if (task.status !== "accepted" || body.projectId !== shared.id || body.sourceMessageId !== task.sourceMessageId) {
-          throw new Error("Unapproved or unrelated publication");
-        }
+      case "publishDelivery": {
+        const task = shared.tasks[2], file = task.delivery;
+        if (resourceId !== task.id || body.expectedRevision !== task.revision || task.status !== "accepted" ||
+            file?.status !== "accepted" || body.deliveryId !== file.id) throw new Error("Unapproved or unrelated publication");
         if (shared.assets.some(asset => asset.title === fileName)) throw new Error("Duplicate upload");
         const doc = { id: crypto.randomUUID(), title: fileName, version: 1 };
-        const familyId = crypto.randomUUID();
-        shared.assets.push({ ...doc, familyId, status: "ready", ftsStatus: "ready", byteSize: 542,
-          currentDocumentId: doc.id, updatedAt: Date.now() });
-        shared.revision++;
-        timeline.push({ id: crypto.randomUUID(), sequence: timeline.length + 1, createdAt: Date.now(),
-          author: { id: "system", kind: "system", name: "项目动态" }, text: "已发布任务成果。",
-          replyTo: body.sourceMessageId, attachments: [doc], references: [{ kind: "document", id: doc.id, title: doc.title }] });
-        return { docId: doc.id, familyId, status: "ready" };
+        shared.assets.push({ ...doc, familyId: crypto.randomUUID(), status: "ready", ftsStatus: "ready",
+          storageStatus: "saved", indexStatus: "ready", byteSize: file.byteSize, currentDocumentId: doc.id, updatedAt: Date.now() });
+        task.publishedDocument = doc;
+        const messageId = crypto.randomUUID();
+        timeline.push({ id: messageId, sequence: timeline.length + 1, createdAt: Date.now(),
+          author: { id: "system", kind: "system", name: "项目工作台" }, text: "任务成果已审核通过并发布到项目资料。",
+          replyTo: task.sourceMessageId ?? undefined, attachments: [doc], references: [
+            { kind: "task", id: task.id, title: task.title }, { kind: "document", id: doc.id, title: doc.title },
+          ] });
+        return record({ ...file, status: "published", documentId: doc.id, messageId, publishedAt: Date.now() });
       }
     }
   };

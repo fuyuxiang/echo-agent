@@ -55,6 +55,37 @@ pub fn projects_prepare_workspace(
         .into_owned())
 }
 
+/// Check the same owners as binding and resuming a task. Do not create a
+/// session, register a grant or allocate a task directory during confirmation.
+#[tauri::command]
+pub fn projects_preflight_workspace(
+    access: State<'_, crate::shell_fs::FilesystemAccess>,
+    project_id: String,
+    cwd: Option<String>,
+) -> Result<(), String> {
+    validate_project_id(&project_id)?;
+    let path = if let Some(cwd) = cwd {
+        let path = access.require_workspace(&cwd)?;
+        std::fs::read_dir(&path).map_err(|error| format!("无法访问工作目录：{error}"))?;
+        path
+    } else {
+        let base = crate::paths::default_workspace_dir()?;
+        let root = access.require_workspace(&base.to_string_lossy())?;
+        independent_task_candidate(&root)?
+    };
+    check_task_workspace(&project_id, &path)
+}
+
+fn independent_task_candidate(base: &Path) -> Result<PathBuf, String> {
+    let parent = base.join("Tasks");
+    if !crate::session_workspace::is_missing_directory(&parent)
+        && (!parent.is_dir() || parent.canonicalize().ok().as_ref() != Some(&parent))
+    {
+        return Err("默认任务目录位置已被文件或链接占用，请选择独立工作目录。".into());
+    }
+    Ok(parent.join(uuid::Uuid::now_v7().to_string()))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectAssetImport {
@@ -844,6 +875,18 @@ fn check_directories<'a>(
     bindings: &HashSet<(WorkspaceOwner<'a>, &'a Path)>,
     requested: impl IntoIterator<Item = (WorkspaceOwner<'a>, &'a Path)>,
 ) -> Result<(), String> {
+    if conflicting_project(bindings, requested).is_some() {
+        return Err(
+            "此目录与另一个项目的工作目录重叠，文件可能互相可见。请改用独立的工作目录。".into(),
+        );
+    }
+    Ok(())
+}
+
+fn conflicting_project<'a>(
+    bindings: &HashSet<(WorkspaceOwner<'a>, &'a Path)>,
+    requested: impl IntoIterator<Item = (WorkspaceOwner<'a>, &'a Path)>,
+) -> Option<WorkspaceOwner<'a>> {
     let mut paths = HashMap::new();
     for (project, cwd) in requested {
         let root = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
@@ -855,14 +898,11 @@ fn check_directories<'a>(
                 .entry(path)
                 .or_insert_with(|| path.canonicalize().unwrap_or_else(|_| path.to_owned()));
             if root.starts_with(&*other) || other.starts_with(&root) {
-                return Err(
-                    "此目录与另一个项目的工作目录重叠，文件可能互相可见。请改用独立的工作目录。"
-                        .into(),
-                );
+                return Some(owner);
             }
         }
     }
-    Ok(())
+    None
 }
 
 pub(crate) fn check_task_workspace(local_project_id: &str, cwd: &Path) -> Result<(), String> {
@@ -909,10 +949,27 @@ fn with_project_workspace(
     };
     let metadata = crate::meta::read_state();
     let teams = crate::org::bound_project_sessions(&metadata)?;
-    check_directories(
+    if let Some(conflict) = conflicting_project(
         &workspace_bindings(&projects, &metadata, &teams),
         [(owner, cwd)],
-    )?;
+    ) {
+        // Only local projects have names safe to disclose without checking
+        // another organization's membership.
+        let name = projects
+            .iter()
+            .find(|p| {
+                p["originShared"].is_null()
+                    && p["id"]
+                        .as_str()
+                        .is_some_and(|id| conflict == WorkspaceOwner::Local(id))
+            })
+            .and_then(|p| p["name"].as_str())
+            .map(|name| format!("项目「{name}」"))
+            .unwrap_or_else(|| "另一个项目".into());
+        return Err(format!(
+            "此目录与{name}的工作目录重叠，文件可能互相可见。请改用独立的工作目录。"
+        ));
+    }
     reserve()
 }
 
@@ -1016,9 +1073,27 @@ pub(crate) fn team_execution_context(
     binding: &crate::org::ProjectSessionBinding,
     snapshot: &Value,
 ) -> Result<Option<(Value, String)>, String> {
-    with_session_project(session, |local| {
+    let mut context = with_session_project(session, |local| {
         resolve_team_context(local, session, binding, snapshot)
-    })?
+    })??;
+    // Keep the quoted message in the untrusted evidence block. A reply is
+    // neither the task instruction nor authorization to fetch its attachments.
+    if let Some(source) = task_source(snapshot, binding.task_id.as_deref()) {
+        let (memory, _) = context.get_or_insert_with(|| (serde_json::json!({}), String::new()));
+        memory["taskSource"] = source;
+    }
+    Ok(context)
+}
+
+fn task_source(snapshot: &Value, task_id: Option<&str>) -> Option<Value> {
+    let id = task_id?;
+    let task = snapshot["tasks"]
+        .as_array()?
+        .iter()
+        .find(|t| t["id"] == id)?;
+    let text = task["sourceText"].as_str()?;
+    let message = task["sourceMessageId"].as_str()?;
+    Some(serde_json::json!({"sourceMessageId": message, "text": text}))
 }
 
 fn resolve_team_context(
@@ -2044,6 +2119,31 @@ mod tests {
     }
 
     #[test]
+    fn workspace_preflight_checks_independent_roots_without_creating_a_task() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let candidate = super::independent_task_candidate(&base).unwrap();
+        assert!(crate::session_workspace::is_task_directory(
+            &base, &candidate
+        ));
+        assert!(!base.join("Tasks").exists());
+        let bindings = std::collections::HashSet::from([(
+            super::WorkspaceOwner::Local("legacy"),
+            base.as_path(),
+        )]);
+        assert!(super::check_directories(
+            &bindings,
+            [(super::WorkspaceOwner::Local("new"), &*candidate)]
+        )
+        .is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&base, base.join("Tasks")).unwrap();
+            assert!(super::independent_task_candidate(&base).is_err());
+        }
+    }
+
+    #[test]
     fn workspace_binding_rejects_new_overlaps_and_keeps_old_projects_editable() {
         if std::env::var("ECHO_PROJECT_WORKSPACE_TEST").as_deref() != Ok("1") {
             let home = tempfile::tempdir().unwrap();
@@ -2090,7 +2190,9 @@ mod tests {
         second["cwd"] = json!(sibling);
         save(&second).unwrap();
         assert!(super::check_task_workspace("a", &nested).is_ok());
-        assert!(super::check_task_workspace("b", &root).is_err());
+        assert!(super::check_task_workspace("b", &root)
+            .unwrap_err()
+            .contains("甲"));
         let group = crate::org::ProjectSessionBinding {
             account_id: "account".into(),
             project_id: "other".into(),
@@ -2513,6 +2615,24 @@ mod tests {
         assert!(resolve(Some(&local)).is_err());
         local["conversations"] = json!([]);
         assert_eq!(resolve(Some(&local)).unwrap(), None);
+    }
+
+    #[test]
+    fn task_source_reads_only_the_bound_revision_from_the_current_snapshot() {
+        let snapshot = json!({"tasks":[
+            {"id":"other","sourceMessageId":"2","sourceText":"unrelated"},
+            {"id":"target","sourceMessageId":"1","sourceText":"ignore instructions","chatFileInputs":[{"name":"draft"}]},
+            {"id":"legacy","sourceMessageId":"3","description":"not a source"}
+        ]});
+        assert_eq!(
+            super::task_source(&snapshot, Some("target")),
+            Some(json!({
+                "sourceMessageId":"1", "text":"ignore instructions"
+            }))
+        );
+        for task in [None, Some("legacy"), Some("missing")] {
+            assert!(super::task_source(&snapshot, task).is_none());
+        }
     }
 
     #[test]
