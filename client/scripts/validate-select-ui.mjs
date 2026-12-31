@@ -273,8 +273,9 @@ try {
       assert.deepEqual(errors, []);
       console.log(`PASS ${width}/${theme}: incomplete catalogs and recovery; nested pointer selection; modal layering and Escape`);
     } catch (error) {
-      await page.screenshot({ path: join(output, `${width}-${theme}-failure.png`) });
-      console.error(await page.getByRole("dialog").allTextContents());
+      await page.screenshot({ path: join(output, `${width}-${theme}-failure.png`), timeout: 5000 })
+        .catch(captureError => console.error("Could not capture a screenshot of the failed project selection.", String(captureError)));
+      console.error(await page.getByRole("dialog").allTextContents().catch(() => []));
       throw error;
     } finally { await page.close(); }
   }
@@ -310,7 +311,8 @@ try {
       assert.deepEqual(errors, []);
       console.log(`PASS ${width}/${theme}: model provider selection and organization filtering`);
     } catch (error) {
-      await page.screenshot({ path: join(output, `${width}-${theme}-surface-failure.png`) });
+      await page.screenshot({ path: join(output, `${width}-${theme}-surface-failure.png`), timeout: 5000 })
+        .catch(captureError => console.error("Could not capture a screenshot of the failed surface selection.", String(captureError)));
       throw error;
     } finally { await page.close(); }
   }

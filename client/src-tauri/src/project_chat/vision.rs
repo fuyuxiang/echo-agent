@@ -18,6 +18,12 @@ pub(super) struct Selection {
     stamps: Vec<String>,
 }
 
+struct LoadedImages {
+    images: Vec<Image>,
+    evidence: Vec<Evidence>,
+    stamps: Vec<String>,
+}
+
 impl Selection {
     pub(super) fn check(&self, input: &SendInput, model_id: Option<&str>) -> Result<(), String> {
         let mut ids = std::collections::HashSet::new();
@@ -39,7 +45,7 @@ impl Selection {
     // Only host-derived fingerprints go into the durable queue. Never persist base64.
     pub(super) fn bind(&mut self, project_id: &str, project: &Value) -> Result<(), String> {
         crate::providers::project_vision_access(&self.model_id, &self.revision)?;
-        self.stamps = self.load(project_id, project)?.2;
+        self.stamps = self.load(project_id, project)?.stamps;
         Ok(())
     }
 
@@ -48,18 +54,14 @@ impl Selection {
         project_id: &str,
         project: &Value,
     ) -> Result<(Vec<Image>, Vec<Evidence>), String> {
-        let (images, evidence, stamps) = self.load(project_id, project)?;
-        if self.stamps != stamps {
+        let loaded = self.load(project_id, project)?;
+        if self.stamps != loaded.stamps {
             return Err("所选图片已变化，请重新核对".into());
         }
-        Ok((images, evidence))
+        Ok((loaded.images, loaded.evidence))
     }
 
-    fn load(
-        &self,
-        project_id: &str,
-        project: &Value,
-    ) -> Result<(Vec<Image>, Vec<Evidence>, Vec<String>), String> {
+    fn load(&self, project_id: &str, project: &Value) -> Result<LoadedImages, String> {
         let mut images = Vec::new();
         let mut evidence = Vec::new();
         let mut stamps = Vec::new();
@@ -107,7 +109,11 @@ impl Selection {
                 data: STANDARD.encode(bytes),
             });
         }
-        Ok((images, evidence, stamps))
+        Ok(LoadedImages {
+            images,
+            evidence,
+            stamps,
+        })
     }
 }
 
@@ -138,7 +144,7 @@ mod tests {
             asset_ids: vec!["a".into()],
             stamps: vec![],
         };
-        selection.stamps = selection.load(id, &project).unwrap().2;
+        selection.stamps = selection.load(id, &project).unwrap().stamps;
         let (images, evidence) = selection.read(id, &project).unwrap();
         assert_eq!(images[0].data, png);
         assert_eq!(evidence[0].reference.id, "a");

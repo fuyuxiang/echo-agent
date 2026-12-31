@@ -4186,14 +4186,8 @@ pub(crate) async fn project_session_context(
                 return Err("群附件仅可用于负责人确认的 Echo 任务会话".into());
             }
             let output = staged.ok_or("无法准备本轮群附件")?;
-            *output = project_workflow::stage_task_files(
-                &state,
-                &binding,
-                &context,
-                session,
-                task,
-            )
-            .await?;
+            *output = project_workflow::stage_task_files(&state, &binding, &context, session, task)
+                .await?;
         }
     }
     Ok(Some((prompt, scope, context.generation)))

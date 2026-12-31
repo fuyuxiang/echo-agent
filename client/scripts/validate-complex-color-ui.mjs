@@ -37,7 +37,8 @@ try {
     ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) });
   for (const [width,height,font] of [[1024,680,11],[1024,680,18],[1280,800,13],[1920,1080,11],[1920,1080,18]]) for (const theme of ["light","dark"]) {
     const page = await browser.newPage({viewport:{width,height},deviceScaleFactor:1,colorScheme:theme});
-    page.setDefaultNavigationTimeout(60_000);
+    // Allow a cold Vite server to transform the fixture before sampling its pixels.
+    page.setDefaultNavigationTimeout(150_000);
     const errors = [];
     page.on("pageerror",error=>errors.push(error.message));
     for (const spec of ["home","projects","meeting","organization-shell","controls","color-system"]) {

@@ -2764,7 +2764,9 @@ async fn agent_send_impl(
                     id,
                     posting,
                     weixin_audience,
-                    assistant_request.as_deref().or(assistant_workspace.then_some("")),
+                    assistant_request
+                        .as_deref()
+                        .or(assistant_workspace.then_some("")),
                     || {
                         agent_runtime::enqueue_prepared_prompt(&tx, prepared_prompt)
                             .map_err(|error| error.to_string())

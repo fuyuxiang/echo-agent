@@ -27,6 +27,6 @@
     }
     return result;
   };
-  // Chrome inserts NBSPs to keep typed leading/trailing/repeated spaces visible.
-  return read(root).replace(/\u00a0/g, " ");
+  // Chromium can retain CRLF in text nodes and insert NBSPs to preserve spaces.
+  return read(root).replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ");
 }

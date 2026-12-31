@@ -2108,7 +2108,10 @@ async fn execute_action(
             text,
             project_id,
         } => {
-            let expected = proposal.permission_preview.as_deref().ok_or("请重新发起交办并确认新任务权限")?;
+            let expected = proposal
+                .permission_preview
+                .as_deref()
+                .ok_or("请重新发起交办并确认新任务权限")?;
             // Check before preparing a project or copying inputs. Reservation
             // checks it again under the native permission transition lock.
             crate::harness::permission_config::require_new_session_permission_preview(
@@ -5045,7 +5048,8 @@ mod tests {
         std::fs::write(&other, "PRIVATE").unwrap();
         let request = |path: &std::path::Path| json!({"target_file": path}).to_string();
         let inputs = echo_agent_tools::desktop_outputs::bind_inputs(
-            "task-a", &[selected.to_string_lossy().into_owned()],
+            "task-a",
+            &[selected.to_string_lossy().into_owned()],
         );
         assert!(shared_read("task-a", &request(&selected)));
         assert!(!shared_read("task-b", &request(&selected)));
@@ -5059,12 +5063,19 @@ mod tests {
     fn dispatched_tasks_bind_the_permission_mode_shown_at_confirmation() {
         use crate::harness::permission_config::require_new_session_permission_preview;
         assert!(dispatch_preview("unknown", "任务").is_err());
-        for (mode, label) in [("ask", "询问"), ("auto", "自动"), ("always-approve", "始终允许")] {
+        for (mode, label) in [
+            ("ask", "询问"),
+            ("auto", "自动"),
+            ("always-approve", "始终允许"),
+        ] {
             let detail = dispatch_preview(mode, "方案").unwrap();
             assert!(detail.contains(label) && detail.contains("方案"));
             assert!(require_new_session_permission_preview(Ok(mode.into()), Some(mode)).is_ok());
         }
-        assert!(require_new_session_permission_preview(Ok("always-approve".into()), Some("ask")).is_err());
+        assert!(
+            require_new_session_permission_preview(Ok("always-approve".into()), Some("ask"))
+                .is_err()
+        );
     }
 
     #[test]

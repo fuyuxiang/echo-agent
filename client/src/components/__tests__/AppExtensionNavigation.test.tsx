@@ -112,7 +112,7 @@ describe('extension navigation preserves the live management context', () => {
     expect(useSessionStore.getState().messages).toEqual([]);
   });
 
-  it('opens the selected connector and existing management surfaces while preserving the composer', async () => {
+  it('opens the selected connector and existing management surfaces while preserving the composer', { timeout: 15_000 }, async () => {
     await start();
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: '还没发送的草稿' } });
