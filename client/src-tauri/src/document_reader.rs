@@ -144,8 +144,17 @@ async fn exchange_with_stderr(
     permit.push(&script);
     tokio::time::timeout(DEADLINE, async {
         let _slot = WORKERS.acquire().await.map_err(|_| "文档读取已停止")?;
-        let mut child = crate::process_supervisor::background_async_command(executable)
-            .env_clear()
+        let mut command = crate::process_supervisor::background_async_command(executable);
+        command.env_clear();
+        // Node's startup requires the Windows system directory even with an
+        // isolated environment. Only pass the OS value back to the worker.
+        #[cfg(windows)]
+        if let Some(system_root) =
+            std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR"))
+        {
+            command.env("SystemRoot", system_root);
+        }
+        let mut child = command
             .current_dir(script.parent().ok_or("内置读取组件目录无效")?)
             .args(["--permission", "--no-addons", "--max-old-space-size=384"])
             .arg(permit)
@@ -263,9 +272,13 @@ mod tests {
     use super::*;
 
     fn report_synthetic_stderr(text: &str) {
-        // The invoking tests use only generated fixtures. Keeping the prefix
-        // short leaves room for both failures in CI's bounded annotation.
-        let prefix: String = text.trim().chars().take(450).collect();
+        // Node can print a long C++ signature before the actual assertion.
+        // These callers only send generated fixtures.
+        let diagnostic = text
+            .lines()
+            .find(|line| line.contains("Assertion failed") || line.contains("FATAL ERROR"))
+            .unwrap_or(text.trim());
+        let prefix: String = diagnostic.chars().take(450).collect();
         if !prefix.is_empty() {
             eprintln!("Synthetic Office worker stderr: {prefix}");
         }
@@ -358,18 +371,21 @@ mod tests {
         let script = root.path().join("只读 测试.mjs");
         let executable = resources().join(crate::office_node::NODE_RELATIVE);
         std::fs::write(root.path().join("private.txt"), "forbidden").unwrap();
-        // Use the inherited descriptors like the production reader. Require an
+        // Match the production reader's asynchronous input, and require an
         // actual permission denial on an existing sibling.
         std::fs::write(&script,r#"
-            import {readFileSync, writeFileSync} from 'node:fs'
-            const input = readFileSync(0)
+            import {readFileSync} from 'node:fs'
+            const chunks = []
+            for await (const chunk of process.stdin) chunks.push(chunk)
+            const input = Buffer.concat(chunks)
             const n=input.readUInt32BE(0)
             if(input.subarray(4,n+4).toString()!=='{}'||input.readUInt32BE(n+4)!==2||process.env.HOME||process.env.PATH||globalThis.fetch) process.exit(9)
+            if (process.platform === 'win32' && !process.env.SystemRoot) process.exit(10)
             try { readFileSync(new URL('./private.txt',import.meta.url)); process.exit(8) }
             catch (error) { if (error.code !== 'ERR_ACCESS_DENIED') throw error }
             try { await import('node:net'); process.exit(7) }
             catch (error) { if (error.message !== 'offline') throw error }
-            writeFileSync(1, input.subarray(0, n+4))
+            process.stdout.write(input.subarray(0, n+4))
         "#).unwrap();
         assert_eq!(
             exchange_with_stderr(&executable, &script, b"{}", b"ok", report_synthetic_stderr)
@@ -379,7 +395,7 @@ mod tests {
         );
         std::fs::write(
             &script,
-            "import {writeFileSync} from 'node:fs'; writeFileSync(2, 'private EISDIR'); process.exit(5)",
+            "process.stderr.write('private EISDIR', () => process.exit(5))",
         )
         .unwrap();
         let error = exchange(&executable, &script, b"{}", b"ok")
@@ -393,7 +409,7 @@ mod tests {
         );
         std::fs::write(
             &script,
-            "import {writeFileSync} from 'node:fs'; writeFileSync(1, Buffer.from([255,255,255,255])); setInterval(()=>{},1000)",
+            "process.stdout.write(Buffer.from([255,255,255,255]));setInterval(()=>{},1000)",
         )
         .unwrap();
         let error = exchange(&executable, &script, b"{}", b"ok")
