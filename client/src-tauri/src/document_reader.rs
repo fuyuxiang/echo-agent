@@ -146,16 +146,20 @@ async fn exchange_with_stderr(
         let _slot = WORKERS.acquire().await.map_err(|_| "文档读取已停止")?;
         let mut command = crate::process_supervisor::background_async_command(executable);
         command.env_clear();
-        // Node's startup requires the Windows system directory even with an
-        // isolated environment. Only pass the OS value back to the worker.
         #[cfg(windows)]
-        if let Some(system_root) =
-            std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR"))
         {
-            command.env("SystemRoot", system_root);
+            // Node needs SystemRoot at startup. CreateProcessW also limits the
+            // working directory even when the absolute script path can be long.
+            let system_root = std::env::var_os("SystemRoot")
+                .or_else(|| std::env::var_os("WINDIR"))
+                .ok_or("无法定位 Windows 系统目录")?;
+            command
+                .env("SystemRoot", &system_root)
+                .current_dir(&system_root);
         }
+        #[cfg(not(windows))]
+        command.current_dir(script.parent().ok_or("内置读取组件目录无效")?);
         let mut child = command
-            .current_dir(script.parent().ok_or("内置读取组件目录无效")?)
             .args(["--permission", "--no-addons", "--max-old-space-size=384"])
             .arg(permit)
             .arg(format!(
@@ -435,11 +439,12 @@ mod tests {
         let executable = resources.join(crate::office_node::NODE_RELATIVE);
         let mut paths = vec![root.path().join("中文 读取")];
         if cfg!(windows) && std::env::var("ECHO_VALIDATE_LONG_PATHS").as_deref() == Ok("1") {
-            paths.push(
-                root.path()
-                    .join("中文 路径".repeat(30))
-                    .join("读取 测试".repeat(30)),
-            );
+            let long_path = root
+                .path()
+                .join("中文 路径".repeat(30))
+                .join("读取 测试".repeat(30));
+            assert!(long_path.to_string_lossy().encode_utf16().count() > 260);
+            paths.push(long_path);
         }
         for path in paths {
             std::fs::create_dir_all(&path).unwrap();
