@@ -2,7 +2,7 @@ import { act } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { useOrgSessionStore } from "@/stores/org-session-store";
-import { captureTeamProjectOperation, projectCollaborationCapabilities, projectConnectionIssue, teamProjectRequest, teamProjectUpload } from "../team-project-client";
+import { captureTeamProjectOperation, projectCollaborationCapabilities, projectConnectionIssue, teamProjectRequest, teamProjectUpload, teamSubmitDelivery } from "../team-project-client";
 import { isProjectChatDeliveryUncertain } from "../project-conversation";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({})) }));
 vi.mock("@/lib/org-client", () => ({ orgSession: vi.fn() }));
@@ -39,12 +39,15 @@ it.each([
   expect(isProjectChatDeliveryUncertain(error)).toBe(uncertain);
 });
 
-it("publishes a discussion output with its source and retry identity in the authorized request", async () => {
- const discussion = { sourceMessageId: "source-message", clientRequestId: "output-receipt" };
- vi.mocked(invoke).mockResolvedValueOnce({version:6,projectEchoMainOnly:true});
- await teamProjectUpload("project", "/authorized/file.md", undefined, captureTeamProjectOperation(), discussion);
- expect(invoke).toHaveBeenLastCalledWith("org_project_publish_discussion_output", {
-  request: { projectId: "project", filePath: "/authorized/file.md", ...discussion }, expectedGeneration: 7,
+it("submits the exact previewed file version for private review with the captured account", async () => {
+ const body = { expectedRevision: 3, expectedFileRevision: "a".repeat(64), clientRequestId: "submission-receipt" };
+ const receipt = { delivery: { id: "delivery", status: "submitted", version: 1 }, revision: 4 };
+ vi.mocked(invoke).mockResolvedValueOnce(receipt);
+
+ await expect(teamSubmitDelivery("project", "task", "/authorized/file.md", body, captureTeamProjectOperation())).resolves.toEqual(receipt);
+ expect(invoke).toHaveBeenCalledExactlyOnceWith("org_project_submit_delivery", {
+  request: { projectId: "project", taskId: "task", filePath: "/authorized/file.md", ...body },
+  expectedGeneration: 7,
  });
 });
 

@@ -6,7 +6,7 @@
 
 EchoPilot is an open-source desktop workspace for AI agents. Assign work in a real directory, follow the agent's plan and tool calls, handle approvals, and review file changes and deliverables in the same session.
 
-The source version is **2.1.4**. Desktop distribution targets Windows x64, macOS on Apple Silicon, and macOS on Intel. [Version configuration](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
+The source version is **2.2.1**. Desktop distribution targets Windows x64, macOS on Apple Silicon, and macOS on Intel. [Version configuration](src-tauri/tauri.conf.json) · [GitHub Releases](https://github.com/fuyuxiang/echo-agent-desktop/releases)
 
 ![EchoPilot home screen with the Echo assistant, project and task counts, and the task composer with workspace, permission, and model controls](docs/images/echoagent-home.png)
 
@@ -47,17 +47,17 @@ First launch prepares the bundled retrieval and speech assets, builds the Office
 
 | Entry point | What you can do |
 | --- | --- |
-| **New task** | Follow plans, tool calls, and subagents as they run. Handle approvals and queued messages. Edit and resend an earlier prompt or start a continuation from a selected turn. |
+| **New task** | Follow plans, tool calls, and subagents as they run. Handle approvals and queued messages. If the recipient changes, review the model and attachments before resuming a queued message. Edit and resend an earlier prompt or start a continuation from a selected turn. |
 | **Session workspace** | Open tasks, deliverables, files, changes, and web pages as tabs. Use a terminal or side chat. Inspect file diffs and preview Office and PDF files. Supported Word deliverables can be edited directly, revised by the agent, and restored to a saved document version. |
-| **Projects** | Create a dedicated directory or bind an existing one, then organize tasks, references, and deliverables in the same project. Assign work to experts and track decisions and outputs in a local discussion. With an organization service, share selected material and assign and review collaborative tasks. |
+| **Projects** | Create a dedicated directory or bind an existing one, then organize tasks, references, and deliverables in the same project. Assign work to experts and track decisions and outputs in a local discussion. With a compatible organization service, share files in project chat, select material for handoffs, and submit, review, and publish versioned deliverables. [Team collaboration guide (Chinese)](docs/project-collaboration.md) |
 | **Organization** | Sign in to a configured organization service to use its models, access shared documents, knowledge, and Skills within your permissions, and check publication status. |
 | **Echo** | Open your personal assistant from the sidebar to check task status, find deliverables, start work, and handle pending items. Set preferences, follow work, and pair WeChat from the Echo conversation. Once paired, WeChat uses the same project and task permissions as Echo on your desktop. |
-| **Experts, Skills, and Connectors** | Manage personal experts, Skills, MCP connectors, and plugins. Save a procedure from a conversation or scheduled task, test it with examples, and enable it as a reusable workflow or pin its version to a scheduled task. |
+| **Experts, Skills, and Connectors** | Manage personal experts, Skills, MCP connectors, and plugins. Extract a Skill from a completed task reply, review and edit the draft, then save it to My Skills. |
 | **Meeting notes** | Record the microphone, computer audio, or both where supported. Transcribe locally, play back by timestamp, and correct the transcript. Confirm the recipient before using a model to produce a summary, decisions, and action items. Export transcripts, subtitles, recordings, or notes. |
 | **Knowledge base and memory** | Search local documents using keywords and semantic retrieval and bring relevant passages into answers. Save, inspect, correct, or disable memories scoped to your profile or project. |
 | **Scheduled tasks** | Run tasks on local time and review the result and approvals for each run. The computer and app must be available. Enable background operation in **Settings → General** to return to running or pending tasks from the menu bar or system tray. |
 
-- **Office output** supports Word, PDF, Excel, and PowerPoint. Files go to `EchoPilot成果/` in the task workspace by default. You can also merge, split, and reorder pages in existing PDFs. [Office guide (Chinese)](docs/README.md#办公文档与实时信息)
+- **Office output** supports Word, PDF, Excel, and PowerPoint. Files go to `EchoPilot成果/` in the task workspace by default. You can merge, split, and reorder pages in existing PDFs and check which visible text and ranges were read in task attachments. [Office guide (Chinese)](docs/README.md#办公文档与实时信息)
 - **Browser and desktop control** can be enabled in **Settings → Security and permissions**. Describe the target page or application and the action you want. The agent selects Browser Use or Computer Use for the task. Available controls depend on the platform, browser connection, and system permissions. You can pause or take over. [Platform and control guide (Chinese)](docs/README.md#浏览器和电脑操作)
 - **Working directories** are dedicated subdirectories by default. Standalone tasks get a folder under `Tasks/` and projects get a folder under `Projects/` in the default workspace. If you bind an existing directory, the task works in that directory. [Projects, experts, and Skills (Chinese)](docs/README.md#团队项目与-skill)
 

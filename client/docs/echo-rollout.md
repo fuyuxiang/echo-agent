@@ -103,21 +103,20 @@ corepack pnpm office:check
 
 ## 本地复验
 
-使用匹配项目依赖的 Node 版本和独立目录。服务端构建需包含编译产物、同版 SQL 迁移以及可加载的 SQLite 依赖。旧库 v33 基线为 `271747c`，v36 基线为 `e85799c`。每次升级测试自行创建临时数据库。
+使用匹配项目依赖的 Node 版本和独立目录。桌面联调入口会从同级的 `echo-agent-server` 归档并构建锁定的服务端版本，使用临时数据库和模型替身。
 
 ```sh
 # 在组织服务仓中
 node node_modules/typescript/bin/tsc --noEmit
 node node_modules/vitest/vitest.mjs run --maxWorkers=2
 
-# 在桌面仓中，四个变量分别指向独立构建的 dist
-node node_modules/typescript/bin/tsc --noEmit
-ECHO_TEST_PRE_DOCUMENT_SERVER_DIST="$PRE_DOCUMENT_SERVER/dist" ECHO_TEST_PRE_MAIN_ONLY_SERVER_DIST="$PRE_MAIN_ONLY_SERVER/dist" \
-  ECHO_TEST_SERVER_DIST="$NEW_SERVER/dist" ECHO_TEST_LEGACY_SERVER_DIST="$LEGACY_SERVER/dist" \
-  node node_modules/vitest/vitest.mjs run --maxWorkers=3
+# 在桌面仓中
+pnpm exec tsc --noEmit
+pnpm test
+pnpm test:project-compat
 ```
 
-服务端目录 `PRE_DOCUMENT_SERVER`、`PRE_MAIN_ONLY_SERVER`、`NEW_SERVER` 分别使用 `95d3620`、`e85799c` 和当前构建，与桌面端 `4197ec4e8`、`b5be6b9ea` 和当前工作区组成九组。另设 `LEGACY_SERVER` 为 `271747c`。缺少变量时对应场景会跳过。测试使用临时数据库和模拟模型。原生测试签名和构建见[项目回归](project-collaboration.md#可重复验证)。
+联合入口校验九组桌面与服务端组合、八项当前协议场景和两项旧数据升级场景。普通 `pnpm test` 缺少服务端产物时会跳过这些用例。已有隔离构建时，可用[历史联调记录中的变量](echo-project-collaboration-verification.md#单独复跑-19-项)单独复跑三组测试。
 
 ### 浏览器检查
 

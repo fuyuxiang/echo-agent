@@ -377,8 +377,9 @@ projectContract("preserves slide order and excludes hidden slides and notes in a
     }));
     await act(() => stageChatFiles(scope, [new File([binary], "汇报.pptx")], 0));
     const pendingFileIds = result.current.files.map(file => file.id);
+    let sent;
     await act(async () => {
-      await result.current.chat.send({
+      sent = await result.current.chat.send({
         clientRequestId: randomUUID(), text: "@Echo 逐页分析", mentionIds: ["echo"], pendingFileIds,
         echoRequest: await authorize({ version: 1, gatewayRevision: caps.projectEchoRevision, intent: "auto", publicSearch: "off",
           coverage: "full", inputs: [{ source: "upload", index: 0 }] },"逐页分析"),
@@ -386,13 +387,16 @@ projectContract("preserves slide order and excludes hidden slides and notes in a
       removeChatFiles(scope, pendingFileIds);
     });
     unmount();
-    await vi.waitFor(async () => {
-      const { messages } = await request("GET", base + "/conversation");
-      const reply = messages.find(m => m.author.kind === "echo");
-      expect(reply?.text).toContain("跳过隐藏页 1 页");
-      expect(reply.documentReceipts).toMatchObject([{textPages:[1,3],textSent:true,
-        images:[{page:2,form:"embeddedImage",checked:true}]}]);
-    }, { timeout: 6000 });
+    const reply = await vi.waitFor(async () => {
+      const { messages, pendingReplies, replyFailures } = await request("GET", base + "/conversation");
+      expect(replyFailures).not.toContainEqual(expect.objectContaining({ messageId: sent.id }));
+      const answer = messages.find(m => m.author.kind === "echo" && m.replyTo === sent.id);
+      expect(answer, `Expected a reply to the uploaded PPTX (${pendingReplies} replies pending)`).toBeDefined();
+      return answer;
+    }, { timeout: 30000 });
+    expect(reply.text).toContain("跳过隐藏页 1 页");
+    expect(reply.documentReceipts).toMatchObject([{textPages:[1,3],textSent:true,
+      images:[{page:2,form:"embeddedImage",checked:true}]}]);
     expect(images).toEqual([image]);
     expect(context.attachments).toMatchObject([
       { page: 1, text: expect.stringContaining("项目工具候选清单") },

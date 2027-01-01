@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ResourceList, ResourceMenu, ResourceRow } from "../ResourceList";
 
@@ -102,7 +102,10 @@ describe("资源视图偏好与操作", () => {
     await user.keyboard("{Escape}");
     expect(trigger).toHaveFocus();
     expect(screen.queryByRole("menu")).toBeNull();
-    await user.keyboard("{Enter}{Enter}");
+    await user.keyboard("{Enter}");
+    const edit = await screen.findByRole("menuitem", { name: "编辑" });
+    await waitFor(() => expect(edit).toHaveFocus());
+    await user.keyboard("{Enter}");
     expect(select).toHaveBeenCalledOnce();
     expect(trigger).toHaveFocus();
     expect(screen.queryByRole("menu")).toBeNull();

@@ -113,6 +113,7 @@ Echo 运行且联网时，客户端根据项目修订、当天日期和订阅变
 从消息菜单打开「交给 Echo 执行」，核对只读摘要、可编辑要求、所需附件、执行模型、本机工作目录和公开范围。取消不建任务。「创建并执行」先创建项目工作项，再由本机接手并启动独立会话。可留在群里跟踪进度或打开原会话。创建成功但未启动时核对已有任务，避免重复创建。
 
 - 分工草案默认不引入分析结果，需明确选中回复。引用摘要不授予文件权限。`projectTaskChatFiles` 允许将本人上传的文件交给本人负责的团队 Echo 任务。另有 `projectTaskReplyFiles` 时可从 Echo 摘要回选它直接回复的本人消息中的文件，初始不选。服务端复核两条消息的修订，不接受多层追溯或他人文件。
+- 手动交办或开始任务时，可以对所选 PDF、DOCX、XLSX、PPTX、CSV、TXT、Markdown 勾选「全文核对」。本次只核对可见正文，逐份记录范围和缺口。单轮正文预算为 24,000 字。群附件仅在首次执行中可用，后续核对可添加本轮附件。自动启动沿用标准阅读模式。
 - 项目目录与其他项目重叠时另选独立目录。共享执行限本轮获准的附件和工作区办公工具。终端、浏览器、个人工具及外部连接器需另开获准的私人任务。工作项、任务说明和公开报告对项目成员可见，报告遮蔽常见本机路径。成果另走送审、验收与发布。
 
 ### 从讨论确认分工
@@ -144,7 +145,7 @@ Echo 运行且联网时，客户端根据项目修订、当天日期和订阅变
 
 - 在服务端执行 `npm run build` 和 `node node_modules/vitest/vitest.mjs run test/projects.test.ts test/project-*.test.ts`。用例通过 Fastify 注入、临时 SQLite 和测试账号验证多成员分工、权限、资料、运行、审核与发布。结构化模型响应由测试桩提供。
 
-- 两仓联合测试可用 `ECHO_TEST_SERVER_DIST=../echo-agent-server/dist node node_modules/vitest/vitest.mjs run scripts/project-server-contract.test.mjs`。先构建同级服务端，使用与其 SQLite 依赖匹配并支持加载 ESM 的 Node 版本。测试将 Tauri 调用映射到 Fastify 本地请求，使用真实桌面分工及执行授权逻辑，以启动回调验证接手，并核对群附件的发送、重试、读取和资料隔离。模型 HTTP 使用替身，检查视觉请求原始字节及回答请求的识别文字。测试还会生成图文 PPTX，检查可见页顺序、表格和图片，确认隐藏页与备注没有进入回答请求。未配置该变量时跳过联合测试。
+- 从桌面仓运行 `pnpm test:project-compat`。入口从同级服务仓归档四个锁定的服务端提交，在临时目录安装并构建，校验三组文件中的 19 个必跑场景及其名称。可用 `ECHO_TEST_SERVER_REPOSITORY` 指向其他含相关 Git 历史的本机仓库。用例通过 Fastify 本地请求核对分工、执行授权、群附件和新旧版本升级。模型 HTTP 使用替身，PPTX 用例检查可见页顺序、表格、图片及隐藏页和备注的排除。 [固定版本和场景清单](../scripts/test-project-compat.mjs)
 - `pnpm build` 检查类型、文档预览依赖与生产包。
 - `node node_modules/vitest/vitest.mjs run --maxWorkers=3 project Project Sidebar work-backup` 覆盖项目、侧栏、备份与关联逻辑。
 - `cargo check --locked --manifest-path src-tauri/Cargo.toml` 检查原生模块。运行项目、组织与备份回归时，可先用 `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-run` 编译。将输出中的测试程序路径赋给 `test_bin`，再运行以下命令，让测试使用临时目录，避免读取日常桌面配置。
@@ -155,5 +156,5 @@ Echo 运行且联网时，客户端根据项目修订、当天日期和订阅变
     HOME="$test_home" CFFIXED_USER_HOME="$test_home" ECHO_AGENT_HOME="$test_home/.echo-agent" \
       "$test_bin" --test-threads=1 project org:: backup::
   ```
-- `node scripts/validate-project-workspace-ui.mjs`、`node scripts/validate-expert-project-ui.mjs`、`node scripts/validate-project-assignment-ui.mjs` 使用隔离的浏览器与 IPC 测试数据，覆盖个人项目和团队操作。`node scripts/validate-project-chat-files-ui.mjs` 从任务会话截取表格，检查粘贴到群里、预览、弹窗返回、收起重开、发送与查看大图。`node scripts/validate-project-decision-ui.mjs` 检查对话中的变更核对、旧版本保留、私人草稿及默认关闭的提醒，不发送真实消息。可用 `CHROME_BIN` 指定安装的 Chrome。
+- `node scripts/validate-project-workspace-ui.mjs`、`node scripts/validate-expert-project-ui.mjs`、`node scripts/validate-project-assignment-ui.mjs` 使用隔离的浏览器与 IPC 测试数据。分工脚本从本机预览走完私密送审、验收、单独发布和原消息回查。`node scripts/validate-project-chat-files-ui.mjs` 核对粘贴、预览、收起重开、发送与所选分析范围。`node scripts/validate-project-decision-ui.mjs` 检查变更核对、旧版本保留、私人草稿及默认关闭的提醒。可用 `CHROME_BIN` 指定安装的 Chrome。
 - 原生项目和双账号测试的环境要求见 [测试说明](testing.md)。真实组织测试会修改专用测试项目，需要独立验收配置与授权的两个测试身份。浏览器场景不能证明真实组织服务、模型输出或多设备互斥执行成功。

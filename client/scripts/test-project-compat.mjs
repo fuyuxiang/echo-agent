@@ -106,7 +106,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }
     const report = join(temp, "results.json");
     const result = spawnSync(process.execPath, [join(root, "node_modules/vitest/vitest.mjs"), "run", ...suites,
-      "--reporter=default", "--reporter=json", "--outputFile.json=" + report, "--maxWorkers=1"],
+      "--reporter=default", "--reporter=json", "--outputFile.json=" + report, "--no-file-parallelism", "--maxWorkers=1"],
       { cwd: root, stdio: "inherit", env });
     if (result.error) throw result.error;
     let results;

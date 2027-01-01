@@ -177,16 +177,18 @@ export async function projectCollaborationCapabilities(operation = captureTeamPr
     return { version: 1, memberSearch: false, memberRoles: false, idempotentCreate: false };
   }
 }
-export const teamProjectUpload = (projectId: string, filePath: string, asset?: SharedAsset, operation = captureTeamProjectOperation(), discussion?: { sourceMessageId: string; clientRequestId: string }) => {
+export const teamProjectUpload = (projectId: string, filePath: string, asset?: SharedAsset, operation = captureTeamProjectOperation()) => {
   operation.assertCurrent();
   return projectCollaborationCapabilities(operation).then(caps => {
     operation.assertCurrent();
     if (!caps.projectEchoMainOnly) throw new Error("请先升级组织服务，确认文件只由主模型处理后再上传。");
-    const request = discussion
-      ? { request: { projectId, filePath, ...discussion }, expectedGeneration: operation.expectedGeneration }
-      : { projectId, filePath, familyId: asset?.familyId ?? null, expectedVersion: asset?.version ?? null, expectedGeneration: operation.expectedGeneration };
-    return invoke<{ docId: string; familyId?: string; status: string }>(
-      discussion ? "org_project_publish_discussion_output" : "org_project_upload", request);
+    return invoke<{ docId: string; familyId?: string; status: string }>("org_project_upload", {
+      projectId,
+      filePath,
+      familyId: asset?.familyId ?? null,
+      expectedVersion: asset?.version ?? null,
+      expectedGeneration: operation.expectedGeneration,
+    });
   });
 };
 export const bindTeamProjectSession = (sessionId: string, projectId: string, taskId?: string, operation = captureTeamProjectOperation()) => {

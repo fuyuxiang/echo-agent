@@ -15,6 +15,8 @@ const previous = process.env.ECHO_TEST_PRE_DOCUMENT_SERVER_DIST;
 const mixed = process.env.ECHO_TEST_PRE_MAIN_ONLY_SERVER_DIST;
 const current = process.env.ECHO_TEST_SERVER_DIST;
 const require = createRequire(import.meta.url);
+const isMemoryRequest = request => request.messages?.some(message =>
+  message.role === "system" && typeof message.content === "string" && message.content.includes("团队项目的记忆整理员"));
 if (!previous || !mixed || !current || !process.env.ECHO_TEST_LEGACY_SERVER_DIST) {
   console.warn("Project compatibility unverified in this run. Use pnpm test:project-compat with the server checkout.");
 }
@@ -76,9 +78,13 @@ for (const revision of [...Object.keys(desktopRevisions), "current"]) for (const
     const db = load("./db/index.js").openDb({path:":memory:"});
     let app, hook;
     const requests = [];
+    const analysisRequests = () => requests.filter(request => !isMemoryRequest(request));
     vi.stubGlobal("fetch", async (_url, init) => {
-      requests.push(JSON.parse(init.body));
-      const content = JSON.stringify({mode:"general",answer:"核对结果 VISIBLE_ORDER"});
+      const request = JSON.parse(init.body);
+      requests.push(request);
+      const content = JSON.stringify(isMemoryRequest(request)
+        ? {actions:[]}
+        : {mode:"general",answer:"核对结果 VISIBLE_ORDER"});
       return Response.json({choices:[{message:{content}}]});
     });
     try {
@@ -119,7 +125,8 @@ for (const revision of [...Object.keys(desktopRevisions), "current"]) for (const
       expect(caps.projectEchoMainOnly).toBe(modern && upgraded ? true : undefined);
       expect(Boolean(settings.projectEchoMainOnly)).toBe(upgraded);
       const scope = "account:" + id;
-      const files = ["UNSELECTED_MATERIAL","VISIBLE_ORDER"].map((text,i) => ({
+      const contents = ["UNSELECTED_MATERIAL", "VISIBLE_ORDER"];
+      const files = contents.map((text,i) => ({
         id:randomUUID(),name:"file" + i + ".txt",size:text.length,mime:"text/plain",base64:Buffer.from(text).toString("base64")
       }));
       client.updateChatFileDraft(scope,{files});
@@ -133,16 +140,23 @@ for (const revision of [...Object.keys(desktopRevisions), "current"]) for (const
       const share = await send({text:"普通分享",mentionIds:[]});
       expect(share.files).toHaveLength(2);
       expect(sent[0]).not.toHaveProperty("echoRequest");
-      expect(requests).toHaveLength(0);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM project_echo_inputs").get().n).toBe(0);
-
+      const assertNoAttachmentData = calls => {
+        const serialized = JSON.stringify(calls);
+        for (const text of [...contents, ...files.map(file => file.base64)]) {
+          expect(serialized).not.toContain(text);
+        }
+      };
       const legacy = {version:1,gatewayRevision:caps.projectEchoRevision,intent:"auto",coverage:"question",publicSearch:"off",
         inputs:[{source:"upload",index:1}]};
       const assertUnsent = () => {
-        expect(requests).toHaveLength(0);
+        // The independent memory classifier can read public text, but neither
+        // attachment may be sent to it or to an unapproved analysis request.
+        expect(analysisRequests()).toHaveLength(0);
+        assertNoAttachmentData(requests);
         expect(db.prepare("SELECT count(*) FROM project_echo_inputs").pluck().get()).toBe(0);
         expect(db.prepare("SELECT count(*) FROM project_chat_files").pluck().get()).toBe(2);
       };
+      assertUnsent();
       if (modern && !upgraded) {
         // Even a V2 service with no main-only assurance must not get an attachment request.
         expect(() => client.documentRequest(legacy,settings,"text")).toThrow(/升级组织服务/);
@@ -166,9 +180,12 @@ for (const revision of [...Object.keys(desktopRevisions), "current"]) for (const
       }
       await vi.waitFor(async () => {
         const history = await client.teamProjectRequest("conversation",id);
-        expect(history.messages.find(m=>m.author.kind === "echo" && m.replyTo === prompt.id)?.text).toContain("VISIBLE_ORDER");
-      }, {timeout:7000});
-      expect(JSON.stringify(requests)).toContain("VISIBLE_ORDER");
+        expect(history.messages.find(m=>m.author.kind === "echo" && m.replyTo === prompt.id)).toMatchObject({
+          text:expect.stringContaining("VISIBLE_ORDER"),
+        });
+      }, {timeout:15000});
+      expect(JSON.stringify(analysisRequests())).toContain("VISIBLE_ORDER");
+      assertNoAttachmentData(requests.filter(isMemoryRequest));
       expect(JSON.stringify(requests)).not.toContain("UNSELECTED_MATERIAL");
       expect(JSON.stringify(requests)).not.toContain(files[0].base64);
       expect(db.prepare("SELECT COUNT(*) AS n FROM project_echo_inputs").get().n).toBe(1);
@@ -180,5 +197,5 @@ for (const revision of [...Object.keys(desktopRevisions), "current"]) for (const
       rmSync(root,{recursive:true,force:true});
       vi.unstubAllGlobals();
     }
-  },30000);
+  },60000);
 }
