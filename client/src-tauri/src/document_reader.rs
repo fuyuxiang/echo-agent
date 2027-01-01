@@ -42,9 +42,12 @@ fn check_lengths(metadata: usize, data: usize) -> Result<(), String> {
     Ok(())
 }
 
-// Drain even a noisy child so stderr cannot block stdout. Never propagate
-// untrusted stack traces, paths, exception messages or document contents.
-async fn stderr_category(mut stderr: impl AsyncRead + Unpin) -> &'static str {
+// Drain even a noisy child so stderr cannot block stdout. Real document
+// requests only report allowlisted categories.
+async fn stderr_category(
+    mut stderr: impl AsyncRead + Unpin,
+    observe_stderr: impl FnOnce(&str),
+) -> &'static str {
     let mut prefix = Vec::new();
     if (&mut stderr)
         .take(4096)
@@ -59,6 +62,7 @@ async fn stderr_category(mut stderr: impl AsyncRead + Unpin) -> &'static str {
         return "empty";
     }
     let text = String::from_utf8_lossy(&prefix);
+    observe_stderr(&text);
     [
         "ERR_ACCESS_DENIED",
         "ERR_MODULE_NOT_FOUND",
@@ -89,6 +93,16 @@ async fn exchange(
     metadata: &[u8],
     data: &[u8],
 ) -> Result<Vec<u8>, String> {
+    exchange_with_stderr(executable, script, metadata, data, |_| {}).await
+}
+
+async fn exchange_with_stderr(
+    executable: &Path,
+    script: &Path,
+    metadata: &[u8],
+    data: &[u8],
+    observe_stderr: impl FnOnce(&str),
+) -> Result<Vec<u8>, String> {
     check_lengths(metadata.len(), data.len())?;
     let failure = |stage: &str,
                    exit: Option<i32>,
@@ -107,7 +121,11 @@ async fn exchange(
             ?output,
             "Office reader failed"
         );
-        format!("内置读取组件失败 (stage={stage}, exit={exit:?}, category={category}, io={kind:?}, metadata={}, input={}, output={output:?})", metadata.len(), data.len())
+        format!(
+            "内置读取组件失败 (stage={stage}, exit={exit:?}, category={category}, io={kind:?}, metadata={}, input={}, output={output:?})",
+            metadata.len(),
+            data.len()
+        )
     };
     let executable = crate::office_node::node_compatible_path(executable)
         .map_err(|_| failure("resolve-node", None, "unsupported_path", None, None))?;
@@ -174,7 +192,8 @@ async fn exchange(
             }
             (result, child.wait().await)
         };
-        let ((result, status), category) = tokio::join!(transfer, stderr_category(stderr));
+        let ((result, status), category) =
+            tokio::join!(transfer, stderr_category(stderr, observe_stderr));
         let status = status
             .map_err(|error| failure("wait", None, category, declared, Some(error.kind())))?;
         let (_, output) = result.map_err(|(stage, kind)| {
@@ -243,6 +262,15 @@ pub(crate) async fn validate_installed(office: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn report_synthetic_stderr(text: &str) {
+        // The invoking tests use only generated fixtures. Keeping the prefix
+        // short leaves room for both failures in CI's bounded annotation.
+        let prefix: String = text.trim().chars().take(450).collect();
+        if !prefix.is_empty() {
+            eprintln!("Synthetic Office worker stderr: {prefix}");
+        }
+    }
+
     #[tokio::test]
     async fn frame_limits_are_checked_before_allocation_and_no_trailing_data_is_allowed() {
         for invalid in [
@@ -284,12 +312,12 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            stderr_category(&b"private ERR_ACCESS_DENIED secret"[..]).await,
+            stderr_category(&b"private ERR_ACCESS_DENIED secret"[..], |_| {}).await,
             "ERR_ACCESS_DENIED"
         );
         let mut noise = vec![b'x'; 100_000];
         noise.extend_from_slice(b"ERR_ACCESS_DENIED private");
-        assert_eq!(stderr_category(&noise[..]).await, "other");
+        assert_eq!(stderr_category(&noise[..], |_| {}).await, "other");
     }
 
     #[tokio::test]
@@ -303,7 +331,10 @@ mod tests {
         for forbidden in ["private-profile", "私密文件", "secret"] {
             assert!(!error.contains(forbidden));
         }
-        assert_eq!(stderr_category(&b"private EBADF text"[..]).await, "EBADF");
+        assert_eq!(
+            stderr_category(&b"private EBADF text"[..], |_| {}).await,
+            "EBADF"
+        );
     }
 
     fn resources() -> std::path::PathBuf {
@@ -341,7 +372,9 @@ mod tests {
             writeFileSync(1, input.subarray(0, n+4))
         "#).unwrap();
         assert_eq!(
-            exchange(&executable, &script, b"{}", b"ok").await.unwrap(),
+            exchange_with_stderr(&executable, &script, b"{}", b"ok", report_synthetic_stderr)
+                .await
+                .unwrap(),
             b"{}"
         );
         std::fs::write(
@@ -396,11 +429,12 @@ mod tests {
             std::fs::create_dir_all(&path).unwrap();
             let script = path.join("受限 读取.mjs");
             std::fs::copy(resources.join("reader.mjs"), &script).unwrap();
-            let result = exchange(
+            let result = exchange_with_stderr(
                 &executable,
                 &script,
                 validation_metadata().to_string().as_bytes(),
                 b"PRIVATE\nOK",
+                report_synthetic_stderr,
             )
             .await
             .unwrap();
