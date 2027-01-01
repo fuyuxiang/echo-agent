@@ -11,7 +11,7 @@ const bundle = realpathSync(process.argv[2]);
 const tools = join(bundle, "Contents/MacOS");
 const executable = join(tools, process.argv[3] ?? "echoagent");
 const font = join(bundle, "Contents/Resources/office/fonts/NotoSansCJKsc-Regular.otf");
-execFileSync("/usr/bin/codesign", ["--verify", "--strict", executable]);
+execFileSync("/usr/bin/codesign", ["--verify", "--strict", bundle]);
 const sample = await PDFDocument.create();
 sample.registerFontkit(fontkit);
 const chinese = await sample.embedFont(readFileSync(font), { subset: true });

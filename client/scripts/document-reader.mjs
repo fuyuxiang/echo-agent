@@ -1,4 +1,5 @@
 // Byte frames only. Never resolve a user file name or accept an output path.
+import { readSync, writeFileSync } from 'node:fs'
 import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import JSZip from 'jszip'
@@ -18,32 +19,26 @@ const check = () => {}
 const reject = reason => ({parts:[], images:[], renderPages:[], notices:[reason], allowTransfer:false})
 const invalid = () => { throw Error('invalid') }
 
-// Limit input before allocation, reject extra frames and partial frames.
-async function frames() {
-  const input = process.stdin.iterator()
-  let remaining = Buffer.alloc(0)
-  async function take(n) {
+// Use the inherited descriptors directly, without initializing Node's stdio
+// streams for the Rust pipes. Limit each frame before allocating it.
+function frames() {
+  function take(n) {
     const out = Buffer.allocUnsafe(n)
     for (let offset = 0; offset < n;) {
-      if (!remaining.length) {
-        const chunk = await input.next()
-        if (chunk.done) invalid()
-        remaining = chunk.value
-      }
-      const size = remaining.copy(out,offset,0,n-offset)
-      remaining = remaining.subarray(size)
+      const size = readSync(0, out, offset, n - offset, null)
+      if (size === 0) invalid()
       offset += size
     }
     return out
   }
-  async function frame(limit) {
-    const n = (await take(4)).readUInt32BE()
+  function frame(limit) {
+    const n = take(4).readUInt32BE()
     if (n < 1 || n > limit) invalid()
     return take(n)
   }
-  const meta = JSON.parse(decode(await frame(256*1024)))
-  const bytes = await frame(50*MiB)
-  if (remaining.length || !(await input.next()).done) invalid()
+  const meta = JSON.parse(decode(frame(256*1024)))
+  const bytes = frame(50*MiB)
+  if (readSync(0, Buffer.alloc(1), 0, 1, null) !== 0) invalid()
   if (typeof meta.name !== 'string' || /[\\/\0]/.test(meta.name) || typeof meta.question !== 'string' ||
       !Number.isSafeInteger(meta.maxImages) || meta.maxImages < 0 ||
       !['auto','text','layout'].includes(meta.mode) ||
@@ -253,7 +248,8 @@ async function read({meta,bytes}) {
   return {...out,...bounded,...(comparison && {totals:comparison.totals})}
 }
 
-const input = await frames().catch(() => process.exit(2))
+let input
+try { input = frames() } catch { process.exit(2) }
 // Keep library diagnostics off the protocol stream.
 console.log = console.warn = console.info = () => {}
 const result = await read(input).catch(() => reject('无法安全读取文档，请检查文件格式、密码和内容上限。'))
@@ -261,5 +257,5 @@ let json = Buffer.from(JSON.stringify(result))
 if (json.length > 16*MiB) json = Buffer.from(JSON.stringify(reject('文档读取结果过大，请缩小范围。')))
 const header = Buffer.alloc(4)
 header.writeUInt32BE(json.length)
-process.stdout.write(header)
-process.stdout.write(json)
+writeFileSync(1, header)
+writeFileSync(1, json)

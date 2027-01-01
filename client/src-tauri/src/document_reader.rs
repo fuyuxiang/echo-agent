@@ -327,20 +327,18 @@ mod tests {
         let script = root.path().join("只读 测试.mjs");
         let executable = resources().join(crate::office_node::NODE_RELATIVE);
         std::fs::write(root.path().join("private.txt"), "forbidden").unwrap();
-        // Windows pipes are asynchronous. Match production's stdin iterator,
-        // and require an actual permission denial on an existing sibling.
+        // Use the inherited descriptors like the production reader. Require an
+        // actual permission denial on an existing sibling.
         std::fs::write(&script,r#"
-            import {readFileSync} from 'node:fs'
-            const chunks = []
-            for await (const chunk of process.stdin) chunks.push(chunk)
-            const input = Buffer.concat(chunks)
+            import {readFileSync, writeFileSync} from 'node:fs'
+            const input = readFileSync(0)
             const n=input.readUInt32BE(0)
             if(input.subarray(4,n+4).toString()!=='{}'||input.readUInt32BE(n+4)!==2||process.env.HOME||process.env.PATH||globalThis.fetch) process.exit(9)
             try { readFileSync(new URL('./private.txt',import.meta.url)); process.exit(8) }
             catch (error) { if (error.code !== 'ERR_ACCESS_DENIED') throw error }
             try { await import('node:net'); process.exit(7) }
             catch (error) { if (error.message !== 'offline') throw error }
-            process.stdout.write(input.subarray(0, n+4))
+            writeFileSync(1, input.subarray(0, n+4))
         "#).unwrap();
         assert_eq!(
             exchange(&executable, &script, b"{}", b"ok").await.unwrap(),
@@ -348,7 +346,7 @@ mod tests {
         );
         std::fs::write(
             &script,
-            "process.stderr.write('private EISDIR', () => process.exit(5))",
+            "import {writeFileSync} from 'node:fs'; writeFileSync(2, 'private EISDIR'); process.exit(5)",
         )
         .unwrap();
         let error = exchange(&executable, &script, b"{}", b"ok")
@@ -362,7 +360,7 @@ mod tests {
         );
         std::fs::write(
             &script,
-            "process.stdout.write(Buffer.from([255,255,255,255]));setInterval(()=>{},1000)",
+            "import {writeFileSync} from 'node:fs'; writeFileSync(1, Buffer.from([255,255,255,255])); setInterval(()=>{},1000)",
         )
         .unwrap();
         let error = exchange(&executable, &script, b"{}", b"ok")

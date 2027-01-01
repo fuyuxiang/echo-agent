@@ -1152,10 +1152,15 @@ async fn recovery_actor(root: &std::path::Path, id: &str) -> Arc<SessionActor> {
     )
     .await;
     actor.session_info.id = acp::SessionId::new(id.to_string());
-    *actor.memory.storage.borrow_mut() = Some(crate::session::memory::MemoryStorage::with_paths(
-        root.join("global"),
-        root.join("workspace"),
-    ));
+    // Queue recovery has its own workspace and must not read the process-wide
+    // personal settings while other Runtime tests change their configuration.
+    *actor.memory.storage.borrow_mut() = Some(
+        crate::session::memory::MemoryStorage::with_paths(
+            root.join("global"),
+            root.join("workspace"),
+        )
+        .with_personal_policy(false),
+    );
     actor.register_memory_source();
     Arc::new(actor)
 }
@@ -1229,6 +1234,7 @@ async fn recovery_stops_between_jobs_and_invalidates_a_queued_tick() {
                     .push_user_message(ConversationItem::user(message));
                 actor.checkpoint_memory_extraction().await.unwrap();
             }
+            assert_eq!(pending_count(dir.path()), 2);
             let token = actor.memory.jobs.begin_recovery().unwrap();
             assert!(actor.memory.jobs.begin_recovery().is_none());
             let calls = std::cell::Cell::new(0);

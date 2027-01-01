@@ -147,6 +147,8 @@ jobs:
         env:
           # Vite can exceed the default V8 heap on hosted macOS runners.
           NODE_OPTIONS: --max-old-space-size=4096
+          # Seal the complete validation bundle, including resources, without a release identity.
+          APPLE_SIGNING_IDENTITY: '-'
       - name: Package Windows validation build
         if: runner.os == 'Windows'
         shell: powershell

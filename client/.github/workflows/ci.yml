@@ -760,3 +760,12 @@ jobs:
           node-version: '22.23.4'
       - name: Verify tool stream recovery and revoked evidence on Windows
         run: node scripts/test-rust-runtime.mjs --sampler-recovery-release
+        env:
+          NATIVE_TEST_OUTPUT: ci-artifacts/native-tests
+      - name: Preserve Windows sampler test output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-sampler-test-results
+          path: ci-artifacts/native-tests
+          if-no-files-found: ignore

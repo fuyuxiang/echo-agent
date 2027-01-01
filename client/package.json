@@ -183,7 +183,7 @@
     "typescript": "^5.6.3",
     "vite": "^6.4.6",
     "vitest": "^4.1.12",
-    "ws": "^8.23.1"
+    "ws": "^8.23.4"
   },
   "packageManager": "pnpm@10.34.5+sha512.a4ee05f2f73658255bd6a89859c065a45c28a57daefae2c893a168ee2b73168c37b91e83e57ea67654ad03f03031746430e8bce38e362e042605fb8abc80192e",
   "engines": {
@@ -198,7 +198,7 @@
       "pptxgenjs>image-size": "^2.0.4",
       "katex": "^0.18.4",
       "parse5": "8.1.1",
-      "archiver-utils>glob": "^14.0.6",
+      "archiver-utils>glob": "^15.0.14",
       "exceljs>unzipper": "^0.12.5",
       "minimatch@11": "^11.0.25"
     }

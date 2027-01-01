@@ -362,8 +362,8 @@ echo-agent-tool-runtime = { path = "crates/echo-agent-tool-runtime" }
 echo-agent-tool-types = { path = "crates/echo-agent-tool-types" }
 echo-agent-tracing = { path = "crates/echo-agent-tracing" }
 echo-agent-tty-utils = { path = "crates/echo-agent-tty-utils" }
-# RUSTSEC-2026-0724 is fixed in 5.19.1.
-zbus = { version = "5.19.2" }
+# RUSTSEC-2026-0752 is fixed in 5.19.3.
+zbus = { version = "5.19.3" }
 zip = "9"
 # RUSTSEC-2026-0391 and the related zstd-safe advisories require this release.
 zstd = "0.14.3"

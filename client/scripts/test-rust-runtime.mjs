@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdtempSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanNativeReviewEnvironment, withNativeReviewLoopbackBypass } from './lib/native-review-isolation.mjs';
 import { ownedTestExecutables } from './prepare-macos-test-signatures.mjs';
@@ -59,7 +59,9 @@ function buildHarness(packageName, directory, integrationTest) {
   const stat = lstatSync(program);
   assert(stat.isFile() && !stat.isSymbolicLink());
   if (process.getuid) assert.equal(stat.uid, process.getuid());
-  assert.equal(realpathSync(program), program);
+  // Cargo on Windows can mix separators in artifact paths. Compare the
+  // normalized paths while still rejecting a different target after resolution.
+  assert.equal(relative(program, realpathSync(program)), '', 'Noncanonical Cargo test artifact');
   if (process.platform === 'darwin') {
     for (const args of [['--force', '--sign', '-', program], ['--verify', program]]) {
       const signed = spawnSync('/usr/bin/codesign', args, { env, encoding: 'utf8' });
@@ -77,7 +79,16 @@ async function runSamplerTests(requiredTests, target) {
   return runNativeTestProcess(program, [...filters, '--test-threads=1', '--color=never', '--format=pretty'],
     { ...options, requiredTests });
 }
-if (recoveryOnly) process.exit(await runSamplerTests(samplerRecovery, 'test_actor'));
+if (recoveryOnly) {
+  const status = await runSamplerTests(samplerRecovery, 'test_actor').catch(error => {
+    console.error(error);
+    reportNativeTestFailure(1, ['', String(error.stack ?? error)], env, 'Sampler recovery validation failed');
+    return 1;
+  });
+  // GitHub Actions reads pipes. Wait for any pending diagnostics before exiting.
+  await Promise.all([process.stdout, process.stderr].map(stream => new Promise(resolve => stream.write('', resolve))));
+  process.exit(status);
+}
 
 const program = buildHarness('echo-agent-runtime', workspace);
 const options = { cwd: workspace, env };
