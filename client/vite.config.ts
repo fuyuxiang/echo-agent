@@ -3,17 +3,18 @@ import { defineConfig } from "vitest/config";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
-import { offlineBundle } from "./scripts/genui-offline";
+import { genuiBundles } from "./scripts/genui-offline";
 
 // Tauri spawns a dev server it can then load into the webview.
 // HMR works with the default Vite dev server; the fixed port keeps
 // tauri.conf.json `devUrl` stable.
 const HOST = "127.0.0.1";
 const PORT = 1420;
+const { domPlugin, offlineBundle } = genuiBundles(__dirname);
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), {
+  plugins: [react(), tailwindcss(), domPlugin(), {
     name: "echo-genui-offline",
     resolveId(id) { if (id === "virtual:echo-genui-offline") return "\0" + id; },
     load(id) {
@@ -22,7 +23,7 @@ export default defineConfig({
         "mirror.ts", "surface.css", "guest.worker.ts", "guest.js", "prelude.js"]) {
         this.addWatchFile(path.resolve(__dirname, "src/components/genui", file));
       }
-      return offlineBundle(__dirname);
+      return offlineBundle();
     },
   }],
   resolve: {
@@ -34,7 +35,7 @@ export default defineConfig({
   // Tauri webview can't reach a host-relative absolute URL during dev
   // (no server origin), so always emit relative paths.
   base: "./",
-  worker: {format:"es"},
+  worker: { format: "es", plugins: () => [domPlugin()] },
   clearScreen: false,
   // Prebundle on-demand document engines so opening/exporting a file cannot
   // trigger dependency discovery and reload an active development editor.

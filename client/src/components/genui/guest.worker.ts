@@ -1,6 +1,6 @@
 import { newQuickJSWASMModuleFromVariant, type QuickJSContext } from "quickjs-emscripten-core";
 import variant from "@jitl/quickjs-singlefile-mjs-release-sync";
-import dom from "linkedom/worker?raw";
+import dom from "virtual:echo-genui-dom";
 import setup from "./guest.js?raw";
 import prelude from "./prelude.js?raw";
 
@@ -32,14 +32,8 @@ self.onmessage = async ({ data }) => {
       vm.runtime.setMaxStackSize(1024 * 1024);
       vm.runtime.setInterruptHandler(() => performance.now() > deadline);
       deadline = performance.now() + 2400;
-      const end = dom.lastIndexOf("export {");
-      if (end < 0) throw Error("缺少离线 DOM");
       evaluate(prelude + "void 0");
-      evaluate(
-        "globalThis.dom=(()=>{" +
-          dom.slice(0, end) +
-          "\nreturn {parseHTML,Event:GlobalEvent,HTMLCanvasElement,HTMLSelectElement};})();void 0",
-      );
+      evaluate(dom);
       evaluate("(" + setup.trim().replace(/;$/, "") + ")(" + literal(data) + ");void 0");
       data = { type: "ready" };
     } else deadline = performance.now() + 300;

@@ -95,9 +95,21 @@ try {
     'document.getElementById("inc").onclick=()=>{sum.textContent=++n;echo.setWidgetState({n});echo.requestFullscreen();echo.requestFollowUp("继续");};' +
     'const ctx=document.querySelector("canvas").getContext("2d");ctx.fillStyle="red";ctx.fillRect(1,1,10,10);' +
     'if(typeof fetch!=="undefined" || window.__TAURI_INTERNALS__ || typeof XMLHttpRequest!=="undefined") throw Error("unexpected host API")' +
-    '</script><iframe src="https://example.invalid"></iframe><img src="https://example.invalid"></body></html>';
+    '</script><svg viewBox="0 0 100 40"><text x="0" y="20"></text></svg>' +
+    '<select><option value="a">A</option><option value="b">B</option></select>' +
+    '<script>document.querySelector("select").value="b";' +
+    'document.querySelector("svg > text").textContent=document.querySelector("option[value=b]").textContent;</script>' +
+    '<iframe src="https://example.invalid"></iframe><img src="https://example.invalid"></body></html>';
+  async function checkDom(frame) {
+    await frame.locator("svg > text").waitFor();
+    assert.equal(await frame.locator("svg > text").textContent(), "B");
+    assert.equal(await frame.locator("select").inputValue(), "b");
+  }
+  await page.evaluate((source) => window.render("echo-sandbox", "sandbox", source), sandbox);
+  await checkDom(page.frameLocator("iframe"));
   await page.evaluate((source) => window.render("task", "sandbox", source), sandbox);
   const frame = page.frameLocator("iframe");
+  await checkDom(frame);
   await frame.getByText("累加").click();
   await frame.getByText("4", { exact: true }).waitFor();
   assert.equal(await frame.locator("iframe,img,script").count(), 0);
@@ -118,12 +130,14 @@ try {
   await frame.getByText("4", { exact: true }).waitFor();
   console.log("PASS sandbox: virtual DOM, JS, canvas, state, isolation");
   const offline = await browser.newPage();
+  await offline.context().setOffline(true);
   offline.setDefaultTimeout(12000);
   offline.on("console", (msg) => console.log("offline", msg.text().slice(0, 300)));
   offline.on("pageerror", (err) => console.error(err));
   try {
     await offline.setContent(await page.evaluate(() => window.html()));
     const detached = offline.frameLocator("iframe");
+    await checkDom(detached);
     await detached.getByText("累加").click();
     await detached.getByText("5", { exact: true }).waitFor();
   } catch (e) {

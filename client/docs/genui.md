@@ -19,8 +19,15 @@
 
 单个组件上限 512 KiB，状态上限 32 KiB，单会话组件文件上限 16 MiB。调用结果仅携带带版本的回执。读取按会话和回执精确匹配，状态保存核对 stateVersion，修改已有组件核对 baseWidgetId 与 baseRevision。组件随会话接续、回溯和备份处理。
 
+## 沙箱构建
+
+开发环境、桌面生产包和离线 HTML 共用 [同一个 DOM 构建入口](../scripts/genui-offline.ts)。构建时从 LinkeDOM 的 ESM 入口打包，生成的程序作为文本送入 QuickJS。请勿直接引用 `linkedom/worker`，它内嵌的依赖不会随项目锁文件更新。已导出的独立 HTML 需要重新导出才能使用更新后的程序。
+
+LinkeDOM 0.18.15 仍依赖 htmlparser2 10。项目通过 pnpm 覆盖该依赖，使用 htmlparser2 11 和 domutils 4.2。升级 LinkeDOM 时，用 `pnpm why domutils` 同时核对解析器与选择器的实际依赖，确认上游已支持修复版本后再移除覆盖。构建还会检查 esbuild 的实际输入，拒绝预打包的 Worker 和低于 4.1.0 的 domutils。
+
 ## 验证
 
 - `pnpm exec vitest run src/components/genui` 检查实时消息、回放、两个会话入口、引用与降级。
+- `pnpm exec vitest run scripts/genui-bundle.test.mjs` 比较应用和离线 Worker 使用的 DOM 程序，并用 QuickJS 验证解析与选择器。
 - 先启动本地 Vite 服务，再运行 `pnpm test:genui`。默认使用 127.0.0.1 的 1420 端口，可用 GENUI_TEST_ORIGIN 指向其他本地端口，GENUI_CHROMIUM 指向本机 Chromium。浏览器测试使用模拟的原生状态存储。
 - `pnpm test:runtime-smoke` 包含使用隔离目录和回环模拟模型的首轮调用测试。桌面库测试中的 `genui_backup_roundtrip_checks_receipt_and_mutable_state` 检查备份与恢复。

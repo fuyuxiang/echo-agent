@@ -201,6 +201,8 @@
       "uuid@<11.1.1": "^11.1.1",
       "pptxgenjs>image-size": "^2.0.4",
       "katex": "^0.18.4",
+      "linkedom@0.18.15>htmlparser2": "^11.0.0",
+      "htmlparser2@11>domutils": "^4.2.0",
       "parse5": "8.1.1",
       "archiver-utils>glob": "^15.0.14",
       "exceljs>unzipper": "^0.12.5",
