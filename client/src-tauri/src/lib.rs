@@ -77,6 +77,7 @@ mod project_personal_memory;
 mod project_reminders;
 mod project_shared_memory;
 mod projects;
+mod prompt_enhancement;
 mod provider_response;
 mod provider_text;
 mod providers;
@@ -1163,6 +1164,8 @@ pub fn run() {
             skill_extraction::skills_extract,
             skill_extraction::skills_save_extracted,
             dictation::refine_dictation,
+            prompt_enhancement::enhance_prompt,
+            prompt_enhancement::cancel_prompt_enhancement,
             // organization server connection, RAG, documents, and managed Skills
             org::org_login,
             org::org_logout,

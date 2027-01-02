@@ -10,7 +10,7 @@ import { AUTOMATION_RECORDS_CHANGED, NOTIFICATION_READ_STATE_CHANGED } from "./a
  * `agent://update`, `agent://permission`, `agent://complete` events, whose
  * payloads are the types in ./types.ts.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { useContinuationStore } from "@/stores/continuation-store";
 import type { ConversationEditTarget } from "@/lib/message-retry";
 import { replyQuotePayload, type ReplyQuote } from "./user-message";
@@ -1284,6 +1284,25 @@ export function setBuiltinInstalled(kind: "skill" | "expert", name: string, inst
 
 export function refineDictation(transcript: string, modelId?: string): Promise<string | null> {
   return invoke("refine_dictation", { transcript, modelId: modelId ?? null });
+}
+
+export async function enhancePrompt(draft: string, modelId: string | undefined, signal: AbortSignal): Promise<string | null> {
+  if (signal.aborted) return null;
+  const requestId = crypto.randomUUID();
+  let ready = false;
+  const cancel = () => {
+    if (ready) void invoke("cancel_prompt_enhancement", { requestId }).catch(() => {});
+  };
+  const onReady = new Channel<null>(() => {
+    ready = true;
+    if (signal.aborted) cancel();
+  });
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await invoke("enhance_prompt", { requestId, draft, modelId: modelId ?? null, onReady });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }
 
 /** Add a skill path (directory or file) to `[skills].paths` and rescan. */

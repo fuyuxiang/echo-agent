@@ -10,7 +10,7 @@ import "@/styles/prompt-prediction.css";
 import { useStorageHealth } from "@/lib/durable-ui-state";
 import { ariaShortcut, isSoloAlt, matchesShortcut, shortcutHint, useShortcut } from "@/lib/keyboard-shortcuts";
 import { isGlobalShortcutBlocked } from "@/lib/keyboard-scope";
-import { ArrowUp, AudioLines, ListPlus, Pause, Square, Mic, X, type LucideIcon } from "lucide-react";
+import { ArrowUp, AudioLines, ListPlus, Loader, Pause, Sparkles, Square, Mic, Undo2, X, type LucideIcon } from "lucide-react";
 import { ChevronDownIcon } from "@/foundation/components/Icon/icons";
 import { ModelSelector, type ModelOption } from "./ModelSelector";
 import { InlineButton, Button } from "./Button";
@@ -58,6 +58,7 @@ import {
   filesystemPickFiles,
   filesystemAttachmentStats,
   discardAttachmentBlob,
+  enhancePrompt,
   refineDictation,
   saveAttachmentBlob,
   skillsList,
@@ -401,6 +402,21 @@ export function Composer({
   const { requestConfirmation: confirmWorkspaceChange, dialog: workspaceDialog } = useAppDialog(draftKey);
   const isCurrentDraftEpoch = (epoch: number) => mountedRef.current && scopeEpochRef.current === epoch;
   const [text, setText] = useState("");
+  const canEnhancePrompt = active && apiReady && !disabled && !awaitingQuestion && !modelLoading;
+  const enhancementRequest = useRef<AbortController | null>(null);
+  const [enhancingPrompt, setEnhancingPrompt] = useState(false);
+  const [originalPrompt, setOriginalPrompt] = useState<string | null>(null);
+  const cancelEnhancement = useCallback(() => {
+    const request = enhancementRequest.current;
+    if (!request) return;
+    enhancementRequest.current = null;
+    request.abort();
+    setEnhancingPrompt(false);
+  }, []);
+  useLayoutEffect(() => {
+    cancelEnhancement();
+    return () => enhancementRequest.current?.abort();
+  }, [draftKey, modelId, canEnhancePrompt, cancelEnhancement]);
   const [skillLabels, setSkillLabels] = useState<ReadonlyMap<string, string>>(() => new Map());
   const usesSkillEditor = skillLabels.size > 0;
   const [composing, setComposing] = useState(false);
@@ -701,6 +717,8 @@ export function Composer({
   const updateText = (next: string | ((prev: string) => string), fromDictation = false) => {
     const value = typeof next === "function" ? next(textRef.current) : next;
     if (value !== textRef.current) {
+      cancelEnhancement();
+      setOriginalPrompt(null);
       // A late recognition result still uses the draft from the start of dictation.
       if (!fromDictation && (recognitionRef.current || heldVoice.current)) cancelVoice();
       localRevisionRef.current += 1;
@@ -769,6 +787,7 @@ export function Composer({
     draftCatalog.current = workspaceStatus;
     if (changedScope) {
       scopeEpochRef.current += 1;
+      setOriginalPrompt(null);
       setExpandedDraft(null);
       setSkillLabels(new Map());
       cancelVoice();
@@ -787,6 +806,8 @@ export function Composer({
       const restoredText = draft ?? "";
       const changedText = textRef.current !== restoredText;
       if (changedText) {
+        cancelEnhancement();
+        setOriginalPrompt(null);
         textRef.current = restoredText;
         setText(restoredText);
         setCursorPos(restoredText.length);
@@ -856,6 +877,7 @@ export function Composer({
       onToast?.("当前环境不支持语音输入");
       return;
     }
+    cancelEnhancement();
     const epoch = scopeEpochRef.current;
     const voiceSession = ++voiceSessionRef.current;
     const baseText = textRef.current;
@@ -1248,6 +1270,7 @@ export function Composer({
   const captureSubmission = (): DraftSubmission => {
     // Submit exactly the visible draft; late dictation must not repopulate it.
     cancelVoice();
+    cancelEnhancement();
     return {
       scope: draftScopeRef.current,
       scopeEpoch: scopeEpochRef.current,
@@ -1472,6 +1495,52 @@ export function Composer({
   const slashCommandsRef = useRef<SlashCommandsHandle>(null);
   const atMenuRef = useRef<AtMentionHandle>(null);
   const composingRef = useRef(false);
+  const isPromptCommand = (value: string) => Boolean(parseSessionControlCommand(value)
+    || slashCommandsEnabled && (parseSlashInvocation(value) || value.trim() === "/"));
+  const toggleEnhancePrompt = async () => {
+    if (enhancementRequest.current) {
+      cancelEnhancement();
+      return;
+    }
+    if (originalPrompt !== null) {
+      updateTextAndCaret(originalPrompt, originalPrompt.length);
+      return;
+    }
+    const original = textRef.current;
+    if (!canEnhancePrompt || composingRef.current || !original.trim() || isPromptCommand(original)) return;
+    const epoch = scopeEpochRef.current;
+    const scope = draftScopeRef.current;
+    const revision = scope === undefined ? 0 : draftRevision(scope);
+    const request = new AbortController();
+    enhancementRequest.current = request;
+    setEnhancingPrompt(true);
+    let result: string | null = null;
+    try {
+      result = await enhancePrompt(original, modelId, request.signal);
+    } catch (error) {
+      if (!request.signal.aborted) onToast?.(`增强提示词失败：${String(error).replace(/^Error:\s*/, "")}`);
+    } finally {
+      if (enhancementRequest.current === request) {
+        enhancementRequest.current = null;
+        setEnhancingPrompt(false);
+      }
+    }
+    if (request.signal.aborted || !result || !isCurrentDraftEpoch(epoch) || textRef.current !== original
+      || (scope !== undefined && draftRevision(scope) !== revision)
+      || result === original.trim()) return;
+    const references = (value: string) => JSON.stringify([
+      [...value.matchAll(/(?:^|\s)(@"(?:[^"\\]|\\.)*"|@[^\s]+)(?=\s|$)/gu)].map(match => match[1]),
+      [...skillReferences(value, skillLabels)].map(({ command }) => command),
+      mentionMembers?.filter(({ name }) => value.includes(`@${name}`)).map(({ id }) => id),
+    ]);
+    if (isPromptCommand(result) || references(original) !== references(result)) {
+      onToast?.("增强结果改动了命令或引用，已保留原草稿");
+      return;
+    }
+    updateText(result);
+    setCursorPos(result.length);
+    setOriginalPrompt(original);
+  };
   // The shared parser skips command arguments and recognizes desktop Skill titles.
   const slashCursor = usesSkillEditor && caretAfterSkill ? 0 : cursorPos;
   const slashVisible = slashCommandsEnabled && !!slashTokenAtCursor(text, slashCursor) && apiReady && !streaming;
@@ -1632,6 +1701,8 @@ export function Composer({
     assistantChat && "echo-composer--assistant",
   ].filter(Boolean).join(" ");
   const hasDraft = Boolean(text.trim() || attachments.length || allowContextOnly);
+  const showEnhancePrompt = canEnhancePrompt && Boolean(text.trim()) && !isPromptCommand(text);
+  const enhancePromptLabel = enhancingPrompt ? "取消增强提示词" : originalPrompt !== null ? "恢复原文" : "增强提示词";
   let voiceTitle = shortcutHint("语音输入", voiceBinding);
   if (voiceStatus === "stopping") voiceTitle = "正在结束语音输入";
   else if (heldVoice.current?.recognition) voiceTitle = "语音输入中，松开结束";
@@ -1838,6 +1909,7 @@ export function Composer({
         <div className="echo-composer__editor" data-empty={text.length === 0 || undefined}
           onCompositionStart={() => {
             if (recognitionRef.current || heldVoice.current) cancelVoice();
+            cancelEnhancement();
             composingRef.current = true;
             setComposing(true);
             dismissPrediction();
@@ -1970,9 +2042,24 @@ export function Composer({
             {voiceActive && <span className="echo-composer__voice-status" role="status">
               <AudioLines size={14} aria-hidden="true" />{voiceStatus === "listening" ? "正在聆听" : "正在结束"}
             </span>}
+            {!assistantChat && <ContextUsagePill key={usageSessionId ?? "new-task"} sessionId={usageSessionId} active={streaming}
+              onRefreshSignal={contextRefreshSignal} showPlaceholder={compact} estimate={text.trim() ? cost : undefined} />}
+            {showEnhancePrompt && <InlineButton
+              type="button"
+              className="echo-composer__tool"
+              aria-label={enhancePromptLabel}
+              aria-busy={enhancingPrompt}
+              title={enhancingPrompt ? "增强中，点击取消" : enhancePromptLabel}
+              disabled={!enhancingPrompt && (sending || composing || voiceActive)}
+              onClick={event => {
+                event.stopPropagation();
+                void toggleEnhancePrompt();
+              }}>
+              {enhancingPrompt ? <Loader size={14} className="echo-icon--spin" aria-hidden="true" />
+                : originalPrompt !== null ? <Undo2 size={16} aria-hidden="true" />
+                : <Sparkles size={16} aria-hidden="true" />}
+            </InlineButton>}
             {!assistantChat && <>
-              <ContextUsagePill key={usageSessionId ?? "new-task"} sessionId={usageSessionId} active={streaming}
-                onRefreshSignal={contextRefreshSignal} showPlaceholder={compact} estimate={text.trim() ? cost : undefined} />
               {showModelPicker ? (
                 <ModelSelector
                   modelId={modelId}
