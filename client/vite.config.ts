@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
+import { offlineBundle } from "./scripts/genui-offline";
 
 // Tauri spawns a dev server it can then load into the webview.
 // HMR works with the default Vite dev server; the fixed port keeps
@@ -12,7 +13,18 @@ const PORT = 1420;
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: "echo-genui-offline",
+    resolveId(id) { if (id === "virtual:echo-genui-offline") return "\0" + id; },
+    load(id) {
+      if (id !== "\0virtual:echo-genui-offline") return;
+      for (const file of ["standalone.tsx", "Surface.tsx", "Declarative.tsx", "Sandbox.tsx", "protocol.ts",
+        "mirror.ts", "surface.css", "guest.worker.ts", "guest.js", "prelude.js"]) {
+        this.addWatchFile(path.resolve(__dirname, "src/components/genui", file));
+      }
+      return offlineBundle(__dirname);
+    },
+  }],
   resolve: {
     alias: [
       // Mirror EchoAgent's `@` alias so ported components resolve unchanged.
@@ -22,10 +34,12 @@ export default defineConfig({
   // Tauri webview can't reach a host-relative absolute URL during dev
   // (no server origin), so always emit relative paths.
   base: "./",
+  worker: {format:"es"},
   clearScreen: false,
   // Prebundle on-demand document engines so opening/exporting a file cannot
   // trigger dependency discovery and reload an active development editor.
   optimizeDeps: { include: [
+    "quickjs-emscripten-core", "@jitl/quickjs-singlefile-mjs-release-sync",
     "react-dom/server", "@office-kit/pptx", "@office-kit/pptx-preview",
     "@apollo-design/docx-preview", "pdfjs-dist/legacy/build/pdf.mjs", "ssf", "exceljs", "jszip",
   ] },

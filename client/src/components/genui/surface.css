@@ -1,0 +1,142 @@
+.gui-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+}
+.gui-surface {
+  font:
+    14px/1.55 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+  --gui-accent: #128475;
+  --gui-rule: color-mix(in srgb, currentColor 14%, transparent);
+}
+.gui-surface * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.gui-column,
+.gui-card,
+.gui-grid,
+.gui-field,
+.gui-metric,
+.gui-table {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.gui-column,
+.gui-card {
+  grid-template-columns: minmax(0, 1fr);
+}
+.gui-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.gui-row > .gui-field,
+.gui-row > .gui-card {
+  flex: 1 1 135px;
+}
+.gui-card,
+.gui-metric {
+  border: 1px solid var(--gui-rule);
+  padding: 14px;
+  border-radius: 12px;
+}
+.gui-title {
+  font-size: 16px;
+}
+.gui-field {
+  gap: 5px;
+}
+.gui-metric {
+  gap: 2px;
+  background: color-mix(in srgb, var(--gui-accent) 5%, transparent);
+}
+.gui-metric strong {
+  font-size: clamp(19px, 2vw, 28px);
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+.gui-surface small,
+.gui-field span {
+  opacity: 0.78;
+}
+.gui-surface button,
+.gui-surface input,
+.gui-surface select,
+.gui-surface textarea {
+  font: inherit;
+  color: inherit;
+  max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--gui-rule);
+  padding: 6px 10px;
+  background: transparent;
+  accent-color: var(--gui-accent);
+}
+.gui-surface input[type="range"] {
+  width: 100%;
+  padding: 0;
+}
+.gui-surface button {
+  background: var(--gui-accent);
+  color: white;
+  cursor: pointer;
+  justify-self: start;
+}
+.gui-surface button:hover {
+  filter: brightness(1.1);
+}
+.gui-surface button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.gui-surface hr {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--gui-rule);
+}
+.gui-badge {
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--gui-accent) 12%, transparent);
+  padding: 2px 10px;
+  justify-self: start;
+}
+.gui-table {
+  grid-template-columns: minmax(0, 1fr);
+}
+.gui-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+.gui-table th,
+.gui-table td {
+  border-bottom: 1px solid var(--gui-rule);
+  padding: 9px;
+  vertical-align: top;
+}
+.gui-table th {
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+.gui-table th button {
+  border: none;
+  padding: 0;
+  font-weight: 600;
+  background: none;
+  color: inherit;
+  white-space: nowrap;
+}
+.gui-chart svg {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+}
+.gui-chart .gui-row {
+  justify-content: center;
+  font-size: 12px;
+}

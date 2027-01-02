@@ -23,6 +23,7 @@ import {
   type WorkspaceView,
 } from "@/lib/use-unified-tabs";
 import { clearWorkspaceWebTabs, getWorkspacePresentation, saveWorkspacePresentation, workspacePresentationKey } from "@/lib/workspace-presentation";
+import { GenUI } from "./genui/GenUI";
 import { ToolCallDetailBody } from "./ToolCallCard";
 import { executionToolStates } from "@/lib/tool-execution-state";
 import { automationStatusForMessage, computerTaskRunning } from "@/lib/computer-task";
@@ -130,6 +131,7 @@ interface ToolSidePanelProps {
   onOpenWeb?: (url: string) => void;
   mode: ToolSidePanelMode;
   toolCall?: ToolCallView | null;
+  onWidgetQuote?: (text:string)=>void;
   artifacts: SessionArtifact[];
   missingArtifactIds?: ReadonlySet<string>;
   suppressedArtifactIds?: ReadonlySet<string>;
@@ -190,6 +192,7 @@ export function ToolSidePanel({
   workspaceStatus = "ready",
   mode,
   toolCall,
+  onWidgetQuote,
   artifacts,
   missingArtifactIds,
   suppressedArtifactIds,
@@ -799,7 +802,7 @@ export function ToolSidePanel({
     && missingArtifactIds?.has(selectedArtifactId) && !dismissArtifactPreview(selectedArtifactId);
   const currentSurface: UnifiedTab | undefined = activeContentTab || previewOnly ? undefined : {
     id: showToolDetail ? "surface:detail" : `surface:${view}`, kind: "tool",
-    label: showToolDetail ? "操作详情" : surfaceLabels[view], viewWhenActive: view,
+    label: showToolDetail ? toolCall?.widgetReceipt?.title ?? "操作详情" : surfaceLabels[view], viewWhenActive: view,
   };
   const tabBarTabs = currentSurface?.id === "surface:start" ? [...contentTabs, currentSurface]
     : currentSurface ? [currentSurface, ...contentTabs] : contentTabs;
@@ -997,7 +1000,9 @@ export function ToolSidePanel({
               <MaiaButton variant="ghost" type="button" className="btn btn--ghost" disabled={Boolean(pendingLocalPage)} onClick={() => restorePage(dormantSelection)}>重新打开网页</MaiaButton>
             </div>}
           </div>}
-          {showToolDetail && (toolCall ? <ToolCallDetailBody tc={toolCall} executionEnded={toolMessage ? !toolMessageActive : false} executionState={toolState}
+          {showToolDetail && (toolCall?.widgetReceipt && sessionId && open ?
+            <GenUI key={sessionId+":"+toolCall.toolCallId} receipt={toolCall.widgetReceipt} sessionId={sessionId}
+              cwd={cwd} onQuote={onWidgetQuote} onSaveProject={onSaveProjectArtifact}/> : toolCall ? <ToolCallDetailBody tc={toolCall} executionEnded={toolMessage ? !toolMessageActive : false} executionState={toolState}
             onOpenPath={path => onSelectArtifact({ id: path, path, kind: toolCall.kind, title: toolCall.title, toolCallId: toolCall.toolCallId, status: toolCall.status })} />
             : <p className="tool-side-panel__empty">选择操作查看详情</p>)}
           {!showToolDetail && !runtimeView && (!previewOnly || selectedArtifactId)

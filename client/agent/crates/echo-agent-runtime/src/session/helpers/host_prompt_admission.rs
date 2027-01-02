@@ -24,7 +24,8 @@ pub struct HostPromptEdit {
 // Valid only for an IPC submission the desktop renderer has already posted.
 const IPC_RACE_WINDOW: Duration = Duration::from_secs(300);
 type PromptKey = (String, String);
-type HostReply = Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
+pub type HostAnswer = (String, Option<serde_json::Value>);
+type HostReply = Pin<Box<dyn Future<Output = Result<HostAnswer, String>> + Send>>;
 
 struct PendingReply {
     text: String,
@@ -49,6 +50,7 @@ struct Admissions {
     early_withdrawals: HashMap<PromptKey, Instant>,
     replacements: HashMap<Uuid, Replacement>,
     on_promote: HashMap<Uuid, Box<dyn FnOnce() + Send>>,
+    genui: std::collections::HashSet<Uuid>,
     replies: HashMap<Uuid, PendingReply>,
 }
 
@@ -135,6 +137,23 @@ impl HostPromptAdmission {
         reply: impl Future<Output = Result<String, String>> + Send + 'static,
         desktop_only: bool,
     ) {
+        self.respond_with_ui(
+            text,
+            async move { reply.await.map(|s| (s, None)) },
+            desktop_only,
+        );
+    }
+
+    pub fn enable_genui(&self) {
+        admissions().lock().unwrap().genui.insert(self.ticket);
+    }
+
+    pub fn respond_with_ui(
+        &self,
+        text: String,
+        reply: impl Future<Output = Result<HostAnswer, String>> + Send + 'static,
+        desktop_only: bool,
+    ) {
         admissions().lock().unwrap().replies.insert(
             self.ticket,
             PendingReply {
@@ -160,6 +179,7 @@ impl Drop for HostPromptAdmission {
         let replacement = state.replacements.remove(&self.ticket);
         state.on_promote.remove(&self.ticket);
         state.replies.remove(&self.ticket);
+        state.genui.remove(&self.ticket);
         drop(state);
         if matches!(phase, Some((_, Phase::Dispatched)))
             && let Some(replacement) = replacement
@@ -167,6 +187,11 @@ impl Drop for HostPromptAdmission {
             (replacement.notify)(ReplacementOutcome::NotStarted);
         }
     }
+}
+
+pub(crate) fn genui_allowed(session: &str, prompt: &str) -> bool {
+    let state = admissions().lock().unwrap();
+    matches!(state.active.get(&(session.into(),prompt.into())),Some((id,Phase::Dispatched)) if state.genui.contains(id))
 }
 
 pub(crate) fn take_reply(session: &str, prompt: &str, text: &str) -> Option<(HostReply, bool)> {
@@ -443,6 +468,22 @@ mod tests {
         let new = HostPromptAdmission::begin(session, "new").unwrap();
         assert!(dispatch(session, "new", request(&new).meta.as_ref(), |_| Ok(1)).is_ok());
         assert!(!withdraw(session, "new", true));
+    }
+
+    #[test]
+    fn genui_only_for_enabled_dispatched_prompt() {
+        let session = "genui-session";
+        let ticket = HostPromptAdmission::begin(session, "one").unwrap();
+        ticket.enable_genui();
+        assert!(!genui_allowed(session, "one"));
+        dispatch(session, "one", request(&ticket).meta.as_ref(), |_| Ok(())).unwrap();
+        assert!(genui_allowed(session, "one"));
+        assert!(!genui_allowed("other", "one"));
+        drop(ticket);
+        assert!(!genui_allowed(session, "one"));
+        let other = HostPromptAdmission::begin(session, "two").unwrap();
+        dispatch(session, "two", request(&other).meta.as_ref(), |_| Ok(())).unwrap();
+        assert!(!genui_allowed(session, "two"));
     }
 
     #[test]

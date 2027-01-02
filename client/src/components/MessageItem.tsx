@@ -21,6 +21,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Markdown, type MarkdownConfig } from "./markdown/index";
+import { GenUI } from "./genui/GenUI";
 import { LoadingRow } from "./LoadingRow";
 import { ExecutionProcess } from "./ExecutionProcess";
 import { DeliveryCards, type SaveProjectArtifact } from "./DeliveryCards";
@@ -255,6 +256,8 @@ export const MessageItem = memo(function MessageItem({
   hideIdentity = false,
   compactActions = false,
   onReferenceReply,
+  onWidgetQuote,
+  workspaceWidget,
   edit,
   onRetry,
   onContinueInNewConversation,
@@ -291,6 +294,8 @@ export const MessageItem = memo(function MessageItem({
   hideIdentity?: boolean;
   compactActions?: boolean;
   onReferenceReply?: (text: string) => void;
+  onWidgetQuote?: (text:string)=>void;
+  workspaceWidget?: string;
   onOpenArtifact?: (artifact: SessionArtifact) => void;
   deliveryFiles?: SessionArtifact[];
   onSaveProjectArtifact?: SaveProjectArtifact;
@@ -424,15 +429,18 @@ export const MessageItem = memo(function MessageItem({
     (part): part is Extract<typeof part, { kind: "text" }> => part.kind === "text",
   );
   const answerParts = assistantGroups ? assistantGroups.responseParts : allTextParts;
+  const widgets = message.parts.flatMap(part =>
+    part.kind === "tool_call" && part.toolCall.widgetReceipt ? [part.toolCall] : []);
+  const widgetSummary = widgets.map(tool => tool.widgetReceipt!.fallbackText).join("\n\n");
 
   /** Copy the user-visible answer by default; process details stay opt-in. */
   const plainText = (message.role === "assistant" ? answerParts : allTextParts)
     .map((part) => message.role === "user" ? stripInjectedUserContext(part.text) : part.text)
-    .join("\n");
+    .join("\n") || widgetSummary;
 
   /** Export the visible answer with its Markdown block boundaries. */
-  const markdownText = answerParts.map((part) => part.text).join("\n\n");
-  const hasAnswerText = answerParts.some(part => part.phase !== "commentary" && part.text.trim());
+  const markdownText = answerParts.map((part) => part.text).join("\n\n") || widgetSummary;
+  const hasAnswerText = widgets.length > 0 || answerParts.some(part => part.phase !== "commentary" && part.text.trim());
   // A preserved partial response can be commentary before later reasoning or
   // tools. Only trailing answer text signals that the model has moved on to
   // the final response; do not treat that compatibility fallback as completion.
@@ -658,7 +666,18 @@ export const MessageItem = memo(function MessageItem({
                 }}
               />
             )}
-          {assistantChat && response?.length ? <div className="assistant-chat__bubble">{response}</div> : response}
+          {assistantChat && response?.length ? <div className="assistant-chat__bubble">
+            {widgets.some(tool => tool.toolCallId.startsWith("catalog-") && tool.widgetReceipt?.title === "任务列表")
+              ? <details><summary>{plainText.split("\n")[0]} 查看文字清单</summary>{response}</details>
+              : response}
+          </div> : response}
+          {widgets.map(tool => !sessionId
+            ? <p key={tool.toolCallId}>{tool.widgetReceipt!.fallbackText}</p>
+            : workspaceWidget === tool.toolCallId
+              ? <small key={tool.toolCallId}>{tool.widgetReceipt!.title} · 已在工作区打开</small>
+              : <GenUI key={sessionId + ":" + tool.toolCallId} sessionId={sessionId} receipt={tool.widgetReceipt!}
+                  cwd={cwd} onQuote={onWidgetQuote} onSaveProject={onSaveProjectArtifact}
+                  onOpenWorkspace={onOpenTool ? () => onOpenTool(tool) : undefined} />)}
           {deliveryFiles && onOpenArtifact &&
             <DeliveryCards files={deliveryFiles} cwd={cwd} sessionId={sessionId} onOpen={onOpenArtifact} onToast={onToast}
               onSaveProject={onSaveProjectArtifact} shareInProjectGroup={shareInProjectGroup} />}

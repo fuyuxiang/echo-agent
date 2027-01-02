@@ -1680,6 +1680,8 @@ export function ChatView({
                   <div key={`${sessionId}:${m.id}`} className={"msg-wrap" + findCls + (m.id === jumpTargetId ? " msg-wrap--jump-target" : "")} data-msg-id={m.id} tabIndex={-1}>
                     <MessageItem
                       message={m}
+                      onWidgetQuote={addReplyQuote}
+                      workspaceWidget={panelMode === "tool" && !projectGroup?.panel ? activeTool?.toolCallId : undefined}
                       ensureWorkspace={workspace.ensureWorkspace}
                       assistantChat={assistantChat}
                       hideIdentity={assistantChat}
@@ -2185,6 +2187,7 @@ export function ChatView({
         open={panelOpen && !projectGroup?.panel}
         mode={panelMode}
         toolCall={activeTool}
+        onWidgetQuote={addReplyQuote}
         artifacts={artifacts}
         missingArtifactIds={missingArtifactIds}
         suppressedArtifactIds={suppressedArtifactIds}

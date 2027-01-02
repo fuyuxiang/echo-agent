@@ -2555,6 +2555,21 @@ fn handle_session_notification(app: &AppHandle, params: &Value) {
     crate::project_output::observe(session_id, update, params.get("_meta"));
     crate::groups::observe(session_id, update, params.get("_meta"));
     match kind {
+        // Only the first fragment has a name. Never forward argument fragments as UI.
+        "tool_call_delta_chunk" if update["name"] == "render_ui" => {
+            if let Some(call) = update["tool_call_id"].as_str().filter(|id| !id.is_empty()) {
+                let _ = app.emit(
+                    "agent://update",
+                    UpdateEvent {
+                        session_id: Some(session_id.to_owned()),
+                        meta: params.get("_meta").cloned(),
+                        update: serde_json::json!({"sessionUpdate":"tool_call","toolCallId":call,
+                        "title":"正在生成交互内容","status":"in_progress","kind":"other",
+                        "_meta":{"echo.agent/tool":{"version":1,"name":"render_ui"}}}),
+                    },
+                );
+            }
+        }
         "turn_completed" => {
             let mut usage = parse_turn_usage_event(session_id, params, update);
             if let Some(complete) = parse_live_durable_completion(session_id, params, update) {

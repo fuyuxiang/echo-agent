@@ -43,7 +43,7 @@ const RENDERER_MAP: Array<{ test: RegExp; renderer: ToolRenderer }> = [
   { test: /defer/i, renderer: "defer-execute" },
   { test: /^(send_message|notify|post_message)$/i, renderer: "send-message" },
   { test: /^(image_gen|image_generation|generate_image|dall|text_to_image|draw)$/i, renderer: "image-gen" },
-  { test: /^(visualizer|widget|render_widget|inline_view)$/i, renderer: "visualizer" },
+  { test: /^(visualizer|widget|render_widget|render_ui|inline_view)$/i, renderer: "visualizer" },
   // 专家团工具：原生名（EchoAgent 补丁时代的旧会话历史）+ MCP 限定名
   // （echoagent__create_team，现行的内嵌 MCP server 路径）都识别。
   { test: /^(echoagent__)?(team_create|create_team)$/i, renderer: "team-create" },

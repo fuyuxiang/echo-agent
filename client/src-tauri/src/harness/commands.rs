@@ -2839,6 +2839,13 @@ async fn agent_send_impl(
     let posting_ticket = admission.or(generated_ticket.as_ref());
     if let Some(ticket) = posting_ticket {
         ticket.attach(&mut prepared_prompt);
+        if weixin.is_none()
+            && !strict_json
+            && !host_reply
+            && (!assistant_workspace || crate::assistant::tool_scope(&session_id, &workspace))
+        {
+            ticket.enable_genui();
+        }
         if let Some(request) = document_reading {
             let app = app.clone();
             let session = session_id.clone();
@@ -2895,7 +2902,7 @@ async fn agent_send_impl(
             let prompt = admitted_prompt_id.clone().ok_or("消息 ID 无效或过长")?;
             let audience = weixin_audience.clone();
             let desktop_only = audience.is_none();
-            ticket.respond_with(
+            ticket.respond_with_ui(
                 block.text.clone(),
                 async move {
                     query

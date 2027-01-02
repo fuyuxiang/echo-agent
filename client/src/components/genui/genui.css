@@ -1,0 +1,121 @@
+.gui {
+  --gui-border: color-mix(in srgb, currentColor 14%, transparent);
+  display: block;
+  position: relative;
+  box-sizing: border-box;
+  inset: auto;
+  margin: 12px 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid var(--gui-border);
+  border-radius: 15px;
+  color: inherit;
+  background: var(--bg-primary, Canvas);
+  overflow: hidden;
+  text-align: left;
+  font:
+    14px/1.55 system-ui,
+    sans-serif;
+}
+.gui.gui-wide {
+  position: fixed;
+  inset: 3vh 3vw;
+  width: 94vw;
+  height: 94vh;
+  max-height: 94vh;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  z-index: 50;
+  box-shadow: 0 20px 70px #0002;
+}
+.gui::backdrop {
+  background: #10182866;
+  backdrop-filter: blur(3px);
+}
+.gui > header,
+.gui > footer,
+.gui > aside {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px;
+}
+.gui > header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--gui-border);
+}
+.gui > header > div {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  gap: 1px;
+}
+.gui small {
+  font-size: 12px;
+  opacity: 0.66;
+}
+.gui nav {
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.gui :is(header, footer, aside) button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  border-radius: 7px;
+  padding: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.gui :is(header, footer, aside) button:hover,
+.gui button[aria-pressed="true"] {
+  background: var(--gui-border);
+}
+.gui nav svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.gui > section {
+  padding: 16px;
+  overflow: auto;
+  max-height: 840px;
+  min-height: 60px;
+  overflow-wrap: anywhere;
+}
+.gui-wide > section {
+  flex: 1;
+  max-height: none;
+}
+.gui-wide > section .gui-frame {
+  min-height: 100%;
+}
+.gui > footer,
+.gui > aside {
+  padding: 6px 10px;
+  border-top: 1px solid var(--gui-border);
+}
+.gui > footer:empty {
+  display: none;
+}
+.gui > footer small {
+  margin-left: auto;
+  overflow-wrap: anywhere;
+}
+.gui > aside p,
+.gui > section > p {
+  margin: 0 0 8px;
+  opacity: 0.75;
+  overflow-wrap: anywhere;
+}
+.gui > aside p {
+  width: 100%;
+}
+.gui > section > [role="alert"] {
+  white-space: pre-wrap;
+}

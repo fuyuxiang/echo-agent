@@ -18,6 +18,7 @@
 | 暂停或停止任务 | 已直达 · `pause / stop` | 锁定原活动回合，回合已变则拒绝。收到宿主回执后查任务终态 |
 | 关注任务或工作区文件，设置每日汇总 | 已直达 · `watch / unwatch / watchFile / unwatchFile / schedule / unschedule` | 文件限定在目标工作区。用 `assistant_tasks` 的 `watches`、`schedules` 回读登记项。汇总按本机时间，实际通知另核投递状态 |
 | 设置称呼、风格、长期指令或主动沟通，记住或忘记事实 | 已直达 · `assistant_preferences`、`remember / forget` | 持久修改需明确意图。回读偏好或 `assistant_tasks(memories=true)`。作用域为个人助理 |
+| 在会话中生成[交互内容](genui.md) | 已直达 · `render_ui` | Echo 主对话与任务会话共用。可在本地调参、筛选、计算、运行离线原型，用户选择引用后再提交给模型。 |
 | 查天气或公开网页 | 已直达 · `weather_forecast / search_web` | 以工具实际返回的来源、天气或搜索结果为准。联网失败需说明 |
 | 制作文件、改 Word、核验文档 | 已直达 · `office_create / office_revise_docx / office_document_read / office_document_update / office_verify` | 限获准附件与会话目录。可生成 DOCX、PDF、XLSX、PPTX、MD、TXT、CSV、JSON。改可编辑稿核对修订号，另存副本核对输出路径，内容通过核验结果确认 |
 | 算指标、核发票、生成朗读音频 | 已直达 · `office_calculate / office_check_invoice_amounts / assistant_audio` | 核对计算值、差额与匹配结果。语音需本机可用音色，返回 WAV 文件 ID、名称和大小 |

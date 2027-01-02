@@ -316,6 +316,13 @@ impl ReplayState {
                     self.handle_agent_chunk(chunk);
                 }
                 agent_client_protocol::SessionUpdate::ToolCall(call) if self.context.is_some() => {
+                    if call.meta.as_ref().is_some_and(|meta| {
+                        meta.get(crate::session::storage::HOST_TURN_META_KEY)
+                            == Some(&serde_json::Value::Bool(true))
+                    }) {
+                        self.flush_host_turn_boundary();
+                        return Ok(ReplayAction::Continue);
+                    }
                     let name = notification
                         .meta
                         .as_ref()

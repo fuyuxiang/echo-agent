@@ -120,6 +120,26 @@ impl Reader {
             ReplayedUpdate::Acp(SessionUpdate::AgentMessageChunk(chunk), meta) => {
                 ("assistant", chunk, meta)
             }
+            ReplayedUpdate::Acp(SessionUpdate::ToolCall(call), _) if call.title == "render_ui" => {
+                if let Some(summary) = call
+                    .raw_output
+                    .as_ref()
+                    .and_then(|v| v.get("echoGenUI"))
+                    .filter(|r| r["toolCallId"] == call.tool_call_id.0.as_ref())
+                    .and_then(|r| r["fallbackText"].as_str())
+                {
+                    let message = self.start("assistant");
+                    message.private |= call
+                        .meta
+                        .as_ref()
+                        .and_then(|m| m.get(DESKTOP_ONLY_REPLY_META))
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                    message.text.push_str(summary);
+                    message.text.push_str("\n\n");
+                }
+                return;
+            }
             ReplayedUpdate::EchoAgent(EchoUpdate::TurnCompleted {
                 stop_reason,
                 agent_result,

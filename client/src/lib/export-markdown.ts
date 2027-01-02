@@ -43,6 +43,12 @@ export function buildSessionMarkdown(
       const responseText = groups.responseParts
         .map((part) => part.text)
         .filter((text) => text.trim());
+      for(const part of m.parts) {
+        if(part.kind==="tool_call" && part.toolCall.widgetReceipt) {
+          const {title,fallbackText}=part.toolCall.widgetReceipt;
+          responseText.push("交互内容 · "+title+"\n\n"+fallbackText);
+        }
+      }
       if (
         responseText.length === 0
         && (!options.includeProcess || groups.processParts.length === 0)

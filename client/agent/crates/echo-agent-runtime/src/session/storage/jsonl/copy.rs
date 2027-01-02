@@ -590,6 +590,20 @@ impl JsonlStorageAdapter {
             &source_info.id,
         )?;
 
+        if options.fresh_title
+            || options
+                .session_kind
+                .as_deref()
+                .is_none_or(|kind| kind == "fork")
+        {
+            crate::session::genui::branch(
+                &self.session_dir(source_info),
+                &target_dir,
+                prompt_count,
+            )
+            .map_err(io::Error::other)?;
+        }
+
         // A readable summary is the host's proof of a committed fork.
         super::super::write_bytes_atomic(&self.summary_file(target_info), &summary_bytes)?;
 

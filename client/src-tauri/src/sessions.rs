@@ -1419,6 +1419,32 @@ pub(crate) fn agent_sessions_root() -> PathBuf {
 }
 
 #[tauri::command]
+pub async fn session_genui(
+    app: tauri::AppHandle,
+    session_id: String,
+    receipt: serde_json::Value,
+    update: Option<(u64, serde_json::Value)>,
+) -> Result<echo_agent_runtime::session::genui::Record, String> {
+    if !valid_history_id(&session_id) {
+        return Err("会话 ID 无效".into());
+    }
+    crate::org::project_session_scope(&app, &session_id).await?;
+    crate::assistant::check_conversation_access(&app, &session_id).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = crate::paths::canonical_managed_dir(&agent_sessions_root())
+            .map_err(|_| "找不到会话目录")?;
+        let (directory, _, _) = find_persisted_summary(&root, &session_id)?.ok_or("找不到会话")?;
+        let dir = crate::paths::canonical_managed_dir(&directory).map_err(|_| "会话目录异常")?;
+        if dir.parent().and_then(std::path::Path::parent) != Some(root.as_path()) {
+            return Err("会话目录无效".into());
+        }
+        echo_agent_runtime::session::genui::access(&dir, &receipt, update)
+    })
+    .await
+    .map_err(|_| "无法读取交互内容")?
+}
+
+#[tauri::command]
 pub async fn session_plan_document(
     app: tauri::AppHandle,
     session_id: String,

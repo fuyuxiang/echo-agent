@@ -64,7 +64,7 @@ export function partitionAssistantParts(
   // Echo shows public progress in its conversation even though it hides tool records.
   const visibleParts = options.includePublicProgress ? normalizedParts.filter(isTextPart) : responseParts;
   return {
-    processParts: normalizedParts.filter(part => options.includePublicProgress ? !isTextPart(part) : !responseSet.has(part)),
+    processParts: normalizedParts.filter(part => part.kind !== "tool_call" || !part.toolCall.widgetReceipt).filter(part => options.includePublicProgress ? !isTextPart(part) : !responseSet.has(part)),
     responseParts: visibleParts,
     answerStarted: lastMeaningfulPart?.kind === "text"
       && lastMeaningfulPart.phase !== "partial_answer" && responseSet.has(lastMeaningfulPart)

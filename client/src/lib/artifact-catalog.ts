@@ -89,7 +89,7 @@ export function indexTaskArtifacts(
 
 /** Register a verified native export independently of transcript tool heuristics. */
 export function registerDocumentArtifact(
-  receipt: DocumentExportReceipt,
+  receipt: DocumentExportReceipt | {format:"html";path:string;sha256:string;byteSize:number},
   sessionId: string,
   sessionTitle: string,
   cwd: string,

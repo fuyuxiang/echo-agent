@@ -2877,6 +2877,161 @@ max_completion_tokens = 1024
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires isolated review/mock and a synthetic loopback provider"]
+    async fn genui_first_turn_and_replay_in_echo_and_tasks() {
+        use echo_agent_runtime::session::{genui, info::Info, persistence::session_dir};
+        use serde_json::{json, Value};
+        use tokio::time::{timeout, Duration};
+
+        assert_eq!(
+            std::env::var("ECHO_AGENT_REVIEW_ISOLATED").as_deref(),
+            Ok("1")
+        );
+        let home = crate::paths::redirected_data_home().expect("isolated runtime");
+        assert!(std::fs::read_to_string(home.join("config.toml"))
+            .unwrap()
+            .contains("review/mock"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        crate::providers::update_config(|config| {
+            config["model_providers"]["review"]["base_url"] =
+                toml::Value::String(format!("http://{address}/v1"));
+            Ok(())
+        })
+        .unwrap();
+        let route = axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            let available = body["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "render_ui"));
+            let done = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["role"] == "tool");
+            let (delta, stop) = if available && !done {
+                let args = json!({"mode":"declarative","title":"面板","fallbackText":"交互结果","content":{"type":"text","value":"genui-source-marker"}});
+                (
+                    json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_panel","type":"function",
+                    "function":{"name":"render_ui","arguments":args.to_string()}}]}),
+                    "tool_calls",
+                )
+            } else {
+                assert!(!body.to_string().contains("genui-source-marker"));
+                (json!({"role":"assistant","content":"测试完成"}), "stop")
+            };
+            let chunk = |delta: Value, finish: Value| {
+                json!({"id":"test","object":"chat.completion.chunk",
+                "created":0,"model":"mock","choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+            };
+            let stream = format!(
+                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                chunk(delta, Value::Null),
+                chunk(json!({}), json!(stop))
+            );
+            ([("content-type", "text/event-stream")], stream)
+        });
+        let router = axum::Router::new().route("/v1/chat/completions", route);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let handle = tokio::task::spawn_blocking(spawn_agent_runtime)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut rx = handle.rx;
+        let (tx, mut widgets) = tokio::sync::mpsc::unbounded_channel();
+        let events = tokio::spawn(async move {
+            while let Some(message) = rx.recv().await {
+                match message {
+                    echo_agent_acp::AcpClientMessage::SessionNotification(args) => {
+                        let body = serde_json::to_value(&args.request).unwrap();
+                        if body["update"]["rawOutput"]["echoGenUI"].is_object() {
+                            tx.send(body).unwrap();
+                        }
+                        let _ = args.response_tx.send(Ok(()));
+                    }
+                    echo_agent_acp::AcpClientMessage::ExtNotification(args) => {
+                        let _ = args.response_tx.send(Ok(()));
+                    }
+                    _ => panic!("presentation should never require an external tool or permission"),
+                }
+            }
+        });
+        assert!(initialize(&handle.tx).await.unwrap().ok);
+        let mut receipts = Vec::new();
+        for assistant in [false, true] {
+            let workspace = tempfile::tempdir().unwrap();
+            let cwd = workspace.path().canonicalize().unwrap();
+            let mut req = new_session_request(
+                &cwd,
+                Some("review/mock"),
+                None,
+                &crate::harness::permission_config::permission_mode_for_session(),
+                vec![],
+            );
+            if assistant {
+                req.meta.get_or_insert_with(Default::default).insert(
+                    "echoagent.assistant".into(),
+                    json!({"tools":assistant_integration_tools()}),
+                );
+            }
+            let sid = send_new_session(&handle.tx, req).await.unwrap();
+            let pid = uuid::Uuid::now_v7().to_string();
+            let ticket = HostPromptAdmission::begin(&sid, &pid).unwrap();
+            let mut prompt = prepare_mode_prompt(
+                &sid,
+                "创建一个交互面板",
+                &[],
+                None,
+                Some(&pid),
+                false,
+                Some("ask"),
+            )
+            .unwrap();
+            ticket.attach(&mut prompt);
+            ticket.enable_genui();
+            let response = enqueue_prepared_prompt(&handle.tx, prompt).unwrap();
+            assert_eq!(
+                timeout(Duration::from_secs(60), response)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .stop_reason,
+                acp::StopReason::EndTurn
+            );
+            let event = timeout(Duration::from_secs(5), widgets.recv())
+                .await
+                .expect("missing render_ui receipt")
+                .unwrap();
+            assert_eq!(event["sessionId"], sid);
+            let receipt = &event["update"]["rawOutput"]["echoGenUI"];
+            assert_eq!(receipt["promptId"], pid);
+            assert_eq!(
+                event["update"]["_meta"]["echo.agent/tool"]["name"],
+                "render_ui"
+            );
+            let dir = session_dir(&Info {
+                id: acp::SessionId::new(sid),
+                cwd: cwd.to_string_lossy().into_owned(),
+            });
+            let data = genui::access(&dir, receipt, None).unwrap();
+            assert_eq!(data.spec["content"]["value"], "genui-source-marker");
+            if let Some(previous) = receipts.first() {
+                assert!(genui::access(&dir, previous, None).is_err());
+            }
+            receipts.push(receipt.clone());
+            let log = std::fs::read_to_string(dir.join("updates.jsonl")).unwrap();
+            assert!(log.contains("echoGenUI"));
+            assert!(!log.contains("genui-source-marker"));
+        }
+        handle.cancel.cancel();
+        let thread = handle.thread.unwrap();
+        tokio::task::spawn_blocking(move || thread.join().unwrap().unwrap())
+            .await
+            .unwrap();
+        events.await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated review/mock and a synthetic loopback provider"]
     async fn phase5_admitted_prompts_match_acp_history_and_durable_terminals_after_stop() {
         use crate::agent_admin::{
             kill_running_task, prompt_history_for_bound_workspace, RunningTaskSource,

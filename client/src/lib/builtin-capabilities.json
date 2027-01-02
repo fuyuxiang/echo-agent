@@ -29,6 +29,7 @@
     "听课反馈与改进建议": {"id": "classroom-feedback", "group": "learning", "icon": 42, "overview": "把课堂观察记录整理成分开写证据、判断和改进建议的反馈稿，附下次可观察的复查指标。", "specialties": ["课堂观察证据", "课后反馈", "复查指标"], "examples": ["把听课笔记整理成 Word 反馈稿，分开列实际观察、判断和改进建议。", "根据公开课记录说明哪些做法值得保留，并给出下次听课的观察指标。"]}
   },
   "skills": {
+    "echo-genui": {"group": "content", "icon": 26, "title": "交互式界面", "aliases": ["GenUI", "交互式可视化"], "examples": ["生成可以调节参数并即时查看结果的交互式面板。", "将这些资料整理成能筛选、排序和对比的交互视图。"]},
     "echo-document-check": {"group": "office", "icon": 1, "title": "文档检查", "examples": ["检查这份 Word 报告的标题层级、页码和数字一致性。"]},
     "echo-presentation-outline": {"group": "content", "icon": 3, "title": "PPT 制作", "internal": true, "aliases": ["PPT 提纲"], "examples": ["把季度复盘做成 10 页可编辑 PPT，包含指标、图表和行动计划。", "根据笔记规划 8 分钟汇报，选择模板并写好逐页讲者备注。"]},
     "echo-table-analysis": {"group": "research", "icon": 4, "title": "表格分析", "examples": ["解释表格中下滑最大的三项指标，并列出计算分母。"]},

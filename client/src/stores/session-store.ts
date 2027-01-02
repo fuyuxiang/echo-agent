@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { parseReceipt, type Receipt as GenUIReceipt } from "@/components/genui/protocol";
 import { documentProgressFromRawOutput, type DocumentProgress } from "@/lib/document-progress";
 import { REPLAY_RESULT_MISSING } from "@/lib/tool-execution-state";
 import type {
@@ -99,6 +100,7 @@ export type MessagePart = (
 
 /** A tool-call card rendered inline. Mirrors a subset of ToolCallUpdate. */
 export interface ToolCallView {
+  widgetReceipt?: GenUIReceipt;
   completedAt?: number;
   /** Immutable link from a native background admission to its launching tool. */
   backgroundTask?: { id: string; description?: string };
@@ -2119,6 +2121,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
             const pendingSource = tr.pendingBackgroundTasks?.find(source => source.toolCallId === toolCallId);
             const view: ToolCallView = {
               toolCallId,
+              ...(status === "completed" && toolName === "render_ui" ? {widgetReceipt:parseReceipt(rawOutput,toolName,toolCallId)} : {}),
               ...(pendingSource ? { backgroundTask: pendingSource.task } : {}),
               title: boundedString(raw.title, 4_096),
               kind: boundedString(raw.kind, 128) || "other",

@@ -31,6 +31,7 @@ const retiredSelection = '[models]\ndefault = "echoagent-ojlab/Echo Reed"\nallow
     .map(id => `[model.${JSON.stringify(`echoagent-ojlab/${id}`)}]\nmodel = ${JSON.stringify(id)}\nmodel_provider = "echoagent-ojlab"\n`).join('');
 for (const { name, selection, scenario, storage = '', loopbackHttp = false } of [
   { name: runtimeSmoke, selection: '[models]\ndefault = "review/mock"', scenario: "explicit personal model" },
+  { name: "harness::agent_runtime::tests::genui_first_turn_and_replay_in_echo_and_tasks", selection: '[models]\ndefault = "review/mock"', scenario: "GenUI desktop conversation and task session", loopbackHttp: true },
   { name: runtimeSmoke, selection: "", scenario: "Auto without a saved preference" },
   { name: runtimeSmoke, selection: '[models]\ndefault = "  "', scenario: "Auto with a blank preference" },
   { name: runtimeSmoke, selection: retiredSelection, scenario: "retired catalog, preference, and model filters" },

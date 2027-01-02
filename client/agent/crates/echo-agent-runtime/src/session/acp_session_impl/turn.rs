@@ -484,6 +484,56 @@ impl SessionActor {
         }
     }
 
+    async fn publish_genui(
+        &self,
+        prompt: &str,
+        index: usize,
+        call: &str,
+        args: String,
+        host: bool,
+    ) -> Result<serde_json::Value, String> {
+        let dir = crate::session::persistence::session_dir(&self.session_info);
+        let id = call.to_owned();
+        let pid = prompt.to_owned();
+        let receipt = tokio::task::spawn_blocking(move || {
+            crate::session::genui::publish(&dir, &pid, index, &id, &args)
+        })
+        .await
+        .map_err(|_| "无法保存交互内容")??;
+        let mut meta = self
+            .stamp_tool_meta(None, "render_ui", None)
+            .unwrap_or_default();
+        meta.insert(
+            "echo.agent/tool".into(),
+            serde_json::json!({"version":1,"name":"render_ui"}),
+        );
+        if host {
+            meta.insert(
+                crate::session::storage::HOST_TURN_META_KEY.into(),
+                serde_json::Value::Bool(true),
+            );
+            meta.insert(
+                crate::session::helpers::host_prompt_admission::DESKTOP_ONLY_REPLY_META.into(),
+                serde_json::Value::Bool(true),
+            );
+        }
+        self.send_update(
+            acp::SessionUpdate::ToolCall(
+                acp::ToolCall::new(
+                    acp::ToolCallId::new(Arc::<str>::from(call)),
+                    "render_ui".to_owned(),
+                )
+                .status(acp::ToolCallStatus::Completed)
+                .raw_input(serde_json::json!({"title":receipt["title"],"mode":receipt["mode"]}))
+                .raw_output(serde_json::json!({"echoGenUI":receipt}))
+                .meta(meta),
+            ),
+            None,
+        )
+        .await;
+        Ok(receipt)
+    }
+
     /// Exactly once per turn: the cancel path and the turn's own post-loop both announce.
     pub(super) async fn notify_turn_abort(
         &self,
@@ -937,7 +987,14 @@ impl SessionActor {
                 }
             }
             self.mark_front_message_committed().await;
-            self.send_host_turn_output(&reply, desktop_only).await;
+            if desktop_only && let Some(spec) = reply.1 {
+                let call = format!("catalog-{}", uuid::Uuid::now_v7());
+                let index = self.chat_state_handle.get_prompt_index().await;
+                let _ = self
+                    .publish_genui(prompt_id, index, &call, spec.to_string(), true)
+                    .await;
+            }
+            self.send_host_turn_output(&reply.0, desktop_only).await;
             return ok_end_turn(self.chat_state_handle.get_total_tokens().await, None);
         }
         let automation_input = if self.client_identifier.as_deref() == Some("echo-agent-desktop")
@@ -3635,6 +3692,20 @@ impl SessionActor {
         self.record_turn_model().await;
         let mut metrics_drop_guard = TurnMetrics::new();
         let mut turn_tools_called: Vec<String> = Vec::new();
+        let mut ui_calls = 0;
+        let allow_genui = self.client_identifier.as_deref() == Some("echo-agent-desktop")
+            && !self.startup_hints.is_subagent
+            && self.forked_tool_override.is_none()
+            && matches!(
+                automation_mode,
+                AutomationTurnMode::Ordinary | AutomationTurnMode::SharedTask
+            )
+            && json_schema.is_none()
+            && exact_memory_query.is_none()
+            && crate::session::helpers::host_prompt_admission::genui_allowed(
+                &self.session_info.id.0,
+                req_id,
+            );
         let mut tool_turn_count: usize = 1;
         let recovery_file = crate::session::persistence::session_dir(&self.session_info)
             .join("desktop-automation-checkpoint");
@@ -3979,6 +4050,14 @@ impl SessionActor {
                     repairing_json && structured_output_tool && tool.name == STRUCTURED_OUTPUT_TOOL
                 });
                 request.tool_choice = None;
+            }
+            let ui_enabled = allow_genui && ui_calls < 4 && !repairing_json;
+            if ui_enabled {
+                request.tools.push(ToolSpec {
+                    name: "render_ui".into(),
+                    description: Some(crate::session::genui::GUIDANCE.to_owned()),
+                    parameters: crate::session::genui::schema(),
+                });
             }
             // A report or exact lookup replaces the entire request. Its
             // usage is billable but cannot calibrate the retained history.
@@ -4331,11 +4410,22 @@ impl SessionActor {
                 );
                 return Err(error.into());
             }
+            let requested_ui = response
+                .tool_calls()
+                .iter()
+                .filter(|c| c.name == "render_ui")
+                .count();
+            if requested_ui > 0 && (!ui_enabled || ui_calls + requested_ui > 4) {
+                return Err(acp::Error::invalid_params()
+                    .data("本轮不可继续生成交互内容")
+                    .into());
+            }
             if automation_mode.direct_tools_only()
                 && response.tool_calls().iter().any(|call| {
-                    !tool_definitions
-                        .iter()
-                        .any(|d| d.function.name == call.name)
+                    !(ui_enabled && call.name == "render_ui")
+                        && !tool_definitions
+                            .iter()
+                            .any(|d| d.function.name == call.name)
                 })
             {
                 return Err(acp::Error::internal_error()
@@ -4378,6 +4468,15 @@ impl SessionActor {
             }
             checkpoint_call = None;
             let mut tool_calls = response.tool_calls().to_vec();
+            if let Some(assistant) = response.assistant_mut() {
+                for call in assistant
+                    .tool_calls
+                    .iter_mut()
+                    .filter(|c| c.name == "render_ui")
+                {
+                    call.arguments = Arc::from("{}");
+                }
+            }
             let over_cap = self.media_gen_over_cap(&tool_calls);
             if echo_agent_tools::media_gen_limits::should_resample_egregious(
                 &over_cap,
@@ -4614,6 +4713,54 @@ impl SessionActor {
                         });
                     }
                     StructuredOutputStep::Proceed => {}
+                }
+            }
+            if tool_calls.iter().any(|tc| tc.name == "render_ui") {
+                use echo_agent_sampling_types::ConversationItem;
+                for tc in tool_calls.iter().filter(|tc| tc.name == "render_ui") {
+                    ui_calls += 1;
+                    let result = self
+                        .publish_genui(
+                            req_id,
+                            self.current_turn_number.get() as usize,
+                            tc.id.as_ref(),
+                            tc.arguments.to_string(),
+                            false,
+                        )
+                        .await;
+                    let message = match result {
+                        Ok(receipt) => format!(
+                            "Rendered successfully. Do not repeat. Give a concise text answer. {receipt}"
+                        ),
+                        Err(error) => {
+                            self.send_update(
+                                acp::SessionUpdate::ToolCall(
+                                    acp::ToolCall::new(
+                                        acp::ToolCallId::new(tc.id.clone()),
+                                        "无法生成交互内容".to_owned(),
+                                    )
+                                    .status(acp::ToolCallStatus::Failed)
+                                    .raw_output(serde_json::json!({"error":error}))
+                                    .meta(self.stamp_tool_meta(None, "render_ui", None)),
+                                ),
+                                None,
+                            )
+                            .await;
+                            format!(
+                                "Could not render: {error}. Correct the input or provide a text fallback."
+                            )
+                        }
+                    };
+                    turn_tools_called.push(tc.name.clone());
+                    self.chat_state_handle
+                        .push_tool_result(ConversationItem::tool_result(
+                            tc.id.to_string(),
+                            message,
+                        ));
+                }
+                tool_calls.retain(|tc| tc.name != "render_ui");
+                if tool_calls.is_empty() {
+                    continue;
                 }
             }
             for tc in &tool_calls {

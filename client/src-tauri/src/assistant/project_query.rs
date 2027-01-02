@@ -106,12 +106,19 @@ impl ProjectQuery {
         session_id: &str,
         prompt_id: &str,
         audience: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<Value>), String> {
         let scope = conversation_for_operation(session_id, audience)?;
         check_catalog_audience(&scope)?;
         let (projects, incomplete) = self.catalog(app, true).await?;
         check_catalog_audience(&scope)?;
         let (reply, displayed) = self.format(&projects, incomplete);
+        let widget = (scope.audience == "local" && !displayed.is_empty()).then(|| {
+            let rows=projects[displayed.clone()].iter().map(|project| serde_json::json!({
+                "项目":label(&project.name),"范围":project.scope,"任务":project.tasks.len(),
+                "已验收":project.count(WorkState::Accepted),"执行中":project.count(WorkState::Running)
+            })).collect();
+            super::catalog_widget("项目概览",&reply,rows)
+        });
         if scope.audience != "local" {
             let team_sources = projects[displayed]
                 .iter()
@@ -126,7 +133,7 @@ impl ProjectQuery {
                 true,
             )?;
         }
-        Ok(reply)
+        Ok((reply, widget))
     }
 
     async fn catalog(

@@ -1,10 +1,10 @@
-//! Move only the two conversation logs and user-facing metadata. Never replay
+//! Move conversation logs, GenUI snapshots and user-facing metadata. Never replay
 //! saved permissions, workspace paths, queue entries, tools or workflow state.
 use crate::{meta, org::ProjectSessionBinding, paths, session_workspace, sessions, shell_fs};
 use chrono::{DateTime, Utc};
 use echo_agent_runtime::{
     sampling::{types::ChatRequestMessage, ConversationItem},
-    session::{persistence::Summary, storage::SessionUpdate},
+    session::{genui, persistence::Summary, storage::SessionUpdate},
     util::echo_agent_home::{encode_cwd_dirname, ensure_sessions_cwd_dir_in},
 };
 use serde::{Deserialize, Serialize};
@@ -329,7 +329,7 @@ pub(super) fn resolve_execution(
 pub(super) fn allowed(name: &str) -> bool {
     matches!(
         name.split('/').collect::<Vec<_>>().as_slice(),
-        ["sessions", index, "summary.json" | "updates.jsonl" | "chat_history.jsonl"]
+        ["sessions", index, "summary.json" | "updates.jsonl" | "chat_history.jsonl" | "genui.json"]
             if index.parse::<u32>().is_ok_and(|i| i.to_string() == *index)
     )
 }
@@ -474,6 +474,9 @@ fn export_records(
             )
             .map_err(|e| format!("导出「{}」失败：{e}", s.title))?;
         }
+        if let Some(snapshot) = genui::snapshot(&s.path)? {
+            paths::write_private_file(&dir.join(genui::FILE), &snapshot)?;
+        }
         if !binding_matches(home, id, bindings.get(id))? {
             return Err("备份期间会话的组织关联已变更，请重新选择".into());
         }
@@ -498,6 +501,10 @@ fn fingerprint(
     for (i, kind) in [UPDATES, CHAT].into_iter().enumerate() {
         hash.update(kind.as_bytes());
         counts[i] = transfer_log(path, kind, &mut hash, None, required, limits[i])?;
+    }
+    if let Some(snapshot) = genui::snapshot(path)? {
+        hash.update(genui::FILE.as_bytes());
+        hash.update(snapshot);
     }
     Ok((hash.finalize().into(), counts))
 }
@@ -692,7 +699,7 @@ fn discard(home: &Path, plan: &Plan, dirs: &[(String, PathBuf)]) {
         // The runtime may have created lock files of its own. Only remove
         // files we installed, and retain the binding if any journal survives.
         let mut removed = true;
-        for name in [SUMMARY, UPDATES, CHAT, ORIGIN, ORGANIZATION] {
+        for name in [SUMMARY, UPDATES, CHAT, genui::FILE, ORIGIN, ORGANIZATION] {
             if let Err(e) = fs::remove_file(dir.join(name)) {
                 removed &= e.kind() == ErrorKind::NotFound;
             }
@@ -777,6 +784,9 @@ pub(super) fn apply(
                 true,
                 usize::MAX,
             )?;
+            if let Some(snapshot) = genui::snapshot(&path)? {
+                paths::write_private_file(&dir.join(genui::FILE), &snapshot)?;
+            }
             if fingerprint(&dir, rec, true, FULL_LOGS)?.0 != *expected
                 || !binding_matches(home, id, binding)?
             {
@@ -898,6 +908,53 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn genui_backup_roundtrip_checks_receipt_and_mutable_state() {
+        let source = tempdir().unwrap();
+        let stage = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let base = tempdir().unwrap();
+        let id = seed(source.path(), source.path(), "交互面板").await;
+        let dir = list(source.path())
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .path;
+        let receipt = serde_json::json!({"schemaVersion":1,"widgetId":Uuid::now_v7().to_string(),"revision":1,
+            "promptId":"p","toolCallId":"c","mode":"declarative","title":"结果","fallbackText":"摘要"});
+        let record = serde_json::json!({"receipt":receipt,"promptIndex":0,"stateVersion":2,"state":{"k":4},
+            "spec":{"title":"结果","fallbackText":"摘要","mode":"declarative","content":{"type":"metric","value":"$k"}}});
+        fs::write(
+            dir.join(genui::FILE),
+            serde_json::to_vec(&vec![record]).unwrap(),
+        )
+        .unwrap();
+        export(source.path(), stage.path(), std::slice::from_ref(&id)).unwrap();
+        let links = SideChats::new();
+        let first = plan(home.path(), stage.path(), &links).unwrap();
+        apply(
+            home.path(),
+            stage.path(),
+            &first,
+            base.path(),
+            &HashMap::new(),
+            &links,
+        )
+        .unwrap();
+        let restored = list(home.path())
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == first.session_map[&id])
+            .unwrap()
+            .path;
+        let current = genui::access(&restored, &receipt, None).unwrap();
+        assert_eq!(current.state["k"], 4);
+        assert_eq!(current.state_version, 2);
+        assert!(genui::access(&restored, &receipt, Some((0, serde_json::json!({})))).is_err());
+        assert!(allowed("sessions/0/genui.json"));
     }
 
     #[tokio::test]

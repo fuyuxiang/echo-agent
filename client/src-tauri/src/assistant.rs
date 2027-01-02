@@ -2997,7 +2997,7 @@ impl ReadQuery {
         session_id: &str,
         prompt_id: &str,
         audience: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<Value>), String> {
         match self.0 {
             ReadQueryKind::Tasks(query) => query.reply(app, session_id, prompt_id, audience).await,
             ReadQueryKind::Projects(query) => {
@@ -3012,6 +3012,29 @@ enum TaskListQuery {
     All,
     Running,
     Archived,
+}
+
+fn catalog_widget(title: &str, reply: &str, rows: Vec<Value>) -> Value {
+    serde_json::json!({"title":title,"mode":"declarative","fallbackText":reply.chars().take(2000).collect::<String>(),
+        "content":{"type":"table","rows":rows}})
+}
+
+fn task_status(task: &SessionSummary) -> &'static str {
+    match task.status.as_deref() {
+        Some("working") => "执行中",
+        Some("completed") => "已完成",
+        Some("failed") => "失败",
+        Some("pending") => "待处理",
+        Some("planning") => "规划中",
+        Some("awaiting_permission") => "等待权限审批",
+        Some("awaiting_answer") => "等待回答",
+        Some("awaiting_approval") => "等待批准方案",
+        Some("pausing") => "暂停中",
+        Some("paused") => "已暂停",
+        Some("stopping") => "停止中",
+        Some("stopped") => "已停止",
+        _ => "状态未知",
+    }
 }
 
 impl TaskListQuery {
@@ -3050,7 +3073,7 @@ impl TaskListQuery {
         session_id: &str,
         prompt_id: &str,
         audience: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<Value>), String> {
         let scope = conversation_for_operation(session_id, audience)?;
         check_catalog_audience(&scope)?;
         let mut tasks = catalog_tasks(app, self == Self::Archived).await?;
@@ -3059,6 +3082,13 @@ impl TaskListQuery {
         }
         let summaries: Vec<_> = tasks.iter().map(|task| &task.summary).collect();
         let (reply, shown) = self.format(summaries);
+        let widget = (scope.audience == "local" && shown > 0).then(|| {
+            let rows: Vec<_> = tasks.iter().take(shown).map(|task| {
+                let task = &task.summary;
+                serde_json::json!({"任务":crate::weixin::weixin_list_label(&task.title,160),"状态":task_status(task)})
+            }).collect();
+            catalog_widget("任务列表",&reply,rows)
+        });
         if scope.audience != "local" {
             let projects = tasks
                 .into_iter()
@@ -3074,7 +3104,7 @@ impl TaskListQuery {
                 true,
             )?;
         }
-        Ok(reply)
+        Ok((reply, widget))
     }
 
     fn format(self, tasks: Vec<&SessionSummary>) -> (String, usize) {
@@ -3102,21 +3132,7 @@ impl TaskListQuery {
                 &title
             };
             let title = title.replace('<', "＜").replace('>', "＞");
-            let status = match task.status.as_deref() {
-                Some("working") => "执行中",
-                Some("completed") => "已完成",
-                Some("failed") => "失败",
-                Some("pending") => "待处理",
-                Some("planning") => "规划中",
-                Some("awaiting_permission") => "等待权限审批",
-                Some("awaiting_answer") => "等待回答",
-                Some("awaiting_approval") => "等待批准方案",
-                Some("pausing") => "暂停中",
-                Some("paused") => "已暂停",
-                Some("stopping") => "停止中",
-                Some("stopped") => "已停止",
-                _ => "状态未知",
-            };
+            let status = task_status(task);
             let row = format!("\n- {title}（{status}）");
             if reply.len() + row.len() > crate::weixin::MAX_REPLY_BYTES - 128 {
                 let _ = write!(reply, "\n\n本次显示前 {index} 个任务。");

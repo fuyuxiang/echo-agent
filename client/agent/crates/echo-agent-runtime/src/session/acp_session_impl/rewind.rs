@@ -633,6 +633,13 @@ impl SessionActor {
             // manually-titled session stays frozen — reopening would only spawn
             // side-calls the manual-title guard rejects anyway.
             let session_dir = crate::session::persistence::session_dir(&self.session_info);
+            if let Err(error) = crate::session::genui::branch(
+                &session_dir,
+                &session_dir,
+                Some(target_index as usize),
+            ) {
+                tracing::warn!(%error,"failed to trim GenUI after rewind");
+            }
             if !crate::session::persistence::title_is_manual_in_dir(&session_dir) {
                 let post_rewind_turns = crate::session::helpers::session_recap::main_turn_count(
                     &self.chat_state_handle.get_conversation().await,

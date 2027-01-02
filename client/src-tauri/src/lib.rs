@@ -1252,6 +1252,7 @@ pub fn run() {
             knowledge_traces::knowledge_traces_load,
             knowledge_traces::knowledge_trace_save,
             session_artifacts::session_exports_list,
+            sessions::session_genui,
             sessions::session_plan_document,
             session_artifacts::session_output_changes,
             shell_fs::save_artifact_copy,
