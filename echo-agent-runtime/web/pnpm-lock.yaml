@@ -11,7 +11,7 @@ overrides:
   semver@^6: ^6.3.2
   source-map-js: ^1.2.2
   jsdom@^25>parse5: ^8.1.1
-  jsdom@^25>ws: ^8.23.1
+  jsdom@^25>ws: ^8.23.4
   recharts@^3>es-toolkit: ^1.53.1
 
 importers:
@@ -1605,8 +1605,8 @@ packages:
     engines: {node: '>=8'}
     hasBin: true
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -2548,7 +2548,7 @@ snapshots:
       whatwg-encoding: 3.1.1
       whatwg-mimetype: 4.0.0
       whatwg-url: 14.2.0
-      ws: 8.23.1
+      ws: 8.23.4
       xml-name-validator: 5.0.0
     transitivePeerDependencies:
       - bufferutil
@@ -2931,7 +2931,7 @@ snapshots:
       siginfo: 2.0.0
       stackback: 0.0.2
 
-  ws@8.23.1: {}
+  ws@8.23.4: {}
 
   xml-name-validator@5.0.0: {}
 
